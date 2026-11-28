@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DiffCode — Free Git Diff Viewer &amp; Git Client for Mac and Windows</title>
-<meta name="description" content="Free, lightweight Git diff viewer and Git client for Mac and Windows, only 4 MB. Review side-by-side diffs, commit just the lines you choose, see what AI agents changed.">
+<title>DiffCode — Free Git Diff Viewer &amp; Git Client for Mac, Windows and Linux</title>
+<meta name="description" content="Free, lightweight Git diff viewer and Git client for Mac, Windows and Linux, only 4 MB. Review side-by-side diffs, commit just the lines you choose, see what AI agents changed.">
 <meta name="theme-color" content="#ffffff">
 <link rel="canonical" href="https://ihou.github.io/DiffCode/">
 <link rel="alternate" hreflang="en" href="https://ihou.github.io/DiffCode/">
@@ -14,13 +14,13 @@
 <meta property="og:site_name" content="DiffCode">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="zh_CN">
-<meta property="og:title" content="DiffCode — Free Git Diff Viewer &amp; Git Client for Mac and Windows">
-<meta property="og:description" content="An IDE-grade Git diff, without the IDE. A 4 MB native app for Mac and Windows that shows every change and commits exactly the lines you mean.">
+<meta property="og:title" content="DiffCode — Free Git Diff Viewer &amp; Git Client for Mac, Windows and Linux">
+<meta property="og:description" content="An IDE-grade Git diff, without the IDE. A 4 MB native app for Mac, Windows and Linux that shows every change and commits exactly the lines you mean.">
 <meta property="og:url" content="https://ihou.github.io/DiffCode/">
 <meta property="og:image" content="https://ihou.github.io/DiffCode/images/social-preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="DiffCode, a Git diff viewer for Mac and Windows">
+<meta property="og:image:alt" content="DiffCode, a Git diff viewer for Mac, Windows and Linux">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="images/icon.png">
 <link rel="apple-touch-icon" href="images/icon.png">
@@ -40,13 +40,13 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "DiffCode",
-  "alternateName": "DiffCode for Mac and Windows",
-  "description": "A free, lightweight Git diff viewer and Git client for Mac and Windows. Review side-by-side diffs, commit only the lines you choose, and see what coding agents changed.",
+  "alternateName": "DiffCode for Mac, Windows and Linux",
+  "description": "A free, lightweight Git diff viewer and Git client for Mac, Windows and Linux. Review side-by-side diffs, commit only the lines you choose, and see what coding agents changed.",
   "url": "https://ihou.github.io/DiffCode/",
   "applicationCategory": "DeveloperApplication",
   "applicationSubCategory": "Git client",
-  "operatingSystem": "macOS 14 or later, Windows 10 or later",
-  "processorRequirements": "Apple Silicon or Intel (Mac), x64 (Windows)",
+  "operatingSystem": "macOS 14 or later, Windows 10 or later, Linux with GTK 3",
+  "processorRequirements": "Apple Silicon or Intel (Mac), x64 (Windows), x86_64 or aarch64 (Linux)",
   "fileSize": "4 MB",
   "downloadUrl": "https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg",
   "screenshot": "https://ihou.github.io/DiffCode/images/hero.png",
@@ -64,15 +64,16 @@
   "@type": "FAQPage",
   "mainEntity": [
     { "@type": "Question", "name": "Is DiffCode free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. DiffCode is free and open source under the GNU General Public License v3.0. There is no account, subscription or paid tier, and the source code is on GitHub." } },
-    { "@type": "Question", "name": "What is DiffCode for?", "acceptedAnswer": { "@type": "Answer", "text": "It is a Git diff viewer and Git client for reviewing and committing changes on a Mac or a Windows PC. It shows side-by-side or unified diffs, lets you edit and commit selected lines, and handles branches, history, stash and merge conflicts. It is not a code editor or an IDE." } },
+    { "@type": "Question", "name": "What is DiffCode for?", "acceptedAnswer": { "@type": "Answer", "text": "It is a Git diff viewer and Git client for reviewing and committing changes on a Mac, a Windows PC or a Linux desktop. It shows side-by-side or unified diffs, lets you edit and commit selected lines, and handles branches, history, stash and merge conflicts. It is not a code editor or an IDE." } },
     { "@type": "Question", "name": "How is it different from opening my IDE?", "acceptedAnswer": { "@type": "Answer", "text": "Opening a project in an IDE means waiting while it loads its plugins and indexes the code, and it often takes several gigabytes of memory. DiffCode keeps only the diff, the commit, the history and a terminal, so it opens quickly and uses about 30–50 MB." } },
-    { "@type": "Question", "name": "How big is DiffCode?", "acceptedAnswer": {"@type": "Answer", "text": "The installer is about 4 MB on either system, and the installed Mac app is about 8 MB. DiffCode is a native app (AppKit on the Mac, Win32 on Windows) with no bundled browser engine or runtime, which is also why it starts quickly and uses about 30–50 MB of memory."}},
+    { "@type": "Question", "name": "How big is DiffCode?", "acceptedAnswer": {"@type": "Answer", "text": "The Mac and Windows installers are about 4 MB and the Linux download about 1.8 MB; the installed Mac app is about 8 MB. DiffCode is a native app (AppKit on the Mac, Win32 on Windows, GTK on Linux) with no bundled browser engine or runtime, which is also why it starts quickly and uses about 30–50 MB of memory."}},
     { "@type": "Question", "name": "Can I review changes made by Claude Code or Codex?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Run the agent in DiffCode's built-in terminal, or anywhere else, and every file it changes appears in the diff as it works. Compare with Branch shows everything since the agent's branch split off." } },
     { "@type": "Question", "name": "Can I commit only part of a file?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Untick a hunk, or select lines and leave them out of the commit. Those changes stay in your working tree for later." } },
     { "@type": "Question", "name": "Does DiffCode change my repository?", "acceptedAnswer": { "@type": "Answer", "text": "Not until you act. Refreshing, diffing and searching never write to the repository or take index.lock, so DiffCode can stay open next to your IDE, terminal and agents." } },
     { "@type": "Question", "name": "Which Macs does DiffCode run on?", "acceptedAnswer": { "@type": "Answer", "text": "Any Mac running macOS 14 Sonoma or later, with Apple Silicon or an Intel processor. The main download is for Apple Silicon; Intel Macs have their own, DiffCode-Intel.pkg. Both are signed and notarized by Apple and keep themselves up to date." } },
     { "@type": "Question", "name": "Does DiffCode run on Windows?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. DiffCode for Windows runs on 64-bit Windows 10 (1809) or Windows 11 and uses Git for Windows. It is a native app with the same features, and its built-in terminal runs PowerShell or cmd. The installer is not code-signed, so SmartScreen may warn the first time you run it: choose More info, then Run anyway." } },
-    { "@type": "Question", "name": "How does DiffCode update?", "acceptedAnswer": { "@type": "Answer", "text": "On the Mac it checks for updates and installs new versions from inside the app. On Windows it tells you when a new version is out and opens the download page. You can also download the latest release from GitHub at any time." } }
+    { "@type": "Question", "name": "Does DiffCode run on Linux?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. DiffCode for Linux runs on desktops with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, for x86_64 or 64-bit Arm, and uses the system's Git. Unpack the download and run install.sh: it installs for your account without root and adds DiffCode to the applications menu. The built-in terminal runs your login shell." } },
+    { "@type": "Question", "name": "How does DiffCode update?", "acceptedAnswer": { "@type": "Answer", "text": "On the Mac it checks for updates and installs new versions from inside the app. On Windows it tells you when a new version is out and opens the download page. On Linux, download the new version and run its install.sh again. You can also download the latest release from GitHub at any time." } }
   ]
 }
 </script>
@@ -119,16 +120,18 @@
   <div class="wrap">
     <a class="badge" href="https://github.com/ihou/DiffCode/releases/latest"><span class="badge-tag">New</span>What's new in <span data-version>0.4.7</span><span class="badge-arrow" aria-hidden="true">›</span></a>
     <h1>An IDE-grade Git diff viewer, <span class="grad">without the&nbsp;IDE.</span></h1>
-    <p class="lede">DiffCode is a lightweight, native Git client for macOS and Windows. Review every change side by side — yours, your teammates' or your coding agent's — and commit exactly the lines you mean, in about <strong>30–50 MB</strong> of memory.</p>
+    <p class="lede">DiffCode is a lightweight, native Git client for macOS, Windows and Linux. Review every change side by side — yours, your teammates' or your coding agent's — and commit exactly the lines you mean, in about <strong>30–50 MB</strong> of memory.</p>
     <div class="cta">
       <a class="btn" data-os="mac" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg"><svg class="i"><use href="#i-down"/></svg>Download for Mac<span class="btn-size"><span data-size>4.0</span> MB</span></a>
       <a class="btn alt" data-os="windows" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe"><svg class="i"><use href="#i-down"/></svg>Download for Windows<span class="btn-size"><span data-size-win>4.0</span> MB</span></a>
+      <a class="btn alt" data-os="linux" hidden href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg>Download for Linux<span class="btn-size"><span data-size-linux>1.8</span> MB</span></a>
       <a class="more" href="https://github.com/ihou/DiffCode">View the source on GitHub</a>
     </div>
     <ul class="facts">
       <li>Free and open source</li>
       <li>macOS 14 or later, Apple Silicon or <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg">Intel</a></li>
       <li>Windows 10 or 11</li>
+      <li>Linux with GTK 3, x86_64 or <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-aarch64.tar.gz">Arm</a></li>
       <li>No account</li>
     </ul>
   </div>
@@ -318,15 +321,16 @@
     </div>
     <div class="faq">
       <div class="qa"><h3>Is DiffCode free?</h3><p>Yes. DiffCode is free and open source under the GNU General Public License v3.0. There is no account, subscription or paid tier, and the source code is on GitHub.</p></div>
-      <div class="qa"><h3>What is DiffCode for?</h3><p>It is a Git diff viewer and Git client for reviewing and committing changes on a Mac or a Windows PC. It shows side-by-side or unified diffs, lets you edit and commit selected lines, and handles branches, history, stash and merge conflicts. It is not a code editor or an IDE.</p></div>
+      <div class="qa"><h3>What is DiffCode for?</h3><p>It is a Git diff viewer and Git client for reviewing and committing changes on a Mac, a Windows PC or a Linux desktop. It shows side-by-side or unified diffs, lets you edit and commit selected lines, and handles branches, history, stash and merge conflicts. It is not a code editor or an IDE.</p></div>
       <div class="qa"><h3>How is it different from opening my IDE?</h3><p>Opening a project in an IDE means waiting while it loads its plugins and indexes the code, and it often takes several gigabytes of memory. DiffCode keeps only the diff, the commit, the history and a terminal, so it opens quickly and uses about 30–50 MB.</p></div>
-      <div class="qa"><h3>How big is DiffCode?</h3><p>The installer is about 4 MB on either system, and the installed Mac app is about 8 MB. DiffCode is a native app (AppKit on the Mac, Win32 on Windows) with no bundled browser engine or runtime, which is also why it starts quickly and uses about 30–50 MB of memory.</p></div>
+      <div class="qa"><h3>How big is DiffCode?</h3><p>The Mac and Windows installers are about 4 MB and the Linux download about 1.8 MB; the installed Mac app is about 8 MB. DiffCode is a native app (AppKit on the Mac, Win32 on Windows, GTK on Linux) with no bundled browser engine or runtime, which is also why it starts quickly and uses about 30–50 MB of memory.</p></div>
       <div class="qa"><h3>Can I review changes made by Claude Code or Codex?</h3><p>Yes. Run the agent in DiffCode's built-in terminal, or anywhere else, and every file it changes appears in the diff as it works. Compare with Branch shows everything since the agent's branch split off.</p></div>
       <div class="qa"><h3>Can I commit only part of a file?</h3><p>Yes. Untick a hunk, or select lines and leave them out of the commit. Those changes stay in your working tree for later.</p></div>
       <div class="qa"><h3>Does DiffCode change my repository?</h3><p>Not until you act. Refreshing, diffing and searching never write to the repository or take <code>index.lock</code>, so DiffCode can stay open next to your IDE, terminal and agents.</p></div>
       <div class="qa"><h3>Which Macs does DiffCode run on?</h3><p>Any Mac running macOS 14 Sonoma or later, with Apple Silicon or an Intel processor. The main download is for Apple Silicon; Intel Macs have their own, <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg">DiffCode-Intel.pkg</a>. Both are signed and notarized by Apple and keep themselves up to date.</p></div>
       <div class="qa"><h3>Does DiffCode run on Windows?</h3><p>Yes. DiffCode for Windows runs on 64-bit Windows 10 (1809) or Windows 11 and uses <a href="https://git-scm.com/download/win">Git for Windows</a>. It is a native app with the same features, and its built-in terminal runs PowerShell or cmd. The installer is not code-signed, so SmartScreen may warn the first time you run it: choose <b>More info</b>, then <b>Run anyway</b>.</p></div>
-      <div class="qa"><h3>How does DiffCode update?</h3><p>On the Mac it checks for updates and installs new versions from inside the app. On Windows it tells you when a new version is out and opens the download page. You can also download the latest release from GitHub at any time.</p></div>
+      <div class="qa"><h3>Does DiffCode run on Linux?</h3><p>Yes. DiffCode for Linux runs on desktops with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, for x86_64 or <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-aarch64.tar.gz">64-bit Arm</a>, and uses the system's Git. Unpack the download and run <code>install.sh</code>: it installs for your account without root and adds DiffCode to the applications menu. The built-in terminal runs your login shell.</p></div>
+      <div class="qa"><h3>How does DiffCode update?</h3><p>On the Mac it checks for updates and installs new versions from inside the app. On Windows it tells you when a new version is out and opens the download page. On Linux, download the new version and run its install.sh again. You can also download the latest release from GitHub at any time.</p></div>
     </div>
   </div>
 </section>
@@ -336,13 +340,15 @@
     <div class="final reveal">
       <img class="icon" src="images/icon.png" width="120" height="120" loading="lazy" alt="DiffCode app icon">
       <h2 class="reveal">Download DiffCode.</h2>
-      <p class="lede">Free and open source, for Mac and Windows. On the Mac it is signed and notarized by Apple and keeps itself up to date.</p>
+      <p class="lede">Free and open source, for Mac, Windows and Linux. On the Mac it is signed and notarized by Apple and keeps itself up to date.</p>
       <div class="cta">
         <a class="btn" data-os="mac" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg"><svg class="i"><use href="#i-down"/></svg><span>Download for Mac</span><span class="btn-size"><span data-size>4.0</span> MB</span></a>
         <a class="btn alt" data-os="windows" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe"><svg class="i"><use href="#i-down"/></svg><span>Download for Windows</span><span class="btn-size"><span data-size-win>4.0</span> MB</span></a>
+        <a class="btn alt" data-os="linux" hidden href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg><span>Download for Linux</span><span class="btn-size"><span data-size-linux>1.8</span> MB</span></a>
       </div>
       <p class="small">Mac: open DiffCode.pkg and follow the installer. macOS 14 Sonoma or later, Apple Silicon; on an Intel Mac, download <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg">DiffCode-Intel.pkg</a> instead.<br>
         Windows: run the installer; no administrator rights needed. 64-bit Windows 10 or 11. It is not code-signed, so if SmartScreen stops it, choose More info → Run anyway.<br>
+        Linux: unpack the download and run <code>DiffCode/install.sh</code>; no root needed. GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer); for 64-bit Arm, download <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-aarch64.tar.gz">DiffCode-linux-aarch64.tar.gz</a>.<br>
         <a href="https://github.com/ihou/DiffCode/releases/latest">Release notes</a> · <a href="https://github.com/ihou/DiffCode#build-from-source">Build from source</a> · <a href="https://github.com/ihou/DiffCode/releases">All versions</a></p>
     </div>
   </div>

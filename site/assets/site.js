@@ -15,14 +15,21 @@
     onScroll();
   }
 
-  // Mac first unless the visitor is on Windows.
-  if (/Windows/.test(navigator.userAgent || "")) {
+  // Mac first unless the visitor is on Windows; on Linux, the Linux download takes the place of the Windows one.
+  var agent = navigator.userAgent || "";
+  var os = /Windows/.test(agent) ? "windows" : /Linux/.test(agent) && !/Android|CrOS/.test(agent) ? "linux" : "";
+  if (os) {
     document.querySelectorAll(".cta").forEach(function (cta) {
-      var mac = cta.querySelector('[data-os="mac"]'), win = cta.querySelector('[data-os="windows"]');
-      if (!mac || !win) return;
+      var mac = cta.querySelector('[data-os="mac"]'), own = cta.querySelector('[data-os="' + os + '"]');
+      if (!mac || !own) return;
+      if (os === "linux") {
+        var win = cta.querySelector('[data-os="windows"]');
+        if (win) win.hidden = true;
+        own.hidden = false;
+      }
       mac.classList.add("alt");
-      win.classList.remove("alt");
-      cta.insertBefore(win, mac);
+      own.classList.remove("alt");
+      cta.insertBefore(own, mac);
     });
   }
 
@@ -43,6 +50,11 @@
       if (exe && exe.size) {
         var exeSize = (exe.size / 1048576).toFixed(1);
         document.querySelectorAll("[data-size-win]").forEach(function (el) { el.textContent = exeSize; });
+      }
+      var tarball = (release.assets || []).filter(function (asset) { return asset.name === "DiffCode-linux-x86_64.tar.gz"; })[0];
+      if (tarball && tarball.size) {
+        var tarSize = (tarball.size / 1048576).toFixed(1);
+        document.querySelectorAll("[data-size-linux]").forEach(function (el) { el.textContent = tarSize; });
       }
     })
     .catch(function () { /* keep the built-in text */ });
