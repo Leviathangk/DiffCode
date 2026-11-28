@@ -486,24 +486,32 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
 pub mod recycle {
     use std::path::{Path, PathBuf};
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[derive(Clone, Debug)]
     pub struct Item(trash::TrashItem);
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     #[derive(Clone, Debug)]
     pub struct Item(PathBuf);
 
-    /// Moves each path to the Recycle Bin. Per path: the item to restore it from (None when it was recycled but
-    /// cannot be found there again, so it cannot be undone), or an error when it was not moved.
+    /// How the bin spells a path, to find an item again by where it came from.
     #[cfg(windows)]
+    fn key(p: &Path) -> String {
+        let s = p.to_string_lossy().replace('/', "\\");
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn key(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    /// Moves each path to the Recycle Bin (the Trash on Linux). Per path: the item to restore it from (None when it
+    /// was recycled but cannot be found there again, so it cannot be undone), or an error when it was not moved.
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn delete(paths: &[PathBuf]) -> Vec<Result<Option<Item>, String>> {
-        let key = |p: &Path| {
-            let s = p.to_string_lossy().replace('/', "\\");
-            s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
-        };
-        // The Recycle Bin remembers the full long path; the one given may be relative to a short (8.3) name such as
-        // C:\Users\RUNNER~1, so it is resolved while the file is still there.
+        // The bin remembers the full path; the one given may go through a short (8.3) name such as
+        // C:\Users\RUNNER~1 or a symbolic link, so it is resolved while the file is still there.
         let wanted: Vec<String> = paths.iter().map(|p| key(&std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))).collect();
         let results: Vec<Result<(), String>> =
             paths.iter().map(|p| trash::delete(p).map_err(|e| e.to_string())).collect();
@@ -527,12 +535,13 @@ pub mod recycle {
             .collect()
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn restore(item: &Item, _to: &Path) -> bool {
         trash::os_limited::restore_all([item.0.clone()]).is_ok()
     }
 
-    #[cfg(not(windows))]
+    /// The Mac harness has no bin to use: a folder in the scratch directory stands in for it, for this run only.
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn delete(paths: &[PathBuf]) -> Vec<Result<Option<Item>, String>> {
         let bin = crate::diff::scratch_directory().join("recycle");
         paths
@@ -547,7 +556,7 @@ pub mod recycle {
             .collect()
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn restore(item: &Item, to: &Path) -> bool {
         std::fs::rename(&item.0, to).is_ok()
     }

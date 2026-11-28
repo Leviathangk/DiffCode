@@ -139,9 +139,8 @@ Known differences from Windows:
 - Window placement is restored on X11; Wayland does not let an application place its own windows.
 - There is no single-instance hand-off: launching DiffCode again opens another window. The language restart still
   spawns a new process and closes the old one.
-- Files deleted from the working tree go to a per-run scratch folder (`$TMPDIR/diffcode-<pid>/recycle`), not the
-  desktop Trash; undo restores them until DiffCode exits. A normal quit removes the folder; a crash or `SIGKILL`
-  can leave it behind.
+- New files deleted from the Changes list go to the desktop's Trash (freedesktop.org), where the file manager can
+  restore them, as on Windows they go to the Recycle Bin.
 - Dragging files into the window works; dragging files out does not.
 - "Show in folder" opens the containing folder instead of selecting the file, as none of the common Linux file
   managers offers a portable selection API.

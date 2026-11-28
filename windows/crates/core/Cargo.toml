@@ -20,5 +20,9 @@ trash = { version = "5.2", default-features = false, features = ["coinit_apartme
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The desktop's Trash (freedesktop.org), so a deleted file outlives the run as it does in the Recycle Bin.
+[target.'cfg(target_os = "linux")'.dependencies]
+trash = { version = "5.2", default-features = false, features = ["freedesktop"] }
+
 [dev-dependencies]
 tempfile = "3"
