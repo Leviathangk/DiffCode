@@ -114,25 +114,15 @@ cargo build --release -p diffcode
 file picker, clipboard, terminal and keyboard use the desktop's GTK theme and fonts; the code and terminal fonts
 are picked in Settings. `--version` and `--gallery` are available on Linux too.
 
-To install for one user, copy the binary and icon and add a desktop entry:
+To install for one user, run `installer/linux/install.sh` from a folder holding `DiffCode`, `DiffCode.png` and the
+script, as the release tarball does: it puts the program in `~/.local/bin`, the icon in the hicolor theme and a
+desktop entry in `~/.local/share/applications` (`--uninstall` takes them away again).
 
-```sh
-install -Dm755 target/release/DiffCode ~/.local/bin/DiffCode
-install -Dm644 crates/app/res/DiffCode.png ~/.local/share/icons/hicolor/256x256/apps/DiffCode.png
-cat > ~/.local/share/applications/DiffCode.desktop <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=DiffCode
-Comment=Read and edit changes in a Git repository
-Exec=/home/USER/.local/bin/DiffCode
-Icon=/home/USER/.local/share/icons/hicolor/256x256/apps/DiffCode.png
-Terminal=false
-Categories=Development;RevisionControl;
-StartupWMClass=DiffCode
-EOF
-```
-
-Replace `USER` with your account name; an absolute icon path avoids depending on the desktop's icon cache.
+Releases: `.github/workflows/linux.yml` builds on Ubuntu 22.04 for x86_64 and aarch64 (GitHub's Arm runners), so the
+program needs glibc 2.35 or later; GTK 3 comes from the system. Each tarball holds the program, `install.sh`, the
+icon, `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` (`installer/notices.py <out> <arch>-unknown-linux-gnu`). Publishing
+a GitHub release attaches `DiffCode-linux-x86_64.tar.gz`, `DiffCode-linux-aarch64.tar.gz` and `SHA256SUMS-linux.txt`,
+as the Windows workflow does for its files.
 
 Known differences from Windows:
 

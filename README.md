@@ -96,14 +96,16 @@ The Windows version is a native Win32 app written in Rust, in [`windows/`](windo
 
 ### Linux
 
-There is no packaged Linux build yet. The GTK 3 version is built from source in [`windows/`](windows/PORTING.md). It needs Rust 1.85 or later, pkg-config, Git and the GTK 3 development headers (on Debian/Ubuntu, `sudo apt install build-essential pkg-config libgtk-3-dev libgdk-pixbuf-2.0-dev libpango1.0-dev libcairo2-dev`), then:
+Download `DiffCode-linux-x86_64.tar.gz` (or `DiffCode-linux-aarch64.tar.gz` for 64-bit Arm) from the [release page](https://github.com/ihou/DiffCode/releases/latest), then:
 
 ```bash
-cd windows
-cargo build --release -p diffcode
+tar -xzf DiffCode-linux-x86_64.tar.gz
+DiffCode/install.sh        # for your account, no root: ~/.local/bin and the applications menu
 ```
 
-A desktop on X11 or Wayland is needed to run it. Settings live in `~/.config/DiffCode` (or `$XDG_CONFIG_HOME/DiffCode` when that is set), the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`.
+It runs on a desktop with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, and needs Git. `install.sh --uninstall` removes it again. Settings live in `~/.config/DiffCode`, the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`. There is no automatic update yet: run a newer download's `install.sh` to update. Checksums are in `SHA256SUMS-linux.txt`.
+
+To build it yourself: Rust 1.85 or later, pkg-config and the GTK 3 development headers (on Debian/Ubuntu, `sudo apt install build-essential pkg-config libgtk-3-dev`), then `cargo build --release -p diffcode` in [`windows/`](windows/PORTING.md).
 
 ### Build from source
 

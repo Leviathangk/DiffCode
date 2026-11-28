@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Writes the third-party notices for DiffCode for Windows: every crate compiled into DiffCode.exe (not build
-scripts, procedural macros or tests) with its license texts, each distinct text once. The installer and the zip
-ship the file beside the program, as the Mac app shows its notices in About DiffCode.
+"""Writes the third-party notices for DiffCode for Windows or Linux: every crate compiled into the program (not
+build scripts, procedural macros or tests) with its license texts, each distinct text once. The Windows installer
+and zip and the Linux tarball ship the file beside the program, as the Mac app shows its notices in About DiffCode.
 
-Run from windows/:  python installer/notices.py target/THIRD-PARTY-NOTICES.txt
+Run from windows/:  python installer/notices.py target/THIRD-PARTY-NOTICES.txt [target triple]
+(the triple defaults to x86_64-pc-windows-msvc; x86_64-unknown-linux-gnu for Linux)
 """
 import hashlib
 import json
@@ -11,7 +12,7 @@ import os
 import subprocess
 import sys
 
-TARGET = "x86_64-pc-windows-msvc"
+DEFAULT_TARGET = "x86_64-pc-windows-msvc"
 LICENSE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
 
@@ -27,9 +28,10 @@ def license_files(directory):
     return found
 
 
-def main(out):
+def main(out, target=DEFAULT_TARGET):
+    windows = "windows" in target
     meta = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET]))
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]))
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     root = next(p["id"] for p in meta["packages"] if p["name"] == "diffcode")
@@ -63,7 +65,7 @@ def main(out):
             texts.setdefault(key, (text, []))[1].append(label)
 
     out_lines = [
-        "DiffCode for Windows includes the following third-party software, used under the licenses below.",
+        f"DiffCode for {'Windows' if windows else 'Linux'} includes the following third-party software, used under the licenses below.",
         "DiffCode itself is free software under the GNU General Public License v3.0 (LICENSE.txt);",
         "its source is at https://github.com/ihou/DiffCode.",
         "",
@@ -79,10 +81,10 @@ def main(out):
     for text, users in texts.values():
         out_lines += ["", "-" * 78, "Used by: " + ", ".join(users), "-" * 78, "", text]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    with open(out, "w", encoding="utf-8", newline="\r\n") as f:
+    with open(out, "w", encoding="utf-8", newline="\r\n" if windows else "\n") as f:
         f.write("\n".join(out_lines) + "\n")
     print(f"{out}: {len(crates)} crates, {len(texts)} distinct license texts")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])

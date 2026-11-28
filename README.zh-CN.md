@@ -95,14 +95,16 @@ Windows 版是用 Rust 写的原生 Win32 应用，代码在 [`windows/`](window
 
 ### Linux
 
-目前还没有 Linux 安装包。GTK 3 版需要从源码构建，完整步骤见 [`windows/PORTING.md`](windows/PORTING.md)。需要 Rust 1.85 及以上、pkg-config、Git 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev libgdk-pixbuf-2.0-dev libpango1.0-dev libcairo2-dev`），然后：
+从[发布页](https://github.com/ihou/DiffCode/releases/latest)下载 `DiffCode-linux-x86_64.tar.gz`（64 位 Arm 用 `DiffCode-linux-aarch64.tar.gz`），然后：
 
 ```bash
-cd windows
-cargo build --release -p diffcode
+tar -xzf DiffCode-linux-x86_64.tar.gz
+DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 和应用菜单
 ```
 
-运行需要 X11 或 Wayland 桌面；配置在 `~/.config/DiffCode`（设置了 `$XDG_CONFIG_HOME` 时则在 `$XDG_CONFIG_HOME/DiffCode`），内置终端运行你的登录 shell。快捷键里 Mac 的 `⌘` 换成 `Ctrl`。
+需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。暂时没有自动更新：运行新下载的 `install.sh` 即可更新。校验和在 `SHA256SUMS-linux.txt` 里。
+
+自己构建：需要 Rust 1.85 及以上、pkg-config 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev`），然后在 [`windows/`](windows/PORTING.md) 里运行 `cargo build --release -p diffcode`。
 
 ### 从源码构建
 
