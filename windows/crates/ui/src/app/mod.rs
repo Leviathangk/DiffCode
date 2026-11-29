@@ -90,6 +90,10 @@ pub mod ids {
     pub fn popup_field() -> Id {
         Id::new("popup-field")
     }
+    /// A popup without a field (Settings): it holds the keyboard so nothing under it answers a key.
+    pub fn popup() -> Id {
+        Id::new("popup")
+    }
     pub fn graph() -> Id {
         Id::new("git-graph")
     }
@@ -1406,6 +1410,13 @@ impl App {
         if kind == Popup::Settings {
             // Fonts installed since it was last open show too.
             self.font_choices = None;
+        }
+        // The popup takes the keyboard: the views are drawn before it, so the diff, a list or a terminal that kept it
+        // would answer Escape (or take the digits typed for Go to Line) first. A dialog takes it as it draws.
+        match kind {
+            Popup::Dialog => {}
+            Popup::Settings => self.focus_request = Some(ids::popup()),
+            _ => self.focus_request = Some(ids::popup_field()),
         }
         self.popup = Some(kind);
     }
