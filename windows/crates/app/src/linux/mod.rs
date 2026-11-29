@@ -617,20 +617,12 @@ fn modifiers(state: gdk::ModifierType) -> Modifiers {
 fn wheel(queue: &EventQueue, area: &gtk::DrawingArea, event: &gdk::EventScroll) {
     let (x, y) = event.position();
     let (dx, dy) = event.delta();
-    // A wheel notch is 57 DIPs, the same distance as on Windows. Touchpads report smooth
-    // deltas in DIPs already, so those must not be multiplied again.
-    let smooth = event.direction() == gdk::ScrollDirection::Smooth;
-    let step = if smooth { 1.0 } else { 57.0 };
-    let (horizontal, delta) = match event.direction() {
-        gdk::ScrollDirection::Up => (false, 1.0),
-        gdk::ScrollDirection::Down => (false, -1.0),
-        gdk::ScrollDirection::Left => (true, -1.0),
-        gdk::ScrollDirection::Right => (true, 1.0),
-        _ if dx != 0.0 => (true, dx),
-        _ => (false, -dy),
-    };
     let mods = modifiers(event.state());
-    let delta = wheel_delta(horizontal, mods.shift, delta, step);
+    let delta = scroll_delta(event.direction(), dx, dy, mods.shift);
+    // The end of a touchpad scroll comes as an event that moves nothing.
+    if delta == Point::new(0.0, 0.0) {
+        return;
+    }
     queue.push(
         Event::Wheel {
             pos: Point::new(x as f32, y as f32),
@@ -876,14 +868,22 @@ fn page_size() -> f64 {
 }
 
 /// Wheel units: positive `delta` is a wheel turn up (or right for a horizontal wheel), as in the Windows backend.
-fn wheel_delta(horizontal: bool, shift: bool, delta: f64, step: f64) -> Point {
-    if horizontal {
-        Point::new((delta * step) as f32, 0.0)
-    } else if shift {
-        Point::new((-delta * step) as f32, 0.0)
-    } else {
-        Point::new(0.0, (-delta * step) as f32)
-    }
+/// How far one scroll event moves the content, in DIPs (positive is down and right).
+///
+/// GTK 3 measures scrolling in wheel notches. A notch comes as a discrete step, or, on most desktops (XInput 2,
+/// Wayland), as a smooth delta of 1.0; a touchpad gives fractions of a notch. A notch is 57 DIPs, three lines, as on
+/// Windows. Shift turns a vertical wheel into a horizontal one.
+fn scroll_delta(direction: gdk::ScrollDirection, dx: f64, dy: f64, shift: bool) -> Point {
+    const NOTCH: f64 = 57.0;
+    let (dx, dy) = match direction {
+        gdk::ScrollDirection::Up => (0.0, -1.0),
+        gdk::ScrollDirection::Down => (0.0, 1.0),
+        gdk::ScrollDirection::Left => (-1.0, 0.0),
+        gdk::ScrollDirection::Right => (1.0, 0.0),
+        _ => (dx, dy),
+    };
+    let (dx, dy) = if shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+    Point::new((dx * NOTCH) as f32, (dy * NOTCH) as f32)
 }
 
 #[cfg(test)]
@@ -892,9 +892,25 @@ mod tests {
 
     #[test]
     fn wheel_matches_the_windows_directions() {
-        assert_eq!(wheel_delta(false, false, 1.0, 57.0), Point::new(0.0, -57.0));
-        assert_eq!(wheel_delta(false, true, 1.0, 57.0), Point::new(-57.0, 0.0));
-        assert_eq!(wheel_delta(true, false, 1.0, 57.0), Point::new(57.0, 0.0));
+        use gdk::ScrollDirection::*;
+        assert_eq!(scroll_delta(Up, 0.0, 0.0, false), Point::new(0.0, -57.0));
+        assert_eq!(scroll_delta(Down, 0.0, 0.0, false), Point::new(0.0, 57.0));
+        assert_eq!(scroll_delta(Up, 0.0, 0.0, true), Point::new(-57.0, 0.0));
+        assert_eq!(scroll_delta(Right, 0.0, 0.0, false), Point::new(57.0, 0.0));
+        assert_eq!(scroll_delta(Right, 0.0, 0.0, true), Point::new(57.0, 0.0));
+    }
+
+    // #11: most desktops send a wheel notch as a smooth delta of 1.0, which scrolled 1 DIP instead of a notch.
+    #[test]
+    fn a_smooth_notch_scrolls_as_far_as_a_discrete_one() {
+        use gdk::ScrollDirection::*;
+        assert_eq!(scroll_delta(Smooth, 0.0, 1.0, false), scroll_delta(Down, 0.0, 0.0, false));
+        assert_eq!(scroll_delta(Smooth, 0.0, -1.0, false), scroll_delta(Up, 0.0, 0.0, false));
+        assert_eq!(scroll_delta(Smooth, 0.0, -1.0, true), scroll_delta(Up, 0.0, 0.0, true));
+        assert_eq!(scroll_delta(Smooth, -1.0, 0.0, false), scroll_delta(Left, 0.0, 0.0, false));
+        // A touchpad: fractions of a notch, on both axes at once.
+        assert_eq!(scroll_delta(Smooth, 0.5, 0.25, false), Point::new(28.5, 14.25));
+        assert_eq!(scroll_delta(Smooth, 0.0, 0.0, false), Point::new(0.0, 0.0));
     }
 
     #[test]
