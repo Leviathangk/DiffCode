@@ -1,8 +1,10 @@
 import AppKit
 
 /// A menu item that runs a closure.
-final class ClosureMenuItem: NSMenuItem {
+final class ClosureMenuItem: NSMenuItem, NSMenuItemValidation {
     private var handler: (() -> Void)?
+    /// Whether it can run now. A disabled item also lets its key through to the view that has the keyboard.
+    var enabledWhen: (() -> Bool)?
 
     convenience init(_ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = [], handler: @escaping () -> Void) {
         self.init(title: title, action: #selector(fire), keyEquivalent: key)
@@ -12,6 +14,8 @@ final class ClosureMenuItem: NSMenuItem {
     }
 
     @objc private func fire() { handler?() }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { enabledWhen?() ?? true }
 }
 
 /// A user-invocable action. One table feeds the menu bar, Find Action, and the keymap sheet,
@@ -40,6 +44,8 @@ struct AppCommand: Identifiable {
     /// Shown instead of the derived label, for shortcuts that are not menu key equivalents (double Shift).
     var shortcutLabel: String?
     var separatorBefore = false
+    /// Whether the command can run now; its key goes on to the view with the keyboard while it cannot.
+    var isEnabled: (() -> Bool)?
     let action: () -> Void
 
     var shortcut: String {
@@ -89,6 +95,11 @@ extension AppStore {
             AppCommand(id: "file.reveal", title: L("Reveal in Finder", "在 Finder 中显示"), symbol: "folder", group: .file,
                        separatorBefore: true) { [weak self] in
                 self?.revealInFinder()
+            },
+            // F4 in a terminal is the terminal program's (Midnight Commander edits with it).
+            AppCommand(id: "file.openInEditor", title: L("Open in Editor", "在编辑器中打开"), symbol: "square.and.pencil", group: .file,
+                       key: KeyLabel.function(4), isEnabled: { [weak self] in self?.terminals.focusedID == nil }) { [weak self] in
+                self?.openInEditor()
             },
             AppCommand(id: "file.copyPath", title: L("Copy Path", "复制路径"), symbol: "doc.on.doc", group: .file,
                        key: "c", modifiers: [.command, .shift]) { [weak self] in self?.copyPath() },
@@ -247,6 +258,7 @@ extension AppStore {
             },
         ]
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
+        .filter { AppEnvironment.canOpenEditors || $0.id != "file.openInEditor" }
         + editionCommands
     }
 

@@ -247,6 +247,17 @@ final class DiffDocument {
         return Double(s.virtualStart) + t * Double(s.span)
     }
 
+    /// The line of the right side (0-based) that stands for `line` of `side`: the same line where both sides
+    /// agree; inside a change, the line at the same offset into it, or the line after it when it was all removed.
+    func rightLine(forLine line: Int, side: Side) -> Int {
+        let last = max(0, right.lines.count - 1)
+        guard side == .left else { return min(max(0, line), last) }
+        guard let s = segments.last(where: { $0.leftCount > 0 && $0.leftStart <= line }) else { return 0 }
+        let offset = line - s.leftStart
+        if s.rightCount == 0 { return min(s.rightStart, last) }
+        return min(s.rightStart + min(offset, s.rightCount - 1), last)
+    }
+
     func virtualStart(ofHunk index: Int) -> Int {
         segments.first(where: { $0.hunk == index })?.virtualStart ?? 0
     }

@@ -527,7 +527,8 @@ fn add_edit_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<Men
 
 fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
     let Some(p) = app.project(id) else { return };
-    let full = p.url.join(path.replace('/', "\\"));
+    let full = crate::core::diff::join_repo_path(&p.url, path);
+    items.push(app.open_in_editor_item(&p.url, path));
     items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
     let path = path.to_string();
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));

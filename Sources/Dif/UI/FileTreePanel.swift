@@ -176,6 +176,7 @@ struct FileTreePanel: View {
             }
         } else {
             add(L("Open", "打开")) { open(row) }
+            store.addOpenInEditorItem(to: menu, root: project.url, path: row.path)
             if row.change?.kind != .untracked, row.change?.kind != .added {
                 add(L("Show History", "查看历史")) { store.showHistory(path: row.path, in: project) }
             }

@@ -115,6 +115,8 @@ final class Settings {
     var projectsHeight: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
     var followFile: Bool
+    /// The editor F4 opens the file in, at the line; nil until one is chosen.
+    var editor: ExternalEditor?
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -139,6 +141,9 @@ final class Settings {
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
+        if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
+            editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
+        }
     }
 
     func save() {
@@ -157,6 +162,8 @@ final class Settings {
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(followFile, forKey: "followFile")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
+        defaults.set(editor?.name, forKey: "editorName")
+        defaults.set(editor?.command, forKey: "editorCommand")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

@@ -9,6 +9,7 @@ pub mod change_tree;
 pub mod commands;
 pub mod commit_actions;
 pub mod dialog;
+pub mod editor_actions;
 pub mod edits;
 pub mod file_tree;
 pub mod git_graph;
@@ -1523,6 +1524,18 @@ impl App {
                 }
             }
             self.add_history_items(&mut items, id);
+        }
+        if let Some(request) = &self.viewer.request {
+            let (root, path) = (request.root.clone(), request.path.clone());
+            // At the line the menu was opened on, not where the caret happens to be.
+            let place = self.viewer.canvas.context_location.take();
+            items.push(
+                MenuItem::new(self.open_in_editor_title(), move |app| {
+                    let (line, column) = place.unwrap_or_else(|| app.viewer.canvas.editor_location());
+                    app.open_file_in_editor(root, path, line, column);
+                })
+                .shortcut("F4"),
+            );
         }
         items.push(MenuItem::new(l("Select in File Tree", "在文件树中定位"), |app| app.locate_in_tree()).shortcut("Alt+F1"));
         if self.has_terminal() {

@@ -800,7 +800,7 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    let rows = if app.has_terminal() { 8.0 } else { 6.0 } + if updates { 1.0 } else { 0.0 };
+    let rows = if app.has_terminal() { 9.0 } else { 7.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
@@ -897,6 +897,18 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         }
     }
 
+    let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
+    let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
+    if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+        // The installed editors are looked for only now, on a thread of their own.
+        app.jobs.spawn(crate::core::external_editor::installed, move |app: &mut App, editors| {
+            if app.popup == Some(Popup::Settings) {
+                let items = editor_menu(app, editors);
+                app.open_choice_menu(at, items);
+            }
+        });
+    }
+
     if updates {
         let r = row(ui, &mut y, &l("Check for updates", "检查更新"));
         let titles = vec![l("Automatically", "自动"), l("Manually", "手动")];
@@ -967,13 +979,36 @@ fn font_title(choices: Option<&FontChoices>, picked: Option<&str>) -> String {
 
 /// A button that drops down the list of fonts. Returns where the menu opens, when clicked.
 fn font_button(ui: &mut Ui, id: Id, rect: Rect, choices: Option<&FontChoices>, picked: Option<&str>) -> Option<Point> {
+    dropdown_button(ui, id, rect, &font_title(choices, picked))
+}
+
+/// "Not set", the editors installed and the one in use, ticked, and a command of the user's own.
+fn editor_menu(app: &App, editors: Vec<crate::core::external_editor::ExternalEditor>) -> Vec<MenuItem> {
+    let current = app.settings.editor.clone();
+    let mut items = vec![MenuItem::new(l("Not set", "未设置"), |app| app.set_editor(None)).checked(current.is_none()), MenuItem::separator()];
+    let typed = current.clone().filter(|c| !editors.iter().any(|e| e.command == c.command));
+    for editor in editors.into_iter().chain(typed) {
+        let checked = current.as_ref().is_some_and(|c| c.command == editor.command);
+        items.push(MenuItem::new(editor.name.clone(), move |app| app.set_editor(Some(editor))).checked(checked));
+    }
+    if items.len() > 2 {
+        items.push(MenuItem::separator());
+    } else {
+        items.pop();
+    }
+    items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_editor_command(None)));
+    items
+}
+
+/// A button showing the current choice that drops down the others. Returns where the menu opens, when clicked.
+fn dropdown_button(ui: &mut Ui, id: Id, rect: Rect, title: &str) -> Option<Point> {
     let t = ui.theme;
     let rect = Rect::new(rect.x, rect.center().y - t.s(12.0), rect.w, t.s(24.0));
     let hit = ui.interact(id, rect);
     ui.round(rect, t.s(6.0), if hit.hovered { t.hover } else { t.text.alpha(0.08) });
     let chevron = t.s(12.0);
     let text = Rect::new(rect.x + t.s(10.0), rect.y, rect.w - t.s(24.0) - chevron, rect.h);
-    ui.label_with(text, &font_title(choices, picked), t.font(11.5), t.text, Align::Left, Overflow::Ellipsis);
+    ui.label_with(text, title, t.font(11.5), t.text, Align::Left, Overflow::Ellipsis);
     ui.icon(Icon::ChevronDown, Rect::new(rect.right() - t.s(10.0) - chevron, rect.center().y - chevron / 2.0, chevron, chevron), t.text2);
     hit.clicked.then(|| Point::new(rect.x, rect.bottom() + t.s(4.0)))
 }

@@ -1027,6 +1027,12 @@ final class AppStore {
             if addCommitPickItems(to: menu, project: project) { menu.addItem(.separator()) }
         }
         if let project = currentProject { addHistoryItems(to: menu, project: project) }
+        if AppEnvironment.canOpenEditors, let request = viewer.request {
+            let place = viewer.container?.canvas.contextEditorLocation ?? viewer.container?.canvas.editorLocation() ?? (line: 1, column: 1)
+            menu.addItem(ClosureMenuItem(openInEditorTitle) { [weak self] in
+                self?.openInEditor(root: request.root, path: request.path, line: place.line, column: place.column)
+            })
+        }
         menu.addItem(ClosureMenuItem(L("Select in File Tree", "在文件树中定位")) { [weak self] in self?.locateInTree() })
         if AppEnvironment.hasTerminal {
             menu.addItem(ClosureMenuItem(L("Insert Path into Terminal", "把路径插入终端")) { [weak self] in self?.insertReferenceInTerminal() })

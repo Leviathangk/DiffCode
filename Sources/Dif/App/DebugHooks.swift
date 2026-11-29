@@ -623,6 +623,26 @@ enum DebugHooks {
             } else {
                 FileHandle.standardError.write(Data("dialog: none\n".utf8))
             }
+        // External editor (F4)
+        case "editorlist":
+            for editor in EditorDetection.installed() {
+                FileHandle.standardError.write(Data("editor: \(editor.name) | \(editor.command)\n".utf8))
+            }
+        case "seteditor":
+            // "seteditor:<command>" with {file}, {line}, {column}; empty forgets the editor.
+            store.setEditor(argument.isEmpty ? nil : ExternalEditor(name: EditorCommand.name(of: argument), command: argument))
+        case "openeditor": store.openInEditor()
+        case "chooseeditor": store.chooseEditor()
+        case "editorcommand": store.editEditorCommand()
+        case "editorstate":
+            let canvas = store.viewer.container?.canvas
+            let place = canvas.map { "\($0.editorLocation().line):\($0.editorLocation().column)" } ?? "-"
+            let context = canvas?.contextEditorLocation.map { "\($0.line):\($0.column)" } ?? "-"
+            FileHandle.standardError.write(Data("""
+                editorstate: editor=\(store.settings.editor.map { "\($0.name) | \($0.command)" } ?? "-") \
+                location=\(place) context=\(context) title=\(store.openInEditorTitle.debugDescription)
+
+                """.utf8))
         // Branches and remotes
         case "fetch": store.fetch()
         case "pull":

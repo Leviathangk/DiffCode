@@ -375,7 +375,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 modifiers.remove(.shift)
             }
             let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
-            menu.addItem(ClosureMenuItem(title, key: key, modifiers: modifiers, handler: command.action))
+            let item = ClosureMenuItem(title, key: key, modifiers: modifiers, handler: command.action)
+            item.enabledWhen = command.isEnabled
+            menu.addItem(item)
         }
         return menu
     }

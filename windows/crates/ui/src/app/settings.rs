@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
@@ -112,6 +113,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// A release the user chose to skip: not offered again until a newer one.
     pub skipped_update: Option<String>,
+    /// The editor F4 opens files in; None until the user picks one.
+    pub editor: Option<ExternalEditor>,
     file: Option<PathBuf>,
 }
 
@@ -146,6 +149,7 @@ impl Default for Settings {
             recent_actions: Vec::new(),
             check_updates: true,
             skipped_update: None,
+            editor: None,
             file: None,
         }
     }
@@ -210,6 +214,10 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
+        if let Some(command) = name("editorCommand") {
+            let name = name("editorName").unwrap_or_else(|| external_editor::name_of(&command));
+            s.editor = Some(ExternalEditor { name, command });
+        }
         s.selected_project = map.get("selectedProject").map(PathBuf::from);
         if let Some(v) = map.get("window") {
             let parts: Vec<&str> = v.split(',').collect();
@@ -258,6 +266,10 @@ impl Settings {
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());
         }
+        if let Some(e) = &self.editor {
+            put("editorName", e.name.clone());
+            put("editorCommand", e.command.clone());
+        }
         if let Some(p) = &self.selected_project {
             put("selectedProject", p.display().to_string());
         }
@@ -303,6 +315,10 @@ mod tests {
         s.skipped_update = Some("0.3.1".into());
         s.code_font = Some("JetBrainsMono Nerd Font Mono".into());
         s.terminal_font = Some("Cascadia Mono NF".into());
+        s.editor = Some(ExternalEditor {
+            name: "GoLand".into(),
+            command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
+        });
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);

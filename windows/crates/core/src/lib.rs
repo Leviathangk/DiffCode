@@ -19,3 +19,4 @@ pub mod annotations;
 pub mod fuzzy;
 pub mod watcher;
 pub mod editor_session;
+pub mod external_editor;

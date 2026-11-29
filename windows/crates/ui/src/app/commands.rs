@@ -155,6 +155,8 @@ pub fn commands(app: &App) -> Vec<Command> {
         // Edits are written on their own a moment after typing stops; this writes them now.
         Command::new("file.save", l("Save", "保存"), Icon::ArrowDownload, File, |a| a.viewer.save_now()).key(Char('s'), CTRL),
         Command::new("file.reveal", l("Reveal in Explorer", "在资源管理器中显示"), Icon::Folder, File, |a| a.reveal_in_explorer()).sep(),
+        // A focused terminal keeps F4 for its program (see `terminal_keeps`).
+        Command::new("file.openInEditor", l("Open in Editor", "在编辑器中打开"), Icon::Edit, File, |a| a.open_in_editor()).key(F(4), NONE),
         Command::new("file.copyPath", l("Copy Path", "复制路径"), Icon::Copy, File, |a| a.copy_path(false)).key(Char('c'), CTRL_SHIFT),
         Command::new("file.copyReference", l("Copy Path with Line Number", "复制路径和行号"), Icon::Copy, File, |a| a.copy_path(true))
             .key(Char('c'), CTRL_ALT_SHIFT),

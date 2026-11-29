@@ -251,7 +251,7 @@ fn handle_key(app: &mut App, id: ProjectId, key: Key, row: Option<&TreeRow>, row
 
 fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
-    let full = p.url.join(row.path.replace('/', "\\"));
+    let full = crate::core::diff::join_repo_path(&p.url, &row.path);
     let mut items = Vec::new();
     if row.is_directory {
         let r = row.clone();
@@ -271,6 +271,8 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     } else {
         let r = row.clone();
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
+        let root = p.url.clone();
+        items.push(app.open_in_editor_item(&root, &row.path));
         if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Untracked | ChangeKind::Added)) {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));

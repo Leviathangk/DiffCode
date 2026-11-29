@@ -425,6 +425,20 @@ impl DiffDocument {
         s.virtual_start as f64 + t * s.span() as f64
     }
 
+    /// The line of the right side (0-based) that stands for `line` of `side`: the same line where both sides
+    /// agree; inside a change, the line at the same offset into it, or the line after it when it was all removed.
+    pub fn right_line(&self, line: usize, side: Side) -> usize {
+        let last = self.right.len().saturating_sub(1);
+        if side == Side::Right {
+            return line.min(last);
+        }
+        let Some(s) = self.segments.iter().rev().find(|s| s.left_count > 0 && s.left_start <= line) else { return 0 };
+        if s.right_count == 0 {
+            return s.right_start.min(last);
+        }
+        (s.right_start + (line - s.left_start).min(s.right_count - 1)).min(last)
+    }
+
     pub fn virtual_start_of_hunk(&self, index: usize) -> usize {
         self.segments.iter().find(|s| s.hunk == Some(index)).map(|s| s.virtual_start).unwrap_or(0)
     }
@@ -1252,6 +1266,29 @@ mod tests {
         assert_eq!(rows[1].kind, RowKind::Removed);
         assert_eq!(doc.unified_row_of_line(4, Side::Right), 5);
         assert_eq!(doc.unified_row_of_hunk(0), 1);
+    }
+
+    #[test]
+    fn lines_of_the_left_side_find_their_place_on_the_right() {
+        // Ten old lines; two of them become three, and two more are inserted further down.
+        let left = TextBuffer::new((0..10).map(|i| format!("L{i}")).collect());
+        let right = TextBuffer::new((0..13).map(|i| format!("R{i}")).collect());
+        let doc = DiffDocument::new(left, right, vec![Hunk::lines(2, 2, 2, 3), Hunk::lines(7, 0, 8, 2)], &syntax::PLAIN);
+        let map = |lines: &[usize]| lines.iter().map(|&l| doc.right_line(l, Side::Left)).collect::<Vec<_>>();
+        // Unchanged lines map one to one, before and after the changes; inside a change, the same offset.
+        assert_eq!(map(&[0, 1, 4, 6, 7, 9]), vec![0, 1, 5, 7, 10, 12]);
+        assert_eq!(map(&[2, 3]), vec![2, 3]);
+        // The right side is already there; past the end is the last line.
+        assert_eq!(doc.right_line(5, Side::Right), 5);
+        assert_eq!(doc.right_line(99, Side::Right), 12);
+        assert_eq!(doc.right_line(99, Side::Left), 12);
+
+        // Removed lines go to the line after them.
+        let removed = DiffDocument::new(buf(&["a", "b", "c", "d", "e"]), buf(&["a", "d", "e"]), vec![Hunk::lines(1, 2, 1, 0)], &syntax::PLAIN);
+        assert_eq!((0..5).map(|l| removed.right_line(l, Side::Left)).collect::<Vec<_>>(), vec![0, 1, 1, 1, 2]);
+        // A file that is all new has nothing on the left to come from.
+        let added = DiffDocument::new(buf(&[]), buf(&["x", "y"]), vec![Hunk::lines(0, 0, 0, 2)], &syntax::PLAIN);
+        assert_eq!(added.right_line(0, Side::Left), 0);
     }
 
     #[test]

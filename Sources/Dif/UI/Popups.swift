@@ -641,6 +641,8 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     /// Installed monospace families for the font pickers, read when Settings opens.
     @State private var families: [String] = []
+    /// Editors found on this Mac for the editor picker, also read when Settings opens.
+    @State private var editors: [ExternalEditor] = []
 
     var body: some View {
         @Bindable var settings = store.settings
@@ -707,6 +709,9 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: UI.s(240))
                 }
+                if AppEnvironment.canOpenEditors {
+                    row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
+                }
             }
             .padding(20)
         }
@@ -714,6 +719,9 @@ struct SettingsView: View {
         .task {
             // Fonts installed since the last time show too.
             families = await Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
+        }
+        .task {
+            editors = await Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
         }
         .onChange(of: settings.appearance) { _, _ in
             settings.save()
@@ -744,6 +752,29 @@ struct SettingsView: View {
             ForEach(choices, id: \.self) { family in
                 Text(family == missing ? family + L(" (not installed)", "（未安装）") : family).tag(String?.some(family))
             }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240))
+    }
+
+    /// The editors found here, the command in use when it is none of them, and a way to type a command.
+    private func editorPicker(_ current: ExternalEditor?) -> some View {
+        let custom = "\u{0}custom"
+        let typed = current.flatMap { editor in editors.contains { $0.command == editor.command } ? nil : editor }
+        return Picker("", selection: Binding(get: { current?.command }, set: { command in
+            if command == custom {
+                store.editEditorCommand()
+            } else {
+                store.setEditor(command.flatMap { c in editors.first { $0.command == c } ?? typed })
+            }
+        })) {
+            Text(L("Not set", "未设置")).tag(String?.none)
+            if !editors.isEmpty || typed != nil { Divider() }
+            ForEach(editors, id: \.command) { Text($0.name).tag(String?.some($0.command)) }
+            if let typed { Text(typed.name).tag(String?.some(typed.command)) }
+            Divider()
+            Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
         }
         .pickerStyle(.menu)
         .labelsHidden()

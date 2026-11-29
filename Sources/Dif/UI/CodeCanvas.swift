@@ -290,6 +290,8 @@ final class CodeCanvasView: NSView {
     }
     /// The change that was under the pointer when the context menu was last asked for.
     private(set) var contextHunk: Int?
+    /// Where the pointer was when the context menu opened, for opening the file there in another editor.
+    private(set) var contextEditorLocation: (line: Int, column: Int)?
 
     /// Gives every change a tick for the next commit, and pales the lines that stay out of it.
     var commitTicks: CommitTicks? {
@@ -1997,11 +1999,25 @@ final class CodeCanvasView: NSView {
 
     /// Remembers what the pointer is over, for the context menu that is about to be built.
     func noteContextMenu(_ event: NSEvent) {
-        contextHunk = hunkIndex(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        contextHunk = hunkIndex(at: point)
+        contextEditorLocation = editorLocation(at: point)
     }
 
     /// The change a context menu is for, set directly (the debug hooks build menus without a click).
-    func noteContextHunk(_ index: Int?) { contextHunk = index }
+    func noteContextHunk(_ index: Int?) {
+        contextHunk = index
+        contextEditorLocation = nil
+    }
+
+    /// Where F4 would open the file for the place under `point` (see `editorLocation()`).
+    private func editorLocation(at point: CGPoint) -> (line: Int, column: Int)? {
+        guard let doc = document, case .text = doc.content, point.x < bounds.width - rulerWidth else { return nil }
+        let side = pane(at: point)
+        guard let position = position(at: point, pane: side), let src = source(pane: side, row: position.row) else { return nil }
+        if src.side == .right { return (src.line + 1, position.column + 1) }
+        return (doc.rightLine(forLine: src.line, side: .left) + 1, 1)
+    }
 
     /// What each visible commit tick shows, top to bottom, for the debug hooks: "0:on 1:mixed".
     var visibleTickStates: String {
@@ -2244,6 +2260,20 @@ final class CodeCanvasView: NSView {
         let row = max(0, Int((scroll.right + bounds.height * 0.3) / codeFont.lineHeight))
         if let src = source(pane: .right, row: min(row, max(0, paneRowCount(.right) - 1))) { return src.line + 1 }
         return 1
+    }
+
+    /// Where F4 opens the file, 1-based: the caret's line and column on the right side; a line of the left side
+    /// stands for its place on the right. Without a caret, the line in view, as for Copy Path with Line Number.
+    func editorLocation() -> (line: Int, column: Int) {
+        guard let doc = document, case .text = doc.content else { return (1, 1) }
+        if let sel = selection, let src = source(pane: sel.pane, row: sel.head.row) {
+            if src.side == .right { return (src.line + 1, sel.head.column + 1) }
+            return (doc.rightLine(forLine: src.line, side: .left) + 1, 1)
+        }
+        let scroll = resolveScroll()
+        let row = max(0, Int((scroll.right + bounds.height * 0.3) / codeFont.lineHeight))
+        guard let src = source(pane: .right, row: min(row, max(0, paneRowCount(.right) - 1))) else { return (1, 1) }
+        return (doc.rightLine(forLine: src.line, side: src.side) + 1, 1)
     }
 
     /// The lines the selection covers on one side (0-based), or the caret's line when nothing is selected. In the

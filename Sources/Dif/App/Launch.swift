@@ -48,6 +48,9 @@ enum AppEnvironment {
     /// would cripple (no tools, no files outside the granted folders); it is left out there.
     static var hasTerminal: Bool { !isAppStore }
 
+    /// Opening a file in another editor runs that editor's command, which the sandbox does not allow.
+    static var canOpenEditors: Bool { !isAppStore }
+
     /// What DiffCode's own process starts with (Info.plist `LSEnvironment`) but the programs it runs must not:
     /// `MallocSpaceEfficient` trades a little allocation speed for a much smaller, less fragmented heap, which suits
     /// a viewer that idles most of the day, not a compiler or a coding agent started from its terminal.

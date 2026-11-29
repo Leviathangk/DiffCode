@@ -55,6 +55,27 @@ final class DiffDocumentTests: XCTestCase {
         XCTAssertEqual(doc.virtualStart(ofHunk: 1), 8)
     }
 
+    func testLinesOfTheLeftSideFindTheirPlaceOnTheRight() {
+        let doc = makeDocument()
+        // Unchanged lines map one to one, before and after the changes.
+        XCTAssertEqual([0, 1, 4, 6, 7, 9].map { doc.rightLine(forLine: $0, side: .left) }, [0, 1, 5, 7, 10, 12])
+        // Inside a change, the line at the same offset.
+        XCTAssertEqual([2, 3].map { doc.rightLine(forLine: $0, side: .left) }, [2, 3])
+        // The right side is already there; past the end is the last line.
+        XCTAssertEqual(doc.rightLine(forLine: 5, side: .right), 5)
+        XCTAssertEqual(doc.rightLine(forLine: 99, side: .right), 12)
+        XCTAssertEqual(doc.rightLine(forLine: 99, side: .left), 12)
+
+        // Removed lines go to the line after them.
+        let removed = DiffDocument(left: TextBuffer(lines: ["a", "b", "c", "d", "e"]), right: TextBuffer(lines: ["a", "d", "e"]),
+                                   hunks: [Hunk(leftStart: 1, leftCount: 2, rightStart: 1, rightCount: 0)], language: .plain)
+        XCTAssertEqual((0..<5).map { removed.rightLine(forLine: $0, side: .left) }, [0, 1, 1, 1, 2])
+        // A file that is all new has nothing on the left to come from.
+        let added = DiffDocument(left: .empty, right: TextBuffer(lines: ["x", "y"]),
+                                 hunks: [Hunk(leftStart: 0, leftCount: 0, rightStart: 0, rightCount: 2)], language: .plain)
+        XCTAssertEqual(added.rightLine(forLine: 0, side: .left), 0)
+    }
+
     func testUnifiedRows() {
         let doc = makeDocument()
         let kinds = doc.unifiedRows.map(\.kind)

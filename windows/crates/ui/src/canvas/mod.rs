@@ -185,6 +185,8 @@ pub struct CodeCanvas {
     origin: Point,
     animation: Option<Animation>,
     pub selection: Option<TextSel>,
+    /// Where the right button last went down, as `editor_location` gives it, for "Open in…" in its menu.
+    pub context_location: Option<(usize, usize)>,
     pub focused_hunk: Option<usize>,
     /// A line to tint: the target of Go to Line, say.
     pub focus_line: Option<(Side, usize)>,
@@ -246,6 +248,7 @@ impl CodeCanvas {
             origin: Point::default(),
             animation: None,
             selection: None,
+            context_location: None,
             focused_hunk: None,
             focus_line: None,
             shows_revert_buttons: false,
@@ -1224,6 +1227,8 @@ impl CodeCanvas {
         if r.secondary {
             ui.focus(id);
             let hunk = self.hunk_at(mouse);
+            let pane = self.pane_at(mouse);
+            self.context_location = self.position_at(ui, mouse, pane).and_then(|at| self.editor_place(pane, at));
             self.actions.push(CanvasAction::ContextMenu { at: ui.mouse(), hunk });
             ui.consume();
             return;
@@ -1906,6 +1911,33 @@ impl CodeCanvas {
         let row = ((scroll.right + self.bounds.h * 0.3) / self.lh()).max(0.0) as usize;
         let count = self.pane_row_count(Side::Right);
         self.source(Side::Right, row.min(count.saturating_sub(1))).map_or(1, |(_, l)| l + 1)
+    }
+
+    /// Where an editor should open the working-tree file (1-based line and column): the caret's place; for a line
+    /// of the left side, the line that stands for it now; with no caret, the line in view.
+    pub fn editor_location(&self) -> (usize, usize) {
+        if let Some(place) = self.selection.and_then(|sel| self.editor_place(sel.pane, sel.head)) {
+            return place;
+        }
+        let scroll = self.resolve();
+        let row = ((scroll.right + self.bounds.h * 0.3) / self.lh()).max(0.0) as usize;
+        let count = self.pane_row_count(Side::Right);
+        self.editor_place(Side::Right, TextPosition::new(row.min(count.saturating_sub(1)), 0)).unwrap_or((1, 1))
+    }
+
+    fn editor_place(&self, pane: Side, at: TextPosition) -> Option<(usize, usize)> {
+        let doc = self.doc.as_ref()?;
+        if !matches!(doc.content, Content::Text) {
+            return None;
+        }
+        let (side, line) = self.source(pane, at.row)?;
+        if side == Side::Left {
+            return Some((doc.right_line(line, Side::Left) + 1, 1));
+        }
+        // Editors count characters, not bytes.
+        let text = self.line_text(side, line);
+        let column = text.get(..at.column.min(text.len())).map_or(0, |t| t.chars().count());
+        Some((line + 1, column + 1))
     }
 
     /// The lines the selection covers on one side (0-based), or the caret's line.
