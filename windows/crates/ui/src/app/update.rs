@@ -1,7 +1,7 @@
-//! Looking for a newer DiffCode on Windows, where nothing updates it: GitHub's latest release is checked at launch
-//! and once a day while DiffCode stays open, and offered in the sidebar, a toast and a dialog whose Download opens
-//! the release page. (The Mac app updates itself with Sparkle.) Only a release that already carries the Windows
-//! installer counts, so nobody is sent to a page without it while the release is still being built.
+//! Looking for a newer DiffCode on Windows and Linux, where nothing updates it: GitHub's latest release is checked at
+//! launch and once a day while DiffCode stays open, and offered in the sidebar, a toast and a dialog whose Download
+//! opens the release page. (The Mac app updates itself with Sparkle.) Only a release that already carries the build
+//! for this system counts, so nobody is sent to a page without it while the release is still being built.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,14 @@ use crate::platform::HttpGet;
 
 pub const LATEST: &str = "https://api.github.com/repos/ihou/DiffCode/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/ihou/DiffCode/releases/tag/";
-const INSTALLER: &str = "DiffCode-Setup-x64.exe";
+/// What a release must carry to be offered here: the Windows installer, or the Linux package for this processor.
+fn package() -> String {
+    if cfg!(target_os = "linux") {
+        format!("DiffCode-linux-{}.tar.gz", std::env::consts::ARCH)
+    } else {
+        "DiffCode-Setup-x64.exe".into()
+    }
+}
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The version running.
@@ -40,10 +47,14 @@ pub struct Updates {
     next: Option<Instant>,
 }
 
-/// The latest release from GitHub's JSON for it: None when it does not carry the Windows installer yet.
+/// The latest release from GitHub's JSON for it: None when it does not carry the build for this system yet.
 pub fn parse_release(json: &str) -> Result<Option<Release>, String> {
+    parse_release_for(json, &package())
+}
+
+fn parse_release_for(json: &str, package: &str) -> Result<Option<Release>, String> {
     let tag = string_field(json, "tag_name").ok_or_else(|| l("GitHub sent an unexpected reply", "GitHub 返回了意外的内容"))?;
-    if !json.contains(&format!("\"{INSTALLER}\"")) {
+    if !json.contains(&format!("\"{package}\"")) {
         return Ok(None);
     }
     Ok(Some(Release { version: tag.trim_start_matches('v').to_string(), page: format!("{RELEASE_PAGE}{tag}") }))
@@ -71,7 +82,7 @@ pub fn is_newer(a: &str, b: &str) -> bool {
 }
 
 impl App {
-    /// Where the platform can fetch from the web: Windows. The harness and the Mac never check.
+    /// Where the platform can fetch from the web: Windows, and Linux with curl or wget. The harness never checks.
     pub fn updates_supported(&self) -> bool {
         self.update.http.is_some()
     }
@@ -150,10 +161,17 @@ impl App {
         let Some(release) = self.update.available.clone() else { return };
         let (v, page) = (release.version.clone(), release.page.clone());
         let mut request = DialogRequest::new(DialogStyle::Info, Icon::ArrowDownload, lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download", "下载"))
-            .message(lf!(
-                "You have {CURRENT}. The download page has the installer and what is new; installing it keeps your projects and settings.",
-                "当前版本是 {CURRENT}。下载页上有安装包和更新说明；安装新版本会保留你的项目和设置。"
-            ))
+            .message(if cfg!(target_os = "linux") {
+                lf!(
+                    "You have {CURRENT}. The download page has the Linux package and what is new; run install.sh from the new download to update. Your projects and settings are kept.",
+                    "当前版本是 {CURRENT}。下载页上有 Linux 安装包和更新说明；运行新下载包里的 install.sh 即可更新，项目和设置会保留。"
+                )
+            } else {
+                lf!(
+                    "You have {CURRENT}. The download page has the installer and what is new; installing it keeps your projects and settings.",
+                    "当前版本是 {CURRENT}。下载页上有安装包和更新说明；安装新版本会保留你的项目和设置。"
+                )
+            })
             .confirm(move |app| app.requests.push(PlatformRequest::OpenUrl(page)));
         request.cancel_title = Some(l("Later", "稍后"));
         request.alternate_title = Some(l("Skip This Version", "跳过此版本"));
@@ -184,11 +202,23 @@ mod tests {
         let json = r#"{"url":"x","html_url":"https://github.com/ihou/DiffCode/releases/tag/v0.3.1","tag_name" : "v0.3.1",
             "author":{"html_url":"https://github.com/someone"},
             "assets":[{"name":"DiffCode.pkg"},{"name": "DiffCode-Setup-x64.exe","browser_download_url":"u"}]}"#;
-        let r = parse_release(json).unwrap().unwrap();
+        let r = parse_release_for(json, "DiffCode-Setup-x64.exe").unwrap().unwrap();
         assert_eq!(r.version, "0.3.1");
         assert_eq!(r.page, "https://github.com/ihou/DiffCode/releases/tag/v0.3.1");
         // Published, but the Windows build is not attached yet.
-        assert_eq!(parse_release(r#"{"tag_name":"v0.3.2","assets":[{"name":"DiffCode.pkg"}]}"#), Ok(None));
+        assert_eq!(parse_release_for(r#"{"tag_name":"v0.3.2","assets":[{"name":"DiffCode.pkg"}]}"#, "DiffCode-Setup-x64.exe"), Ok(None));
         assert!(parse_release(r#"{"message":"API rate limit exceeded"}"#).is_err());
+    }
+
+    #[test]
+    fn linux_waits_for_its_own_package() {
+        // The Windows installer is up, the Linux packages are still being built.
+        let windows_only = r#"{"tag_name":"v0.5.0","assets":[{"name":"DiffCode-Setup-x64.exe"}]}"#;
+        assert_eq!(parse_release_for(windows_only, "DiffCode-linux-x86_64.tar.gz"), Ok(None));
+        let both = r#"{"tag_name":"v0.5.0","assets":[{"name":"DiffCode-Setup-x64.exe"},{"name":"DiffCode-linux-x86_64.tar.gz"}]}"#;
+        assert_eq!(parse_release_for(both, "DiffCode-linux-x86_64.tar.gz").unwrap().map(|r| r.version), Some("0.5.0".into()));
+        // An Arm machine wants the Arm package.
+        assert_eq!(parse_release_for(both, "DiffCode-linux-aarch64.tar.gz"), Ok(None));
+        assert!(package().starts_with("DiffCode-"));
     }
 }

@@ -6,6 +6,7 @@
 //! so an input method answering synchronously cannot borrow the frame state a second time.
 
 mod paint;
+mod web;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -845,7 +846,9 @@ impl Platform for LinuxPlatform {
     }
 
     fn http_get(&self) -> Option<HttpGet> {
-        None
+        // Without curl or wget there is no update check, and Settings does not offer one.
+        let tool = web::WebTool::find()?;
+        Some(Arc::new(move |url: &str| tool.get(url)))
     }
 
     fn app_icon(&self, _pixels: u32) -> Option<Arc<Vec<u8>>> {
