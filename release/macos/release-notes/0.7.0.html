@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.7.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.7.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>搜索项目。</b>“项目”标题栏的 + 左边多了一个搜索按钮。输入项目名的一部分（仓库里面的仓库，也可以输入它在上级仓库里的路径），列表只留下匹配的项目，而且还在树里原来的位置，上级项目淡色显示。输入多个词时要全部匹配，不分大小写。↑ ↓ 依次选中找到的项目，回车选定并关闭搜索，Esc 关闭搜索。</li>
+  <li><b>“历史”里的提交详情可以拖高。</b>提交列表和下方详情之间的分隔线可以上下拖动，最高拖到上面只留两行半提交；高度会记住，双击分隔线恢复默认。提交说明很长、文件又多时，两者各占一半，所以拖得越高，一眼能看到的文件越多。</li>
+  <li><b>在编辑器中打开整个项目。</b>“在 <i>编辑器</i> 中打开项目”（<kbd>⇧F4</kbd>，或项目右键菜单的第一项、文件树右键菜单的最后一项）用“设置 → 外部编辑器（F4）”里选好的编辑器打开当前项目的目录；JetBrains 系列 IDE 会把它当作项目打开。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Search the projects.</b> A search button now sits beside + at the top of the Projects list. Type part of a project's name (or, for a repository inside another, of its path there) and only the projects that match stay, each in its place in the tree, with the projects above it dimmed. Several words must all match, in any case. Up and Down select the projects found in turn, Return picks the selected one and closes the search, Escape closes it.</li>
+  <li><b>Taller commit details in the Log.</b> The divider between the Log's commits and the details below now drags, up to two and a half commits from the top; the height is remembered, and a double-click puts it back. A long message and many files share the details half and half, so a taller panel shows more files at a glance.</li>
+  <li><b>Open a whole project in your editor.</b> Open Project in <i>editor</i> (<kbd>⇧F4</kbd>, the first item of a project's right-click menu, or the last item of the file tree's) opens the project's folder in the editor chosen under Settings → External editor (F4); a JetBrains IDE opens it as a project.</li>
+</ul>
+</body>
+</html>
