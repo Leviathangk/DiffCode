@@ -1,4 +1,3 @@
-import CoreText
 import Foundation
 
 /// Soft wrapping for the code canvas: where long lines break into visual rows, and where every row of each pane
@@ -28,9 +27,16 @@ final class WrapLayout {
     /// Units in the whole scroll space.
     private(set) var total = 0
 
+    /// Lines laid out to find their breaks: where each of their UTF-16 offsets lands, by text (see
+    /// `CodeCanvasView.laidOutOffsets`), and how many offsets that is.
+    var laidOut: [String: [Float]] = [:]
+    var laidOutCount = 0
+
     func reset() {
         widths = [-1, -1]
         breaks = [[], []]
+        laidOut = [:]
+        laidOutCount = 0
         needsLayout = true
     }
 
@@ -203,49 +209,86 @@ final class WrapLayout {
 
     // MARK: Breaking lines
 
-    private static func isSpace(_ c: unichar) -> Bool { c == 32 || c == 9 }
+    private static func isSpace(_ c: UInt16) -> Bool { c == 32 || c == 9 }
 
     /// CJK characters and their punctuation, between which a line may break.
-    private static func isIdeographic(_ c: unichar) -> Bool {
+    private static func isIdeographic(_ c: UInt16) -> Bool {
         (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF)
     }
 
-    /// Where a laid-out line breaks to fit `width`: after a space when there is one on the row, else between two
-    /// characters. Nil when it fits. Assumes left-to-right text, as code nearly always is.
-    static func breaks(of line: CTLine, text: NSString, width: CGFloat) -> [Int32]? {
-        let length = min(text.length, CTLineGetStringRange(line).length)
-        let total = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        guard length > 1, total > width, width > 0 else { return nil }
-        func offset(_ i: Int) -> CGFloat { CTLineGetOffsetForStringIndex(line, i, nil) }
+    /// CJK marks that do not start a row (closing ones, small kana) and that do not end one (opening ones).
+    private static let noStart = Set("，。、；：？！）」』】》〉〕｝］’”…‥・ーゝゞ々〻ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ％".utf16)
+    private static let noEnd = Set("（「『【《〈〔｛［‘“".utf16)
+
+    /// How far the rows after a line's first are indented: as far as the line itself is, so wrapped code keeps its
+    /// shape, unless that would leave them less than half the width.
+    static func indent(of text: String, width: CGFloat, charWidth: CGFloat) -> CGFloat {
+        var columns = 0
+        for b in text.utf8 {
+            if b == 32 { columns += 1 } else if b == 9 { columns += 4 - columns % 4 } else { break }
+        }
+        let indent = CGFloat(columns) * charWidth
+        return indent <= width / 2 ? indent : 0
+    }
+
+    /// How far a tab at `x` goes: to the next stop, with stops every `interval` (CoreText's default ones).
+    static func tabAdvance(at x: CGFloat, interval: CGFloat) -> CGFloat {
+        ((x / interval + 0.001).rounded(.down) + 1) * interval - x
+    }
+
+    /// Where a line breaks to fit `width`: after the spaces that end a row, else at the last place on the row where
+    /// a line may break (after a space, or beside a CJK character), else between two characters. A CJK mark that
+    /// may not start a row takes the character before it along, and one that may not end a row moves down. Rows
+    /// after the first are `indent` narrower. Nil when the line fits. Assumes left-to-right text, as code nearly
+    /// always is.
+    ///
+    /// `unit` gives the line's UTF-16, `boundary` whether a character starts at an offset, and `advance` how far
+    /// the unit at an offset goes when it starts at `x`.
+    @inline(__always)
+    static func breaks(count: Int, width: CGFloat, indent: CGFloat, unit: (Int) -> UInt16, boundary: (Int) -> Bool,
+                       advance: (Int, CGFloat) -> CGFloat) -> [Int32]? {
+        guard count > 1, width > 0 else { return nil }
+        func mayBreak(before i: Int) -> Bool {
+            isSpace(unit(i - 1)) || isIdeographic(unit(i - 1)) || isIdeographic(unit(i))
+        }
         var result: [Int32] = []
         var start = 0, startX: CGFloat = 0
-        while total - startX > width, result.count < 20_000 {
-            // The furthest index whose text still fits on this row.
-            var lo = start + 1, hi = length
-            while lo < hi {
-                let mid = (lo + hi + 1) / 2
-                if offset(mid) - startX <= width { lo = mid } else { hi = mid - 1 }
+        var last = 0 // the last place on the row where it may break; none while not past `start`
+        var i = 0, x: CGFloat = 0
+        while i < count {
+            let w = advance(i, x)
+            if i > start, boundary(i) {
+                if x + w - startX > (start == 0 ? width : width - indent) {
+                    // This character runs past the edge: the row ends before it, or where it last may end.
+                    var b = i
+                    if isSpace(unit(i)) {
+                        // Spaces at the break hang off the end of the row rather than start the next.
+                        while b < count, isSpace(unit(b)) { b += 1 }
+                        guard b < count else { break }
+                    } else if !mayBreak(before: i), last > start {
+                        b = last
+                    }
+                    for _ in 0..<3 where noStart.contains(unit(b)) || noEnd.contains(unit(b - 1)) {
+                        var p = b - 1
+                        while p > start, !boundary(p) { p -= 1 }
+                        guard p > start, !isSpace(unit(p)) else { break }
+                        b = p
+                    }
+                    var bx = startX
+                    for k in start..<b { bx += advance(k, bx) }
+                    result.append(Int32(b))
+                    guard result.count < 20_000 else { break }
+                    start = b
+                    startX = bx
+                    last = 0
+                    i = b
+                    x = bx
+                    continue
+                }
+                if mayBreak(before: i) { last = i }
             }
-            var i = lo
-            guard i < length else { break }
-            // Whole characters only; a row takes at least one.
-            let composed = text.rangeOfComposedCharacterSequence(at: i)
-            i = composed.location > start ? composed.location : NSMaxRange(composed)
-            guard i < length else { break }
-            if isSpace(text.character(at: i)) {
-                // Spaces at the break hang off the end of the row rather than start the next.
-                while i < length, isSpace(text.character(at: i)) { i += 1 }
-                guard i < length else { break }
-            } else {
-                // After a space, or on either side of a CJK character: those scripts break between characters.
-                var j = i
-                while j > start, !isSpace(text.character(at: j - 1)), !isIdeographic(text.character(at: j - 1)),
-                      !isIdeographic(text.character(at: j)) { j -= 1 }
-                if j > start { i = j }
-            }
-            result.append(Int32(i))
-            start = i
-            startX = offset(i)
+            x += w
+            i += 1
         }
         return result.isEmpty ? nil : result
     }

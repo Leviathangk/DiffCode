@@ -517,7 +517,19 @@ final class CodeCanvasView: NSView {
         matchesByLine = [[:], [:]]
         currentMatch = -1
         invalidateTextCaches()
+        // A reload keeps what was laid out for wrapping the lines it still has, and only those.
+        let laidOut = wrapStore.laidOut
         wrapStore.reset()
+        if let doc, !laidOut.isEmpty {
+            for side in [Side.left, .right] {
+                for line in doc.buffer(side).lines {
+                    let text = Self.displayText(line)
+                    guard wrapStore.laidOut[text] == nil, let offsets = laidOut[text] else { continue }
+                    wrapStore.laidOut[text] = offsets
+                    wrapStore.laidOutCount += offsets.count
+                }
+            }
+        }
         wrapStale = true
         rebuildHunkRows()
         invalidate(.everything)
@@ -690,19 +702,119 @@ final class CodeCanvasView: NSView {
     private func lineBreaks(_ side: Side, _ index: Int, width: CGFloat) -> [Int32]? {
         guard let doc = document else { return nil }
         let text = doc.buffer(side).lines[index]
-        // Most lines plainly fit and need no layout. Characters outside ASCII count double (triple past the
-        // Basic Multilingual Plane), which no fallback font's glyphs outgrow.
-        var columns = 0
+        let cw = codeFont.charWidth, tab = cw * 4
+        // Most lines plainly fit. Outside printable ASCII a character counts double (triple past the Basic
+        // Multilingual Plane), which no fallback font's glyphs outgrow.
+        var columns = 0, ascii = true
         for b in text.utf8 {
-            if b == 9 { columns += 4 - columns % 4 } else if b < 0x80 { columns += 1 } else if b >= 0xF0 { columns += 3 } else if b >= 0xC0 { columns += 2 }
+            if b == 9 { columns += 4 - columns % 4 } else if b >= 0x20, b < 0x7F { columns += 1 } else {
+                ascii = false
+                columns += b >= 0xF0 ? 3 : b >= 0xC0 ? 2 : b < 0x80 ? 1 : 0
+            }
         }
-        if CGFloat(columns) * codeFont.charWidth <= width - codeFont.charWidth * 2 { return nil }
-        let display = Self.displayText(text)
-        // Colours do not change where glyphs go, so a plain line measures the same as the one drawn.
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: display, attributes: [
-            .font: codeFont.font, .paragraphStyle: paragraphStyle, .ligature: 0,
-        ]))
-        return WrapLayout.breaks(of: line, text: display as NSString, width: width)
+        if CGFloat(columns) * cw <= (ascii ? width : width - cw * 2) { return nil }
+        var display = Self.displayText(text)
+        let indent = WrapLayout.indent(of: text, width: width, charWidth: cw)
+        if ascii, display.utf8.count == text.utf8.count {
+            // Printable ASCII and tabs: cells of a monospaced face, placed without laying the line out.
+            return display.withUTF8 { bytes in
+                WrapLayout.breaks(count: bytes.count, width: width, indent: indent, unit: { UInt16(bytes[$0]) },
+                                  boundary: { _ in true },
+                                  advance: { i, x in bytes[i] == 9 ? WrapLayout.tabAdvance(at: x, interval: tab) : cw })
+            }
+        }
+        // Anything else is laid out, since CJK punctuation, the room left between CJK and Latin letters, marks and
+        // joined emoji place glyphs in ways no sum of advances follows.
+        let units = Array(display.utf16)
+        let offsets = laidOutOffsets(display, count: units.count)
+        return WrapLayout.breaks(count: units.count, width: width, indent: indent, unit: { units[$0] },
+                                 boundary: { offsets[$0] >= 0 },
+                                 advance: { i, _ in CGFloat(abs(offsets[i + 1]) - abs(offsets[i])) })
+    }
+
+    /// How visual row `sub` of a line is placed, from the start of the text: what to take off an offset in the
+    /// line's layout to put it on the row, and where the row's text starts (its indent), which no caret or
+    /// selection on the row goes left of.
+    private func rowPlacement(_ side: Side, _ line: Int, _ layout: CTLine, _ span: Range<Int>, sub: Int)
+        -> (origin: CGFloat, start: CGFloat) {
+        guard sub > 0, let doc = document, line < doc.buffer(side).lines.count else { return (0, 0) }
+        let indent = WrapLayout.indent(of: doc.buffer(side).lines[line], width: wrapStore.widths[side.rawValue],
+                                       charWidth: codeFont.charWidth)
+        return (glyphX(layout, at: span.lowerBound) - indent, indent)
+    }
+
+    /// Where the glyph of a character stands in a laid-out line. CoreText sets some glyphs apart from the one
+    /// before (a Latin letter after CJK, CJK after a closing bracket) while the caret stays where that one ends;
+    /// a row starts at the glyph, not in the room before it.
+    private func glyphX(_ layout: CTLine, at index: Int) -> CGFloat {
+        let caret = CTLineGetOffsetForStringIndex(layout, index, nil)
+        for run in CTLineGetGlyphRuns(layout) as? [CTRun] ?? [] {
+            let range = CTRunGetStringRange(run)
+            guard index >= range.location, index < range.location + range.length else { continue }
+            let count = CTRunGetGlyphCount(run)
+            var indices = [CFIndex](repeating: 0, count: count)
+            CTRunGetStringIndices(run, CFRange(location: 0, length: count), &indices)
+            guard let glyph = indices.firstIndex(of: index) else { break }
+            var position = CGPoint.zero
+            CTRunGetPositions(run, CFRange(location: glyph, length: 1), &position)
+            return max(caret, position.x)
+        }
+        return caret
+    }
+
+    /// Where each UTF-16 offset of a line lands once the line is laid out, from its start; negative inside a
+    /// character (a mark, the second half of a surrogate pair, a joined emoji), where no row may begin. Laying out
+    /// is what takes the time, so this is kept by text for the next width, and for the same line on the other side.
+    private func laidOutOffsets(_ text: String, count: Int) -> [Float] {
+        if let known = wrapStore.laidOut[text] { return known }
+        var offsets = [Float](repeating: .nan, count: count + 1)
+        // What CoreText leaves behind goes with each line, not after thousands of them.
+        autoreleasepool {
+            // Colours do not change where glyphs go, so a plain line measures the same as the one drawn.
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .font: codeFont.font, .paragraphStyle: paragraphStyle, .ligature: 0,
+            ]))
+            var pen: CGFloat = 0
+            for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+                let glyphs = CTRunGetGlyphCount(run)
+                var indices = [CFIndex](repeating: 0, count: glyphs)
+                var positions = [CGPoint](repeating: .zero, count: glyphs)
+                var advances = [CGSize](repeating: .zero, count: glyphs)
+                CTRunGetStringIndices(run, CFRange(location: 0, length: glyphs), &indices)
+                CTRunGetPositions(run, CFRange(location: 0, length: glyphs), &positions)
+                CTRunGetAdvances(run, CFRange(location: 0, length: glyphs), &advances)
+                for g in 0..<glyphs {
+                    // The caret, and so a row drawn from there, stands where the glyph before left off, even where
+                    // the glyph itself is moved: past the room CoreText leaves between CJK and Latin letters or
+                    // beside CJK punctuation.
+                    if indices[g] >= 0, indices[g] < count, offsets[indices[g]].isNaN { offsets[indices[g]] = Float(pen) }
+                    pen = positions[g].x + advances[g].width
+                }
+            }
+            offsets[count] = Float(CTLineGetTypographicBounds(line, nil, nil, nil))
+        }
+        // Inside a character an offset is where the next character starts, so the whole width of a character is
+        // there to see at its first offset, where a row may end before it.
+        var starts: [Int] = []
+        var start = 0
+        for character in text where start < count {
+            starts.append(start)
+            start += character.utf16.count
+        }
+        var next = offsets[count]
+        for (k, start) in starts.enumerated().reversed() {
+            let end = k + 1 < starts.count ? starts[k + 1] : count
+            for i in (start + 1)..<end { offsets[i] = -next }
+            if !offsets[start].isNaN { next = min(offsets[start], next) }
+            offsets[start] = next
+        }
+        // Past four million offsets (a file of long lines outside ASCII, or a long session of editing them) lines
+        // are laid out each time instead of kept.
+        if wrapStore.laidOutCount + offsets.count <= 4_000_000 {
+            wrapStore.laidOut[text] = offsets
+            wrapStore.laidOutCount += offsets.count
+        }
+        return offsets
     }
 
     /// Top of a pane's row, from the top of the pane's content.
@@ -730,8 +842,8 @@ final class CodeCanvasView: NSView {
         let x = CTLineGetOffsetForStringIndex(layout, column, nil)
         guard let wrap, wrap.rows(side, line) > 1 else { return CGPoint(x: x, y: 0) }
         let sub = wrap.sub(side, line, column: column)
-        let start = wrap.span(side, line, sub: sub).lowerBound
-        return CGPoint(x: x - CTLineGetOffsetForStringIndex(layout, start, nil), y: CGFloat(sub) * codeFont.lineHeight)
+        let row = rowPlacement(side, line, layout, wrap.span(side, line, sub: sub), sub: sub)
+        return CGPoint(x: max(row.start, x - row.origin), y: CGFloat(sub) * codeFont.lineHeight)
     }
 
     /// The column of a line under `x` (from the start of the text) on visual row `sub` of the line.
@@ -741,9 +853,10 @@ final class CodeCanvasView: NSView {
             let index = CTLineGetStringIndexForPosition(layout, CGPoint(x: x, y: 0))
             return max(0, index == kCFNotFound ? 0 : index)
         }
-        let span = wrap.span(side, line, sub: min(max(0, sub), wrap.rows(side, line) - 1))
-        let x0 = CTLineGetOffsetForStringIndex(layout, span.lowerBound, nil)
-        let index = CTLineGetStringIndexForPosition(layout, CGPoint(x: x + x0, y: 0))
+        let row = min(max(0, sub), wrap.rows(side, line) - 1)
+        let span = wrap.span(side, line, sub: row)
+        let origin = rowPlacement(side, line, layout, span, sub: row).origin
+        let index = CTLineGetStringIndexForPosition(layout, CGPoint(x: x + origin, y: 0))
         var column = max(span.lowerBound, index == kCFNotFound ? 0 : index)
         if span.upperBound != Int.max, column >= span.upperBound {
             // Past the end of a row that goes on below: the column at the break would show at the start of the next.
@@ -1139,7 +1252,7 @@ final class CodeCanvasView: NSView {
                     let unit = top + sub
                     guard unit >= firstUnit, unit < endUnit else { continue }
                     let span = wrap.span(src.side, src.line, sub: sub)
-                    let x0 = span.lowerBound > 0 ? CTLineGetOffsetForStringIndex(line, span.lowerBound, nil) : 0
+                    let x0 = rowPlacement(src.side, src.line, line, span, sub: sub).origin
                     ctx.textPosition = CGPoint(x: textInset - x0, y: CGFloat(unit - firstUnit) * lh + codeFont.baseline)
                     if span == 0..<Int.max {
                         CTLineDraw(line, ctx)
@@ -1765,12 +1878,12 @@ final class CodeCanvasView: NSView {
         // A range across a break gets a rectangle on each visual row it reaches.
         for sub in 0..<wrap.rows(side, line) {
             let span = wrap.span(side, line, sub: sub)
-            let start = CTLineGetOffsetForStringIndex(layout, span.lowerBound, nil)
+            let row = rowPlacement(side, line, layout, span, sub: sub)
             for r in ranges {
                 let a = max(r.lowerBound, span.lowerBound), b = min(r.upperBound, span.upperBound)
                 guard a < b else { continue }
-                let x0 = CTLineGetOffsetForStringIndex(layout, a, nil) - start
-                let x1 = CTLineGetOffsetForStringIndex(layout, b, nil) - start
+                let x0 = max(row.start, CTLineGetOffsetForStringIndex(layout, a, nil) - row.origin)
+                let x1 = CTLineGetOffsetForStringIndex(layout, b, nil) - row.origin
                 guard x1 > x0 else { continue }
                 rects.append(CGRect(x: textInset + x0, y: top + CGFloat(sub) * lh + 1, width: x1 - x0, height: lh - 2))
             }
@@ -1988,16 +2101,16 @@ final class CodeCanvasView: NSView {
             // Starts on a later row, or ended at the very start of this one.
             if !last, a >= span.upperBound { continue }
             if let to, sub > 0, to <= span.lowerBound { break }
-            let start = CTLineGetOffsetForStringIndex(layout, span.lowerBound, nil)
-            let x0 = CTLineGetOffsetForStringIndex(layout, a, nil) - start
+            let row = rowPlacement(src.side, src.line, layout, span, sub: sub)
+            let x0 = max(row.start, CTLineGetOffsetForStringIndex(layout, a, nil) - row.origin)
             var x1: CGFloat
             if let to, to <= span.upperBound {
-                x1 = CTLineGetOffsetForStringIndex(layout, to, nil) - start
+                x1 = CTLineGetOffsetForStringIndex(layout, to, nil) - row.origin
             } else if last {
                 // Reaches one cell past the end, standing in for the line break.
-                x1 = CGFloat(CTLineGetTypographicBounds(layout, nil, nil, nil)) - start + codeFont.charWidth
+                x1 = CGFloat(CTLineGetTypographicBounds(layout, nil, nil, nil)) - row.origin + codeFont.charWidth
             } else {
-                x1 = CTLineGetOffsetForStringIndex(layout, span.upperBound, nil) - start
+                x1 = CTLineGetOffsetForStringIndex(layout, span.upperBound, nil) - row.origin
             }
             x1 = max(x1, x0)
             rects.append(CGRect(x: textInset + x0, y: top + CGFloat(sub) * lh, width: x1 - x0, height: lh))
