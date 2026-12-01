@@ -50,8 +50,18 @@ struct SearchField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SearchField
         var lastToken = Int.min
+        /// The field was asked to take the keyboard and has not yet, because it was not in a window then.
+        var wantsFocus = false
 
         init(_ parent: SearchField) { self.parent = parent }
+
+        /// Gives the field the keyboard, if it was asked to and is in a window by now.
+        @MainActor func focusIfWanted(_ field: NSTextField) {
+            guard wantsFocus, let window = field.window else { return }
+            wantsFocus = false
+            window.makeFirstResponder(field)
+            field.currentEditor()?.selectAll(nil)
+        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
@@ -82,8 +92,24 @@ struct SearchField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// Says when it comes into a window: a field that only now appeared can be asked to take the keyboard before
+    /// it is in one (clicking the search button of the projects did that, and the typing went nowhere).
+    final class Field: NSTextField {
+        var onWindow: (() -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { onWindow?() }
+        }
+    }
+
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = Field()
+        let coordinator = context.coordinator
+        field.onWindow = { [weak field, weak coordinator] in
+            guard let field, let coordinator else { return }
+            DispatchQueue.main.async { coordinator.focusIfWanted(field) }
+        }
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -113,11 +139,10 @@ struct SearchField: NSViewRepresentable {
         }
         if context.coordinator.lastToken != focusToken {
             context.coordinator.lastToken = focusToken
-            DispatchQueue.main.async {
-                guard let window = field.window else { return }
-                window.makeFirstResponder(field)
-                field.currentEditor()?.selectAll(nil)
-            }
+            context.coordinator.wantsFocus = true
+            // Once this update is done; a field not in a window by then takes the keyboard when it gets there.
+            let coordinator = context.coordinator
+            DispatchQueue.main.async { coordinator.focusIfWanted(field) }
         }
     }
 }
@@ -795,10 +820,12 @@ struct HorizontalResizeHandle: View {
     @Binding var height: Double
     var range: ClosedRange<Double>
     var onEnd: () -> Void = {}
+    /// A double-click on the divider, where it puts the height back (nil: a double-click is two clicks).
+    var onDoubleClick: (() -> Void)? = nil
     @State private var startHeight: Double?
 
     var body: some View {
-        DividerGrip(axis: .rows, color: .difHairline) { translation in
+        DividerGrip(axis: .rows, color: .difHairline, onDrag: { translation in
             guard let translation else {
                 startHeight = nil
                 onEnd()
@@ -807,7 +834,7 @@ struct HorizontalResizeHandle: View {
             let base = startHeight ?? height
             if startHeight == nil { startHeight = height }
             height = min(range.upperBound, max(range.lowerBound, base - translation))
-        }
+        }, onDoubleClick: onDoubleClick)
     }
 }
 

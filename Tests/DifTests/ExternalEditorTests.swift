@@ -16,6 +16,29 @@ final class ExternalEditorTests: XCTestCase {
         XCTAssertNil(EditorCommand.arguments("   ", file: "f", line: 1, column: 1))
     }
 
+    /// A project opens as its folder: the place goes from each kind of command, with whatever asks for it.
+    func testAFolderOpensWithoutTheLineAndColumn() {
+        let folder = "/Users/me/My Project"
+        func open(_ template: String) -> [String]? { EditorCommand.folderArguments(template, folder: folder) }
+        // A JetBrains IDE, as found installed and as typed.
+        XCTAssertEqual(open("/usr/bin/open -na '/Applications/GoLand.app' --args --line {line} --column {column} {file}"),
+                       ["/usr/bin/open", "-na", "/Applications/GoLand.app", "--args", folder])
+        XCTAssertEqual(open("goland --line {line} --column {column} {file}"), ["goland", folder])
+        // VS Code and its kin ask for the place with --goto; Zed and Sublime Text after the file.
+        XCTAssertEqual(open("'/Applications/Cursor.app/Contents/Resources/app/bin/cursor' --goto {file}:{line}:{column}"),
+                       ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", folder])
+        XCTAssertEqual(open("code -r -g \"{file}:{line}\""), ["code", "-r", folder])
+        XCTAssertEqual(open("/Applications/Zed.app/Contents/MacOS/cli {file}:{line}:{column}"),
+                       ["/Applications/Zed.app/Contents/MacOS/cli", folder])
+        XCTAssertEqual(open("/usr/bin/xed --line {line} {file}"), ["/usr/bin/xed", folder])
+        // A word that holds the place and more goes alone, and the option before it stays.
+        XCTAssertEqual(open("emacsclient -n +{line}:{column} {file}"), ["emacsclient", "-n", folder])
+        XCTAssertEqual(open("mate --line={line} {file}"), ["mate", folder])
+        // The program itself is never taken for an option.
+        XCTAssertEqual(open("edit {line} {file}"), ["edit", folder])
+        XCTAssertNil(open("code 'open"))
+    }
+
     func testQuotedWordsReadBackAsThemselves() {
         for word in ["/Applications/GoLand.app", "/Applications/My Editor.app", "it's", "{file}", ""] {
             XCTAssertEqual(EditorCommand.split(EditorCommand.quote(word)), [word])

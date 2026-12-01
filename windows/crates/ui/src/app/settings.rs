@@ -101,6 +101,9 @@ pub struct Settings {
     pub commit_box_height: f32,
     /// How tall the projects may grow above the file tree, as the user dragged it (unscaled); None is automatic.
     pub projects_height: Option<f32>,
+    /// How tall the selected commit's details are under the Log's commits, as the user dragged them (unscaled); None
+    /// is the usual height.
+    pub log_details_height: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
     pub follow_file: bool,
     /// Projects in the sidebar, in order, and the one selected.
@@ -144,6 +147,7 @@ impl Default for Settings {
             terminal_height: 280.0,
             commit_box_height: 140.0,
             projects_height: None,
+            log_details_height: None,
             follow_file: false,
             projects: Vec::new(),
             selected_project: None,
@@ -215,6 +219,7 @@ impl Settings {
             s.commit_box_height = clamp(v, COMMIT_BOX_RANGE);
         }
         s.projects_height = f("projectsHeight").map(|v| v.max(0.0));
+        s.log_details_height = f("logDetailsHeight").map(|v| v.max(0.0));
         s.follow_file = b("followFile").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -265,6 +270,9 @@ impl Settings {
         put("commitBoxHeight", self.commit_box_height.to_string());
         if let Some(v) = self.projects_height {
             put("projectsHeight", v.to_string());
+        }
+        if let Some(v) = self.log_details_height {
+            put("logDetailsHeight", v.to_string());
         }
         put("followFile", self.follow_file.to_string());
         put("checkUpdates", self.check_updates.to_string());
@@ -318,6 +326,7 @@ mod tests {
         s.selected_project = Some(PathBuf::from("D:\\b c"));
         s.window = Some((10, 20, 1200, 800, true));
         s.check_updates = false;
+        s.log_details_height = Some(480.0);
         s.skipped_update = Some("0.3.1".into());
         s.code_font = Some("JetBrainsMono Nerd Font Mono".into());
         s.terminal_font = Some("Cascadia Mono NF".into());

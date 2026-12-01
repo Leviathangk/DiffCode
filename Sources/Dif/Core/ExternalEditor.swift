@@ -20,6 +20,41 @@ enum EditorCommand {
         }
     }
 
+    /// `arguments` for a whole folder, to open a project rather than a file at a line: `{file}` becomes the folder,
+    /// and the place goes, with whatever asks for it. A word that is only `{line}` or `{column}` goes with the option
+    /// before it ("--line {line}"); one with more in it ("+{line}", "--line={line}") goes alone; the word with the
+    /// file keeps the file ("{file}:{line}:{column}"), and loses VS Code's "--goto" (or "-g") in front of it.
+    static func folderArguments(_ template: String, folder: String) -> [String]? {
+        guard let words = split(template), let program = words.first, !program.isEmpty else { return nil }
+        var result = [program]
+        for word in words.dropFirst() {
+            if word.contains("{file}") {
+                if result.count > 1, result.last == "--goto" || result.last == "-g" { result.removeLast() }
+                result.append(withoutPlace(word).replacingOccurrences(of: "{file}", with: folder))
+            } else if word == "{line}" || word == "{column}" {
+                if result.count > 1, result.last?.hasPrefix("-") == true { result.removeLast() }
+            } else if !word.contains("{line}"), !word.contains("{column}") {
+                result.append(word)
+            }
+        }
+        return result
+    }
+
+    /// `word` without `{line}` and `{column}`, and without the mark before each (":" in "{file}:{line}:{column}").
+    private static func withoutPlace(_ word: String) -> String {
+        var text = word
+        for placeholder in ["{line}", "{column}"] {
+            while let range = text.range(of: placeholder) {
+                var start = range.lowerBound
+                if start > text.startIndex, ":+#,".contains(text[text.index(before: start)]) {
+                    start = text.index(before: start)
+                }
+                text.removeSubrange(start..<range.upperBound)
+            }
+        }
+        return text
+    }
+
     static func split(_ text: String) -> [String]? {
         var words: [String] = []
         var word = ""

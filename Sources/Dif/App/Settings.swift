@@ -115,6 +115,9 @@ final class Settings {
     var commitBoxHeight: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
+    /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
+    /// usual height.
+    var logDetailsHeight: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
     var followFile: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
@@ -144,6 +147,7 @@ final class Settings {
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
+        logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
@@ -166,6 +170,7 @@ final class Settings {
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(followFile, forKey: "followFile")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
+        defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a

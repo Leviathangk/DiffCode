@@ -196,6 +196,11 @@ struct FileTreePanel: View {
         menu.addItem(.separator())
         add(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         add(L("Copy Path", "复制路径")) { store.copyText(row.path) }
+        if AppEnvironment.canOpenEditors {
+            // The whole project, whichever row was clicked.
+            menu.addItem(.separator())
+            add(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
+        }
         return menu
     }
 }

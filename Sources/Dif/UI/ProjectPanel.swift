@@ -738,7 +738,6 @@ struct EmptyListState: View {
 struct LogPanel: View {
     @Bindable var project: Project
     @Environment(AppStore.self) private var store
-    @State private var filesHeight: Double = 260
     @State private var filesFocusToken = 0
     @State private var searchWork: DispatchWorkItem?
 
@@ -786,25 +785,24 @@ struct LogPanel: View {
                     EmptyListState(symbol: "clock", title: L("No commits", "没有提交"), detail: "")
                 }
             } else {
-                KeyboardList(rows: project.commits,
-                             selection: Binding(get: { project.selectedCommitID }, set: { id in
-                                 project.selectedCommitID = id
-                                 store.pickedInLog(project, commitChanged: true)
-                             }),
-                             multiSelection: $project.selectedCommitIDs,
-                             focusToken: store.listFocusToken, rowHeight: 44,
-                             onKey: { event, _ in
-                                 if event.keyCode == 124 || event.keyCode == 36 { filesFocusToken += 1; return true }
-                                 return false
-                             },
-                             onDoubleClick: { _ in filesFocusToken += 1 },
-                             onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
-                             menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
-                    CommitRowView(commit: commit)
+                GeometryReader { proxy in
+                    let room = proxy.size.height
+                    let height = Self.detailHeight(chosen: store.settings.logDetailsHeight, room: room)
+                    VStack(spacing: 0) {
+                        commits
+                        // Dragged up, the details take all but two and a half commits, and show that many more of
+                        // the commit's files. The height is kept; a double-click puts back the usual one.
+                        HorizontalResizeHandle(height: Binding(get: { height }, set: { store.settings.logDetailsHeight = $0 }),
+                                               range: Self.leastDetailHeight...Self.mostDetailHeight(room: room),
+                                               onEnd: { store.settings.save() },
+                                               onDoubleClick: {
+                                                   store.settings.logDetailsHeight = nil
+                                                   store.settings.save()
+                                               })
+                        CommitDetail(project: project, focusToken: filesFocusToken, height: height)
+                            .frame(height: height)
+                    }
                 }
-                HorizontalResizeHandle(height: $filesHeight, range: 120...520)
-                CommitDetail(project: project, focusToken: filesFocusToken, height: filesHeight)
-                    .frame(height: filesHeight)
             }
         }
         .onChange(of: project.selectedCommitID) { _, _ in store.commitSelectionChanged(project) }
@@ -816,6 +814,48 @@ struct LogPanel: View {
             } else if project.commitFiles.isEmpty {
                 store.commitSelectionChanged(project)
             }
+        }
+    }
+
+    static let leastDetailHeight: Double = 120
+    static let usualDetailHeight: Double = 260
+
+    /// The most the details may take of the `room` they share with the commits: what leaves two and a half commits.
+    static func mostDetailHeight(room: CGFloat) -> Double {
+        max(leastDetailHeight, Double(room - 1 - UI.s(44) * 2.5).rounded(.down))
+    }
+
+    /// How tall the details are: as dragged, or the usual height, within what `room` allows. In a window too short
+    /// for even the least, a row of commits stays.
+    static func detailHeight(chosen: Double?, room: CGFloat) -> Double {
+        let height = min(max(chosen ?? usualDetailHeight, leastDetailHeight), mostDetailHeight(room: room))
+        return max(0, min(height, Double(room - 1 - UI.s(44))))
+    }
+
+    /// The most a long message may take of the details `panel`: what the commit's files leave, but half at least.
+    static func messageRoom(panel: CGFloat, fileRows: Int) -> CGFloat {
+        // The padding above and below, the author's line and the hairline under them; then all the files' rows.
+        let files = UI.s(24) * CGFloat(max(fileRows, 1)) + 8
+        return max(UI.s(68), panel * 0.5, panel - UI.s(37) - files)
+    }
+
+    /// The commits, newest first; more load on the way down.
+    private var commits: some View {
+        KeyboardList(rows: project.commits,
+                     selection: Binding(get: { project.selectedCommitID }, set: { id in
+                         project.selectedCommitID = id
+                         store.pickedInLog(project, commitChanged: true)
+                     }),
+                     multiSelection: $project.selectedCommitIDs,
+                     focusToken: store.listFocusToken, rowHeight: 44,
+                     onKey: { event, _ in
+                         if event.keyCode == 124 || event.keyCode == 36 { filesFocusToken += 1; return true }
+                         return false
+                     },
+                     onDoubleClick: { _ in filesFocusToken += 1 },
+                     onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
+                     menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
+            CommitRowView(commit: commit)
         }
     }
 
@@ -966,7 +1006,7 @@ struct LabelsAndSubject: Layout {
 private struct CommitDetail: View {
     @Bindable var project: Project
     var focusToken: Int
-    /// The whole panel's height, which the message may take half of.
+    /// The whole panel's height, which a long message and the files share.
     var height: CGFloat
     @Environment(AppStore.self) private var store
 
@@ -1041,8 +1081,8 @@ private struct CommitDetail: View {
     }
 
     /// The whole message, subject and body. A short one takes the room it needs. A long one gets what the files
-    /// below leave (up to four of their rows stay in view), half the panel at least, and scrolls there, fading at
-    /// the foot so that it shows there is more.
+    /// below leave, but half the panel at least, and scrolls there, fading at the foot so that it shows there is
+    /// more. So many files get the other half, and the taller the panel is dragged, the more of them show.
     private func message(_ text: String, fileRows: Int) -> some View {
         let fade = UI.s(14)
         let label = Text(text)
@@ -1051,9 +1091,7 @@ private struct CommitDetail: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-        // The padding above and below, the author's line and the hairline under them; then the files' rows.
-        let files = UI.s(24) * CGFloat(min(max(fileRows, 1), 4)) + 8
-        let room = max(UI.s(68), height * 0.5, height - UI.s(37) - files)
+        let room = LogPanel.messageRoom(panel: height, fileRows: fileRows)
         return ViewThatFits(in: .vertical) {
             label
             ScrollView {

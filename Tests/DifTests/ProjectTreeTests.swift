@@ -24,6 +24,25 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(ProjectTree.ancestors(of: 4, parents: ProjectTree.parents(paths)), [2, 0])
     }
 
+    /// A search shows the projects found where they are, under the projects above them, folded or not.
+    func testASearchShowsWhatItFindsInItsPlace() {
+        let found: Set<Int> = [4, 5]  // "/w/ws/api/services/core" and "/w/ws-2"
+        let rows = ProjectTree.rows(paths: paths) { found.contains($0) }
+        XCTAssertEqual(rows.map { String(repeating: "  ", count: $0.depth) + paths[$0.index] },
+                       ["/w/ws", "  /w/ws/api", "    /w/ws/api/services/core", "/w/ws-2"])
+        XCTAssertEqual(ProjectTree.rows(paths: paths) { _ in false }, [])
+    }
+
+    func testASearchFindsEveryWordWhateverItsCase() {
+        XCTAssertTrue(ProjectTree.matches(["belray-market"], query: "Market"))
+        XCTAssertTrue(ProjectTree.matches(["belray-market"], query: "bel mar"))
+        XCTAssertFalse(ProjectTree.matches(["belray-market"], query: "bel core"))
+        // The words may be in different names: the folder's, and the path under its parent.
+        XCTAssertTrue(ProjectTree.matches(["core", "services/core"], query: "services core"))
+        XCTAssertTrue(ProjectTree.matches(["café"], query: "CAFE"))
+        XCTAssertTrue(ProjectTree.matches(["any"], query: "  "))
+    }
+
     /// A linked work tree sits under its repository wherever its folder is: beside it, or inside another project.
     func testAWorkTreeSitsUnderItsRepository() {
         let paths = ["/w/ws", "/w/ws/api", "/elsewhere/fix-login", "/w/ws/api/.claude/worktrees/task"]

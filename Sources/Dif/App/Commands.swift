@@ -101,6 +101,12 @@ extension AppStore {
                        key: KeyLabel.function(4), isEnabled: { [weak self] in self?.terminals.focusedID == nil }) { [weak self] in
                 self?.openInEditor()
             },
+            // The whole project, as an IDE opens it; ⇧F4, like F4, is a terminal program's while a terminal has the keys.
+            AppCommand(id: "project.openInEditor", title: L("Open Project in Editor", "在编辑器中打开项目"), symbol: "arrow.up.forward.app",
+                       group: .file, key: KeyLabel.function(4), modifiers: .shift,
+                       isEnabled: { [weak self] in self?.terminals.focusedID == nil && self?.currentProject != nil }) { [weak self] in
+                self?.openProjectInEditor()
+            },
             AppCommand(id: "file.copyPath", title: L("Copy Path", "复制路径"), symbol: "doc.on.doc", group: .file,
                        key: "c", modifiers: [.command, .shift]) { [weak self] in self?.copyPath() },
             AppCommand(id: "file.copyReference", title: L("Copy Path with Line Number", "复制路径和行号"), symbol: "number", group: .file,
@@ -259,7 +265,7 @@ extension AppStore {
             },
         ]
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
-        .filter { AppEnvironment.canOpenEditors || $0.id != "file.openInEditor" }
+        .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         + editionCommands
     }
 

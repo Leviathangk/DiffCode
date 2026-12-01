@@ -48,6 +48,25 @@ enum ProjectTree {
         return rows
     }
 
+    /// The rows a search leaves: the projects `matches` picks, each with the projects above it so that it shows in
+    /// its place. Nothing is folded away meanwhile.
+    static func rows(paths: [String], owners: [Int?] = [], matching matches: (Int) -> Bool) -> [Row] {
+        let parents = parents(paths, owners: owners)
+        var kept = Set<Int>()
+        for index in paths.indices where matches(index) {
+            kept.insert(index)
+            kept.formUnion(ancestors(of: index, parents: parents))
+        }
+        return rows(paths: paths, owners: owners).filter { kept.contains($0.index) }
+    }
+
+    /// Whether every word of `query` is in one of `names`, whatever the case and accents.
+    static func matches(_ names: [String], query: String) -> Bool {
+        query.split(whereSeparator: \.isWhitespace).allSatisfy { word in
+            names.contains { $0.range(of: word, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil }
+        }
+    }
+
     /// Everything under a project, however deep (indices), given each one's parent.
     static func descendants(of index: Int, parents: [Int?]) -> [Int] {
         parents.indices.filter { candidate in

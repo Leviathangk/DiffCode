@@ -40,6 +40,53 @@ fn arguments_for(template: &str, file: &str, line: usize, column: usize, windows
     )
 }
 
+/// `arguments` for a whole folder, to open a project rather than a file at a line: `{file}` becomes the folder, and
+/// the place goes, with whatever asks for it. A word that is only `{line}` or `{column}` goes with the option before
+/// it ("--line {line}"); one with more in it ("+{line}", "--line={line}") goes alone; the word with the file keeps
+/// the file ("{file}:{line}:{column}"), and loses VS Code's "--goto" (or "-g") in front of it.
+pub fn folder_arguments(template: &str, folder: &str) -> Option<Vec<String>> {
+    folder_arguments_for(template, folder, cfg!(windows))
+}
+
+fn folder_arguments_for(template: &str, folder: &str, windows: bool) -> Option<Vec<String>> {
+    let words = split_for(template, windows)?;
+    let (program, rest) = words.split_first()?;
+    if program.is_empty() {
+        return None;
+    }
+    let mut out = vec![program.clone()];
+    for word in rest {
+        if word.contains("{file}") {
+            if out.len() > 1 && out.last().is_some_and(|w| w == "--goto" || w == "-g") {
+                out.pop();
+            }
+            out.push(without_place(word).replace("{file}", folder));
+        } else if word == "{line}" || word == "{column}" {
+            if out.len() > 1 && out.last().is_some_and(|w| w.starts_with('-')) {
+                out.pop();
+            }
+        } else if !word.contains("{line}") && !word.contains("{column}") {
+            out.push(word.clone());
+        }
+    }
+    Some(out)
+}
+
+/// `word` without `{line}` and `{column}`, and without the mark before each (":" in "{file}:{line}:{column}").
+fn without_place(word: &str) -> String {
+    let mut text = word.to_string();
+    for placeholder in ["{line}", "{column}"] {
+        while let Some(at) = text.find(placeholder) {
+            let start = match text[..at].chars().next_back() {
+                Some(c) if ":+#,".contains(c) => at - c.len_utf8(),
+                _ => at,
+            };
+            text.replace_range(start..at + placeholder.len(), "");
+        }
+    }
+    text
+}
+
 /// Words as this system's shell reads them: on Windows "…" quotes and a backslash is part of a path; elsewhere, as a
 /// POSIX shell, '…' and "…" quote and a backslash escapes the next character outside single quotes.
 pub fn split(text: &str) -> Option<Vec<String>> {
@@ -367,7 +414,16 @@ pub fn open(
     dir: &Path,
     failed: impl FnOnce(String) + Send + 'static,
 ) -> Result<(), String> {
-    let mut words = arguments(&editor.command, &file.to_string_lossy(), line, column).ok_or_else(|| editor.command.clone())?;
+    run(editor, arguments(&editor.command, &file.to_string_lossy(), line, column), dir, failed)
+}
+
+/// Starts `editor` on a whole folder, a project's, as `open` does a file.
+pub fn open_folder(editor: &ExternalEditor, folder: &Path, failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+    run(editor, folder_arguments(&editor.command, &folder.to_string_lossy()), folder, failed)
+}
+
+fn run(editor: &ExternalEditor, words: Option<Vec<String>>, dir: &Path, failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+    let mut words = words.ok_or_else(|| editor.command.clone())?;
     let program = words.remove(0);
     let mut cmd = match locate(&program) {
         Some(path) => {
@@ -443,6 +499,32 @@ mod tests {
         );
         assert_eq!(split_for("code 'open", false), None);
         assert_eq!(arguments("   ", "f", 1, 1), None);
+    }
+
+    /// A project opens as its folder: the place goes from each kind of command, with whatever asks for it.
+    #[test]
+    fn a_folder_opens_without_the_line_and_column() {
+        let open = |template: &str| folder_arguments_for(template, "/home/me/My Project", false);
+        let folder = "/home/me/My Project".to_string();
+        assert_eq!(open("goland --line {line} --column {column} {file}"), Some(vec!["goland".into(), folder.clone()]));
+        assert_eq!(
+            open("/usr/bin/open -na '/Applications/GoLand.app' --args --line {line} --column {column} {file}"),
+            Some(vec!["/usr/bin/open".into(), "-na".into(), "/Applications/GoLand.app".into(), "--args".into(), folder.clone()])
+        );
+        assert_eq!(open("'/usr/share/code/bin/code' --goto {file}:{line}:{column}"), Some(vec!["/usr/share/code/bin/code".into(), folder.clone()]));
+        assert_eq!(open("code -r -g \"{file}:{line}\""), Some(vec!["code".into(), "-r".into(), folder.clone()]));
+        assert_eq!(open("zed {file}:{line}:{column}"), Some(vec!["zed".into(), folder.clone()]));
+        // A word that holds the place and more goes alone, and the option before it stays.
+        assert_eq!(open("emacsclient -n +{line}:{column} {file}"), Some(vec!["emacsclient".into(), "-n".into(), folder.clone()]));
+        assert_eq!(open("mate --line={line} {file}"), Some(vec!["mate".into(), folder.clone()]));
+        // The program itself is never taken for an option.
+        assert_eq!(open("edit {line} {file}"), Some(vec!["edit".into(), folder]));
+        assert_eq!(open("code 'open"), None);
+        // On Windows a JetBrains IDE is its .exe; a path in quotes stays one word with its backslashes.
+        assert_eq!(
+            folder_arguments_for(r#""C:\Program Files\JetBrains\GoLand\bin\goland64.exe" --line {line} --column {column} {file}"#, r"D:\work\api", true),
+            Some(vec![r"C:\Program Files\JetBrains\GoLand\bin\goland64.exe".into(), r"D:\work\api".into()])
+        );
     }
 
     #[test]

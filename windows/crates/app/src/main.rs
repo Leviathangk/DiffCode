@@ -100,7 +100,7 @@ fn main() {
         return;
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--rclick x,y] [--drag x,y:x,y] [--files-over x,y] [--size WxH] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--rclick x,y] [--drag x,y:x,y] [--files-over x,y] [--size WxH] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -382,6 +382,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         Some("graph") => app.toggle_git_graph(),
         Some("goto") => app.show_go_to_line(),
         Some("log") => app.toggle_tab(diffcode_ui::app::project::ProjectTab::Log),
+        Some("search") => {
+            app.project_search = Some(Default::default());
+            app.focus_request = Some(diffcode_ui::app::ids::project_search());
+        }
         Some("terminal") => app.toggle_terminal(),
         Some("terminal-empty") => app.terminals.visible = true,
         Some("terminals") => {

@@ -44,7 +44,7 @@ struct RootView: View {
                         // They may take most of the window, but always leave the columns above what they cannot do
                         // without: the sidebar's least is the most of them, and the diff gets a strip as wide.
                         let ceiling = max(120, Double(proxy.size.height - SidebarView.minimumHeight(titlebar: store.titlebarHeight)) - 1)
-                        HorizontalResizeHandle(height: $settings.terminalHeight, range: 120...ceiling) { settings.save() }
+                        HorizontalResizeHandle(height: $settings.terminalHeight, range: 120...ceiling, onEnd: { settings.save() })
                         TerminalPanel(project: project)
                             .frame(height: min(settings.terminalHeight, ceiling))
                     }

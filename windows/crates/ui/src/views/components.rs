@@ -22,8 +22,6 @@ pub struct ViewState {
     scrolls: HashMap<Id, Scroll>,
     seen: HashSet<Id>,
     seen_prev: HashSet<Id>,
-    /// Heights of panes split by a divider the views own (the Log's file list).
-    pub heights: HashMap<Id, f32>,
     /// The image on screen, decoded.
     pub images: super::viewer_panel::ImageCache,
 }
@@ -686,6 +684,19 @@ pub fn filter_field(
     field: &mut TextField,
     placeholder: &str,
 ) -> FieldOutcome {
+    filter_field_with(ui, platform, id, rect, field, placeholder, Icon::Filter)
+}
+
+/// `filter_field` with another icon in front (a magnifier for a search).
+pub fn filter_field_with(
+    ui: &mut Ui,
+    platform: &mut dyn Platform,
+    id: Id,
+    rect: Rect,
+    field: &mut TextField,
+    placeholder: &str,
+    icon_kind: Icon,
+) -> FieldOutcome {
     let t = ui.theme;
     let outcome = field_input(ui, platform, id, field);
     let focused = ui.has_focus(id);
@@ -695,7 +706,7 @@ pub fn filter_field(
         ui.painter.stroke_round_rect(rect.inset(0.5), radius, 1.5, t.accent.alpha(0.7));
     }
     let icon = t.s(13.0);
-    ui.icon(Icon::Filter, Rect::new(rect.x + t.s(8.0), rect.center().y - icon / 2.0, icon, icon), t.text3);
+    ui.icon(icon_kind, Rect::new(rect.x + t.s(8.0), rect.center().y - icon / 2.0, icon, icon), t.text3);
     let mut inner = rect.inset_by(t.s(26.0), 0.0, t.s(8.0), 0.0);
     let mut cleared = false;
     if !field.text.is_empty() {

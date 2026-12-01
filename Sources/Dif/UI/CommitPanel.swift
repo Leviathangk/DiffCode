@@ -58,7 +58,7 @@ struct CommitPanel: View {
         // The list keeps at least a few rows.
         let ceiling = max(Settings.commitBoxRange.lowerBound, min(Settings.commitBoxRange.upperBound, Double(columnHeight) - 220))
         VStack(alignment: .leading, spacing: 0) {
-            HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling) { settings.save() }
+            HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling, onEnd: { settings.save() })
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Text(merging ? L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件")

@@ -61,6 +61,29 @@ pub fn rows(keys: &[String], owners: &[Option<usize>], collapsed: &[String]) -> 
     rows
 }
 
+/// The rows a search leaves: the projects `found` picks, each with the projects above it so that it shows in its
+/// place. Nothing is folded away meanwhile.
+pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(usize) -> bool) -> Vec<Row> {
+    let parents = parents(keys, owners);
+    let mut kept = vec![false; keys.len()];
+    for i in (0..keys.len()).filter(|i| found(*i)) {
+        kept[i] = true;
+        for up in ancestors(i, &parents) {
+            kept[up] = true;
+        }
+    }
+    rows(keys, owners, &[]).into_iter().filter(|r| kept[r.index]).collect()
+}
+
+/// Whether every word of `query` is in one of `names`, whatever the case.
+pub fn matches(names: &[&str], query: &str) -> bool {
+    let names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    query.split_whitespace().all(|word| {
+        let word = word.to_lowercase();
+        names.iter().any(|n| n.contains(&word))
+    })
+}
+
 /// The projects above one, nearest first.
 pub fn ancestors(index: usize, parents: &[Option<usize>]) -> Vec<usize> {
     let mut found = Vec::new();
@@ -112,6 +135,25 @@ mod tests {
         assert!(rows(&keys, &[], &[key(Path::new("C:\\w\\ws"))])[0].has_children);
         assert_eq!(descendants(0, &parents(&keys, &[])), vec![2, 3, 4]);
         assert_eq!(ancestors(4, &parents(&keys, &[])), vec![2, 0]);
+    }
+
+    /// A search shows the projects found where they are, under the projects above them, folded or not.
+    #[test]
+    fn a_search_shows_what_it_finds_in_its_place() {
+        let keys = keys();
+        let shown: Vec<(usize, usize)> = rows_matching(&keys, &[], |i| i == 4 || i == 5).iter().map(|r| (r.index, r.depth)).collect();
+        assert_eq!(shown, vec![(0, 0), (2, 1), (4, 2), (5, 0)]);
+        assert!(rows_matching(&keys, &[], |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_search_finds_every_word_whatever_its_case() {
+        assert!(matches(&["belray-market"], "Market"));
+        assert!(matches(&["belray-market"], "bel mar"));
+        assert!(!matches(&["belray-market"], "bel core"));
+        // The words may be in different names: the folder's, and the path under its parent.
+        assert!(matches(&["core", "services/core"], "services core"));
+        assert!(matches(&["any"], "  "));
     }
 
     /// A linked work tree sits under its repository wherever its folder is: beside it, or inside another project.

@@ -5,6 +5,10 @@ struct SidebarView: View {
     @Environment(AppStore.self) private var store
     /// The projects' height when a drag of the divider under them began.
     @State private var dragStart: CGFloat?
+    /// What the projects are searched for; nil while there is no search field.
+    @State private var search: String?
+    /// Bumped to bring the selected project into sight in the list, once a search ends.
+    @State private var revealToken = 0
 
     var body: some View {
         GeometryReader { proxy in
@@ -15,11 +19,20 @@ struct SidebarView: View {
                 HStack {
                     SectionLabel(text: L("Projects", "项目"))
                     Spacer()
-                    IconButton(symbol: "plus", help: L("Add Project (⌘N)", "添加项目 (⌘N)"), size: 12) { store.presentAddProject() }
+                    HStack(spacing: 1) {
+                        IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: search != nil, size: 11.5) {
+                            if search == nil { search = "" } else { endSearch(refocus: false) }
+                        }
+                        IconButton(symbol: "plus", help: L("Add Project (⌘N)", "添加项目 (⌘N)"), size: 12) { store.presentAddProject() }
+                    }
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 8)
                 .padding(.bottom, 4)
+
+                if search != nil {
+                    searchField
+                }
 
                 if let project = store.currentProject, !project.needsAccess, !store.gitMissing {
                     GeometryReader { middle in
@@ -62,23 +75,108 @@ struct SidebarView: View {
     }
 
     private var projects: some View {
-        ScrollView {
-            LazyVStack(spacing: Self.rowSpacing) {
-                let rows = store.projectRows
-                // Room for the arrows only when something can be folded, so a plain list looks as it always did.
-                let nested = rows.contains { $0.hasChildren || $0.depth > 0 }
-                ForEach(rows.map { ProjectRowItem(project: store.projects[$0.index], row: $0) }) { item in
-                    let (project, row) = (item.project, item.row)
-                    ProjectRow(project: project, isSelected: project.id == store.selectedProjectID,
-                               depth: row.depth, hasChildren: row.hasChildren, nested: nested,
-                               parent: row.parent.map { store.projects[$0] })
-                        .frame(height: Self.rowHeight)
-                        .id(project.id)
+        let all = store.projectRows
+        let query = searchQuery
+        let found = query.isEmpty ? [] : store.projectMatches(query)
+        let rows = query.isEmpty ? all : store.projectRows(matching: found)
+        // Room for the arrows only when something can be folded, so a plain list looks as it always did.
+        let nested = all.contains { $0.hasChildren || $0.depth > 0 }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: Self.rowSpacing) {
+                    ForEach(rows.map { ProjectRowItem(project: store.projects[$0.index], row: $0) }) { item in
+                        let (project, row) = (item.project, item.row)
+                        // While searching nothing folds, so there are no arrows; a project shown only because one
+                        // found is inside it is dimmed.
+                        ProjectRow(project: project, isSelected: project.id == store.selectedProjectID,
+                                   depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
+                                   parent: row.parent.map { store.projects[$0] })
+                            .frame(height: Self.rowHeight)
+                            .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
+                            .id(project.id)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, Self.bottomPadding)
+            }
+            .overlay {
+                if !query.isEmpty, rows.isEmpty {
+                    Text(L("No projects match", "没有匹配的项目"))
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color.difText3)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, Self.bottomPadding)
+            .onChange(of: revealToken) { _, _ in
+                // After the list is back in full.
+                guard let id = store.selectedProjectID else { return }
+                DispatchQueue.main.async { proxy.scrollTo(id) }
+            }
         }
+    }
+
+    private var searchQuery: String { search?.trimmingCharacters(in: .whitespaces) ?? "" }
+
+    /// The search over the projects: by name, and for a repository inside another by its path from there. Up and
+    /// Down select the projects found in turn, Return picks one and ends the search, Escape ends it.
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.ui(size: 11, weight: .medium))
+                .foregroundStyle(Color.difText3)
+            SearchField(text: Binding(get: { search ?? "" }, set: { search = $0 }), placeholder: L("Search projects", "搜索项目"),
+                        font: .systemFont(ofSize: 12 * UI.scale), focusToken: 0,
+                        onMove: { step($0) }, onSubmit: { pick() }, onCancel: { endSearch(refocus: true) })
+                .frame(height: UI.s(18))
+            if search?.isEmpty == false {
+                Button { search = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.ui(size: 11)).foregroundStyle(Color.difText3)
+                }
+                .buttonStyle(.plain)
+                .help(L("Clear", "清除"))
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: UI.s(26))
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
+    }
+
+    /// The projects the search finds, in the order the list shows them.
+    private var foundProjects: [Project] {
+        let query = searchQuery
+        guard !query.isEmpty else { return [] }
+        let matches = store.projectMatches(query)
+        return store.projectRows(matching: matches).filter { matches.contains($0.index) }.map { store.projects[$0.index] }
+    }
+
+    /// Up or Down in the search field: the project found above or below the selected one.
+    private func step(_ delta: Int) {
+        let found = foundProjects
+        guard !found.isEmpty else { return }
+        let next: Int
+        if let at = found.firstIndex(where: { $0.id == store.selectedProjectID }) {
+            next = min(max(at + delta, 0), found.count - 1)
+        } else {
+            next = delta > 0 ? 0 : found.count - 1
+        }
+        store.select(found[next])
+    }
+
+    /// Return in the search field: the selected project if the search found it, else the first one found.
+    private func pick() {
+        let found = foundProjects
+        guard let first = found.first else { return }
+        store.select(found.first { $0.id == store.selectedProjectID } ?? first)
+        endSearch(refocus: true)
+    }
+
+    /// Closes the search field, and brings the selected project into sight in the whole list. `refocus`: the
+    /// keyboard was in the field, and goes to the list.
+    private func endSearch(refocus: Bool) {
+        search = nil
+        revealToken += 1
+        if refocus, store.listVisible { store.focusList() }
     }
 
     static var rowHeight: CGFloat { UI.s(40) }
@@ -280,6 +378,9 @@ private struct ProjectRow: View {
                                              "折叠起来的项目里有 \(changes - project.changes.count) 处改动")
               : (project.worktreeOf != nil ? L("Work tree", "工作树") + " · " + project.url.path : project.url.path))
         .contextMenu {
+            if AppEnvironment.canOpenEditors {
+                Button(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
+            }
             Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([project.url]) }
             Button(L("Copy Path", "复制路径")) {
                 NSPasteboard.general.clearContents()

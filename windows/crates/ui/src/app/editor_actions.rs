@@ -1,8 +1,9 @@
-//! F4: the file on screen, opened in the user's own editor or IDE at the line they are on.
+//! F4: the file on screen, opened in the user's own editor or IDE at the line they are on; Shift+F4: the project.
 
 use std::path::{Path, PathBuf};
 
 use super::dialog::{DialogChoice, DialogRequest, DialogStyle};
+use super::project::ProjectId;
 use super::{App, AppCallback, MenuItem};
 use crate::core::diff::join_repo_path;
 use crate::core::external_editor::{self, ExternalEditor};
@@ -34,10 +35,39 @@ impl App {
         let poster = self.jobs.poster();
         let failed = {
             let editor = editor.clone();
-            move |output: String| poster.post(move |app: &mut App| app.editor_failed(&editor, output))
+            move |output: String| poster.post(move |app: &mut App| app.editor_failed(&editor, output, false))
         };
         if let Err(output) = external_editor::open(&editor, &file, line, column, &root, failed) {
-            self.editor_failed(&editor, output);
+            self.editor_failed(&editor, output, false);
+        }
+    }
+
+    /// Shift+F4: the selected project's folder, opened in the chosen editor; a JetBrains IDE opens it as a project.
+    pub fn open_project_in_editor(&mut self) {
+        if let Some(id) = self.selected {
+            self.open_project_in_editor_for(id);
+        }
+    }
+
+    /// Opens the folder of project `id` in the chosen editor, asking which one first if none is chosen.
+    pub fn open_project_in_editor_for(&mut self, id: ProjectId) {
+        let Some(folder) = self.project(id).map(|p| p.url.clone()) else { return };
+        if !folder.is_dir() {
+            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            self.show_toast(lf!("The folder {name} is gone", "文件夹 {name} 不存在了"));
+            return;
+        }
+        let Some(editor) = self.settings.editor.clone() else {
+            self.choose_editor(Some(Box::new(move |app: &mut App| app.open_project_in_editor_for(id))));
+            return;
+        };
+        let poster = self.jobs.poster();
+        let failed = {
+            let editor = editor.clone();
+            move |output: String| poster.post(move |app: &mut App| app.editor_failed(&editor, output, true))
+        };
+        if let Err(output) = external_editor::open_folder(&editor, &folder, failed) {
+            self.editor_failed(&editor, output, true);
         }
     }
 
@@ -123,6 +153,19 @@ impl App {
         }
     }
 
+    /// What the menus call opening the whole project (Shift+F4): the editor's own name once there is one.
+    pub fn open_project_in_editor_title(&self) -> String {
+        match self.settings.editor.as_ref().map(|e| e.name.as_str()).filter(|n| !n.is_empty()) {
+            Some(name) => lf!("Open Project in {name}", "在 {name} 中打开项目"),
+            None => l("Open Project in Editor…", "在编辑器中打开项目…"),
+        }
+    }
+
+    /// "Open Project in GoLand" for project `id`, in its menus.
+    pub fn open_project_in_editor_item(&self, id: ProjectId) -> MenuItem {
+        MenuItem::new(self.open_project_in_editor_title(), move |app| app.open_project_in_editor_for(id))
+    }
+
     /// "Open in GoLand" for a file in a list: at the line the viewer is on when it shows that file, else at the top.
     pub fn open_in_editor_item(&self, root: &Path, path: &str) -> MenuItem {
         let (root, path) = (root.to_path_buf(), path.to_string());
@@ -133,14 +176,14 @@ impl App {
         })
     }
 
-    fn editor_failed(&mut self, editor: &ExternalEditor, output: String) {
+    fn editor_failed(&mut self, editor: &ExternalEditor, output: String, project: bool) {
         let name = &editor.name;
-        let mut request = DialogRequest::new(
-            DialogStyle::Caution,
-            Icon::Warning,
-            lf!("Could not open the file in {name}", "没能在 {name} 中打开文件"),
-            l("Change Editor…", "更换编辑器…"),
-        )
+        let title = if project {
+            lf!("Could not open the project in {name}", "没能在 {name} 中打开项目")
+        } else {
+            lf!("Could not open the file in {name}", "没能在 {name} 中打开文件")
+        };
+        let mut request = DialogRequest::new(DialogStyle::Caution, Icon::Warning, title, l("Change Editor…", "更换编辑器…"))
         .message(l("The editor command failed:", "编辑器命令失败了："))
         .confirm(|app| app.choose_editor(None));
         request.output = Some(output);

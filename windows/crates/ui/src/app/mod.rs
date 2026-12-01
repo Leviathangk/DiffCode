@@ -26,7 +26,7 @@ pub mod terminal;
 pub mod update;
 pub mod viewer;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -85,6 +85,10 @@ pub mod ids {
     }
     pub fn find_field() -> Id {
         Id::new("find-field")
+    }
+    /// The sidebar's search over the projects.
+    pub fn project_search() -> Id {
+        Id::new("project-search")
     }
     /// The query field of whichever popup is open.
     pub fn popup_field() -> Id {
@@ -268,6 +272,10 @@ pub struct App {
     pub app_icon: Option<(u32, crate::paint::ImageSource)>,
     /// When to search the Log, once typing in its search field pauses.
     pub log_search_at: Option<(ProjectId, Instant)>,
+    /// What the sidebar's projects are searched for; None while there is no search field.
+    pub project_search: Option<crate::text_field::TextField>,
+    /// Bring the selected project into sight in the sidebar's list (once a search ends).
+    pub reveal_selected_project: bool,
     /// The system's language is Chinese (for the Language setting's System choice).
     pub system_chinese: bool,
     /// The window has the keyboard (a bell elsewhere flashes the taskbar).
@@ -329,6 +337,8 @@ impl App {
             font_choices: None,
             app_icon: None,
             log_search_at: None,
+            project_search: None,
+            reveal_selected_project: false,
             system_chinese: false,
             window_active: true,
             restarting: false,
@@ -824,6 +834,80 @@ impl App {
     /// The sidebar's rows: a repository inside another one listed sits under it.
     pub fn project_rows(&self) -> Vec<project_tree::Row> {
         project_tree::rows(&self.project_keys(), &self.project_owners(), &self.collapsed_keys())
+    }
+
+    /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
+    /// also goes by its path from there ("services/core"), as its row shows it.
+    pub fn project_matches(&self, query: &str) -> HashSet<usize> {
+        let keys = self.project_keys();
+        let parents = self.project_parents();
+        (0..self.projects.len())
+            .filter(|&i| {
+                let p = &self.projects[i];
+                let mut names = vec![p.name.clone()];
+                if let Some(parent) = parents[i].filter(|_| p.worktree_of.is_none()) {
+                    if keys[i].starts_with(&(keys[parent].clone() + "/")) {
+                        let full = p.url.to_string_lossy().replace('\\', "/");
+                        names.push(full.trim_end_matches('/').chars().skip(keys[parent].chars().count() + 1).collect());
+                    }
+                }
+                project_tree::matches(&names.iter().map(String::as_str).collect::<Vec<_>>(), query)
+            })
+            .collect()
+    }
+
+    /// The sidebar's rows while searching: the projects `found`, and those above them.
+    pub fn project_rows_matching(&self, found: &HashSet<usize>) -> Vec<project_tree::Row> {
+        project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i))
+    }
+
+    /// What the sidebar's search looks for, trimmed; empty without a search.
+    pub fn project_query(&self) -> String {
+        self.project_search.as_ref().map(|f| f.text.trim().to_string()).unwrap_or_default()
+    }
+
+    /// The projects the sidebar's search finds, in the order it shows them.
+    fn projects_found(&self) -> Vec<ProjectId> {
+        let query = self.project_query();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let found = self.project_matches(&query);
+        self.project_rows_matching(&found).into_iter().filter(|r| found.contains(&r.index)).map(|r| self.projects[r.index].id).collect()
+    }
+
+    /// Up or Down in the sidebar's search field: the project found above or below the selected one.
+    pub fn step_project_found(&mut self, delta: isize) {
+        let found = self.projects_found();
+        if found.is_empty() {
+            return;
+        }
+        let next = match found.iter().position(|id| Some(*id) == self.selected) {
+            Some(at) => (at as isize + delta).clamp(0, found.len() as isize - 1) as usize,
+            None if delta > 0 => 0,
+            None => found.len() - 1,
+        };
+        self.select(found[next]);
+    }
+
+    /// Enter in the sidebar's search field: the selected project if the search found it, else the first one found;
+    /// then the search ends.
+    pub fn pick_project_found(&mut self) {
+        let found = self.projects_found();
+        let Some(first) = found.first().copied() else { return };
+        let id = self.selected.filter(|s| found.contains(s)).unwrap_or(first);
+        self.select(id);
+        self.end_project_search();
+    }
+
+    /// Closes the sidebar's search field, and brings the selected project into sight in the whole list. The
+    /// keyboard, if it was in the field, goes to the list.
+    pub fn end_project_search(&mut self) {
+        self.project_search = None;
+        self.reveal_selected_project = true;
+        if self.focus == Some(ids::project_search()) && self.list_visible {
+            self.focus_request = Some(ids::list());
+        }
     }
 
     pub fn is_collapsed(&self, id: ProjectId) -> bool {

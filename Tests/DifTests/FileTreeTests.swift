@@ -167,6 +167,33 @@ final class SidebarLayoutTests: XCTestCase {
     }
 }
 
+final class LogLayoutTests: XCTestCase {
+    /// The details under the commits go as high as leaves two and a half commits, and keep the height dragged to.
+    @MainActor
+    func testTheDetailsTakeWhatTheyWereDraggedTo() {
+        let room: CGFloat = 800
+        let most = LogPanel.mostDetailHeight(room: room)
+        XCTAssertEqual(most, (room - 1 - UI.s(44) * 2.5).rounded(.down))
+        XCTAssertEqual(LogPanel.detailHeight(chosen: nil, room: room), LogPanel.usualDetailHeight)
+        XCTAssertEqual(LogPanel.detailHeight(chosen: 600, room: room), 600)
+        XCTAssertEqual(LogPanel.detailHeight(chosen: 5000, room: room), most)
+        XCTAssertEqual(LogPanel.detailHeight(chosen: 0, room: room), LogPanel.leastDetailHeight)
+        // In a short window the height dragged to waits for the room, and a row of commits stays.
+        XCTAssertEqual(LogPanel.detailHeight(chosen: 600, room: 400), LogPanel.mostDetailHeight(room: 400))
+        XCTAssertEqual(LogPanel.detailHeight(chosen: 600, room: 100), 100 - 1 - UI.s(44))
+    }
+
+    /// A long message keeps half the details; a commit with few files gives it the rest, one with many takes the
+    /// other half, so a taller panel shows more of them.
+    @MainActor
+    func testManyFilesShareTheDetailsWithALongMessage() {
+        let panel: CGFloat = 600
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 2), panel - UI.s(37) - UI.s(24) * 2 - 8)
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 40), panel * 0.5)
+        XCTAssertEqual(LogPanel.messageRoom(panel: 100, fileRows: 40), UI.s(68))
+    }
+}
+
 final class ShellTests: XCTestCase {
     func testPlainPathsAreTypedAsTheyAre() {
         XCTAssertEqual(Shell.quote("app/src/main/Cart.kt"), "app/src/main/Cart.kt")

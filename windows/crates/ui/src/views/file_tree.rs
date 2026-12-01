@@ -297,6 +297,9 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
     let path = row.path.clone();
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    // The whole project, whichever row was clicked.
+    items.push(MenuItem::separator());
+    items.push(app.open_project_in_editor_item(id));
     items
 }
 

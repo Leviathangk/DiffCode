@@ -25,6 +25,28 @@ extension AppStore {
         }
     }
 
+    /// ⇧F4: the selected project's folder, opened in the chosen editor; a JetBrains IDE opens it as a project.
+    func openProjectInEditor() {
+        guard let project = currentProject else { return }
+        openProjectInEditor(project)
+    }
+
+    /// Opens the folder of `project` in the chosen editor, asking which one first if none is chosen.
+    func openProjectInEditor(_ project: Project) {
+        let folder = project.url
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+            showToast(L("The folder \(folder.lastPathComponent) is gone", "文件夹 \(folder.lastPathComponent) 不存在了"))
+            return
+        }
+        guard let editor = settings.editor else {
+            chooseEditor { [weak self] in self?.openProjectInEditor(project) }
+            return
+        }
+        EditorLauncher.open(folder: folder, with: editor) { [weak self] output in
+            self?.editorFailed(editor, output: output, project: true)
+        }
+    }
+
     /// Asks which editor F4 opens files in: one of those installed, or a command. Then runs `then`.
     func chooseEditor(then: (() -> Void)? = nil) {
         let editors = EditorDetection.installed()
@@ -95,9 +117,16 @@ extension AppStore {
         return L("Open in \(name)", "在 \(name) 中打开")
     }
 
-    private func editorFailed(_ editor: ExternalEditor, output: String) {
-        var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
-                                    title: L("Could not open the file in \(editor.name)", "没能在 \(editor.name) 中打开文件"),
+    /// What the menus call opening the whole project (⇧F4): the editor's own name once there is one.
+    var openProjectInEditorTitle: String {
+        guard let name = settings.editor?.name, !name.isEmpty else { return L("Open Project in Editor…", "在编辑器中打开项目…") }
+        return L("Open Project in \(name)", "在 \(name) 中打开项目")
+    }
+
+    private func editorFailed(_ editor: ExternalEditor, output: String, project: Bool = false) {
+        let title = project ? L("Could not open the project in \(editor.name)", "没能在 \(editor.name) 中打开项目")
+                            : L("Could not open the file in \(editor.name)", "没能在 \(editor.name) 中打开文件")
+        var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle", title: title,
                                     message: L("The editor command failed:", "编辑器命令失败了："),
                                     confirmTitle: L("Change Editor…", "更换编辑器…"))
         request.output = output
@@ -107,15 +136,25 @@ extension AppStore {
     }
 }
 
-/// Runs an editor's command for a file and a line.
+/// Runs an editor's command for a file and a line, or for a whole folder.
 enum EditorLauncher {
     /// Starts `editor` on `file`. `failed` gets what the editor said when it could not start or ended in failure.
     @MainActor
     static func open(_ file: String, line: Int, column: Int, with editor: ExternalEditor, in directory: URL,
                      failed: @escaping @MainActor @Sendable (String) -> Void) {
-        guard var arguments = EditorCommand.arguments(editor.command, file: file, line: line, column: column) else {
-            return failed(editor.command)
-        }
+        run(EditorCommand.arguments(editor.command, file: file, line: line, column: column), of: editor, in: directory, failed: failed)
+    }
+
+    /// Starts `editor` on a whole folder, a project's.
+    @MainActor
+    static func open(folder: URL, with editor: ExternalEditor, failed: @escaping @MainActor @Sendable (String) -> Void) {
+        run(EditorCommand.folderArguments(editor.command, folder: folder.path), of: editor, in: folder, failed: failed)
+    }
+
+    @MainActor
+    private static func run(_ words: [String]?, of editor: ExternalEditor, in directory: URL,
+                            failed: @escaping @MainActor @Sendable (String) -> Void) {
+        guard var arguments = words else { return failed(editor.command) }
         let program = arguments.removeFirst()
         let process = Process()
         if let path = locate(program) {

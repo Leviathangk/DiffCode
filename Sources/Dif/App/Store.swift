@@ -365,6 +365,26 @@ final class AppStore {
         return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners, collapsed: collapsedProjects)
     }
 
+    /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
+    /// also goes by its path from there ("services/core"), as its row shows it.
+    func projectMatches(_ query: String) -> Set<Int> {
+        let paths = projects.map(\.url.path)
+        let parents = projectParents
+        return Set(projects.indices.filter { index in
+            var names = [projects[index].name]
+            if projects[index].worktreeOf == nil, let parent = parents[index], paths[index].hasPrefix(paths[parent] + "/") {
+                names.append(String(paths[index].dropFirst(paths[parent].count + 1)))
+            }
+            return ProjectTree.matches(names, query: query)
+        })
+    }
+
+    /// The sidebar's rows while searching: the projects `found`, and those above them.
+    func projectRows(matching found: Set<Int>) -> [ProjectTree.Row] {
+        let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
+        return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners) { found.contains($0) }
+    }
+
     /// The projects next to this one under the same parent, in order (itself included).
     private func siblings(of project: Project) -> [Project] {
         let parents = projectParents

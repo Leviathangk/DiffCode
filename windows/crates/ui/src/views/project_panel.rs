@@ -23,7 +23,7 @@ use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
-use crate::widgets::{icon_button, scroll_area, splitter, Check};
+use crate::widgets::{icon_button, scroll_area, splitter_clicks, Check};
 
 pub fn project_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let Some(id) = app.selected else { return };
@@ -1060,10 +1060,12 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         return;
     }
 
-    // The commit list over the selected commit's details; the line between them is dragged.
-    let key = Id::new("log-files-height");
-    let files_h = vs.heights.get(&key).copied().unwrap_or(260.0).clamp(120.0, 520.0f32.min((area.h - 120.0).max(120.0)));
-    let detail = area.take_bottom(t.s(files_h).min(area.h - t.s(60.0)).max(0.0));
+    // The commit list over the selected commit's details. Dragged up, the details take all but two and a half
+    // commits, and show that many more of the commit's files. The height is kept; a double-click puts back the
+    // usual one. (Heights here are unscaled.)
+    let room = area.h / t.scale.max(0.5);
+    let files_h = details_height(app.settings.log_details_height, room);
+    let detail = area.take_bottom(t.s(files_h).min(area.h).max(0.0));
     let line_y = detail.y;
     let commits = p.commits.clone();
     let row_ids: Vec<String> = commits.iter().map(|c| c.hash.clone()).collect();
@@ -1115,8 +1117,44 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     commit_detail(app, vs, ui, id, detail.inset_by(0.0, 1.0, 0.0, 0.0));
     let mut h = files_h;
     let grip = Rect::new(detail.x, line_y - 3.0, detail.w, 7.0);
-    splitter(ui, Id::new("split-log-files"), grip, false, &mut h, 120.0, 520.0, -1.0 / t.scale.max(0.5));
-    vs.heights.insert(key, h);
+    let split = Id::new("split-log-files");
+    let (ended, reset) = splitter_clicks(ui, split, grip, false, &mut h, LEAST_DETAILS, most_details(room), -1.0 / t.scale.max(0.5));
+    if reset {
+        app.settings.log_details_height = None;
+        app.settings.save();
+    } else if h != files_h && ui.st.is_active(split) && (ui.mouse().y - ui.press_pos().y).abs() >= 1.0 {
+        // Only a drag that moved: a click on the line leaves the height as it was.
+        app.settings.log_details_height = Some(h);
+    }
+    if ended {
+        app.settings.save();
+    }
+}
+
+const LEAST_DETAILS: f32 = 120.0;
+const USUAL_DETAILS: f32 = 260.0;
+/// A commit's row in the Log (unscaled).
+const COMMIT_ROW: f32 = 44.0;
+
+/// The most the details may take of the `room` they share with the commits: what leaves two and a half commits.
+fn most_details(room: f32) -> f32 {
+    (room - 1.0 - COMMIT_ROW * 2.5).floor().max(LEAST_DETAILS)
+}
+
+/// How tall the details are: as dragged, or the usual height, within what `room` allows. In a window too short for
+/// even the least, a row of commits stays.
+fn details_height(chosen: Option<f32>, room: f32) -> f32 {
+    let h = chosen.unwrap_or(USUAL_DETAILS).max(LEAST_DETAILS).min(most_details(room));
+    h.min(room - 1.0 - COMMIT_ROW).max(0.0)
+}
+
+/// The most a long message may take of the details `panel`: what the commit's files leave, but half at least.
+/// `s` scales a length as the theme does.
+fn message_room(panel: f32, file_rows: usize, s: impl Fn(f32) -> f32) -> f32 {
+    // The padding above and below, the author's line and the hairline under them; then all the files' rows.
+    let fixed = s(8.0) + s(4.0) + s(16.0) + s(8.0) + 1.0;
+    let files = s(24.0) * file_rows.max(1) as f32 + s(8.0);
+    s(68.0).max(panel * 0.5).max(panel - fixed - files)
 }
 
 fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
@@ -1273,12 +1311,10 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         style.overflow = Overflow::Wrap;
         let layout = ui.text_layout(message.trim_end(), style);
         let text_h = layout.size().h;
-        // The whole message. A short one takes the room it needs. A long one gets what the files below leave (up to
-        // four of their rows stay in view), half the panel at least, and scrolls there, fading at the foot so that
-        // it shows there is more.
-        let fixed = t.s(8.0) + t.s(4.0) + t.s(16.0) + t.s(8.0) + 1.0;
-        let files = t.s(24.0) * file_rows.clamp(1, 4) as f32 + t.s(8.0);
-        let room = t.s(68.0).max(rect.h * 0.5).max(rect.h - fixed - files);
+        // The whole message. A short one takes the room it needs. A long one gets what the files below leave, but
+        // half the panel at least, and scrolls there, fading at the foot so that it shows there is more. So many
+        // files get the other half, and the taller the panel is dragged, the more of them show.
+        let room = message_room(rect.h, file_rows, |v| t.s(v));
         let scrolls = text_h > room + 0.5;
         let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
@@ -1418,5 +1454,35 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         if handled {
             ui.consume();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The details under the commits go as high as leaves two and a half commits, and keep the height dragged to.
+    #[test]
+    fn the_details_take_what_they_were_dragged_to() {
+        let room = 800.0;
+        let most = most_details(room);
+        assert_eq!(most, (room - 1.0 - 44.0 * 2.5).floor());
+        assert_eq!(details_height(None, room), USUAL_DETAILS);
+        assert_eq!(details_height(Some(600.0), room), 600.0);
+        assert_eq!(details_height(Some(5000.0), room), most);
+        assert_eq!(details_height(Some(0.0), room), LEAST_DETAILS);
+        // In a short window the height dragged to waits for the room, and a row of commits stays.
+        assert_eq!(details_height(Some(600.0), 400.0), most_details(400.0));
+        assert_eq!(details_height(Some(600.0), 100.0), 100.0 - 1.0 - 44.0);
+    }
+
+    /// A long message keeps half the details; a commit with few files gives it the rest, one with many takes the
+    /// other half, so a taller panel shows more of them.
+    #[test]
+    fn many_files_share_the_details_with_a_long_message() {
+        let same = |v: f32| v;
+        assert_eq!(message_room(600.0, 2, same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 40, same), 300.0);
+        assert_eq!(message_room(100.0, 40, same), 68.0);
     }
 }

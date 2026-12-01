@@ -5,15 +5,18 @@ use super::components::{self, ViewState};
 use super::file_tree;
 use crate::app::project::ProjectId;
 use crate::app::project_tree;
-use crate::app::{App, MenuItem, PlatformRequest, Popup};
+use crate::app::{ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
+use crate::input::Key;
 use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
+use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
 use crate::widgets::{badge, button, button_width, icon_button, scroll_area, splitter_clicks, ButtonKind};
+use std::collections::HashSet;
 
 const ROW_SPACING: f32 = 2.0;
 const BOTTOM_PADDING: f32 = 6.0;
@@ -26,12 +29,26 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     ui.fill(rect, t.sidebar);
     let mut area = rect;
 
-    // The header: a caption and the add button.
+    // The header: a caption, the search button and the add button.
     let header = area.take_top(t.s(34.0));
-    components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(60.0), &l("Projects", "项目"));
+    components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
     let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
     if icon_button(ui, Id::new("add-project"), b, Icon::Add, &l("Add Project (Ctrl+N)", "添加项目 (Ctrl+N)"), true, false).clicked {
         app.present_add_project();
+    }
+    let s = Rect::new(b.x - t.s(1.0) - b.w, b.y, b.w, b.h);
+    let searching = app.project_search.is_some();
+    if icon_button(ui, Id::new("search-projects"), s, Icon::Search, &l("Search Projects", "搜索项目"), true, searching).clicked {
+        if searching {
+            app.end_project_search();
+        } else {
+            app.project_search = Some(Default::default());
+            app.focus_request = Some(ids::project_search());
+        }
+    }
+    if app.project_search.is_some() {
+        let row = area.take_top(t.s(32.0));
+        search_field(app, ui, platform, Rect::new(row.x + t.s(8.0), row.y, row.w - t.s(16.0), t.s(26.0)));
     }
 
     let footer = area.take_bottom(t.s(34.0));
@@ -72,6 +89,31 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
 }
 
+/// The search over the projects: by name, and for a repository inside another by its path from there. Up and Down
+/// select the projects found in turn, Enter picks one and ends the search, Escape ends it.
+fn search_field(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
+    let id = ids::project_search();
+    if ui.has_focus(id) && !ui.is_consumed() {
+        let step = match ui.key() {
+            Some((Key::Down, mods)) if mods.none() => Some(1),
+            Some((Key::Up, mods)) if mods.none() => Some(-1),
+            Some((Key::PageDown, mods)) if mods.none() => Some(10),
+            Some((Key::PageUp, mods)) if mods.none() => Some(-10),
+            _ => None,
+        };
+        if let Some(step) = step {
+            ui.consume();
+            app.step_project_found(step);
+        }
+    }
+    let Some(field) = app.project_search.as_mut() else { return };
+    match components::filter_field_with(ui, platform, id, rect, field, &l("Search projects", "搜索项目"), Icon::Search) {
+        FieldOutcome::Submit => app.pick_project_found(),
+        FieldOutcome::Cancel => app.end_project_search(),
+        _ => {}
+    }
+}
+
 /// What a drag of the divider may ask for: a row and a half at least, and room left for the tree's bar.
 fn choice_range(row: f32, room: f32, tree_min: f32) -> (f32, f32) {
     let least = ((row + ROW_SPACING) * 1.5).round();
@@ -97,11 +139,21 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     let row_h = t.s(40.0);
     let step = row_h + ROW_SPACING;
-    let rows = app.project_rows();
+    let all = app.project_rows();
+    let query = app.project_query();
+    let found = if query.is_empty() { HashSet::new() } else { app.project_matches(&query) };
+    let rows = if query.is_empty() { all.clone() } else { app.project_rows_matching(&found) };
     // Room for the arrows only when something can be folded, so a plain list looks as it always did.
-    let nested = rows.iter().any(|r| r.has_children || r.depth > 0);
+    let nested = all.iter().any(|r| r.has_children || r.depth > 0);
     let content = rows.len() as f32 * step - ROW_SPACING + BOTTOM_PADDING;
     let scroll = vs.scroll(Id::new("projects"));
+    if std::mem::take(&mut app.reveal_selected_project) {
+        // The selected project in sight, as a search that ended leaves the whole list.
+        if let Some(i) = rows.iter().position(|r| Some(app.projects[r.index].id) == app.selected) {
+            let top = i as f32 * step;
+            scroll.offset = scroll.offset.min(top).max(top + row_h + BOTTOM_PADDING - rect.h);
+        }
+    }
     ui.block(Id::new("projects-back"), rect);
     scroll_area(ui, Id::new("projects-scroll"), rect, content, scroll);
     let offset = scroll.offset;
@@ -114,12 +166,20 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
-            project_row(app, ui, id, row, tree, nested, parent);
+            // While searching nothing folds, so there are no arrows; a project shown only because one found is
+            // inside it is dimmed.
+            let (tree, dim) = if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
+            project_row(app, ui, id, row, tree, nested, parent, dim);
         }
     });
+    if !query.is_empty() && rows.is_empty() {
+        let text = l("No projects match", "没有匹配的项目");
+        ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
+    }
 }
 
-fn project_row(app: &mut App, ui: &mut Ui, id: ProjectId, row: Rect, tree: project_tree::Row, nested: bool, parent: Option<ProjectId>) {
+#[allow(clippy::too_many_arguments)]
+fn project_row(app: &mut App, ui: &mut Ui, id: ProjectId, row: Rect, tree: project_tree::Row, nested: bool, parent: Option<ProjectId>, dim: bool) {
     let t = ui.theme;
     let selected = app.selected == Some(id);
     let collapsed = app.is_collapsed(id);
@@ -221,6 +281,10 @@ fn project_row(app: &mut App, ui: &mut Ui, id: ProjectId, row: Rect, tree: proje
     let branch_rect = Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0));
     let label_hit = branch_label(app, ui, id, branch_rect);
 
+    if dim {
+        // Faded into the sidebar, as the Mac version shows it at half strength.
+        ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
+    }
     ui.tooltip(&r, &path);
     if r.clicked && !label_hit && !arrow_hit {
         app.select(id);
@@ -315,6 +379,7 @@ fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, der
     let collapsed = app.is_collapsed(id);
     let path = url.to_string_lossy().to_string();
     let mut items = vec![
+        app.open_project_in_editor_item(id),
         MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(url))),
         MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
         MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)),
