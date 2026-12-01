@@ -330,27 +330,32 @@ impl TextLayout for LinuxLayout {
             return diffcode_ui::paint::clusters_by_caret(self, text);
         }
         // One walk over the clusters, rather than a lookup (which walks the line) per character.
-        let mut out: Vec<(usize, f32)> = Vec::new();
-        let mut end = 0.0f32;
+        let mut widths: Vec<(usize, f32)> = Vec::new();
         let mut iter = self.layout.iter();
         loop {
             let index = iter.index().max(0) as usize;
             let (_, logical) = iter.cluster_extents();
             if index < self.text.len() {
-                out.push((index, logical.x() as f32 / SCALE as f32));
-                end = end.max((logical.x() + logical.width()) as f32 / SCALE as f32);
+                widths.push((index, logical.width().max(0) as f32 / SCALE as f32));
             }
             if !iter.next_cluster() {
                 break;
             }
         }
-        // Clusters come in visual order: put them back in the text's.
-        out.sort_by_key(|c| c.0);
-        out.dedup_by_key(|c| c.0);
-        if out.first().is_none_or(|c| c.0 != 0) {
+        // Clusters come in visual order (right to left in Hebrew or Arabic): put them back in the text's, each as
+        // wide as it is, as the Windows build reads them.
+        widths.sort_by_key(|c| c.0);
+        widths.dedup_by_key(|c| c.0);
+        if widths.first().is_none_or(|c| c.0 != 0) {
             return diffcode_ui::paint::clusters_by_caret(self, text);
         }
-        out.push((self.text.len(), end));
+        let mut out = Vec::with_capacity(widths.len() + 1);
+        let mut x = 0.0f32;
+        for (index, width) in widths {
+            out.push((index, x));
+            x += width;
+        }
+        out.push((self.text.len(), x));
         out
     }
 
@@ -782,6 +787,11 @@ mod tests {
         let layout = layout("ab\ncd", TextStyle::new(Font::mono(13.0)));
         assert_eq!(layout.caret(1).top, layout.caret(2).top);
         assert!(layout.caret(3).top > layout.caret(2).top);
+    }
+
+    #[test]
+    fn clusters_are_where_the_carets_are() {
+        crate::check_clusters(&LinuxBackend::new());
     }
 
     #[test]

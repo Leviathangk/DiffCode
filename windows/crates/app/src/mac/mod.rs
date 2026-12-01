@@ -722,3 +722,11 @@ impl Painter for MacPainter<'_> {
         unsafe { CGContextRestoreGState(self.ctx.ptr()) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clusters_are_where_the_carets_are() {
+        crate::check_clusters(&super::MacBackend::new());
+    }
+}

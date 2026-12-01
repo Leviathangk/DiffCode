@@ -5,6 +5,43 @@
 
 mod gallery;
 
+/// Checks a backend's one-pass `TextLayout::clusters` against what its carets say, on lines like those that wrap.
+#[cfg(test)]
+fn check_clusters(backend: &dyn diffcode_ui::paint::Backend) {
+    use diffcode_ui::paint::{Font, TextRequest, TextStyle};
+    use std::sync::Arc;
+    let left_to_right = [
+        "plain ascii, with words and (brackets)",
+        "\tindented\twith tabs",
+        "中文，混排 with Latin。「引号」和（括号）",
+        "emoji 👍🏽 family 👨‍👩‍👧 flags 🇯🇵🇨🇳 done",
+        "e\u{301} combining, café, naïve",
+        "Ελληνικά κείμενα και кириллица тоже",
+        "日本語の文章もテストします。한국어 문장도",
+    ];
+    let right_to_left = ["שלום עולם and עברית", "مرحبا بالعالم"];
+    for (text, ltr) in left_to_right.iter().map(|t| (*t, true)).chain(right_to_left.iter().map(|t| (*t, false))) {
+        let mut style = TextStyle::new(Font::mono(13.0));
+        style.tab_width = 4;
+        let layout = backend.layout(&TextRequest { text: Arc::from(text), style, runs: Vec::new(), bold_ranges: Vec::new() });
+        let clusters = layout.clusters(text);
+        assert_eq!(clusters.first().map(|c| c.0), Some(0), "{text}");
+        assert_eq!(clusters.last().map(|c| c.0), Some(text.len()), "{text}");
+        for pair in clusters.windows(2) {
+            assert!(pair[0].0 < pair[1].0 && text.is_char_boundary(pair[1].0), "{text}: {clusters:?}");
+            assert!(pair[1].1 >= pair[0].1 - 0.01, "{text}: {clusters:?}");
+        }
+        let end = clusters.last().unwrap().1;
+        assert!((end - layout.size().w).abs() < 1.0, "{text}: ends at {end}, laid out {}", layout.size().w);
+        if ltr {
+            for &(i, x) in &clusters {
+                let caret = layout.caret(i).x;
+                assert!((x - caret).abs() < 0.75, "{text} at {i}: {x}, caret {caret}");
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]

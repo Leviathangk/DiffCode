@@ -955,3 +955,11 @@ impl Painter for DxPainter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clusters_are_where_the_carets_are() {
+        crate::check_clusters(&super::DxBackend::new().expect("DirectWrite"));
+    }
+}
