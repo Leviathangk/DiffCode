@@ -645,7 +645,6 @@ struct SettingsView: View {
     @State private var editors: [ExternalEditor] = []
 
     var body: some View {
-        @Bindable var settings = store.settings
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(L("Settings", "设置")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
@@ -655,67 +654,13 @@ struct SettingsView: View {
             .padding(.horizontal, 20)
             .frame(height: UI.s(48))
             Rectangle().fill(Color.difHairline).frame(height: 1)
-
-            VStack(alignment: .leading, spacing: 16) {
-                row(L("Appearance", "外观")) {
-                    Picker("", selection: $settings.appearance) {
-                        ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: UI.s(240))
-                }
-                VStack(alignment: .trailing, spacing: 8) {
-                    row(L("Language", "语言")) {
-                        Picker("", selection: Binding(get: { settings.language }, set: { settings.chooseLanguage($0) })) {
-                            ForEach(Settings.Language.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: UI.s(240))
-                    }
-                    if settings.languageNeedsRestart {
-                        HStack(spacing: 8) {
-                            Text(L("Shows after \(appName) restarts", "重启 \(appName) 后生效"))
-                                .font(.ui(size: 11.5))
-                                .foregroundStyle(Color.difText3)
-                            BannerButton(title: L("Restart Now", "立即重启"), prominent: true) { store.restart() }
-                        }
-                    }
-                }
-                row(L("Code font", "代码字体")) {
-                    fontPicker(settings.codeFontFamily) { store.chooseCodeFont($0) }
-                }
-                row(L("Code font size", "代码字号")) {
-                    stepper(settings.fontSize, down: "⌃⇧,", up: "⌃⇧.") { store.viewer.changeFontSize(by: $0) }
-                }
-                row(L("Interface font size", "界面字号")) {
-                    stepper(settings.uiFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeInterfaceFontSize(by: $0) }
-                }
-                if AppEnvironment.hasTerminal {
-                    row(L("Terminal font", "终端字体")) {
-                        fontPicker(settings.terminalFontFamily) { store.chooseTerminalFont($0) }
-                    }
-                    row(L("Terminal font size", "终端字号")) {
-                        stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
-                    }
-                }
-                row(L("Default view", "默认视图")) {
-                    Picker("", selection: $settings.unified) {
-                        Text(L("Side-by-side", "并排")).tag(false)
-                        Text(L("Unified", "合并")).tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: UI.s(240))
-                }
-                if AppEnvironment.canOpenEditors {
-                    row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
-                }
+            // A short window or a large interface font: the rows scroll rather than run off the bottom.
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }
             }
-            .padding(20)
         }
-        .onAppear { settings.reloadLanguage() }
+        .onAppear { store.settings.reloadLanguage() }
         .task {
             // Fonts installed since the last time show too.
             families = await Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
@@ -723,16 +668,80 @@ struct SettingsView: View {
         .task {
             editors = await Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
         }
-        .onChange(of: settings.appearance) { _, _ in
-            settings.save()
-            settings.applyAppearance()
+        .onChange(of: store.settings.appearance) { _, _ in
+            store.settings.save()
+            store.settings.applyAppearance()
         }
-        .onChange(of: settings.unified) { _, _ in
-            settings.save()
+        .onChange(of: store.settings.unified) { _, _ in
+            store.settings.save()
             store.viewer.container?.setMode(store.viewer.canvasMode)
         }
     }
 
+    private var rows: some View {
+        @Bindable var settings = store.settings
+        return VStack(alignment: .leading, spacing: 16) {
+            row(L("Appearance", "外观")) {
+                Picker("", selection: $settings.appearance) {
+                    ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            VStack(alignment: .trailing, spacing: 8) {
+                row(L("Language", "语言")) {
+                    Picker("", selection: Binding(get: { settings.language }, set: { settings.chooseLanguage($0) })) {
+                        ForEach(Settings.Language.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                if settings.languageNeedsRestart {
+                    HStack(spacing: 8) {
+                        Text(L("Shows after \(appName) restarts", "重启 \(appName) 后生效"))
+                            .font(.ui(size: 11.5))
+                            .foregroundStyle(Color.difText3)
+                        BannerButton(title: L("Restart Now", "立即重启"), prominent: true) { store.restart() }
+                    }
+                }
+            }
+            row(L("Code font", "代码字体")) {
+                fontPicker(settings.codeFontFamily) { store.chooseCodeFont($0) }
+            }
+            row(L("Code font size", "代码字号")) {
+                stepper(settings.fontSize, down: "⌃⇧,", up: "⌃⇧.") { store.viewer.changeFontSize(by: $0) }
+            }
+            row(L("Interface font size", "界面字号")) {
+                stepper(settings.uiFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeInterfaceFontSize(by: $0) }
+            }
+            if AppEnvironment.hasTerminal {
+                row(L("Terminal font", "终端字体")) {
+                    fontPicker(settings.terminalFontFamily) { store.chooseTerminalFont($0) }
+                }
+                row(L("Terminal font size", "终端字号")) {
+                    stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
+                }
+            }
+            row(L("Default view", "默认视图")) {
+                Picker("", selection: $settings.unified) {
+                    Text(L("Side-by-side", "并排")).tag(false)
+                    Text(L("Unified", "合并")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
+            if AppEnvironment.canOpenEditors {
+                row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
+            }
+        }
+        .padding(20)
+    }
+
+    /// A title and its control. Pickers get 240 points, right-aligned: in the Liquid Glass design (macOS 26 and later)
+    /// a picker is only as wide as its choices, and its right edge then lines up with the steppers'.
     private func row<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         HStack {
             Text(title).font(.ui(size: 13)).foregroundStyle(Color.difText2)
@@ -755,7 +764,7 @@ struct SettingsView: View {
         }
         .pickerStyle(.menu)
         .labelsHidden()
-        .frame(width: UI.s(240))
+        .frame(width: UI.s(240), alignment: .trailing)
     }
 
     /// The editors found here, the command in use when it is none of them, and a way to type a command.
@@ -778,7 +787,7 @@ struct SettingsView: View {
         }
         .pickerStyle(.menu)
         .labelsHidden()
-        .frame(width: UI.s(240))
+        .frame(width: UI.s(240), alignment: .trailing)
     }
 
     private func stepper(_ value: Double, down: String, up: String, change: @escaping (Double) -> Void) -> some View {
