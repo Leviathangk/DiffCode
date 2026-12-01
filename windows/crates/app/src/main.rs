@@ -62,7 +62,7 @@ fn main() {
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--rclick x,y] [--drag x,y:x,y] [--files-over x,y] [--size WxH] [--zh] [--dark]");
-    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--dark]");
+    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
 /// Renders one file's diff in the code canvas, the way the viewer shows it.
@@ -86,7 +86,7 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
     };
     let request = DiffRequest { root: root.clone(), path: path.clone(), old_path: None, kind: None, source, ignore_whitespace: false };
     let doc = diff::load(&request);
-    let editor = if has("--edit") { EditorSession::new(&doc, root, path, false) } else { None };
+    let editor = if has("--edit") { EditorSession::new(&doc, root.clone(), path.clone(), false) } else { None };
     let mut canvas = CodeCanvas::new();
     let mode = if has("--unified") { Mode::Unified } else { Mode::SideBySide };
     canvas.set_document(Some(doc), mode, false);
@@ -100,19 +100,89 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         }
         canvas.set_commit_ticks(Some(ticks));
     }
-    canvas.position_when_laid_out(InitialPosition::Change { last: false });
-    let size = Size::new(1100.0, 700.0);
+    match flag("--line").and_then(|l| l.parse().ok()) {
+        Some(line) => canvas.position_when_laid_out(InitialPosition::Line(line)),
+        None => canvas.position_when_laid_out(InitialPosition::Change { last: false }),
+    }
+    canvas.set_wraps_lines(has("--wrap"));
+    if has("--blame") {
+        let blame = diffcode_ui::core::history::blame(&path, flag("--commit").as_deref(), &root).expect("blame");
+        let lines = canvas.document().map_or(0, |d| d.right.len());
+        canvas.set_annotations(Some(diffcode_ui::core::annotations::LineAnnotations::from_blame(&blame, lines)));
+    }
+    let size = flag("--size")
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or(Size::new(1100.0, 700.0));
     let backend = mac::MacBackend::new();
     let theme = Theme::new(dark, 13.0, 13.0);
     let mut st = UiState::default();
     let id = Id::new("canvas");
     st.focus = Some(id);
-    let typed = flag("--type");
-    for frame in 0..3 {
-        let event = match (frame, &typed) {
-            (1, Some(t)) => Some(Event::Text(t.clone())),
-            _ => None,
+    let point = |text: &str| -> Option<diffcode_ui::geom::Point> {
+        let (x, y) = text.split_once(',')?;
+        Some(diffcode_ui::geom::Point::new(x.parse().ok()?, y.parse().ok()?))
+    };
+    // The events to replay, a frame each, after a first frame that lays the canvas out.
+    let mut events: Vec<Option<Event>> = vec![None];
+    for key in flag("--keys").unwrap_or_default().split(',').filter(|k| !k.is_empty()) {
+        use diffcode_ui::input::{Key, Modifiers};
+        let (mods, name) = match key.strip_prefix("shift-") {
+            Some(rest) => (Modifiers::SHIFT, rest),
+            None => (Modifiers::NONE, key),
         };
+        let key = match name {
+            "down" => Key::Down,
+            "up" => Key::Up,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pagedown" => Key::PageDown,
+            "pageup" => Key::PageUp,
+            "wrap" => {
+                events.push(None);
+                continue;
+            }
+            _ => continue,
+        };
+        events.push(Some(Event::Key { key, mods, repeat: false }));
+    }
+    // Typed after the keys, where they leave the caret.
+    if let Some(t) = flag("--type") {
+        events.push(Some(Event::Text(t)));
+    }
+    if let Some((a, b)) = flag("--drag").as_deref().and_then(|d| d.split_once(':')).and_then(|(a, b)| Some((point(a)?, point(b)?))) {
+        use diffcode_ui::input::{Modifiers, MouseButton};
+        events.push(Some(Event::MouseMove(a)));
+        events.push(Some(Event::MouseDown { pos: a, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        for i in 1..=6 {
+            let f = i as f32 / 6.0;
+            events.push(Some(Event::MouseMove(diffcode_ui::geom::Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))));
+        }
+        events.push(Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }));
+    }
+    events.push(None);
+    events.push(None);
+    let toggle_at = flag("--toggle-wrap-at").and_then(|n| n.parse::<usize>().ok());
+    // A narrower window from the third frame on, as when it is resized.
+    let resized = flag("--resize").and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some(Size::new(w.parse().ok()?, h.parse().ok()?))
+    });
+    let started = std::time::Instant::now();
+    let count = events.len();
+    for (frame, event) in events.into_iter().enumerate() {
+        if toggle_at == Some(frame) {
+            let on = !canvas.wraps_lines();
+            canvas.set_wraps_lines(on);
+        }
+        if let Some(e) = &event {
+            st.observe(e);
+        }
+        let size = if frame >= 2 { resized.unwrap_or(size) } else { size };
         let mut painter = mac::MacPainter::new(&backend, size, 2.0);
         let mut ui = Ui::begin(&mut st, &mut painter, &backend, &theme, event, size);
         struct NoClipboard;
@@ -122,16 +192,29 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
             }
             fn set(&mut self, _: &str) {}
         }
+        let frame_started = std::time::Instant::now();
         canvas.handle_input(&mut ui, &mut NoClipboard);
         let actions = canvas.show(&mut ui, id, Rect::new(0.0, 0.0, size.w, size.h), true);
+        if has("--timing") {
+            eprintln!("frame {frame}: {:.1} ms", frame_started.elapsed().as_secs_f64() * 1000.0);
+        }
         if !actions.is_empty() {
             eprintln!("actions: {actions:?}");
         }
         ui.finish();
-        if frame == 2 && !painter.write_png(std::path::Path::new(out)) {
+        if frame + 1 == count && !painter.write_png(std::path::Path::new(out)) {
             eprintln!("could not write {out}");
             std::process::exit(1);
         }
+    }
+    if has("--timing") {
+        eprintln!("total: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    }
+    if let Some(sel) = canvas.edit_selection() {
+        eprintln!("caret: {}:{} anchor {}:{}", sel.head.row, sel.head.column, sel.anchor.row, sel.anchor.column);
+    }
+    if let Some(text) = canvas.selected_text() {
+        eprintln!("selected: {text:?}");
     }
 }
 

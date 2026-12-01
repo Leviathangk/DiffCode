@@ -354,6 +354,19 @@ impl CodeCanvas {
             e.close_group();
         }
         let head = sel.head;
+        if self.wrapping().is_some() {
+            // Wrapped lines are stepped through a visual row at a time, keeping to the place along the row.
+            let x = self.goal_x.unwrap_or_else(|| self.wrapped_point(ui, Side::Right, head.row, head.column).0);
+            let target = self.wrapped_vertical_target(ui, head, delta, x);
+            if extend {
+                self.set_selection(sel.anchor, target);
+            } else {
+                self.set_caret(target);
+            }
+            self.goal_x = Some(x);
+            self.reveal_pending = true;
+            return;
+        }
         let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, Side::Right, head.row, head.column));
         let row = head.row as isize + delta;
         let target = if row < 0 {
@@ -371,6 +384,40 @@ impl CodeCanvas {
         }
         self.goal_x = Some(x);
         self.reveal_pending = true;
+    }
+
+    /// With wrapping, where a caret `delta` visual rows above or below `head` (a position in the right side) lands,
+    /// keeping to `x` along its row.
+    fn wrapped_vertical_target(&self, ui: &mut Ui, head: TextPosition, delta: isize, x: f32) -> TextPosition {
+        let lines = self.lines();
+        let Some(last) = lines.len().checked_sub(1) else { return TextPosition::new(0, 0) };
+        let w = &self.wrap;
+        let mut line = head.row.min(last);
+        let mut sub = w.sub(Side::Right, line, head.column);
+        let mut steps = delta;
+        while steps > 0 {
+            if sub + 1 < w.rows(Side::Right, line) {
+                sub += 1;
+            } else if line < last {
+                line += 1;
+                sub = 0;
+            } else {
+                return TextPosition::new(last, lines[last].len());
+            }
+            steps -= 1;
+        }
+        while steps < 0 {
+            if sub > 0 {
+                sub -= 1;
+            } else if line > 0 {
+                line -= 1;
+                sub = w.rows(Side::Right, line) - 1;
+            } else {
+                return TextPosition::new(0, 0);
+            }
+            steps += 1;
+        }
+        TextPosition::new(line, self.column_in_row(ui, Side::Right, line, sub, x))
     }
 
     fn move_page(&mut self, ui: &mut Ui, direction: isize, extend: bool) {
@@ -414,8 +461,7 @@ impl CodeCanvas {
     /// on screen: side by side the panes are lined up through the changes, and a change growing by a line must
     /// not make the text being typed jump.
     pub fn perform_edit(&mut self, anchor_line: usize, edit: impl FnOnce(&mut EditorSession, &mut DiffDocument) -> Vec<Outcome>) {
-        let lh = self.lh();
-        let before = self.edit_row(anchor_line) as f32 * lh - self.resolve().right;
+        let before = self.row_y(Side::Right, self.edit_row(anchor_line)) - self.resolve().right;
         let outcomes = match (self.editor.as_mut(), self.doc.as_mut()) {
             (Some(e), Some(d)) => edit(e, d),
             _ => return,
@@ -427,13 +473,12 @@ impl CodeCanvas {
         if self.mode() != Mode::SideBySide || anchor_line >= self.lines().len() {
             return;
         }
-        for _ in 0..4 {
-            let after = self.edit_row(anchor_line) as f32 * lh - self.resolve().right;
-            if (after - before).abs() < 0.5 {
-                break;
-            }
-            self.scroll_by(0.0, after - before);
+        if self.wraps_lines {
+            // Where the line went depends on how the edited lines break: once that is found again.
+            self.wrap_anchor = Some((anchor_line, before));
+            return;
         }
+        self.keep_line_at(anchor_line, before);
     }
 
     fn text_did_change(&mut self, outcomes: &[Outcome]) {
@@ -452,6 +497,10 @@ impl CodeCanvas {
                 a.apply(outcome.change);
             }
         }
+        if self.wraps_lines {
+            let edits: Vec<_> = outcomes.iter().map(|o| o.raw).collect();
+            self.wrap.note_edits(&edits);
+        }
         self.edit_count += 1;
         self.rebuild_hunk_rows();
         self.clamp_scroll();
@@ -465,11 +514,13 @@ impl CodeCanvas {
         }
         let lh = self.lh();
         let caret = self.edit_selection();
-        let anchor_line = caret.map_or(((self.resolve().right + lh / 2.0) / lh).max(0.0) as usize, |c| c.head.row);
-        let before = self.edit_row(anchor_line) as f32 * lh - self.resolve().right;
+        let anchor_line = caret.map_or(self.row_at(Side::Right, self.resolve().right + lh / 2.0).max(0) as usize, |c| c.head.row);
+        let before = self.row_y(Side::Right, self.edit_row(anchor_line)) - self.resolve().right;
         if let Some(doc) = self.doc.as_mut() {
             doc.set_hunks(hunks);
         }
+        // Lines pair up differently around the new changes, and the rows move with them.
+        self.wrap.needs_layout = true;
         let count = self.doc.as_ref().map_or(0, |d| d.hunks().len());
         if self.focused_hunk.is_some_and(|h| h >= count) {
             self.focused_hunk = None;
@@ -479,13 +530,11 @@ impl CodeCanvas {
             self.selection = Some(TextSel { pane: Side::Right, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
         }
         self.clamp_scroll();
-        for _ in 0..4 {
-            let after = self.edit_row(anchor_line) as f32 * lh - self.resolve().right;
-            if (after - before).abs() < 0.5 {
-                break;
-            }
-            self.scroll_by(0.0, after - before);
+        if self.wraps_lines {
+            self.wrap_anchor = Some((anchor_line, before));
+            return;
         }
+        self.keep_line_at(anchor_line, before);
     }
 
     /// Replaces text, records it for undo; the caret goes after the new text unless told otherwise.
@@ -842,10 +891,11 @@ impl CodeCanvas {
         let margin = self.font().char_width * 4.0;
         let width = self.text_rect(Side::Right).w;
         let line = self.line_position(sel.head);
-        let x_text = super::TEXT_INSET + self.x_of(ui, Side::Right, line.row, line.column);
+        let (x, sub) = self.wrapped_point(ui, Side::Right, line.row, line.column);
+        let x_text = super::TEXT_INSET + x;
         for _ in 0..4 {
             let scroll = self.resolve();
-            let y = sel.head.row as f32 * lh - scroll.right;
+            let y = self.row_y(Side::Right, sel.head.row) + sub as f32 * lh - scroll.right;
             let dy = if y < lh * 0.5 {
                 y - lh * 0.5
             } else if y + lh * 1.5 > self.bounds.h {
@@ -854,7 +904,10 @@ impl CodeCanvas {
                 0.0
             };
             let x = x_text - scroll.x;
-            let dx = if x < margin && scroll.x > 0.0 {
+            let dx = if self.wraps_lines {
+                // Nothing scrolls sideways.
+                0.0
+            } else if x < margin && scroll.x > 0.0 {
                 (-scroll.x).max(x - margin)
             } else if x > width - margin {
                 x - (width - margin)

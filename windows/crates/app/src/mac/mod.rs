@@ -234,6 +234,63 @@ impl TextLayout for CtLayout {
         }
     }
 
+    fn clusters(&self, text: &str) -> Vec<(usize, f32)> {
+        let line = match self.lines.as_slice() {
+            [line] if !self.truncated && text.len() == self.text.len() => line,
+            _ => return diffcode_ui::paint::clusters_by_caret(self, text),
+        };
+        // One pass over the glyph runs, as the Mac app measures a line: a UTF-16 offset that starts a glyph is where
+        // the glyph before it left off.
+        let count = self.map.len() - 1;
+        let mut offsets = vec![f32::NAN; count + 1];
+        unsafe {
+            let runs = CTLineGetGlyphRuns(line.line.ptr());
+            let mut pen = 0.0f64;
+            for r in 0..CFArrayGetCount(runs) {
+                let run = CFArrayGetValueAtIndex(runs, r);
+                let glyphs = CTRunGetGlyphCount(run);
+                if glyphs <= 0 {
+                    continue;
+                }
+                let all = CFRange { location: 0, length: glyphs };
+                let mut indices: Vec<CFIndex> = vec![0; glyphs as usize];
+                let mut positions = vec![CGPoint { x: 0.0, y: 0.0 }; glyphs as usize];
+                let mut advances = vec![CGSize { width: 0.0, height: 0.0 }; glyphs as usize];
+                CTRunGetStringIndices(run, all, indices.as_mut_ptr());
+                CTRunGetPositions(run, all, positions.as_mut_ptr());
+                CTRunGetAdvances(run, all, advances.as_mut_ptr());
+                for g in 0..glyphs as usize {
+                    let i = indices[g];
+                    if i >= 0 && (i as usize) < count && offsets[i as usize].is_nan() {
+                        offsets[i as usize] = pen as f32;
+                    }
+                    pen = positions[g].x + advances[g].width;
+                }
+            }
+            offsets[count] = CTLineGetTypographicBounds(line.line.ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as f32;
+        }
+        // Characters, with their UTF-16 offsets counted along the way.
+        let mut starts = Vec::new();
+        let (mut i, mut u) = (0usize, 0usize);
+        while i < text.len() {
+            starts.push((i, u));
+            let next = diffcode_core::text_editing::character_boundary(text, i, true).max(i + 1).min(text.len());
+            u += text[i..next].encode_utf16().count();
+            i = next;
+        }
+        // A character with no glyph of its own starts where the next one does.
+        let mut out = vec![(0usize, 0f32); starts.len() + 1];
+        let mut next = offsets[count];
+        out[starts.len()] = (text.len(), next);
+        for (k, &(byte, u)) in starts.iter().enumerate().rev() {
+            if u < count && !offsets[u].is_nan() {
+                next = next.min(offsets[u]);
+            }
+            out[k] = (byte, next);
+        }
+        out
+    }
+
     fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
         let a = byte_to_u16(&self.text, range.start);
         let b = byte_to_u16(&self.text, range.end);

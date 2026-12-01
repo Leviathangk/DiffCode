@@ -91,6 +91,8 @@ pub struct Settings {
     pub code_font: Option<String>,
     pub terminal_font: Option<String>,
     pub unified: bool,
+    /// Soft-wrap long lines in the viewer instead of scrolling sideways.
+    pub wrap_lines: bool,
     pub ignore_whitespace: bool,
     pub flat_list: bool,
     pub sidebar_width: f32,
@@ -134,6 +136,7 @@ impl Default for Settings {
             code_font: None,
             terminal_font: None,
             unified: false,
+            wrap_lines: false,
             ignore_whitespace: false,
             flat_list: false,
             sidebar_width: 240.0,
@@ -196,6 +199,7 @@ impl Settings {
         s.code_font = name("codeFont");
         s.terminal_font = name("terminalFont");
         s.unified = b("unified").unwrap_or(false);
+        s.wrap_lines = b("wrapLines").unwrap_or(false);
         s.ignore_whitespace = b("ignoreWhitespace").unwrap_or(false);
         s.flat_list = b("flatList").unwrap_or(false);
         if let Some(v) = f("sidebarWidth") {
@@ -252,6 +256,7 @@ impl Settings {
             put("terminalFont", v.clone());
         }
         put("unified", self.unified.to_string());
+        put("wrapLines", self.wrap_lines.to_string());
         put("ignoreWhitespace", self.ignore_whitespace.to_string());
         put("flatList", self.flat_list.to_string());
         put("sidebarWidth", self.sidebar_width.to_string());
@@ -307,6 +312,7 @@ mod tests {
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
         s.unified = true;
+        s.wrap_lines = true;
         s.ui_font_size = 15.0;
         s.projects = vec![PathBuf::from("C:\\work\\a"), PathBuf::from("D:\\b c")];
         s.selected_project = Some(PathBuf::from("D:\\b c"));

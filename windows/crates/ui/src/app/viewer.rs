@@ -451,7 +451,7 @@ impl Viewer {
                 (0..count).find(|&i| self.canvas.hunk_row(i) > top).unwrap_or(count) as i64
             }
             _ => {
-                let limit = self.canvas.top_row() + self.canvas.visible_row_count() / 4;
+                let limit = self.canvas.row_in_view(0.25);
                 (0..count).rev().find(|&i| self.canvas.hunk_row(i) < limit).map_or(-1, |i| i as i64)
             }
         };
@@ -618,9 +618,7 @@ impl Viewer {
 
     fn reveal_match(&mut self, m: &SearchMatch) {
         let row = self.canvas.row_for_line(m.line, m.side);
-        let top = self.canvas.top_row();
-        let visible = self.canvas.visible_row_count();
-        if row < top + 2 || row + 4 > top + visible {
+        if !self.canvas.shows_row(row, 2, 4) {
             self.canvas.scroll_to_row(row, 0.4, true);
         }
         self.detached_from_focus = true;

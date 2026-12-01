@@ -193,6 +193,12 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 components::spinner(ui, Point::new(r.right() - t.s(3.0), r.bottom() - t.s(3.0)), t.s(4.0), t.text2);
             }
         }
+        if is_text && fits(right, 1.0) {
+            let wraps = app.settings.wrap_lines;
+            if icon_button(ui, Id::new("viewer-wrap"), next(&mut right), Icon::TextWrap, &l("Soft-Wrap Lines", "自动换行"), true, wraps).clicked {
+                app.toggle_wrap();
+            }
+        }
         if is_diff && fits(right, 3.0) {
             divider(ui, &mut right);
             let ws = app.settings.ignore_whitespace;

@@ -280,6 +280,7 @@ impl App {
     pub fn new(settings: Settings) -> Self {
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
+        viewer.canvas.set_wraps_lines(settings.wrap_lines);
         App {
             settings,
             viewer,
@@ -1316,6 +1317,12 @@ impl App {
         self.settings.unified = !self.settings.unified;
         self.settings.save();
         self.viewer.set_unified(self.settings.unified);
+    }
+
+    pub fn toggle_wrap(&mut self) {
+        self.settings.wrap_lines = !self.settings.wrap_lines;
+        self.settings.save();
+        self.viewer.canvas.set_wraps_lines(self.settings.wrap_lines);
     }
 
     pub fn toggle_whitespace(&mut self) {

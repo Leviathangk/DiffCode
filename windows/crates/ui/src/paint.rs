@@ -178,7 +178,26 @@ pub trait TextLayout: Any {
     fn caret(&self, byte: usize) -> Caret;
     /// Rectangles covering a byte range (one per line it spans), relative to the origin.
     fn range_rects(&self, range: Range<usize>) -> Vec<Rect>;
+    /// Where each character of a one-line layout starts (as laid out: a cluster, which may be several characters
+    /// joined), as a byte offset of `text` (the text laid out) and an x, in order, then where the line ends. What
+    /// `caret` gives at each, read in one pass where the backend can, for measuring long lines.
+    fn clusters(&self, text: &str) -> Vec<(usize, f32)> {
+        clusters_by_caret(self, text)
+    }
     fn as_any(&self) -> &dyn Any;
+}
+
+/// `TextLayout::clusters` from a caret at every character boundary.
+pub fn clusters_by_caret<L: TextLayout + ?Sized>(layout: &L, text: &str) -> Vec<(usize, f32)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        out.push((i, layout.caret(i).x));
+        let next = crate::core::text_editing::character_boundary(text, i, true);
+        i = if next > i { next } else { text.len() };
+    }
+    out.push((text.len(), layout.caret(text.len()).x));
+    out
 }
 
 // MARK: - Paths

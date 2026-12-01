@@ -175,6 +175,7 @@ pub fn commands(app: &App) -> Vec<Command> {
             .sep(),
         Command::new("view.whitespace", l("Ignore Whitespace", "忽略空白差异"), Icon::TextWholeWord, View, |a| a.toggle_whitespace())
             .key(Char('w'), CTRL_ALT),
+        Command::new("view.wrap", l("Soft-Wrap Lines", "自动换行"), Icon::TextWrap, View, |a| a.toggle_wrap()),
         Command::new("view.flat", l("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), Icon::List, View, |a| {
             a.settings.flat_list = !a.settings.flat_list;
             a.settings.save();

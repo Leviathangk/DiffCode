@@ -441,6 +441,32 @@ impl TextLayout for DwLayout {
         }
     }
 
+    fn clusters(&self, text: &str) -> Vec<(usize, f32)> {
+        if self.shortened || self.lines != 1 || text.len() != self.text.len() {
+            return diffcode_ui::paint::clusters_by_caret(self, text);
+        }
+        // One call for every cluster's width, rather than a hit test (which counts from the start) per character.
+        let mut count = 0u32;
+        let metrics = unsafe {
+            let _ = self.layout.GetClusterMetrics(None, &mut count);
+            let mut metrics = vec![DWRITE_CLUSTER_METRICS::default(); count as usize];
+            if count == 0 || self.layout.GetClusterMetrics(Some(&mut metrics), &mut count).is_err() {
+                return diffcode_ui::paint::clusters_by_caret(self, text);
+            }
+            metrics.truncate(count as usize);
+            metrics
+        };
+        let mut out = Vec::with_capacity(metrics.len() + 1);
+        let (mut x, mut i16) = (0.0f32, 0usize);
+        for m in &metrics {
+            out.push((self.byte(i16), x));
+            x += m.width;
+            i16 += m.length as usize;
+        }
+        out.push((self.text.len(), x));
+        out
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

@@ -202,6 +202,10 @@ extern "C" {
     pub fn CTLineDraw(line: CFTypeRef, ctx: CFTypeRef);
     pub fn CTLineGetGlyphRuns(line: CFTypeRef) -> CFTypeRef;
     pub fn CTRunGetAttributes(run: CFTypeRef) -> CFTypeRef;
+    pub fn CTRunGetGlyphCount(run: CFTypeRef) -> CFIndex;
+    pub fn CTRunGetStringIndices(run: CFTypeRef, range: CFRange, buffer: *mut CFIndex);
+    pub fn CTRunGetPositions(run: CFTypeRef, range: CFRange, buffer: *mut CGPoint);
+    pub fn CTRunGetAdvances(run: CFTypeRef, range: CFRange, buffer: *mut CGSize);
     pub fn CTRunDraw(run: CFTypeRef, ctx: CFTypeRef, range: CFRange);
     pub fn CTFramesetterCreateWithAttributedString(s: CFTypeRef) -> CFTypeRef;
     pub fn CTTypesetterCreateWithAttributedString(s: CFTypeRef) -> CFTypeRef;

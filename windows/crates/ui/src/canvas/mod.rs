@@ -8,9 +8,14 @@
 //! Side by side, the panes are not padded to equal height: each pane's offset is derived from one virtual scroll
 //! position, which is what lets unchanged code stay level across the divider while the curved connectors join
 //! the changes.
+//!
+//! With soft wrapping on, a long line breaks into as many visual rows as it needs (see `wrap`), and every place
+//! that turns a row into a height goes through `row_y` and `row_at`.
 
 mod edit;
+mod wrap;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -30,6 +35,7 @@ use crate::input::{Event, MouseButton};
 use crate::paint::{ColorRun, CursorIcon, Font, Overflow, TextLayout, TextRequest, TextStyle, VectorPath, Weight};
 use crate::theme::CanvasColors;
 use crate::ui::{Align, Id, Ui};
+use wrap::{Breaks, Measure, Measured, WrapLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -231,6 +237,16 @@ pub struct CodeCanvas {
     actions: Vec<CanvasAction>,
     /// Set when an input method's composition was ended here; the shell tells the input method.
     pub ime_cancel: bool,
+    /// Long lines break into as many rows as they need to fit the pane, and nothing scrolls sideways.
+    wraps_lines: bool,
+    wrap: WrapLayout,
+    /// How far a printable ASCII character of the code font goes, as laid out, for breaking lines.
+    wrap_cell: f32,
+    /// A row to scroll to once the wrapping is up to date: the row as it is without wrapping, where in the viewport
+    /// it goes, and whether to animate.
+    pending_scroll: Option<(f64, f32, bool)>,
+    /// A line of the right side to keep where it was on screen once the wrapping is up to date (after an edit).
+    wrap_anchor: Option<(usize, f32)>,
 }
 
 impl Default for CodeCanvas {
@@ -281,6 +297,11 @@ impl CodeCanvas {
             blink_from: Instant::now(),
             actions: Vec::new(),
             ime_cancel: false,
+            wraps_lines: false,
+            wrap: WrapLayout::default(),
+            wrap_cell: 7.2,
+            pending_scroll: None,
+            wrap_anchor: None,
         }
     }
 
@@ -309,6 +330,19 @@ impl CodeCanvas {
     /// Replaces the document. `keep_scroll` keeps the viewport where it was (a live reload).
     pub fn set_document(&mut self, doc: Option<DiffDocument>, mode: Mode, keep_scroll: bool) {
         self.doc = doc;
+        // Lines measured for wrapping are kept while the new text still has them (a reload, the next commit).
+        if !self.wrap.measured.is_empty() {
+            match &self.doc {
+                Some(d) => {
+                    let shown: HashSet<Cow<str>> = d.left.lines().iter().chain(d.right.lines()).map(|l| display_text(l)).collect();
+                    self.wrap.measured.retain(|text| shown.contains(text));
+                }
+                None => self.wrap.measured.clear(),
+            }
+        }
+        self.wrap.invalidate();
+        self.pending_scroll = None;
+        self.wrap_anchor = None;
         self.editor = None;
         self.annotations = None;
         self.requested_mode = mode;
@@ -344,6 +378,7 @@ impl CodeCanvas {
         let caret = self.edit_selection();
         self.requested_mode = mode;
         self.selection = None;
+        self.wrap.needs_layout = true;
         self.rebuild_hunk_rows();
         if let Some(c) = caret {
             self.selection = Some(TextSel { pane: Side::Right, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
@@ -540,7 +575,8 @@ impl CodeCanvas {
     /// How far the text can scroll sideways.
     fn max_x(&self) -> f32 {
         let Some(doc) = &self.doc else { return 0.0 };
-        if !matches!(doc.content, Content::Text) {
+        // Wrapped lines fit the width: nothing to scroll sideways to.
+        if !matches!(doc.content, Content::Text) || self.wraps_lines {
             return 0.0;
         }
         let (columns, available) = match self.mode() {
@@ -555,7 +591,7 @@ impl CodeCanvas {
     }
 
     fn max_y(&self) -> f32 {
-        (self.row_count() as f32 * self.lh() + self.bottom_padding() - self.bounds.h).max(0.0)
+        (self.scroll_units() as f32 * self.lh() + self.bottom_padding() - self.bounds.h).max(0.0)
     }
 
     fn clamp_scroll(&mut self) {
@@ -581,12 +617,16 @@ impl CodeCanvas {
         };
         let k = if max_scroll > 0.0 { y / max_scroll } else { 0.0 };
         let anchor = k * (h - pad).max(0.0);
-        let (pl, pr) = doc.pane_positions(((y + anchor) / lh) as f64);
+        let at = ((y + anchor) / lh) as f64;
+        let (pl, pr) = match self.wrapping() {
+            Some(w) => w.pane_positions(doc, at),
+            None => doc.pane_positions(at),
+        };
         let top = |position: f64, count: usize| {
             let limit = (count as f32 * lh + pad - h).max(0.0);
             (position as f32 * lh - anchor).clamp(0.0, limit).round()
         };
-        Scroll { left: top(pl, doc.left.len()), right: top(pr, doc.right.len()), x, y }
+        Scroll { left: top(pl, self.pane_units(Side::Left)), right: top(pr, self.pane_units(Side::Right)), x, y }
     }
 
     /// The buffer line a row of a pane shows.
@@ -632,8 +672,26 @@ impl CodeCanvas {
         lo
     }
 
+    /// The row at the top of the viewport, as `row_for_line` counts rows.
     pub fn top_row(&self) -> usize {
-        (self.origin.y / self.lh()).max(0.0) as usize
+        self.row_in_view(0.0)
+    }
+
+    /// The row (as `row_for_line` counts rows) `fraction` of the way down the viewport.
+    pub fn row_in_view(&self, fraction: f32) -> usize {
+        let y = self.origin.y + self.bounds.h * fraction;
+        match (self.wrapping(), &self.doc) {
+            (Some(w), Some(doc)) => w.row_for_unit(doc, (y / self.lh()) as f64) as usize,
+            _ => (y / self.lh()).max(0.0) as usize,
+        }
+    }
+
+    /// Whether `row` (as `row_for_line` counts rows) is in view with at least `above` line heights over it and
+    /// `below` under it.
+    pub fn shows_row(&self, row: usize, above: usize, below: usize) -> bool {
+        let lh = self.lh();
+        let y = self.scroll_y_for_row(row as f64) - self.origin.y;
+        y >= above as f32 * lh && y <= self.bounds.h - below as f32 * lh
     }
 
     pub fn visible_row_count(&self) -> usize {
@@ -668,9 +726,27 @@ impl CodeCanvas {
         self.animation = Some(Animation { from, to, start: Instant::now() });
     }
 
-    /// Scrolls so `row` sits `fraction` of the way down the viewport.
+    /// Scrolls so `row` (as `row_for_line` counts rows) sits `fraction` of the way down the viewport.
     pub fn scroll_to_row(&mut self, row: usize, fraction: f32, animated: bool) {
-        self.scroll_to_y(row as f32 * self.lh() - self.bounds.h * fraction, animated);
+        self.scroll_to_row_at(row as f64, fraction, animated);
+    }
+
+    fn scroll_to_row_at(&mut self, row: f64, fraction: f32, animated: bool) {
+        if self.wraps_lines && self.is_text() && !self.wrap_is_current() {
+            // Where the row is depends on wrapping that is not up to date yet: the next frame scrolls there.
+            self.pending_scroll = Some((row, fraction, animated));
+            return;
+        }
+        self.pending_scroll = None;
+        self.scroll_to_y(self.scroll_y_for_row(row) - self.bounds.h * fraction, animated);
+    }
+
+    /// Where a row (as `row_for_line` counts rows) is in the scroll space.
+    fn scroll_y_for_row(&self, row: f64) -> f32 {
+        match (self.wrapping(), &self.doc) {
+            (Some(w), Some(doc)) => w.unit_for_row(doc, row) as f32 * self.lh(),
+            _ => row as f32 * self.lh(),
+        }
     }
 
     fn step_animation(&mut self, ui: &mut Ui) {
@@ -685,39 +761,340 @@ impl CodeCanvas {
         }
     }
 
+    // MARK: Wrapping
+
+    pub fn wraps_lines(&self) -> bool {
+        self.wraps_lines
+    }
+
+    /// Turns soft wrapping on or off. The line being looked at stays in view while the rows around it change height.
+    pub fn set_wraps_lines(&mut self, on: bool) {
+        if on == self.wraps_lines {
+            return;
+        }
+        let anchor = self.line_in_view();
+        self.wraps_lines = on;
+        self.wrap.reset();
+        self.goal_x = None;
+        if on {
+            self.origin.x = 0.0;
+        }
+        if let Some((side, line)) = anchor {
+            let row = self.row_for_line(line, side);
+            self.scroll_to_row(row, 0.3, false);
+        }
+    }
+
+    /// The line being looked at: the caret's while it is on screen, else the one 30% down the view.
+    fn line_in_view(&self) -> Option<(Side, usize)> {
+        let doc = self.doc.as_ref()?;
+        if !matches!(doc.content, Content::Text) || self.bounds.h <= 1.0 {
+            return None;
+        }
+        let scroll = self.resolve();
+        if let Some(sel) = self.selection {
+            let top = if sel.pane == Side::Left { scroll.left } else { scroll.right };
+            let y = self.row_y(sel.pane, sel.head.row) - top;
+            if (0.0..self.bounds.h).contains(&y) {
+                if let Some(src) = self.source(sel.pane, sel.head.row) {
+                    return Some(src);
+                }
+            }
+        }
+        let last = self.pane_row_count(Side::Right).checked_sub(1)?;
+        let row = self.row_at(Side::Right, scroll.right + self.bounds.h * 0.3).max(0) as usize;
+        self.source(Side::Right, row.min(last))
+    }
+
+    /// The wrapping, when lines wrap. Between a change and the next frame it may be out of date; it stands in until
+    /// `refresh_wrap` brings it up to date.
+    fn wrapping(&self) -> Option<&WrapLayout> {
+        (self.wraps_lines && self.wrap.built && self.is_text()).then_some(&self.wrap)
+    }
+
+    /// The wrapping, when a line of a side takes more than one row.
+    fn wrapped_line(&self, side: Side, line: usize) -> Option<&WrapLayout> {
+        self.wrapping().filter(|w| w.rows(side, line) > 1)
+    }
+
+    /// How far a side's text may run before it breaks, in the current mode.
+    fn wrap_width(&self, side: Side) -> f32 {
+        let mode = self.mode();
+        let pane = if mode == Mode::SideBySide { side } else { Side::Right };
+        let cw = self.font().char_width;
+        // Over the code, the buttons at the right edge would cover the ends of the rows.
+        let buttons = match mode {
+            Mode::SideBySide => 0.0,
+            _ if !self.conflicts.is_empty() => 260.0,
+            Mode::Unified if self.shows_revert_buttons || self.commit_ticks.is_some() => self.revert_size() + self.tick_size() + 26.0,
+            _ => 0.0,
+        };
+        (self.text_rect(pane).w - TEXT_INSET - cw - buttons).floor().max(cw * 8.0)
+    }
+
+    /// Whether the wrapping matches the text, the mode and the room there is.
+    fn wrap_is_current(&self) -> bool {
+        let w = &self.wrap;
+        let Some(doc) = &self.doc else { return true };
+        w.built
+            && !w.needs_layout
+            && w.dirty.is_none()
+            && [Side::Left, Side::Right]
+                .into_iter()
+                .all(|s| w.widths[s as usize] == self.wrap_width(s) && w.breaks[s as usize].len() == doc.buffer(s).len())
+    }
+
+    /// Brings the wrapping up to date at the start of a frame: breaks the lines whose text or room changed, then
+    /// lays the rows out again. Most frames find nothing to do.
+    fn refresh_wrap(&mut self, ui: &mut Ui) {
+        let font = self.font();
+        if !self.wraps_lines || !self.is_text() || self.text_rect(Side::Right).w < font.char_width * 12.0 {
+            // Not shown yet (or too narrow to be worth it): wait for room.
+            return;
+        }
+        let mode = self.mode();
+        let cell = self.wrap_cell;
+        let widths = [self.wrap_width(Side::Left), self.wrap_width(Side::Right)];
+        let Some(doc) = self.doc.as_ref() else { return };
+        let wrap = &mut self.wrap;
+        let mut changed = false;
+        for side in [Side::Left, Side::Right] {
+            let s = side as usize;
+            let count = doc.buffer(side).len();
+            if widths[s] != wrap.widths[s] || wrap.breaks[s].len() != count {
+                let breaks: Vec<Breaks> = (0..count).map(|line| line_breaks(doc, &mut wrap.measured, ui, font, cell, side, line, widths[s])).collect();
+                wrap.widths[s] = widths[s];
+                if side == Side::Right {
+                    wrap.dirty = None;
+                }
+                // A pane resized by a point usually breaks no line differently.
+                if breaks != wrap.breaks[s] {
+                    wrap.breaks[s] = breaks;
+                    changed = true;
+                }
+            } else if let Some(lines) = if side == Side::Right { wrap.dirty.take() } else { None } {
+                for line in lines.start..lines.end.min(count) {
+                    let breaks = line_breaks(doc, &mut wrap.measured, ui, font, cell, side, line, widths[s]);
+                    if breaks != wrap.breaks[s][line] {
+                        wrap.breaks[s][line] = breaks;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed && !wrap.needs_layout {
+            return;
+        }
+        // When only the room changed (the window was resized), what is at the top of the view stays there.
+        let lh = font.line_height;
+        let anchor = (wrap.built && !wrap.needs_layout).then(|| wrap.row_for_unit(doc, (self.origin.y / lh) as f64));
+        wrap.build(doc, mode);
+        if let Some(row) = anchor {
+            self.origin.y = wrap.unit_for_row(doc, row) as f32 * lh;
+        }
+        self.clamp_scroll();
+        if let Some((line, before)) = self.wrap_anchor.take() {
+            self.keep_line_at(line, before);
+        }
+    }
+
+    /// Scrolls so `line` of the right side is `before` from the top of the view again, where it was before an edit
+    /// moved the rows around it.
+    fn keep_line_at(&mut self, line: usize, before: f32) {
+        for _ in 0..4 {
+            let after = self.row_y(Side::Right, self.edit_row(line)) - self.resolve().right;
+            if (after - before).abs() < 0.5 {
+                break;
+            }
+            self.scroll_by(0.0, after - before);
+        }
+    }
+
+    /// How far a printable ASCII character of the code font goes, as the backend lays a run of them out (what lines
+    /// of plain ASCII are broken by).
+    fn measure_cell(ui: &mut Ui, font: CodeFont) -> f32 {
+        let sample: String = (0x20u8..0x7F).map(char::from).collect();
+        let request = TextRequest { text: Arc::from(sample.as_str()), style: TextStyle::new(font.font), runs: Vec::new(), bold_ranges: Vec::new() };
+        let w = ui.backend.layout(&request).caret(sample.len()).x / sample.len() as f32;
+        if w.is_finite() && w > 0.0 {
+            w
+        } else {
+            font.char_width
+        }
+    }
+
+    /// Top of a pane's row, from the top of the pane's content.
+    fn row_y(&self, pane: Side, row: usize) -> f32 {
+        match self.wrapping() {
+            Some(w) => w.top(pane, row) as f32 * self.lh(),
+            None => row as f32 * self.lh(),
+        }
+    }
+
+    /// The pane's row at a height in its content; like `floor(y / line height)`, it may be past either end.
+    fn row_at(&self, pane: Side, y: f32) -> isize {
+        let unit = (y / self.lh()).floor() as isize;
+        match self.wrapping() {
+            Some(w) => w.row_at_unit(pane, unit),
+            None => unit,
+        }
+    }
+
+    /// Height of a pane's content, in line heights.
+    fn pane_units(&self, pane: Side) -> usize {
+        self.wrapping().map_or_else(|| self.pane_row_count(pane), |w| w.pane_total(pane))
+    }
+
+    /// Height of the scroll space, in line heights.
+    fn scroll_units(&self) -> usize {
+        self.wrapping().map_or_else(|| self.row_count(), |w| w.total)
+    }
+
+    /// How far visual row `sub` of a line is indented: the rows after the first, as far as the line is.
+    fn row_indent(&self, side: Side, line: usize, sub: usize) -> f32 {
+        if sub == 0 {
+            return 0.0;
+        }
+        wrap::indent_of(self.line_text(side, line), self.wrap.widths[side as usize].max(0.0), self.font().char_width)
+    }
+
+    /// Where column `column` of a line is drawn: how far from the start of the text (the inset not included), and
+    /// on which of the line's visual rows.
+    fn wrapped_point(&self, ui: &mut Ui, side: Side, line: usize, column: usize) -> (f32, usize) {
+        let Some(w) = self.wrapped_line(side, line) else { return (self.x_of(ui, side, line, column), 0) };
+        let sub = w.sub(side, line, column);
+        let span = w.span(side, line, sub);
+        let layout = self.part_layout(ui, side, line, span.clone());
+        (layout.caret(column.saturating_sub(span.start)).x + self.row_indent(side, line, sub), sub)
+    }
+
+    /// The column of a line under `x` (from the start of the text, the inset not included) on visual row `sub`.
+    fn column_in_row(&self, ui: &mut Ui, side: Side, line: usize, sub: usize, x: f32) -> usize {
+        let Some(w) = self.wrapped_line(side, line) else { return self.column_at(ui, side, line, x) };
+        let sub = sub.min(w.rows(side, line) - 1);
+        let span = w.span(side, line, sub);
+        let layout = self.part_layout(ui, side, line, span.clone());
+        let x = (x - self.row_indent(side, line, sub)).max(0.0);
+        let text = self.line_text(side, line);
+        let mut column = span.start + layout.hit_test(Point::new(x, layout.baseline()));
+        if span.end != usize::MAX && column >= span.end {
+            // Past the end of a row that goes on below: the column at the break would show at the start of the next.
+            column = text_editing::character_boundary(text, span.end, false).max(span.start);
+        }
+        column.min(text.len())
+    }
+
+    /// Rectangles over `range` of a line whose row starts at `y`, with the text starting at `x0` (the inset not
+    /// included): one, or with wrapping one on each visual row the range reaches.
+    fn range_rects(&self, ui: &mut Ui, side: Side, line: usize, range: Range<usize>, y: f32, x0: f32) -> Vec<Rect> {
+        let lh = self.lh();
+        let Some(w) = self.wrapped_line(side, line) else {
+            let layout = self.line_layout(ui, side, line);
+            let a = layout.caret(range.start).x;
+            let b = layout.caret(range.end).x;
+            return vec![Rect::new(x0 + TEXT_INSET + a, y + 1.0, (b - a).max(1.0), lh - 2.0)];
+        };
+        if range.start >= range.end {
+            let (x, sub) = self.wrapped_point(ui, side, line, range.start);
+            return vec![Rect::new(x0 + TEXT_INSET + x, y + sub as f32 * lh + 1.0, 1.0, lh - 2.0)];
+        }
+        let mut rects = Vec::new();
+        for sub in 0..w.rows(side, line) {
+            let span = w.span(side, line, sub);
+            let (a, b) = (range.start.max(span.start), range.end.min(span.end));
+            if a >= b {
+                continue;
+            }
+            let layout = self.part_layout(ui, side, line, span.clone());
+            let x = x0 + TEXT_INSET + self.row_indent(side, line, sub);
+            let (xa, xb) = (layout.caret(a - span.start).x, layout.caret(b - span.start).x);
+            rects.push(Rect::new(x + xa, y + sub as f32 * lh + 1.0, (xb - xa).max(1.0), lh - 2.0));
+        }
+        rects
+    }
+
+    /// The selected part of a line whose row starts at `y`, from column `from` to `to` (None: on through the line
+    /// break), with the text starting at `x0`: a rectangle on each visual row it covers.
+    #[allow(clippy::too_many_arguments)]
+    fn selection_rects(&self, ui: &mut Ui, side: Side, line: usize, from: usize, to: Option<usize>, y: f32, x0: f32) -> Vec<Rect> {
+        let lh = self.lh();
+        let cw = self.font().char_width;
+        let Some(w) = self.wrapped_line(side, line) else {
+            let layout = self.line_layout(ui, side, line);
+            let a = if from > 0 { layout.caret(from).x } else { 0.0 };
+            // One cell past the end stands for the line break.
+            let b = to.map_or(layout.size().w + cw, |to| layout.caret(to).x).max(a);
+            return vec![Rect::new(x0 + TEXT_INSET + a, y, b - a, lh)];
+        };
+        let count = w.rows(side, line);
+        let mut rects = Vec::new();
+        for sub in 0..count {
+            let span = w.span(side, line, sub);
+            let last = sub == count - 1;
+            let a = from.max(span.start);
+            // Starts on a later row, or ended at the very start of this one.
+            if !last && a >= span.end {
+                continue;
+            }
+            if to.is_some_and(|to| sub > 0 && to <= span.start) {
+                break;
+            }
+            let layout = self.part_layout(ui, side, line, span.clone());
+            let xa = layout.caret(a - span.start).x;
+            let xb = match to {
+                Some(to) if to <= span.end => layout.caret(to - span.start).x,
+                _ if last => layout.size().w + cw,
+                _ => layout.caret(span.end - span.start).x,
+            }
+            .max(xa);
+            let x = x0 + TEXT_INSET + self.row_indent(side, line, sub);
+            rects.push(Rect::new(x + xa, y + sub as f32 * lh, xb - xa, lh));
+        }
+        rects
+    }
+
     // MARK: Text
 
     /// A row's text laid out, coloured by its syntax.
     fn line_layout(&self, ui: &mut Ui, side: Side, line: usize) -> Rc<dyn TextLayout> {
+        self.part_layout(ui, side, line, 0..usize::MAX)
+    }
+
+    /// Bytes `span` of what is drawn of a line, laid out on their own and coloured by its syntax: a visual row of a
+    /// wrapped line (each row is laid out alone, so its tab stops count from its start).
+    fn part_layout(&self, ui: &mut Ui, side: Side, line: usize, span: Range<usize>) -> Rc<dyn TextLayout> {
         let font = self.font();
-        let colors = self.colors.as_ref();
         let mut style = TextStyle::new(font.font);
         style.tab_width = 4;
-        let Some(doc) = &self.doc else { return ui.layout(TextRequest { text: Arc::from(""), style, runs: Vec::new(), bold_ranges: Vec::new() }) };
-        let buffer = doc.buffer(side);
+        let Some(buffer) = self.doc.as_ref().map(|d| d.buffer(side)) else {
+            return ui.layout(TextRequest { text: Arc::from(""), style, runs: Vec::new(), bold_ranges: Vec::new() });
+        };
         let Some(text) = buffer.lines().get(line) else {
             return ui.layout(TextRequest { text: Arc::from(""), style, runs: Vec::new(), bold_ranges: Vec::new() });
         };
-        let shown: Arc<str> = if text.len() > MAX_DISPLAY_BYTES {
-            let cut = text_editing::floor_boundary(text, MAX_DISPLAY_BYTES / 2);
-            Arc::from(format!("{} …", &text[..cut]))
-        } else {
-            Arc::from(text.as_str())
-        };
+        let shown = display_text(text);
+        let start = text_editing::floor_boundary(&shown, span.start.min(shown.len()));
+        let end = text_editing::floor_boundary(&shown, span.end.min(shown.len())).max(start);
         let mut runs = Vec::new();
-        if let Some(c) = colors {
-            for span in buffer.spans_at(line) {
-                if span.kind == TokenKind::Plain {
+        if let Some(c) = self.colors.as_ref() {
+            // Tokens come in order along the line: a row of a long line looks at its own and no others.
+            let tokens = buffer.spans_at(line);
+            let first = tokens.partition_point(|t| (t.start + t.length) as usize <= start);
+            for token in &tokens[first..] {
+                if token.start as usize >= end {
+                    break;
+                }
+                if token.kind == TokenKind::Plain {
                     continue;
                 }
-                let start = span.start as usize;
-                let end = (start + span.length as usize).min(shown.len());
-                if start < end {
-                    runs.push(ColorRun { range: start as u32..end as u32, color: c.token(span.kind) });
+                let a = (token.start as usize).max(start);
+                let b = (token.start as usize + token.length as usize).min(end);
+                if a < b {
+                    runs.push(ColorRun { range: (a - start) as u32..(b - start) as u32, color: c.token(token.kind) });
                 }
             }
         }
-        ui.layout(TextRequest { text: shown, style, runs, bold_ranges: Vec::new() })
+        ui.layout(TextRequest { text: Arc::from(&shown[start..end]), style, runs, bold_ranges: Vec::new() })
     }
 
     /// Distance of a column from the start of a line, as laid out.
@@ -811,8 +1188,8 @@ impl CodeCanvas {
         let side = self.pane_at(p);
         let scroll = self.resolve();
         let top = if side == Side::Left { scroll.left } else { scroll.right };
-        let row = ((p.y + top) / self.lh()).floor();
-        if row < 0.0 || row as usize >= self.pane_row_count(side) {
+        let row = self.row_at(side, p.y + top);
+        if row < 0 || row as usize >= self.pane_row_count(side) {
             return None;
         }
         let row = row as usize;
@@ -868,8 +1245,8 @@ impl CodeCanvas {
         if width <= 0.0 || p.x < x0 || p.x >= x0 + width {
             return None;
         }
-        let row = ((p.y + self.resolve().right) / self.lh()).floor();
-        if row < 0.0 {
+        let row = self.row_at(Side::Right, p.y + self.resolve().right);
+        if row < 0 {
             return None;
         }
         let line = self.right_line(row as usize)?;
@@ -884,8 +1261,9 @@ impl CodeCanvas {
         }
         let scroll = self.resolve();
         let top = if pane == Side::Left { scroll.left } else { scroll.right };
-        let raw = ((p.y + top) / self.lh()).floor();
-        if raw < 0.0 {
+        let y = p.y + top;
+        let raw = self.row_at(pane, y);
+        if raw < 0 {
             return Some(TextPosition::new(0, 0));
         }
         let row = (raw as usize).min(count - 1);
@@ -894,7 +1272,9 @@ impl CodeCanvas {
             return Some(TextPosition::new(row, self.line_text(side, line).len()));
         }
         let x = p.x - (self.text_rect(pane).x + TEXT_INSET - scroll.x);
-        Some(TextPosition::new(row, self.column_at(ui, side, line, x)))
+        // Which of the line's visual rows the point is on.
+        let sub = self.wrapping().map_or(0, |w| ((y / self.lh()).floor() as isize - w.top(pane, row) as isize).max(0) as usize);
+        Some(TextPosition::new(row, self.column_in_row(ui, side, line, sub, x)))
     }
 
     // MARK: Ticks
@@ -973,10 +1353,10 @@ impl CodeCanvas {
                 };
                 let (x, tick_x) = (x.round(), tick_x.round());
                 let mut index = if mode == Mode::SideBySide {
-                    Self::first_hunk(doc, Side::Left, (scroll.left / lh).floor().max(0.0) as usize)
-                        .min(Self::first_hunk(doc, Side::Right, (scroll.right / lh).floor().max(0.0) as usize))
+                    Self::first_hunk(doc, Side::Left, self.row_at(Side::Left, scroll.left).max(0) as usize)
+                        .min(Self::first_hunk(doc, Side::Right, self.row_at(Side::Right, scroll.right).max(0) as usize))
                 } else {
-                    let top_row = (scroll.right / lh).floor().max(0.0) as usize;
+                    let top_row = self.row_at(Side::Right, scroll.right).max(0) as usize;
                     let (mut lo, mut hi) = (0, doc.hunks().len());
                     while lo < hi {
                         let mid = (lo + hi) / 2;
@@ -993,21 +1373,21 @@ impl CodeCanvas {
                     let hunk = &doc.hunks()[index];
                     let (bottom, rest);
                     if mode == Mode::SideBySide {
-                        let l0 = hunk.left_start as f32 * lh - scroll.left;
-                        let r0 = hunk.right_start as f32 * lh - scroll.right;
+                        let l0 = self.row_y(Side::Left, hunk.left_start) - scroll.left;
+                        let r0 = self.row_y(Side::Right, hunk.right_start) - scroll.right;
                         if l0.min(r0) > h {
                             break;
                         }
-                        bottom = (l0 + hunk.left_count as f32 * lh).max(r0 + hunk.right_count as f32 * lh);
+                        bottom = (self.row_y(Side::Left, hunk.left_end()) - scroll.left).max(self.row_y(Side::Right, hunk.right_end()) - scroll.right);
                         let left = l0 + if hunk.left_count > 0 { lh / 2.0 } else { 0.0 };
                         let right = r0 + if hunk.right_count > 0 { lh / 2.0 } else { 0.0 };
                         rest = (left + right) / 2.0 - size / 2.0;
                     } else {
-                        let top = self.hunk_row(index) as f32 * lh - scroll.right;
+                        let top = self.row_y(Side::Right, self.hunk_row(index)) - scroll.right;
                         if top > h {
                             break;
                         }
-                        bottom = top + (hunk.left_count + hunk.right_count) as f32 * lh;
+                        bottom = self.row_y(Side::Right, self.hunk_row(index) + hunk.left_count + hunk.right_count) - scroll.right;
                         rest = top + (lh - size) / 2.0;
                     }
                     // A change taller than the viewport keeps its buttons in sight while any of it is.
@@ -1027,7 +1407,7 @@ impl CodeCanvas {
                 let right = self.bounds.w - RULER - 10.0;
                 for (index, block) in self.conflicts.iter().enumerate() {
                     let row = if mode == Mode::Unified { doc.unified_row_of_line(block.start, Side::Right) } else { block.start };
-                    let top = row as f32 * lh - scroll.right;
+                    let top = self.row_y(Side::Right, row) - scroll.right;
                     if top <= -lh || top >= h {
                         continue;
                     }
@@ -1067,18 +1447,25 @@ impl CodeCanvas {
         let font = CodeFont::new(ui, theme.code_font());
         if self.font != Some(font) {
             self.font = Some(font);
+            // Another face or size: every line breaks somewhere else.
+            self.wrap_cell = Self::measure_cell(ui, font);
+            self.wrap.reset();
         }
         let resized = self.bounds.size() != rect.size();
         self.bounds = rect;
         if resized {
             self.clamp_scroll();
         }
+        self.refresh_wrap(ui);
         if let Some(position) = self.pending.take() {
             if rect.h > 1.0 {
                 self.apply_initial_position(ui, position);
             } else {
                 self.pending = Some(position);
             }
+        }
+        if let Some((row, fraction, animated)) = self.pending_scroll.take() {
+            self.scroll_to_row_at(row, fraction, animated);
         }
         self.step_animation(ui);
         if !focused && self.has_composition() {
@@ -1194,7 +1581,7 @@ impl CodeCanvas {
                     let row = self.edit_row(l);
                     let at = Point::new(
                         origin.x + self.annotation_x() + self.annotation_width(),
-                        origin.y + row as f32 * self.lh() - self.resolve().right,
+                        origin.y + self.row_y(Side::Right, row) - self.resolve().right,
                     );
                     Some((entry, at))
                 });
@@ -1369,7 +1756,7 @@ impl CodeCanvas {
     }
 
     fn ruler_scale(&self) -> f32 {
-        let total = self.row_count() as f32 + self.bottom_padding() / self.lh();
+        let total = self.scroll_units() as f32 + self.bottom_padding() / self.lh();
         self.lh().min(self.bounds.h / total.max(1.0))
     }
 
@@ -1426,13 +1813,12 @@ impl CodeCanvas {
         }
     }
 
-    fn visible_rows(&self, top: f32, count: usize) -> Option<Range<usize>> {
+    fn visible_rows(&self, pane: Side, top: f32, count: usize) -> Option<Range<usize>> {
         if count == 0 {
             return None;
         }
-        let lh = self.lh();
-        let first = ((top / lh).floor().max(0.0) as usize).min(count - 1);
-        let last = (((top + self.bounds.h) / lh).floor().max(first as f32) as usize).min(count - 1);
+        let first = (self.row_at(pane, top).max(0) as usize).min(count - 1);
+        let last = (self.row_at(pane, top + self.bounds.h).max(first as isize) as usize).min(count - 1);
         Some(first..last + 1)
     }
 
@@ -1443,9 +1829,9 @@ impl CodeCanvas {
         let text = self.text_rect(pane).offset(o.x, o.y);
         let lh = self.lh();
         let count = self.pane_row_count(pane);
-        let Some(rows) = self.visible_rows(top, count) else { return };
+        let Some(rows) = self.visible_rows(pane, top, count) else { return };
         let mode = self.mode();
-        let y_of = |row: usize| band.y + row as f32 * lh - top;
+        let y_of = |row: usize| band.y + self.row_y(pane, row) - top;
         let ticks = self.commit_ticks.as_ref();
         ui.push_clip(band);
 
@@ -1467,10 +1853,10 @@ impl CodeCanvas {
                         let a = start.max(rows.start);
                         let b = (start + n).min(rows.end);
                         if a < b {
-                            let r = Rect::new(band.x, y_of(a), band.w, (b - a) as f32 * lh);
+                            let r = Rect::new(band.x, y_of(a), band.w, y_of(b) - y_of(a));
                             ui.fill(r, c.line(kind));
                             if let Some(t) = ticks {
-                                self.fill_excluded(ui, t, pane, a..b, y_of(a), band, c);
+                                self.fill_excluded(ui, t, pane, a..b, (pane, a, top), band, c);
                             }
                             if self.focused_hunk == Some(index) {
                                 let x = if pane == Side::Left { band.right() - 2.5 } else { band.x };
@@ -1482,7 +1868,9 @@ impl CodeCanvas {
                                     continue;
                                 }
                                 for range in &inline[line - start] {
-                                    words.push((self.range_rect(ui, pane, line, range.start as usize..range.end as usize, y_of(line), text.x - sx), c.word(kind)));
+                                    for r in self.range_rects(ui, pane, line, range.start as usize..range.end as usize, y_of(line), text.x - sx) {
+                                        words.push((r, c.word(kind)));
+                                    }
                                 }
                             }
                         }
@@ -1505,12 +1893,12 @@ impl CodeCanvas {
                         next += 1;
                     }
                     let added = first.kind == RowKind::Added;
-                    let r = Rect::new(band.x, y_of(row), band.w, (next - row) as f32 * lh);
+                    let r = Rect::new(band.x, y_of(row), band.w, y_of(next) - y_of(row));
                     ui.fill(r, if added { c.added } else { c.removed_line });
                     if let Some(t) = ticks {
                         let side = if added { Side::Right } else { Side::Left };
                         let first_line = if added { first.right } else { first.left }.unwrap_or(0) as usize;
-                        self.fill_excluded(ui, t, side, first_line..first_line + (next - row), y_of(row), band, c);
+                        self.fill_excluded(ui, t, side, first_line..first_line + (next - row), (pane, row, top), band, c);
                     }
                     if first.hunk.is_some_and(|h| Some(h as usize) == self.focused_hunk) {
                         words.push((Rect::new(band.x, r.y, 2.5, r.h), if added { c.added_mark } else { Color::hex(REMOVED_MARK) }));
@@ -1529,10 +1917,9 @@ impl CodeCanvas {
                                 continue;
                             }
                             for range in &inline[offset] {
-                                words.push((
-                                    self.range_rect(ui, side, line, range.start as usize..range.end as usize, y_of(i), text.x - sx),
-                                    if added { c.added_word } else { c.removed_word },
-                                ));
+                                for r in self.range_rects(ui, side, line, range.start as usize..range.end as usize, y_of(i), text.x - sx) {
+                                    words.push((r, if added { c.added_word } else { c.removed_word }));
+                                }
                             }
                         }
                     }
@@ -1549,7 +1936,7 @@ impl CodeCanvas {
             Mode::Single => (side == Side::Right).then_some(line),
         });
         if let Some(fr) = focus_row {
-            ui.fill(Rect::new(text.x, y_of(fr), text.w, lh), c.focus_line);
+            ui.fill(Rect::new(text.x, y_of(fr), text.w, y_of(fr + 1) - y_of(fr)), c.focus_line);
         }
 
         // Gutter: annotations, line numbers, unified signs.
@@ -1574,12 +1961,14 @@ impl CodeCanvas {
                 let Some((side, line)) = self.source(pane, row) else { continue };
                 let Some(ranges) = self.matches_by_line[side as usize].get(&line) else { continue };
                 for range in ranges {
-                    let r = self.range_rect(ui, side, line, range.clone(), y_of(row), text.x - sx);
-                    ui.round(r, 2.5, c.search_match);
+                    for r in self.range_rects(ui, side, line, range.clone(), y_of(row), text.x - sx) {
+                        ui.round(r, 2.5, c.search_match);
+                    }
                 }
                 if let Some(m) = active.filter(|m| m.side == side && m.line == line) {
-                    let r = self.range_rect(ui, side, line, m.range.clone(), y_of(row), text.x - sx);
-                    ui.round(r, 2.5, c.search_current);
+                    for r in self.range_rects(ui, side, line, m.range.clone(), y_of(row), text.x - sx) {
+                        ui.round(r, 2.5, c.search_current);
+                    }
                 }
             }
         }
@@ -1592,21 +1981,29 @@ impl CodeCanvas {
                     break;
                 }
                 let Some((side, line)) = self.source(pane, row) else { continue };
-                let layout = self.line_layout(ui, side, line);
-                let x0 = if row == lower.row { layout.caret(lower.column).x } else { 0.0 };
-                let x1 = if row == upper.row {
-                    layout.caret(upper.column).x
-                } else {
-                    // One cell past the end stands for the line break.
-                    layout.size().w + self.font().char_width
-                };
-                let x1 = x1.max(x0);
-                ui.fill(Rect::new(text.x - sx + TEXT_INSET + x0, y_of(row), x1 - x0, lh), c.selection);
+                let from = if row == lower.row { lower.column } else { 0 };
+                let to = (row == upper.row).then_some(upper.column);
+                for r in self.selection_rects(ui, side, line, from, to, y_of(row), text.x - sx) {
+                    ui.fill(r, c.selection);
+                }
             }
         }
         let baseline = self.font().baseline;
         for row in rows.clone() {
             let Some((side, line)) = self.source(pane, row) else { continue };
+            if let Some(w) = self.wrapped_line(side, line) {
+                // Each visual row of a wrapped line is laid out on its own.
+                for sub in 0..w.rows(side, line) {
+                    let y = y_of(row) + sub as f32 * lh;
+                    if y + lh < band.y || y > band.bottom() {
+                        continue;
+                    }
+                    let layout = self.part_layout(ui, side, line, w.span(side, line, sub));
+                    let x = text.x - sx + TEXT_INSET + self.row_indent(side, line, sub);
+                    ui.painter.text(layout.as_ref(), Point::new(x, y + baseline - layout.baseline()), c.text);
+                }
+                continue;
+            }
             let layout = self.line_layout(ui, side, line);
             let origin = Point::new(text.x - sx + TEXT_INSET, y_of(row) + baseline - layout.baseline());
             if origin.x + layout.size().w >= text.x {
@@ -1618,16 +2015,17 @@ impl CodeCanvas {
             if let (Some(_), Some(sel)) = (&self.editor, self.selection) {
                 if (mode != Mode::SideBySide || sel.pane == Side::Right) && rows.contains(&sel.head.row) {
                     if let Some((Side::Right, line)) = self.source(Side::Right, sel.head.row) {
-                        let x = self.x_of(ui, Side::Right, line, sel.head.column);
+                        let (x, sub) = self.wrapped_point(ui, Side::Right, line, sel.head.column);
+                        let y = y_of(sel.head.row) + sub as f32 * lh;
                         let elapsed = self.blink_from.elapsed().as_millis() as u64;
                         let on = elapsed < 550 || ((elapsed - 550) / 530) % 2 == 1;
                         if on {
-                            ui.fill(Rect::new((text.x - sx + TEXT_INSET + x - 1.0).round(), y_of(sel.head.row), 2.0, lh), c.text);
+                            ui.fill(Rect::new((text.x - sx + TEXT_INSET + x - 1.0).round(), y, 2.0, lh), c.text);
                         }
                         let wait = if elapsed < 550 { 550 - elapsed } else { 530 - (elapsed - 550) % 530 };
                         ui.repaint_after(Duration::from_millis(wait.max(1)));
                         // Where the input method puts its windows.
-                        ui.st.ime_area = Some(Rect::new(text.x - sx + TEXT_INSET + x, y_of(sel.head.row), 2.0, lh));
+                        ui.st.ime_area = Some(Rect::new(text.x - sx + TEXT_INSET + x, y, 2.0, lh));
                     }
                 }
             }
@@ -1635,30 +2033,25 @@ impl CodeCanvas {
             if let Some((row_line, range)) = self.editor.as_ref().and_then(|e| e.marked().cloned()) {
                 let row = self.edit_row(row_line);
                 if rows.contains(&row) {
-                    let r = self.range_rect(ui, Side::Right, row_line, range, y_of(row), text.x - sx);
-                    ui.fill(Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5), c.text);
+                    for r in self.range_rects(ui, Side::Right, row_line, range, y_of(row), text.x - sx) {
+                        ui.fill(Rect::new(r.x, r.bottom() - 1.5, r.w, 1.5), c.text);
+                    }
                 }
             }
         }
         ui.pop_clip();
     }
 
-    /// A rectangle over `range` of a line shown at `y`, with the text starting at `x0` (inset not included).
-    fn range_rect(&self, ui: &mut Ui, side: Side, line: usize, range: Range<usize>, y: f32, x0: f32) -> Rect {
-        let layout = self.line_layout(ui, side, line);
-        let a = layout.caret(range.start).x;
-        let b = layout.caret(range.end).x;
-        Rect::new(x0 + TEXT_INSET + a, y + 1.0, (b - a).max(1.0), self.lh() - 2.0)
-    }
-
-    /// Pales the lines of `lines` (shown from `y`) that stay out of the commit.
+    /// Pales the lines of `lines` that stay out of the commit; `at` is the pane they show in, the row the first is
+    /// on and the pane's scroll offset.
     #[allow(clippy::too_many_arguments)]
-    fn fill_excluded(&self, ui: &mut Ui, t: &CommitTicks, side: Side, lines: Range<usize>, y: f32, band: Rect, c: &CanvasColors) {
-        let lh = self.lh();
+    fn fill_excluded(&self, ui: &mut Ui, t: &CommitTicks, side: Side, lines: Range<usize>, at: (Side, usize, f32), band: Rect, c: &CanvasColors) {
         let color = c.background.with_alpha(0.62);
         let start_line = lines.start;
+        let (pane, row, top) = at;
+        let y = |line: usize| band.y + self.row_y(pane, row + line - start_line) - top;
         let mut add = |run: Range<usize>| {
-            ui.fill(Rect::new(band.x, y + (run.start - start_line) as f32 * lh, band.w, run.len() as f32 * lh), color);
+            ui.fill(Rect::new(band.x, y(run.start), band.w, y(run.end) - y(run.start)), color);
         };
         if !t.included {
             add(lines);
@@ -1683,7 +2076,6 @@ impl CodeCanvas {
 
     fn draw_gutter(&self, ui: &mut Ui, pane: Side, rows: &Range<usize>, top: f32, band: Rect, c: &CanvasColors) {
         let Some(doc) = &self.doc else { return };
-        let lh = self.lh();
         let font = self.font();
         let mode = self.mode();
         let gutter_x = match mode {
@@ -1703,10 +2095,11 @@ impl CodeCanvas {
                     let Some(line) = self.right_line(row) else { continue };
                     let Some(index) = a.index_at_line(line) else { continue };
                     let entry = &a.entries[index as usize];
-                    let y = band.y + row as f32 * lh - top;
+                    let y = band.y + self.row_y(pane, row) - top;
+                    let height = self.row_y(pane, row + 1) - self.row_y(pane, row);
                     let first = a.is_run_start(line);
                     let off = if first { 1.0 } else { 0.0 };
-                    ui.fill(Rect::new(gutter_x + 4.0, y + off, 3.0, lh - off), c.accent.with_alpha(0.18 + 0.72 * entry.recency as f32));
+                    ui.fill(Rect::new(gutter_x + 4.0, y + off, 3.0, height - off), c.accent.with_alpha(0.18 + 0.72 * entry.recency as f32));
                     if first {
                         let color = if entry.recency >= 0.75 { c.gutter_text_strong } else { c.gutter_text };
                         let layout = ui.text_layout(&entry.label, TextStyle::new(font.font));
@@ -1720,7 +2113,8 @@ impl CodeCanvas {
             let data = doc.unified_rows();
             for row in rows.clone() {
                 let r = data[row];
-                let y = band.y + row as f32 * lh - top;
+                // A line's number goes on its first visual row.
+                let y = band.y + self.row_y(pane, row) - top;
                 if let Some(left) = r.left {
                     number(ui, left as usize + 1, gutter_x + shift + nw - 4.0, y);
                 }
@@ -1738,7 +2132,7 @@ impl CodeCanvas {
             // Line numbers hug the divider on both sides.
             let right_edge = gutter_x + shift + self.gutter_width() - 10.0;
             for row in rows.clone() {
-                number(ui, row + 1, right_edge, band.y + row as f32 * lh - top);
+                number(ui, row + 1, right_edge, band.y + self.row_y(pane, row) - top);
             }
         }
     }
@@ -1746,14 +2140,13 @@ impl CodeCanvas {
     /// The curved ribbons joining each change across the divider.
     fn draw_connectors(&self, ui: &mut Ui, scroll: &Scroll, c: &CanvasColors) {
         let Some(doc) = &self.doc else { return };
-        let lh = self.lh();
         let h = self.bounds.h;
         let x0 = self.bounds.x + self.pane_width();
         let y0 = self.bounds.y;
         let x1 = CONNECTOR;
         let bend = CONNECTOR * 0.5;
-        let first_left = (scroll.left / lh).floor().max(0.0) as usize;
-        let first_right = (scroll.right / lh).floor().max(0.0) as usize;
+        let first_left = self.row_at(Side::Left, scroll.left).max(0) as usize;
+        let first_right = self.row_at(Side::Right, scroll.right).max(0) as usize;
         let mut index = Self::first_hunk(doc, Side::Left, first_left).min(Self::first_hunk(doc, Side::Right, first_right));
         let mut fills: [VectorPath; 3] = [VectorPath::new(), VectorPath::new(), VectorPath::new()];
         let mut outline: Option<(VectorPath, Color)> = None;
@@ -1761,10 +2154,10 @@ impl CodeCanvas {
         let p = |x: f32, y: f32| Point::new(x0 + x, y0 + y);
         while index < doc.hunks().len() {
             let hunk = &doc.hunks()[index];
-            let mut l0 = hunk.left_start as f32 * lh - scroll.left;
-            let mut l1 = l0 + hunk.left_count as f32 * lh;
-            let mut r0 = hunk.right_start as f32 * lh - scroll.right;
-            let mut r1 = r0 + hunk.right_count as f32 * lh;
+            let mut l0 = self.row_y(Side::Left, hunk.left_start) - scroll.left;
+            let mut l1 = self.row_y(Side::Left, hunk.left_end()) - scroll.left;
+            let mut r0 = self.row_y(Side::Right, hunk.right_start) - scroll.right;
+            let mut r1 = self.row_y(Side::Right, hunk.right_end()) - scroll.right;
             if l0.min(r0) > h {
                 break;
             }
@@ -1818,10 +2211,10 @@ impl CodeCanvas {
 
     /// Every change in the file at a glance, and where the viewport is.
     fn draw_ruler(&self, ui: &mut Ui, scroll: &Scroll, c: &CanvasColors) {
-        let total = self.row_count();
-        if total == 0 {
+        if self.row_count() == 0 {
             return;
         }
+        let total = self.scroll_units();
         let lh = self.lh();
         let h = self.bounds.h;
         let scale = self.ruler_scale();
@@ -1833,10 +2226,14 @@ impl CodeCanvas {
         }
         let Some(doc) = &self.doc else { return };
         let unified = self.mode() == Mode::Unified;
+        let wrap = self.wrapping();
         for (index, hunk) in doc.hunks().iter().enumerate() {
-            let Some(row) = self.hunk_rows.get(index) else { break };
-            let span = if unified { hunk.left_count + hunk.right_count } else { hunk.left_count.max(hunk.right_count) };
-            ui.fill(Rect::new(x + 3.0, y0 + *row as f32 * scale, RULER - 6.0, (span as f32 * scale).max(2.0)), c.mark(hunk.kind()));
+            let Some(&row) = self.hunk_rows.get(index) else { break };
+            let (start, span) = match wrap {
+                Some(w) => w.hunk_units(doc, index, row),
+                None => (row, if unified { hunk.left_count + hunk.right_count } else { hunk.left_count.max(hunk.right_count) }),
+            };
+            ui.fill(Rect::new(x + 3.0, y0 + start as f32 * scale, RULER - 6.0, (span as f32 * scale).max(2.0)), c.mark(hunk.kind()));
         }
     }
 
@@ -1908,7 +2305,7 @@ impl CodeCanvas {
             }
         }
         let scroll = self.resolve();
-        let row = ((scroll.right + self.bounds.h * 0.3) / self.lh()).max(0.0) as usize;
+        let row = self.row_at(Side::Right, scroll.right + self.bounds.h * 0.3).max(0) as usize;
         let count = self.pane_row_count(Side::Right);
         self.source(Side::Right, row.min(count.saturating_sub(1))).map_or(1, |(_, l)| l + 1)
     }
@@ -1920,7 +2317,7 @@ impl CodeCanvas {
             return place;
         }
         let scroll = self.resolve();
-        let row = ((scroll.right + self.bounds.h * 0.3) / self.lh()).max(0.0) as usize;
+        let row = self.row_at(Side::Right, scroll.right + self.bounds.h * 0.3).max(0) as usize;
         let count = self.pane_row_count(Side::Right);
         self.editor_place(Side::Right, TextPosition::new(row.min(count.saturating_sub(1)), 0)).unwrap_or((1, 1))
     }
@@ -2045,6 +2442,62 @@ fn word_range(text: &str, column: usize) -> Range<usize> {
         end = pivot + ch.len_utf8() + i + c.len_utf8();
     }
     start..end
+}
+
+/// What is drawn of a line: all of it, unless it is too long to lay out quickly.
+fn display_text(text: &str) -> Cow<'_, str> {
+    if text.len() > MAX_DISPLAY_BYTES {
+        let cut = text_editing::floor_boundary(text, MAX_DISPLAY_BYTES / 2);
+        Cow::Owned(format!("{} …", &text[..cut]))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Where a line of a side breaks at `width`; None when it fits on one row. Lines of printable ASCII are broken by
+/// `cell`, the advance of each of their characters; any other is laid out once (and kept in `measured`).
+#[allow(clippy::too_many_arguments)]
+fn line_breaks(doc: &DiffDocument, measured: &mut Measured, ui: &mut Ui, font: CodeFont, cell: f32, side: Side, line: usize, width: f32) -> Breaks {
+    let text = doc.buffer(side).lines()[line].as_str();
+    // Most lines plainly fit and need no layout. Characters outside ASCII count double (triple past the Basic
+    // Multilingual Plane), which no fallback font's glyphs outgrow.
+    let mut columns = 0usize;
+    for b in text.bytes() {
+        match b {
+            b'\t' => columns += 4 - columns % 4,
+            0..=0x7F => columns += 1,
+            0xF0..=0xFF => columns += 3,
+            0xC0..=0xEF => columns += 2,
+            _ => {}
+        }
+    }
+    if columns as f32 * cell.max(font.char_width) <= width - font.char_width * 2.0 {
+        return None;
+    }
+    let shown = display_text(text);
+    let indent = wrap::indent_of(&shown, width, font.char_width);
+    let interval = font.char_width * 4.0;
+    if shown.bytes().all(|b| b == b'\t' || (0x20..0x7F).contains(&b)) {
+        return wrap::ascii_breaks(shown.as_bytes(), width, indent, cell, interval);
+    }
+    let measure = match measured.get(&shown) {
+        Some(m) => m,
+        None => {
+            let m = measure_line(ui, font, &shown);
+            measured.insert(&shown, m.clone());
+            m
+        }
+    };
+    wrap::measured_breaks(&shown, &measure, width, indent, interval)
+}
+
+/// Lays a line out once and reads where each of its characters starts.
+fn measure_line(ui: &mut Ui, font: CodeFont, text: &str) -> Measure {
+    let mut style = TextStyle::new(font.font);
+    style.tab_width = 4;
+    // Straight from the backend: the layout is read here and dropped, not kept for drawing.
+    let layout = ui.backend.layout(&TextRequest { text: Arc::from(text), style, runs: Vec::new(), bold_ranges: Vec::new() });
+    layout.clusters(text).into_iter().map(|(byte, x)| (byte as u32, x)).collect::<Vec<_>>().into()
 }
 
 /// The commit tick, drawn like the ones in the Changes list.
