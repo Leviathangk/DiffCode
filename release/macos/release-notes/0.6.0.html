@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.6.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.6.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>自动换行。</b>打开“视图 → 自动换行”（或查看器顶栏“逐行追溯”旁边的按钮），过长的行会在栏的边缘折到下一行，不用再左右滚动。左右对比时，两边没有改动的行始终保持对齐；有缩进的行，后面的折行和正文对齐。中文、日文、韩文可以在字与字之间折行，但不会把 ，。」 这类收尾标点放在行首。感谢 Jeffrey Yao 贡献了最初的版本。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>全屏时表头一行被挡住。</b>全屏时窗口顶部有一条横条盖住了“变更 / 历史”和查看器的按钮。现在这条横条随菜单栏一起隐藏、一起出现。</li>
+  <li><b>“历史”列表里的提交标题。</b>分支名和 tag 再长，也不会把提交标题挤出视野：标题至少占一行的一半，标签最多显示三个，其余折叠成“+N”。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Soft-wrap long lines.</b> Turn on View → Soft-Wrap Lines (or the button beside Annotate in the viewer's header) and long lines wrap at the edge of their pane instead of scrolling sideways. Side by side, unchanged lines stay level across the divider, and the later rows of an indented line line up under its text. Chinese, Japanese and Korean text breaks between characters, but never before closing punctuation such as ，。」. Thanks to Jeffrey Yao, who contributed the first version.</li>
+</ul>
+
+<h3>Fixes</h3>
+<ul>
+  <li><b>The header row in full screen.</b> In full screen, a strip at the top of the window covered Changes / Log and the viewer's buttons. It now hides with the menu bar and comes back with it.</li>
+  <li><b>Commit subjects in the Log.</b> Long branch and tag names no longer push a commit's subject out of view: the subject keeps at least half the row, up to three labels show, and the rest fold into “+N”.</li>
+</ul>
+</body>
+</html>
