@@ -7,6 +7,7 @@
 #   ARCH=x86_64 Scripts/build-app.sh         for Intel Macs only (ARCH=arm64: Apple Silicon only; unset: this Mac's)
 #   UNIVERSAL=1 Scripts/build-app.sh         an arm64 + x86_64 binary
 #   STRIP=0 Scripts/build-app.sh             keep the symbols in the binary (otherwise they go to DiffCode.app.dSYM)
+#   LIQUID_GLASS=0 Scripts/build-app.sh      keep the pre-macOS 26 design (otherwise macOS 26 and later show Liquid Glass)
 #
 # The release scripts (release/macos, release/appstore) call it with:
 #   SIGN_IDENTITY="Developer ID Application: …"   sign with that certificate, inside out, never with --deep
@@ -92,6 +93,18 @@ while IFS= read -r rpath; do
     esac
 # (A universal binary lists each path once per architecture; one delete removes it from all of them.)
 done < <(otool -l "$APP/Contents/MacOS/$NAME" | awk '/LC_RPATH/ { getline; getline; print $2 }' | sort -u)
+# Liquid Glass: macOS 26 and later draw an app's title bar buttons, menus, popovers and standard controls in the new
+# design only when its binary says it was built with the macOS 26 SDK or later. SwiftPM writes the deployment target
+# there (14.0) instead of the SDK it built with, which keeps every build in the old design; write the SDK it used.
+# LIQUID_GLASS=0 keeps the old design.
+if [ "${LIQUID_GLASS:-1}" = "1" ]; then
+    MINOS="$(vtool -show-build "$APP/Contents/MacOS/$NAME" | awk '/minos/ { print $2; exit }')"
+    STAMPED="$(mktemp -t DiffCode-binary)"
+    vtool -set-build-version macos "$MINOS" "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+        -output "$STAMPED" "$APP/Contents/MacOS/$NAME"
+    mv "$STAMPED" "$APP/Contents/MacOS/$NAME"
+    chmod 755 "$APP/Contents/MacOS/$NAME"
+fi
 # Symbols stay beside the app, not in it: the dSYM turns crash reports back into function names, and the stripped
 # binary is about half the size (7.3 → 3.4 MB on arm64). STRIP=0 keeps them in, e.g. to profile a local build.
 DSYM="$OUTPUT_DIR/$NAME.app.dSYM"
