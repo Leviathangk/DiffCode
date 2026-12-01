@@ -1124,15 +1124,7 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
     let x0 = rect.x + t.s(14.0);
     let right = rect.right() - t.s(14.0);
     let line1 = Rect::new(x0, rect.y + t.s(5.0), right - x0, t.s(18.0));
-    let mut x = x0;
-    for r in commit.refs.iter().take(3) {
-        let w = ref_chip(ui, x, line1.center().y, r, right - x - t.s(40.0));
-        if w <= 0.0 {
-            break;
-        }
-        x += w + t.s(5.0);
-    }
-    ui.label(Rect::new(x, line1.y, (right - x).max(0.0), line1.h), &commit.subject, t.font(12.5), t.text);
+    labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0));
     let line2 = Rect::new(x0, rect.y + t.s(23.0), right - x0, t.s(16.0));
     let hash = commit.short_hash();
     let hash_font = t.mono(10.5);
@@ -1148,9 +1140,93 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
     ui.label(Rect::new(x0, line2.y, (end - x0).max(0.0), line2.h), &text, t.font(11.0), t.text3);
 }
 
-/// A branch or tag on a commit, as `git log --decorate=full --format=%D` names them. Returns its width (0 when
-/// there is no room).
-pub fn ref_chip(ui: &mut Ui, x: f32, cy: f32, r: &str, room: f32) -> f32 {
+/// A commit's branch and tag labels, then its subject, in `line`. The labels never crowd the subject out: it keeps
+/// half the line, or all it needs when that is less. Of the labels, up to three show, as many as fit whole in the
+/// rest, and "+N" counts the others; when not even the first fits whole, it is shortened.
+pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rect, gap: f32) {
+    let t = ui.theme;
+    let font = t.font(12.5);
+    let mut x = line.x;
+    if !refs.is_empty() {
+        let kept = ui.text_width(subject, font).ceil().min(line.w / 2.0);
+        x = ref_chips(ui, refs, x, line.center().y, line.right() - kept - gap, gap);
+    }
+    if line.right() - x > t.s(8.0) {
+        ui.label(Rect::new(x, line.y, line.right() - x, line.h), subject, font, t.text);
+    }
+}
+
+/// Draws the labels from `x`, ending by `end`. Returns where the subject starts: past what was drawn and a `gap`, or
+/// `x` when nothing was.
+fn ref_chips(ui: &mut Ui, refs: &[String], x: f32, cy: f32, end: f32, gap: f32) -> f32 {
+    let t = ui.theme;
+    // Local branches first, then tags, then remote branches: when not all fit, a branch shows rather than its copy on
+    // the remote.
+    let mut refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+    refs.sort_by_key(|r| {
+        if r.starts_with("HEAD") || r.starts_with("refs/heads/") {
+            0
+        } else if r.starts_with("tag: ") {
+            1
+        } else {
+            2
+        }
+    });
+    let more_font = t.font_w(10.0, Weight::Semibold);
+    // The "+N" after the first `shown`, with the gap before it.
+    let more_width = |ui: &mut Ui, shown: usize| {
+        if shown == refs.len() {
+            0.0
+        } else {
+            gap + ui.text_width(&format!("+{}", refs.len() - shown), more_font).ceil()
+        }
+    };
+    let widths: Vec<f32> = refs.iter().take(3).map(|r| ref_chip_width(ui, r)).collect();
+    // As many as fit whole, with the "+N" after them.
+    let mut shown = 0;
+    let mut used = 0.0;
+    for (i, w) in widths.iter().enumerate() {
+        let next = if i == 0 { *w } else { used + gap + w };
+        if x + next + more_width(ui, i + 1) > end {
+            break;
+        }
+        used = next;
+        shown = i + 1;
+    }
+    let mut cx = x;
+    if shown == 0 {
+        // Not even the first fits whole: it is shortened, when there is room for a few letters.
+        let room = end - x - more_width(ui, 1);
+        if room >= t.s(30.0) {
+            ref_chip(ui, cx, cy, refs[0], room);
+            cx += room + gap;
+            shown = 1;
+        }
+    } else {
+        for (r, w) in refs.iter().zip(&widths).take(shown) {
+            ref_chip(ui, cx, cy, r, *w);
+            cx += w + gap;
+        }
+    }
+    if shown < refs.len() {
+        let more = format!("+{}", refs.len() - shown);
+        let w = ui.text_width(&more, more_font).ceil();
+        if cx + w <= end {
+            let h = t.s(16.0);
+            ui.label_with(Rect::new(cx, cy - h / 2.0, w + 1.0, h), &more, more_font, t.text3, Align::Left, Overflow::Clip);
+            cx += w + gap;
+        }
+    }
+    cx
+}
+
+fn ref_chip_width(ui: &mut Ui, r: &str) -> f32 {
+    let t = ui.theme;
+    ui.text_width(&ref_label(r), t.font_w(10.0, Weight::Semibold)).ceil() + t.s(10.0)
+}
+
+/// A branch or tag on a commit, as `git log --decorate=full --format=%D` names them, `w` wide.
+fn ref_chip(ui: &mut Ui, x: f32, cy: f32, r: &str, w: f32) {
     let t = ui.theme;
     let is_head = r.starts_with("HEAD");
     let is_tag = r.starts_with("tag: ");
@@ -1167,16 +1243,10 @@ pub fn ref_chip(ui: &mut Ui, x: f32, cy: f32, r: &str, room: f32) -> f32 {
         t.accent
     };
     let font = t.font_w(10.0, Weight::Semibold);
-    let w = (ui.text_width(&label, font).ceil() + t.s(10.0)).min(t.s(140.0));
-    if room < t.s(30.0) {
-        return 0.0;
-    }
-    let w = w.min(room);
     let h = t.s(16.0);
     let rect = Rect::new(x, cy - h / 2.0, w, h);
     ui.round(rect, t.s(4.0), tint.alpha(0.16));
     ui.label_with(rect.inset_xy(t.s(5.0), 0.0), &label, font, tint, Align::Left, Overflow::Ellipsis);
-    w
 }
 
 pub fn ref_label(r: &str) -> String {

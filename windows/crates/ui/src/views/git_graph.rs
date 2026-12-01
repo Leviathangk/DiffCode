@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::components::{self, ListView, ViewState};
-use super::project_panel::ref_chip;
+use super::project_panel::labels_and_subject;
 use crate::app::git_graph::{BranchRow, BranchRowKind};
 use crate::app::{ids, App};
 use crate::core::history::{GraphRow, RefKind, Span, GitRef};
@@ -311,7 +311,6 @@ fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) 
     let t = ui.theme;
     let commit = &row.commit;
     let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes), rect.h);
-    let cy = rect.center().y;
     let mut right = rect.right() - t.s(14.0);
 
     // From the right: hash, date, author.
@@ -326,25 +325,9 @@ fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) 
     ui.label_with(Rect::new(right - aw, rect.y, aw, rect.h), &commit.author, t.font(11.5), t.text3, Align::Left, Overflow::Ellipsis);
     right -= aw + t.s(8.0);
 
-    // From the left: the refs and the subject.
-    let mut x = lanes_rect.right() + t.s(8.0);
-    for r in commit.refs.iter().take(3) {
-        if right - x < t.s(40.0) {
-            break;
-        }
-        let w = ref_chip(ui, x, cy, r, right - x);
-        x += w + t.s(8.0);
-    }
-    if commit.refs.len() > 3 {
-        let more = format!("+{}", commit.refs.len() - 3);
-        let f = t.font_w(10.0, Weight::Semibold);
-        let w = ui.text_width(&more, f).ceil();
-        ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &more, f, t.text3, Align::Left, Overflow::Clip);
-        x += w + t.s(8.0);
-    }
-    if right - x > t.s(8.0) {
-        ui.label(Rect::new(x, rect.y, right - x, rect.h), &commit.subject, t.font(12.5), t.text);
-    }
+    // From the left: the labels and the subject.
+    let x = lanes_rect.right() + t.s(8.0);
+    labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0));
 
     ui.clipped(lanes_rect, |ui| draw_lanes(ui, row, lanes_rect.x, rect));
 }

@@ -838,8 +838,8 @@ private struct CommitRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                ForEach(commit.refs.prefix(3), id: \.self) { ref in RefChip(ref: ref) }
+            LabelsAndSubject(spacing: 5) {
+                if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 5) }
                 Text(commit.subject)
                     .font(.ui(size: 12.5))
                     .foregroundStyle(Color.difText)
@@ -884,7 +884,15 @@ struct RefChip: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
             .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(0.16)))
-            .fixedSize()
+    }
+
+    /// Local branches first, then tags, then remote branches: when not all fit, a branch shows rather than its copy on
+    /// the remote.
+    static func ordered(_ refs: [String]) -> [String] {
+        func rank(_ ref: String) -> Int {
+            ref.hasPrefix("HEAD") || ref.hasPrefix("refs/heads/") ? 0 : ref.hasPrefix("tag: ") ? 1 : 2
+        }
+        return refs.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
     }
 
     static func label(_ ref: String) -> String {
@@ -893,6 +901,64 @@ struct RefChip: View {
             return String(name.dropFirst(prefix.count))
         }
         return name
+    }
+}
+
+/// Up to three of a commit's branch and tag labels, as many as fit whole, and "+N" for the others. When not even the
+/// first fits whole, it is shortened.
+struct RefLabels: View {
+    var refs: [String]
+    var spacing: CGFloat
+
+    init(refs: [String], spacing: CGFloat) {
+        self.refs = RefChip.ordered(refs)
+        self.spacing = spacing
+    }
+
+    var body: some View {
+        // The first that fits whole; when none does, the last, made to fit.
+        ViewThatFits(in: .horizontal) {
+            if refs.count >= 3 { labels(3) }
+            if refs.count >= 2 { labels(2) }
+            labels(1)
+        }
+    }
+
+    private func labels(_ count: Int) -> some View {
+        HStack(spacing: spacing) {
+            ForEach(refs.prefix(count), id: \.self) { ref in RefChip(ref: ref) }
+            if refs.count > count {
+                Text("+\(refs.count - count)")
+                    .font(.ui(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.difText3)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
+/// A commit's labels, then its subject. The labels never crowd the subject out: it keeps half the width, or all it
+/// needs when that is less, and the labels make do with the rest.
+struct LabelsAndSubject: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let ideal = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0))
+        return CGSize(width: proposal.width ?? ideal, height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subject = subviews.last else { return }
+        var x = bounds.minX
+        if subviews.count > 1 {
+            let kept = min(subject.sizeThatFits(.unspecified).width, bounds.width / 2)
+            let room = ProposedViewSize(width: max(bounds.width - kept - spacing, 0), height: bounds.height)
+            subviews[0].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: room)
+            x += subviews[0].sizeThatFits(room).width + spacing
+        }
+        subject.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                      proposal: ProposedViewSize(width: max(bounds.maxX - x, 0), height: bounds.height))
     }
 }
 

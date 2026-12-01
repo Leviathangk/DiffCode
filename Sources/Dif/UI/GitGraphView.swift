@@ -283,15 +283,14 @@ private struct GraphRowView: View {
         let commit = row.commit
         HStack(spacing: 8) {
             Color.clear.frame(width: GraphLanes.width(lanes: lanes)) // the lanes are drawn by the overlay
-            ForEach(commit.refs.prefix(3), id: \.self) { ref in RefChip(ref: ref) }
-            if commit.refs.count > 3 {
-                Text("+\(commit.refs.count - 3)").font(.ui(size: 10, weight: .semibold)).foregroundStyle(Color.difText3)
+            LabelsAndSubject(spacing: 8) {
+                if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
+                Text(commit.subject)
+                    .font(.ui(size: 12.5))
+                    .foregroundStyle(Color.difText)
+                    .lineLimit(1)
             }
-            Text(commit.subject)
-                .font(.ui(size: 12.5))
-                .foregroundStyle(Color.difText)
-                .lineLimit(1)
-            Spacer(minLength: 8)
+            .padding(.trailing, 16) // with the spacing, 24 points to the author
             Text(commit.author)
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
