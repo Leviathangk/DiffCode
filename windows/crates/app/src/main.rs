@@ -31,12 +31,14 @@ fn check_clusters(backend: &dyn diffcode_ui::paint::Backend) {
             assert!(pair[0].0 < pair[1].0 && text.is_char_boundary(pair[1].0), "{text}: {clusters:?}");
             assert!(pair[1].1 >= pair[0].1 - 0.01, "{text}: {clusters:?}");
         }
+        // Pango puts a line's end (its width, and the caret there) on a whole pixel.
         let end = clusters.last().unwrap().1;
-        assert!((end - layout.size().w).abs() < 1.0, "{text}: ends at {end}, laid out {}", layout.size().w);
+        assert!((end - layout.size().w).abs() < 1.01, "{text}: ends at {end}, laid out {}", layout.size().w);
         if ltr {
-            for &(i, x) in &clusters {
+            for (k, &(i, x)) in clusters.iter().enumerate() {
                 let caret = layout.caret(i).x;
-                assert!((x - caret).abs() < 0.75, "{text} at {i}: {x}, caret {caret}");
+                let slack = if k + 1 == clusters.len() { 1.01 } else { 0.75 };
+                assert!((x - caret).abs() < slack, "{text} at {i}: {x}, caret {caret}");
             }
         }
     }
