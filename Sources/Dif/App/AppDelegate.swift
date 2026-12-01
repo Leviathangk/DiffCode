@@ -234,6 +234,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.visibilityChanged()
     }
 
+    // In full screen the empty toolbar (there only to centre the traffic lights on our headers) would stay at the top
+    // as an opaque strip over the header row. It slides away with the menu bar instead, and comes back with it when
+    // the pointer reaches the top of the screen. The toolbar itself is left alone, so the title bar is the same height
+    // again after leaving full screen.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = [])
+        -> NSApplication.PresentationOptions {
+        proposedOptions.union([.autoHideToolbar, .autoHideMenuBar])
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) { store.isFullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { store.isFullScreen = false }
 
