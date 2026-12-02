@@ -214,7 +214,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                 if picked {
                     ui.round(radio, rs / 2.0, t.accent);
                     let dot = t.s(5.0);
-                    ui.round(Rect::new(radio.center().x - dot / 2.0, radio.center().y - dot / 2.0, dot, dot), dot / 2.0, Color::WHITE);
+                    ui.round(Rect::new(radio.center().x - dot / 2.0, radio.center().y - dot / 2.0, dot, dot), dot / 2.0, t.on_accent);
                 } else {
                     ui.painter.stroke_round_rect(radio.inset_xy(0.6, 0.6), rs / 2.0, t.s(1.2), t.text3);
                 }
@@ -393,7 +393,11 @@ fn dialog_button(ui: &mut Ui, id: Id, rect: Rect, title: &str, keys: &str, style
     };
     let alpha = if enabled { 1.0 } else { 0.45 };
     ui.round(rect, t.s(8.0), fill.alpha(alpha));
-    let color = if style == ButtonStyle::Plain { t.text } else { Color::WHITE };
+    let color = match style {
+        ButtonStyle::Plain => t.text,
+        ButtonStyle::Primary => t.on_accent,
+        ButtonStyle::Destructive => Color::WHITE,
+    };
     let tf = t.font_w(12.5, Weight::Semibold);
     let kf = t.font_w(10.5, Weight::Medium);
     let tw = ui.text_width(title, tf).ceil();

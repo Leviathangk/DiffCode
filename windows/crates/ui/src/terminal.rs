@@ -25,7 +25,7 @@ use crate::app::project::ProjectId;
 use crate::core::lf;
 use crate::input::{Key, Modifiers, MouseButton};
 use crate::platform::Waker;
-use crate::theme::Scheme;
+use crate::theme_file::{Colors, Slot};
 
 pub type SessionId = u64;
 
@@ -589,7 +589,8 @@ pub fn mouse_report(mode: TermMode, button: Option<MouseButton>, wheel: Option<b
 
 // MARK: - Colours
 
-/// The terminal's palette: a background, a foreground and the 16 ANSI colours, light or dark, in each colour scheme.
+/// The terminal's palette: a background, a foreground and the 16 ANSI colours, from one side of the colour scheme.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     pub background: u32,
     pub foreground: u32,
@@ -599,42 +600,40 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(scheme: Scheme, dark: bool) -> Palette {
-        if scheme == Scheme::Solarized {
-            // Solarized's own sixteen: base02, the accents, base2, then base03, orange, base01, base00, base0, violet,
-            // base1 and base3 as the bright ones. Only the background, text and cursor differ between light and dark.
-            let ansi = [
-                0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5, 0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496,
-                0x6C71C4, 0x93A1A1, 0xFDF6E3,
-            ];
-            return if dark {
-                Palette { background: 0x002B36, foreground: 0x839496, cursor: 0x93A1A1, selection: (0x268BD2, 0.40), ansi }
-            } else {
-                Palette { background: 0xFDF6E3, foreground: 0x657B83, cursor: 0x586E75, selection: (0x268BD2, 0.28), ansi }
-            };
+    /// One side of a scheme. The terminal's colours are opaque: alpha only counts for the selection.
+    pub fn of(colors: &Colors) -> Palette {
+        let rgb = |slot: Slot| colors[slot] >> 8;
+        let mut ansi = [0; 16];
+        for (i, slot) in [
+            Slot::AnsiBlack,
+            Slot::AnsiRed,
+            Slot::AnsiGreen,
+            Slot::AnsiYellow,
+            Slot::AnsiBlue,
+            Slot::AnsiMagenta,
+            Slot::AnsiCyan,
+            Slot::AnsiWhite,
+            Slot::AnsiBrightBlack,
+            Slot::AnsiBrightRed,
+            Slot::AnsiBrightGreen,
+            Slot::AnsiBrightYellow,
+            Slot::AnsiBrightBlue,
+            Slot::AnsiBrightMagenta,
+            Slot::AnsiBrightCyan,
+            Slot::AnsiBrightWhite,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ansi[i] = rgb(slot);
         }
-        if dark {
-            Palette {
-                background: 0x1E1F22,
-                foreground: 0xBCBEC4,
-                cursor: 0x548AF7,
-                selection: (0x2F65CA, 0.55),
-                ansi: [
-                    0x2B2D30, 0xF75464, 0x6AAB73, 0xD6BF55, 0x56A8F5, 0xC77DBB, 0x2AACB8, 0xBCBEC4, 0x6F737A, 0xFA6675, 0x7EC482, 0xE0CE6B, 0x70B7FF,
-                    0xD897CE, 0x4FC4CF, 0xF0F1F2,
-                ],
-            }
-        } else {
-            Palette {
-                background: 0xFFFFFF,
-                foreground: 0x1F2329,
-                cursor: 0x3574F0,
-                selection: (0x3574F0, 0.28),
-                ansi: [
-                    0x1F2329, 0xC7392F, 0x1E8A34, 0x9A7300, 0x1F5FD0, 0x9A3FA6, 0x17858A, 0x8C8F99, 0x5A5E69, 0xE5534B, 0x2DA44E, 0xB8860B, 0x3574F0,
-                    0xB85CC4, 0x1BA3A8, 0xA2A6B3,
-                ],
-            }
+        let selection = colors[Slot::TerminalSelection];
+        Palette {
+            background: rgb(Slot::TerminalBackground),
+            foreground: rgb(Slot::TerminalForeground),
+            cursor: rgb(Slot::TerminalCursor),
+            selection: (selection >> 8, (selection & 0xFF) as f32 / 255.0),
+            ansi,
         }
     }
 
@@ -773,7 +772,7 @@ mod tests {
 
     #[test]
     fn palette_cube() {
-        let p = Palette::new(Scheme::Default, true);
+        let p = Palette::of(&crate::theme_file::standard().dark);
         assert_eq!(p.indexed(16), 0x000000);
         assert_eq!(p.indexed(231), 0xFFFFFF);
         assert_eq!(p.indexed(232), 0x080808);
@@ -781,11 +780,14 @@ mod tests {
 
     #[test]
     fn solarized_terminals_share_the_sixteen_and_swap_the_background() {
-        let (light, dark) = (Palette::new(Scheme::Solarized, false), Palette::new(Scheme::Solarized, true));
+        let solarized = crate::theme_file::builtin("solarized").unwrap();
+        let (light, dark) = (Palette::of(&solarized.light), Palette::of(&solarized.dark));
         assert_eq!(light.ansi, dark.ansi);
         assert_eq!((light.background, light.foreground), (0xFDF6E3, 0x657B83));
         assert_eq!((dark.background, dark.foreground), (0x002B36, 0x839496));
         assert_eq!(light.indexed(4), 0x268BD2);
-        assert_eq!(Palette::new(Scheme::Default, false).background, 0xFFFFFF);
+        assert_eq!(Palette::of(&crate::theme_file::standard().light).background, 0xFFFFFF);
+        let dracula = Palette::of(&crate::theme_file::builtin("dracula").unwrap().dark);
+        assert_eq!((dracula.background, dracula.ansi[1], dracula.ansi[15]), (0x282A36, 0xFF5555, 0xFFFFFF));
     }
 }

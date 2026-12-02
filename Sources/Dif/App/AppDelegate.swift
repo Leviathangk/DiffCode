@@ -178,6 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         store.visibilityChanged()
+        // A theme file edited meanwhile shows its new colours; one added to the folder is listed.
+        ThemeLibrary.shared.reloadIfChanged()
     }
 
     func applicationDidResignActive(_ notification: Notification) {

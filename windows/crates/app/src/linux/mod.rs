@@ -18,7 +18,7 @@ use std::sync::Arc;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpGet, Platform, Program, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{Id, Ui, UiState};
 
@@ -739,22 +739,45 @@ struct LinuxPlatform {
     clipboard: LinuxClipboard,
 }
 
+impl LinuxPlatform {
+    /// A modal file dialog over the window, with Cancel and `accept`.
+    fn file_dialog(&self, title: &str, action: gtk::FileChooserAction, accept: &str) -> gtk::FileChooserDialog {
+        let dialog = gtk::FileChooserDialog::builder()
+            .title(title)
+            .transient_for(&self.window)
+            .modal(true)
+            .destroy_with_parent(true)
+            .action(action)
+            .build();
+        dialog.add_button(&diffcode_core::lang::l("Cancel", "取消"), gtk::ResponseType::Cancel);
+        dialog.add_button(accept, gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Accept);
+        dialog
+    }
+}
+
+/// Files of `kind` and, with `any`, every file.
+fn add_file_filters(dialog: &gtk::FileChooserDialog, kind: &FileKind, any: bool) {
+    let pattern = format!("*.{}", kind.extension);
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(&format!("{} ({pattern})", kind.name)));
+    filter.add_pattern(&pattern);
+    dialog.add_filter(filter);
+    if any {
+        let all = gtk::FileFilter::new();
+        all.set_name(Some(&diffcode_core::lang::l("All Files", "所有文件")));
+        all.add_pattern("*");
+        dialog.add_filter(all);
+    }
+}
+
 impl Platform for LinuxPlatform {
     fn clipboard(&mut self) -> &mut dyn Clipboard {
         &mut self.clipboard
     }
 
     fn pick_folder(&mut self, title: &str) -> Option<PathBuf> {
-        let dialog = gtk::FileChooserDialog::builder()
-            .title(title)
-            .transient_for(&self.window)
-            .modal(true)
-            .destroy_with_parent(true)
-            .action(gtk::FileChooserAction::SelectFolder)
-            .build();
-        dialog.add_button(&diffcode_core::lang::l("Cancel", "取消"), gtk::ResponseType::Cancel);
-        dialog.add_button(&diffcode_core::lang::l("Select", "选择"), gtk::ResponseType::Accept);
-        dialog.set_default_response(gtk::ResponseType::Accept);
+        let dialog = self.file_dialog(title, gtk::FileChooserAction::SelectFolder, &diffcode_core::lang::l("Select", "选择"));
         let path = if dialog.run() == gtk::ResponseType::Accept {
             dialog.filename()
         } else {
@@ -773,8 +796,32 @@ impl Platform for LinuxPlatform {
         })
     }
 
+    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
+        let dialog = self.file_dialog(title, gtk::FileChooserAction::Open, &diffcode_core::lang::l("Open", "打开"));
+        add_file_filters(&dialog, kind, true);
+        let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
+        dialog.close();
+        path
+    }
+
+    fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        let dialog = self.file_dialog(title, gtk::FileChooserAction::Save, &diffcode_core::lang::l("Save", "保存"));
+        add_file_filters(&dialog, kind, false);
+        // Replacing a file that is there is asked about first.
+        dialog.set_do_overwrite_confirmation(true);
+        dialog.set_current_name(name);
+        let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
+        dialog.close();
+        path
+    }
+
     fn open_url(&mut self, url: &str) {
         let _ = gtk::gio::AppInfo::launch_default_for_uri(url, None::<&gtk::gio::AppLaunchContext>);
+    }
+
+    fn open_folder(&mut self, path: &Path) {
+        let uri = gtk::gio::File::for_path(path).uri();
+        let _ = gtk::gio::AppInfo::launch_default_for_uri(&uri, None::<&gtk::gio::AppLaunchContext>);
     }
 
     fn reveal(&mut self, path: &Path) {

@@ -12,7 +12,7 @@ struct DialogView: View {
     private var tint: Color {
         switch request.style {
         case .destructive: return Color.difRemoved
-        case .caution: return Color.orange
+        case .caution: return Color.difWarning
         case .info: return Color.difAccent
         }
     }
@@ -257,7 +257,7 @@ struct DialogButton: View {
                     .font(.ui(size: 10.5, weight: .medium, design: .rounded))
                     .opacity(0.6)
             }
-            .foregroundStyle(style == .plain ? Color.difText : Color.white)
+            .foregroundStyle(style == .plain ? Color.difText : style == .primary ? Color.difOnAccent : Color.white)
             .padding(.horizontal, 14)
             .frame(minWidth: UI.s(84))
             .frame(height: UI.s(30))

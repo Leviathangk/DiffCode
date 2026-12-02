@@ -220,12 +220,12 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     ui.round(cb, t.s(6.0), fill);
     let mut bx = cb.x + t.s(11.0);
     if committing {
-        components::spinner(ui, Point::new(bx + t.s(6.0), cy), t.s(6.0), Color::WHITE);
+        components::spinner(ui, Point::new(bx + t.s(6.0), cy), t.s(6.0), t.on_accent);
         bx += spin;
     }
-    ui.label_with(Rect::new(bx, cb.y, tw + 1.0, cb.h), &title, font, Color::WHITE, Align::Left, Overflow::Clip);
+    ui.label_with(Rect::new(bx, cb.y, tw + 1.0, cb.h), &title, font, t.on_accent, Align::Left, Overflow::Clip);
     bx += tw + t.s(6.0);
-    ui.label_with(Rect::new(bx, cb.y, hw + 1.0, cb.h), hint, hint_font, Color::WHITE.alpha(0.65), Align::Left, Overflow::Clip);
+    ui.label_with(Rect::new(bx, cb.y, hw + 1.0, cb.h), hint, hint_font, t.on_accent.alpha(0.65), Align::Left, Overflow::Clip);
     let tip = if let Some(operation) = s.operation {
         if operation != RepoOperation::Merge {
             let command = operation.command();

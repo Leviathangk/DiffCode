@@ -23,6 +23,7 @@ pub mod search;
 pub mod settings;
 pub mod stash_actions;
 pub mod terminal;
+pub mod themes;
 pub mod update;
 pub mod viewer;
 
@@ -180,6 +181,9 @@ impl MenuItem {
 /// What the app needs the window or the system for, done at the end of the frame.
 pub enum PlatformRequest {
     PickFolder { title: String, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    PickFile { title: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    SaveFile { title: String, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    OpenFolder(PathBuf),
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -206,6 +210,8 @@ pub struct RecentFile {
 
 pub struct App {
     pub settings: Settings,
+    /// The colour scheme `settings.scheme` names, read.
+    pub themes: themes::Themes,
     pub viewer: Viewer,
     pub projects: Vec<Project>,
     pub selected: Option<ProjectId>,
@@ -289,8 +295,10 @@ impl App {
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
+        let themes = themes::Themes::load(&settings.scheme, settings.themes_dir().as_deref());
         App {
             settings,
+            themes,
             viewer,
             projects: Vec::new(),
             selected: None,
@@ -1701,7 +1709,7 @@ fn neighbour(files: &[FileChange], selected: Option<&str>, delta: i32) -> Option
 impl Program for App {
     fn theme(&mut self, system_dark: bool) -> Theme {
         self.system_dark = system_dark;
-        let mut theme = Theme::new(self.settings.scheme, self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
+        let mut theme = Theme::new(self.themes.spec(), self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
         theme.code_family = self.settings.code_font.as_deref().map(Arc::from);
         theme.terminal_family = self.settings.terminal_font.as_deref().map(Arc::from);
         theme
@@ -1716,6 +1724,8 @@ impl Program for App {
             self.window_active = *active;
         }
         if let Some(Event::FocusChanged(true)) = &ui.event {
+            // Back from editing the theme file in use: its new colours.
+            self.themes.reload_if_changed();
             // Back from installing Git: no need to look for the button.
             if self.git_missing {
                 self.check_git_again();
@@ -1789,6 +1799,17 @@ impl Program for App {
                         then(self, path);
                     }
                 }
+                PlatformRequest::PickFile { title, kind, then } => {
+                    if let Some(path) = platform.pick_file(&title, &kind) {
+                        then(self, path);
+                    }
+                }
+                PlatformRequest::SaveFile { title, name, kind, then } => {
+                    if let Some(path) = platform.save_file(&title, &name, &kind) {
+                        then(self, path);
+                    }
+                }
+                PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),

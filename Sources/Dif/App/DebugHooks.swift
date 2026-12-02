@@ -9,6 +9,7 @@ import AppKit
 ///     DIF_SNAPSHOT_SCREEN=1                           …as composited on screen rather than re-rendered
 ///     DIF_BENCH=1                                     print scroll timings and quit
 ///     DIF_SIZE=1400x860  DIF_DELAY=1.2                window size / seconds before the first action
+///     DIF_THEMES_DIR=/path/themes                     the themes folder, instead of the real one
 /// Where in its window a synthesized event happened; a CoreGraphics call with no public header, for test runs only.
 @_silgen_name("CGEventSetWindowLocation")
 private func CGEventSetWindowLocation(_ event: CGEvent, _ location: CGPoint)
@@ -68,8 +69,13 @@ enum DebugHooks {
         case "light": store.settings.appearance = .light; store.settings.applyAppearance()
         case "dark": store.settings.appearance = .dark; store.settings.applyAppearance()
         case "scheme":
-            // "scheme:solarized" / "scheme:default", as picked in Settings.
-            if let scheme = Scheme(rawValue: argument) { store.settings.chooseScheme(scheme) }
+            // "scheme:dracula" / "scheme:custom:Mine", as Settings keeps them.
+            store.settings.chooseScheme(argument)
+        case "importtheme":
+            // "importtheme:/path/theme.json", as if picked by Import Theme… (DIF_THEMES_DIR keeps it out of the real folder).
+            store.importTheme(from: URL(fileURLWithPath: argument))
+        case "exporttheme":
+            store.exportTheme(to: URL(fileURLWithPath: argument))
         case "log": store.setTab(.log)
         case "changes": store.setTab(.changes)
         case "project":

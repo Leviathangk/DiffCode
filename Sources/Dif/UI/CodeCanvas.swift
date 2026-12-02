@@ -262,7 +262,7 @@ final class CodeCanvasView: NSView {
         }
     }
 
-    private(set) var theme: CanvasTheme = .dark
+    private(set) var theme: CanvasTheme = .placeholder
 
     /// Long lines break into as many rows as they need to fit the pane, and nothing scrolls sideways.
     var wrapsLines = false {
@@ -594,9 +594,13 @@ final class CodeCanvasView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let scheme = Settings.shared.scheme
-        guard dark != theme.isDark || scheme != theme.scheme else { return }
-        theme = CanvasTheme.of(scheme, dark: dark)
+        let library = ThemeLibrary.shared
+        guard dark != theme.isDark || library.revision != theme.revision else { return }
+        theme = library.canvasTheme(dark: dark)
+        // The gutter's ticks and buttons are drawn in the scheme's colours, and kept by light or dark only.
+        tickGlyphs.removeAll()
+        conflictGlyphs.removeAll()
+        revertGlyphs.removeAll()
         invalidateTextCaches()
         invalidate(.everything)
     }
@@ -2326,7 +2330,7 @@ final class CodeCanvasView: NSView {
             context.addPath(box)
             context.setFillColor(hot ? (theme.accent.copy(alpha: 0.82) ?? theme.accent) : theme.accent)
             context.fillPath()
-            context.setStrokeColor(NSColor.white.cgColor)
+            context.setStrokeColor(theme.onAccent)
             context.setLineWidth(max(1.6, size * 0.13))
             context.setLineCap(.round)
             context.setLineJoin(.round)
@@ -2402,7 +2406,7 @@ final class CodeCanvasView: NSView {
         let key = "\(title)|\(hot)|\(prominent)|\(theme.isDark)|\(scale)|\(fontSize)"
         if let cached = conflictGlyphs[key] { return cached }
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let ink: NSColor = hot ? .white : (prominent ? NSColor(cgColor: theme.accent) ?? .systemBlue : NSColor(cgColor: theme.gutterTextStrong) ?? .gray)
+        let ink: NSColor = hot ? NSColor(cgColor: theme.onAccent) ?? .white : (prominent ? NSColor(cgColor: theme.accent) ?? .systemBlue : NSColor(cgColor: theme.gutterTextStrong) ?? .gray)
         let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: ink])
         let textSize = text.size()
         let size = CGSize(width: ceil(textSize.width + 14), height: ceil(min(codeFont.lineHeight - 2, textSize.height + 4)))
@@ -2452,7 +2456,7 @@ final class CodeCanvasView: NSView {
         NSGraphicsContext.restoreGraphicsState()
         // Keep the symbol's shape, replace its colour.
         context.setBlendMode(.sourceIn)
-        context.setFillColor(hot ? NSColor.white.cgColor : theme.gutterTextStrong)
+        context.setFillColor(hot ? theme.onAccent : theme.gutterTextStrong)
         context.fill(rect)
         let image = context.makeImage()
         revertGlyphs[key] = image

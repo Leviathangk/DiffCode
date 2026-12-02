@@ -62,40 +62,19 @@ struct TerminalTheme {
     /// The 16 ANSI colours: black, red, green, yellow, blue, magenta, cyan, white, then their bright versions.
     let ansi: [UInt32]
 
-    static let dark = TerminalTheme(
-        background: 0x1E1F22, foreground: 0xBCBEC4, cursor: 0x548AF7,
-        selection: NSColor(hex: 0x2F65CA, alpha: 0.55),
-        ansi: [0x2B2D30, 0xF75464, 0x6AAB73, 0xD6BF55, 0x56A8F5, 0xC77DBB, 0x2AACB8, 0xBCBEC4,
-               0x6F737A, 0xFA6675, 0x7EC482, 0xE0CE6B, 0x70B7FF, 0xD897CE, 0x4FC4CF, 0xF0F1F2])
-
-    static let light = TerminalTheme(
-        background: 0xFFFFFF, foreground: 0x1F2329, cursor: 0x3574F0,
-        selection: NSColor(hex: 0x3574F0, alpha: 0.28),
-        ansi: [0x1F2329, 0xC7392F, 0x1E8A34, 0x9A7300, 0x1F5FD0, 0x9A3FA6, 0x17858A, 0x8C8F99,
-               0x5A5E69, 0xE5534B, 0x2DA44E, 0xB8860B, 0x3574F0, 0xB85CC4, 0x1BA3A8, 0xA2A6B3])
-
-    /// Solarized's own sixteen: base02, the accents, base2, then base03, orange, base01, base00, base0, violet, base1
-    /// and base3 as the bright ones. Only the background, text and cursor differ between light and dark.
-    private static let solarizedANSI: [UInt32] = [0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
-                                                 0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3]
-
-    static let solarizedDark = TerminalTheme(
-        background: 0x002B36, foreground: 0x839496, cursor: 0x93A1A1,
-        selection: NSColor(hex: 0x268BD2, alpha: 0.40),
-        ansi: solarizedANSI)
-
-    static let solarizedLight = TerminalTheme(
-        background: 0xFDF6E3, foreground: 0x657B83, cursor: 0x586E75,
-        selection: NSColor(hex: 0x268BD2, alpha: 0.28),
-        ansi: solarizedANSI)
+    /// One side of a scheme. The terminal's own colours are opaque; only the selection keeps its alpha.
+    init(_ colors: ThemeColors) {
+        background = colors[.terminalBackground] >> 8
+        foreground = colors[.terminalForeground] >> 8
+        cursor = colors[.terminalCursor] >> 8
+        selection = NSColor(rgba: colors[.terminalSelection])
+        ansi = ThemeSlot.ansi.map { colors[$0] >> 8 }
+    }
 
     @MainActor
     static func current(for appearance: NSAppearance) -> TerminalTheme {
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        switch Settings.shared.scheme {
-        case .standard: return dark ? .dark : .light
-        case .solarized: return dark ? .solarizedDark : .solarizedLight
-        }
+        return TerminalTheme(ThemeLibrary.shared.spec.side(dark: dark))
     }
 }
 

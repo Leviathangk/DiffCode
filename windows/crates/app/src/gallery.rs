@@ -186,7 +186,7 @@ pub struct GalleryProgram {
 
 impl diffcode_ui::platform::Program for GalleryProgram {
     fn theme(&mut self, system_dark: bool) -> diffcode_ui::theme::Theme {
-        diffcode_ui::theme::Theme::new(diffcode_ui::theme::Scheme::Default, system_dark, 13.0, 13.0)
+        diffcode_ui::theme::Theme::new(diffcode_ui::theme_file::standard(), system_dark, 13.0, 13.0)
     }
 
     fn frame(&mut self, ui: &mut Ui, platform: &mut dyn diffcode_ui::platform::Platform) {

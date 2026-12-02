@@ -17,7 +17,7 @@ use std::time::Instant;
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{HttpGet, Platform, Program, Waker, WindowCommand};
+use diffcode_ui::platform::{FileKind, HttpGet, Platform, Program, Waker, WindowCommand};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
@@ -43,7 +43,7 @@ use windows::Win32::System::Ole::{
     CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, WaitForSingleObject};
@@ -1301,6 +1301,37 @@ impl Clipboard for WinClipboard {
     }
 }
 
+/// Where a file dialog's pick is on disk.
+unsafe fn item_path(item: &IShellItem) -> Option<PathBuf> {
+    let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let path = name.to_string().ok();
+    CoTaskMemFree(Some(name.0 as *const _));
+    path.map(PathBuf::from)
+}
+
+/// A file dialog's filters, as (name, pattern): files of `kind` and, with `any`, every file.
+fn file_types(kind: &FileKind, any: bool) -> Vec<(HSTRING, HSTRING)> {
+    let pattern = format!("*.{}", kind.extension);
+    let mut types = vec![(HSTRING::from(format!("{} ({pattern})", kind.name)), HSTRING::from(pattern))];
+    if any {
+        types.push((HSTRING::from(diffcode_ui::core::lang::l("All Files (*.*)", "所有文件 (*.*)")), HSTRING::from("*.*")));
+    }
+    types
+}
+
+/// `types` as the dialog takes them; they point into `types`, which must outlive them.
+fn filter_specs(types: &[(HSTRING, HSTRING)]) -> Vec<COMDLG_FILTERSPEC> {
+    types.iter().map(|(name, pattern)| COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(pattern.as_ptr()) }).collect()
+}
+
+/// Opens a file dialog in Documents until Windows remembers a folder of the user's own for DiffCode. Without it the
+/// dialog starts in the working folder, which can be DiffCode's install folder: an export would end up out of sight.
+unsafe fn start_in_documents(dialog: &IFileDialog) {
+    if let Ok(documents) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
+        let _ = dialog.SetDefaultFolder(&documents);
+    }
+}
+
 struct WinPlatform {
     hwnd: HWND,
     quit: bool,
@@ -1329,17 +1360,50 @@ impl Platform for WinPlatform {
             dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
             let _ = dialog.SetTitle(&HSTRING::from(title));
             dialog.Show(Some(self.hwnd)).ok()?;
-            let item = dialog.GetResult().ok()?;
-            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let path = name.to_string().ok();
-            CoTaskMemFree(Some(name.0 as *const _));
-            path.map(PathBuf::from)
+            item_path(&dialog.GetResult().ok()?)
+        }
+    }
+
+    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
+        let types = file_types(kind, true);
+        unsafe {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let options = dialog.GetOptions().ok()?;
+            dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
+            let _ = dialog.SetTitle(&HSTRING::from(title));
+            let _ = dialog.SetFileTypes(&filter_specs(&types));
+            start_in_documents(&dialog);
+            dialog.Show(Some(self.hwnd)).ok()?;
+            item_path(&dialog.GetResult().ok()?)
+        }
+    }
+
+    fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        let types = file_types(kind, false);
+        unsafe {
+            let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let options = dialog.GetOptions().ok()?;
+            // Replacing a file that is there is asked about first.
+            dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT).ok()?;
+            let _ = dialog.SetTitle(&HSTRING::from(title));
+            let _ = dialog.SetFileTypes(&filter_specs(&types));
+            let _ = dialog.SetDefaultExtension(&HSTRING::from(kind.extension.as_str()));
+            let _ = dialog.SetFileName(&HSTRING::from(name));
+            start_in_documents(&dialog);
+            dialog.Show(Some(self.hwnd)).ok()?;
+            item_path(&dialog.GetResult().ok()?)
         }
     }
 
     fn open_url(&mut self, url: &str) {
         unsafe {
             ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
+
+    fn open_folder(&mut self, path: &Path) {
+        unsafe {
+            ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
         }
     }
 

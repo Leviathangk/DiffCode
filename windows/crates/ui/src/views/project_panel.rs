@@ -613,7 +613,7 @@ fn banner_button(ui: &mut Ui, id: Id, x: f32, cy: f32, title: &str, prominent: b
     };
     let alpha = if enabled { 1.0 } else { 0.45 };
     ui.round(rect, t.s(6.0), fill.alpha(alpha));
-    ui.label_with(rect, title, font, (if prominent { Color::WHITE } else { t.text }).alpha(alpha), Align::Center, Overflow::Clip);
+    ui.label_with(rect, title, font, (if prominent { t.on_accent } else { t.text }).alpha(alpha), Align::Center, Overflow::Clip);
     ui.tooltip(&r, tip);
     (r.clicked && enabled, w)
 }

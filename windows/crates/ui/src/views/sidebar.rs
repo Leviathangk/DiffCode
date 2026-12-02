@@ -257,7 +257,7 @@ fn project_row(app: &mut App, ui: &mut Ui, id: ProjectId, row: Rect, tree: proje
         ui.tooltip(&hover, message);
         right = w.x - t.s(4.0);
     } else if count > 0 {
-        let (fill, color) = if selected { (t.accent, Color::WHITE) } else { (t.chip, t.text2) };
+        let (fill, color) = if selected { (t.accent, t.on_accent) } else { (t.chip, t.text2) };
         let b = badge(ui, right, row.center().y, &count.to_string(), fill, color);
         right = b.x - t.s(4.0);
     }

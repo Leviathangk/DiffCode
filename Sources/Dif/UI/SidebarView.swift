@@ -358,7 +358,7 @@ private struct ProjectRow: View {
             } else if changes > 0 {
                 Text("\(changes)")
                     .font(.ui(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(isSelected ? Color.white : Color.difText2)
+                    .foregroundStyle(isSelected ? Color.difOnAccent : Color.difText2)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background(Capsule().fill(isSelected ? Color.difAccent : Color.difChip))

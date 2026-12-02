@@ -441,7 +441,7 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, path: &str, rect: Rec
     let w = ui.text_width(&label, font).ceil() + t.s(20.0);
     let b = Rect::new(rect.right() - t.s(12.0) - w, cy - t.s(12.0), w, t.s(24.0));
     let r = ui.interact(Id::new("mark-resolved"), b);
-    let (fill, color) = if count == 0 { (t.accent, Color::WHITE) } else { (t.text.alpha(0.1), t.text) };
+    let (fill, color) = if count == 0 { (t.accent, t.on_accent) } else { (t.text.alpha(0.1), t.text) };
     ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
     ui.label_with(b, &label, font, color, Align::Center, Overflow::Clip);
     if r.clicked {

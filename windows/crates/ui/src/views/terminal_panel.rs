@@ -420,7 +420,7 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     let t = ui.theme;
     let tid = ids::terminal(id);
     let scroll_id = Id::new("terminal-scrollbar").with(id);
-    let palette = Palette::new(t.scheme, t.dark);
+    let palette = &t.terminal;
     ui.fill(body, Color::hex(palette.background));
     let inner = body.inset_by(10.0, 4.0, 4.0, 4.0);
     let font = Font::terminal(app.settings.terminal_font_size);
@@ -442,7 +442,7 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     let r = ui.interact(tid, body);
     let Some(s) = app.terminals.session(id) else { return };
     let (columns, lines) = s.grid;
-    let screen = read_screen(s, &palette, columns, lines);
+    let screen = read_screen(s, palette, columns, lines);
     let mouse_mode = screen.mode.intersects(MOUSE_MODES);
     let to_cell = |p: Point| -> (usize, usize, Side) {
         let fx = ((p.x - inner.x) / cell.w).max(0.0);

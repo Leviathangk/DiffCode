@@ -21,7 +21,7 @@ struct CommitCheckbox: View {
                 if state != .off {
                     Image(systemName: state == .on ? "checkmark" : "minus")
                         .font(.ui(size: 7.5, weight: .heavy))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color.difOnAccent)
                 }
             }
             .frame(width: UI.s(12), height: UI.s(12))
@@ -156,7 +156,7 @@ struct CommitPanel: View {
                          : amend ? L("Amend Commit", "修改提交") : L("Commit", "提交")).font(.ui(size: 12, weight: .semibold))
                     Text("⌘↩").font(.ui(size: 10, weight: .medium, design: .rounded)).opacity(0.65)
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.difOnAccent)
                 .padding(.horizontal, 11)
                 .frame(height: UI.s(24))
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.difAccent.opacity(canCommit ? 1 : 0.38)))

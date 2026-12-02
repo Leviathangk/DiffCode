@@ -2257,7 +2257,7 @@ impl CodeCanvas {
                 ui.painter.stroke_round_rect(r.inset(0.5), 4.0, 1.0, c.separator);
             }
             let s = (r.w * 0.72).round();
-            ui.icon(Icon::ArrowUndo, r.centered(Size::new(s, s)), if hot { Color::WHITE } else { c.gutter_text_strong });
+            ui.icon(Icon::ArrowUndo, r.centered(Size::new(s, s)), if hot { c.on_accent } else { c.gutter_text_strong });
         }
         let font = Font::ui((self.font().font.size - 1.0).clamp(10.0, 13.0)).weight(Weight::Semibold);
         for (rect, block, choice) in self.conflict_hits.clone() {
@@ -2271,7 +2271,7 @@ impl CodeCanvas {
             }
             let title = Self::conflict_choices().into_iter().find(|(ch, _)| *ch == choice).map(|(_, t)| t).unwrap_or_default();
             let ink = if hot {
-                Color::WHITE
+                c.on_accent
             } else if prominent {
                 c.accent
             } else {
@@ -2512,10 +2512,10 @@ fn draw_tick(ui: &mut Ui, r: Rect, state: Inclusion, hot: bool, c: &CanvasColors
     let w = (s * 0.13).max(1.6);
     let p = |x: f32, y: f32| Point::new(r.x + s * x, r.y + s * y);
     if state == Inclusion::On {
-        ui.painter.line(p(0.28, 0.49), p(0.44, 0.65), w, Color::WHITE);
-        ui.painter.line(p(0.44, 0.65), p(0.73, 0.34), w, Color::WHITE);
+        ui.painter.line(p(0.28, 0.49), p(0.44, 0.65), w, c.on_accent);
+        ui.painter.line(p(0.44, 0.65), p(0.73, 0.34), w, c.on_accent);
     } else {
-        ui.painter.line(p(0.3, 0.5), p(0.7, 0.5), w, Color::WHITE);
+        ui.painter.line(p(0.3, 0.5), p(0.7, 0.5), w, c.on_accent);
     }
 }
 

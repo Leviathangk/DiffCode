@@ -364,7 +364,7 @@ impl App {
                     }
                 }
                 TermEvent::ColorRequest(index, format) => {
-                    let palette = crate::terminal::Palette::new(self.settings.scheme, self.is_dark());
+                    let palette = crate::terminal::Palette::of(self.themes.spec().side(self.is_dark()));
                     if let Some(s) = self.terminals.session(id) {
                         s.write(format(palette.rgb(index)).into_bytes());
                     }

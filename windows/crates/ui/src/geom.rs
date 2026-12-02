@@ -240,6 +240,11 @@ impl Color {
         }
     }
 
+    /// A theme file's `0xRRGGBBAA`.
+    pub const fn rgba(value: u32) -> Color {
+        Color::hexa(value >> 8, (value & 0xFF) as f32 / 255.0)
+    }
+
     pub fn alpha(self, a: f32) -> Color {
         Color { a: self.a * a, ..self }
     }

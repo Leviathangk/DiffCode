@@ -352,7 +352,7 @@ struct BannerButton: View {
         Button(action: action) {
             Text(title)
                 .font(.ui(size: 11, weight: .semibold))
-                .foregroundStyle(prominent ? Color.white : Color.difText)
+                .foregroundStyle(prominent ? Color.difOnAccent : Color.difText)
                 .padding(.horizontal, 9)
                 .frame(height: UI.s(22))
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous)

@@ -689,14 +689,7 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
-            row(L("Color scheme", "配色方案")) {
-                Picker("", selection: Binding(get: { settings.scheme }, set: { settings.chooseScheme($0) })) {
-                    ForEach(Scheme.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: UI.s(240), alignment: .trailing)
-            }
+            row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
             VStack(alignment: .trailing, spacing: 8) {
                 row(L("Language", "语言")) {
                     Picker("", selection: Binding(get: { settings.language }, set: { settings.chooseLanguage($0) })) {
@@ -773,6 +766,35 @@ struct SettingsView: View {
         .pickerStyle(.menu)
         .labelsHidden()
         .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// The built-in schemes, the imported ones and the ways to add or change one (#26).
+    private func schemePicker(_ current: String) -> some View {
+        let library = ThemeLibrary.shared
+        let (importing, exporting, folder) = ("\u{0}import", "\u{0}export", "\u{0}folder")
+        let listed = BuiltinThemes.keys.contains(current) || library.customThemes.contains { $0.key == current }
+        return Picker("", selection: Binding(get: { current }, set: { key in
+            switch key {
+            case importing: store.presentImportTheme()
+            case exporting: store.presentExportTheme()
+            case folder: store.showThemesFolder()
+            default: store.settings.chooseScheme(key)
+            }
+        })) {
+            ForEach(BuiltinThemes.keys, id: \.self) { Text(BuiltinThemes.title($0)).tag($0) }
+            if !library.customThemes.isEmpty || !listed { Divider() }
+            ForEach(library.customThemes) { Text($0.name).tag($0.key) }
+            // A theme file that is gone: shown by its name, drawn in the default colours.
+            if !listed { Text(library.spec.name).tag(current) }
+            Divider()
+            Text(L("Import Theme…", "导入主题…")).tag(importing)
+            Text(L("Export Current Theme…", "导出当前主题…")).tag(exporting)
+            Text(L("Show Themes Folder", "打开主题文件夹")).tag(folder)
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+        .onAppear { library.refreshCustomThemes() }
     }
 
     /// The editors found here, the command in use when it is none of them, and a way to type a command.

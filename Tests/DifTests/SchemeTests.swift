@@ -2,7 +2,8 @@ import AppKit
 import XCTest
 @testable import DifKit
 
-/// The colour schemes Settings offers: DiffCode's own and Solarized, each with a light and a dark side.
+/// The colour schemes Settings offers, each with a light and a dark side: DiffCode's own, Solarized and Dracula built in
+/// (from `themes/`), and theme files (#26).
 @MainActor
 final class SchemeTests: XCTestCase {
     /// Notifications are posted on the main thread here, so a plain counter is enough.
@@ -20,30 +21,50 @@ final class SchemeTests: XCTestCase {
         return value
     }
 
-    func testEachSchemeHasALightAndADarkSide() {
-        XCTAssertEqual(rgb(Palette.standard.window, dark: false), 0xFFFFFF)
-        XCTAssertEqual(rgb(Palette.standard.window, dark: true), 0x1E1F22)
-        XCTAssertEqual(rgb(Palette.solarized.window, dark: false), 0xFDF6E3, "base3")
-        XCTAssertEqual(rgb(Palette.solarized.window, dark: true), 0x002B36, "base03")
-        XCTAssertEqual(rgb(Palette.solarized.sidebar, dark: false), 0xEEE8D5, "base2")
-        XCTAssertEqual(rgb(Palette.solarized.accent, dark: true), 0x268BD2)
-        XCTAssertEqual(rgb(Palette.solarized.status(.modified), dark: false), 0x268BD2)
-        XCTAssertEqual(rgb(Palette.solarized.status(nil), dark: false), rgb(Palette.solarized.textPrimary, dark: false))
+    func testEachSchemeHasALightAndADarkSide() throws {
+        let standard = ChromeColors(BuiltinThemes.standard)
+        let solarizedSpec = try XCTUnwrap(BuiltinThemes.spec("solarized"))
+        let solarized = ChromeColors(solarizedSpec)
+        XCTAssertEqual(rgb(standard.window, dark: false), 0xFFFFFF)
+        XCTAssertEqual(rgb(standard.window, dark: true), 0x1E1F22)
+        XCTAssertEqual(rgb(solarized.window, dark: false), 0xFDF6E3, "base3")
+        XCTAssertEqual(rgb(solarized.window, dark: true), 0x002B36, "base03")
+        XCTAssertEqual(rgb(solarized.sidebar, dark: false), 0xEEE8D5, "base2")
+        XCTAssertEqual(rgb(solarized.accent, dark: true), 0x268BD2)
+        XCTAssertEqual(rgb(solarized.status(.modified), dark: false), 0x268BD2)
+        XCTAssertEqual(rgb(solarized.status(nil), dark: false), rgb(solarized.textPrimary, dark: false))
 
-        for (scheme, dark) in [(Scheme.standard, false), (.standard, true), (.solarized, false), (.solarized, true)] {
-            let theme = CanvasTheme.of(scheme, dark: dark)
-            XCTAssertEqual(theme.scheme, scheme)
-            XCTAssertEqual(theme.isDark, dark)
-            XCTAssertEqual(Self.rgb(theme.background), rgb(Palette.of(scheme).window, dark: dark), "the diff sits on the window's colour")
-            XCTAssertEqual(theme.syntax.count, 10)
+        for key in BuiltinThemes.keys {
+            let spec = try XCTUnwrap(BuiltinThemes.spec(key))
+            for dark in [false, true] {
+                let theme = CanvasTheme(spec.side(dark: dark), dark: dark, revision: 7)
+                XCTAssertEqual(theme.revision, 7)
+                XCTAssertEqual(theme.isDark, dark)
+                XCTAssertEqual(Self.rgb(theme.background), rgb(ChromeColors(spec).window, dark: dark), "the diff sits on the window's colour")
+                XCTAssertEqual(Self.rgb(theme.accent), rgb(ChromeColors(spec).accent, dark: dark))
+                XCTAssertEqual(theme.syntax.count, 10)
+            }
         }
-        XCTAssertEqual(Self.rgb(CanvasTheme.solarizedLight.text), 0x657B83, "base00")
-        XCTAssertEqual(Self.rgb(CanvasTheme.solarizedDark.text), 0x839496, "base0")
-        XCTAssertEqual(Self.rgb(CanvasTheme.solarizedLight.syntax[1]), 0x859900, "keywords are green")
-        XCTAssertEqual(Self.rgb(CanvasTheme.light.removedMark), 0xE5534B)
-        XCTAssertEqual(TerminalTheme.solarizedLight.ansi, TerminalTheme.solarizedDark.ansi)
-        XCTAssertEqual(TerminalTheme.solarizedLight.background, 0xFDF6E3)
-        XCTAssertEqual(TerminalTheme.solarizedDark.background, 0x002B36)
+        let solarizedLight = CanvasTheme(solarizedSpec.light, dark: false, revision: 0)
+        let solarizedDark = CanvasTheme(solarizedSpec.dark, dark: true, revision: 0)
+        XCTAssertEqual(Self.rgb(solarizedLight.text), 0x657B83, "base00")
+        XCTAssertEqual(Self.rgb(solarizedDark.text), 0x839496, "base0")
+        XCTAssertEqual(Self.rgb(solarizedLight.syntax[1]), 0x859900, "keywords are green")
+        XCTAssertEqual(Self.rgb(CanvasTheme(BuiltinThemes.standard.light, dark: false, revision: 0).removedMark), 0xE5534B)
+        XCTAssertEqual(TerminalTheme(solarizedSpec.light).ansi, TerminalTheme(solarizedSpec.dark).ansi)
+        XCTAssertEqual(TerminalTheme(solarizedSpec.light).background, 0xFDF6E3)
+        XCTAssertEqual(TerminalTheme(solarizedSpec.dark).background, 0x002B36)
+        XCTAssertEqual(TerminalTheme(BuiltinThemes.standard.dark).ansi.count, 16)
+
+        // Dracula's light purple takes dark text and ticks; Alucard's dark purple light ones. DiffCode's own: white.
+        let dracula = try XCTUnwrap(BuiltinThemes.spec("dracula"))
+        XCTAssertEqual(rgb(ChromeColors(dracula).onAccent, dark: true), 0x282A36)
+        XCTAssertEqual(rgb(ChromeColors(dracula).onAccent, dark: false), 0xFFFBEB)
+        XCTAssertEqual(Self.rgb(CanvasTheme(dracula.dark, dark: true, revision: 0).onAccent), 0x282A36)
+        XCTAssertEqual(rgb(standard.onAccent, dark: true), 0xFFFFFF)
+        XCTAssertEqual(rgb(ChromeColors(dracula).lanes[0], dark: true), 0xBD93F9, "lanes have two sides too")
+        XCTAssertEqual(rgb(ChromeColors(dracula).lanes[0], dark: false), 0x644AC9)
+        XCTAssertEqual(TerminalTheme(dracula.dark).background, 0x282A36)
     }
 
     /// Picking a scheme is saved, announced once, and reaches the terminals and the commit graph.
@@ -56,27 +77,36 @@ final class SchemeTests: XCTestCase {
         let observer = NotificationCenter.default.addObserver(forName: .difSchemeChanged, object: nil, queue: nil) { _ in heard.count += 1 }
         defer {
             NotificationCenter.default.removeObserver(observer)
-            settings.scheme = before
+            settings.chooseScheme(before)
             if let saved { defaults.setPersistentDomain(saved, forName: Settings.domain) } else { defaults.removePersistentDomain(forName: Settings.domain) }
         }
 
-        settings.chooseScheme(.standard)
+        settings.chooseScheme("default")
         heard.count = 0
-        settings.chooseScheme(.solarized)
-        XCTAssertEqual(settings.scheme, .solarized)
+        let revision = ThemeLibrary.shared.revision
+        settings.chooseScheme("solarized")
+        XCTAssertEqual(settings.scheme, "solarized")
         XCTAssertEqual(defaults.string(forKey: "colorScheme"), "solarized")
         XCTAssertEqual(heard.count, 1)
-        settings.chooseScheme(.solarized)
+        XCTAssertEqual(ThemeLibrary.shared.revision, revision + 1)
+        settings.chooseScheme("solarized")
         XCTAssertEqual(heard.count, 1, "the same pick again changes nothing")
         XCTAssertEqual(TerminalTheme.current(for: NSAppearance(named: .aqua)!).background, 0xFDF6E3)
         XCTAssertEqual(TerminalTheme.current(for: NSAppearance(named: .darkAqua)!).background, 0x002B36)
-        XCTAssertEqual(Self.rgb(GraphLanes.color(0).cgColor), 0x268BD2)
+        XCTAssertEqual(rgb(GraphLanes.color(0), dark: false), 0x268BD2)
         XCTAssertEqual(rgb(Palette.window, dark: false), 0xFDF6E3)
+        XCTAssertEqual(Self.rgb(ThemeLibrary.shared.canvasTheme(dark: true).background), 0x002B36)
 
-        settings.chooseScheme(.standard)
-        XCTAssertEqual(defaults.string(forKey: "colorScheme"), "default")
+        settings.chooseScheme("dracula")
+        XCTAssertEqual(defaults.string(forKey: "colorScheme"), "dracula")
         XCTAssertEqual(heard.count, 2)
+        XCTAssertEqual(rgb(GraphLanes.color(0), dark: true), 0xBD93F9)
+        XCTAssertEqual(rgb(Palette.onAccent, dark: true), 0x282A36)
+
+        settings.chooseScheme("default")
+        XCTAssertEqual(defaults.string(forKey: "colorScheme"), "default")
+        XCTAssertEqual(heard.count, 3)
         XCTAssertEqual(TerminalTheme.current(for: NSAppearance(named: .aqua)!).background, 0xFFFFFF)
-        XCTAssertEqual(Self.rgb(GraphLanes.color(0).cgColor), 0x5C92F7)
+        XCTAssertEqual(rgb(GraphLanes.color(0), dark: false), 0x5C92F7)
     }
 }

@@ -16,6 +16,7 @@ pub mod svg;
 pub mod terminal;
 pub mod text_field;
 pub mod theme;
+pub mod theme_file;
 pub mod ui;
 pub mod views;
 pub mod widgets;

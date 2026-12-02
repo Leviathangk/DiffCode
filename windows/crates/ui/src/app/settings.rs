@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
-pub use crate::theme::Scheme;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
 pub const CODE_FONT_RANGE: (f32, f32) = (9.0, 24.0);
@@ -38,15 +37,6 @@ impl Appearance {
             Appearance::System => "system",
             Appearance::Light => "light",
             Appearance::Dark => "dark",
-        }
-    }
-}
-
-impl Scheme {
-    pub fn title(self) -> String {
-        match self {
-            Scheme::Default => l("Default", "默认"),
-            Scheme::Solarized => "Solarized".into(),
         }
     }
 }
@@ -91,8 +81,10 @@ impl Language {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
-    /// The colours the window is drawn in; `appearance` picks their light or dark side.
-    pub scheme: Scheme,
+    /// The colours the window is drawn in, `appearance` picking their light or dark side: a built-in scheme
+    /// ("default", "solarized", "dracula") or `custom:` and the name of a file in the themes folder (#26). Kept as
+    /// written even when unknown (a later version's, a file since removed): it then draws in the default colours.
+    pub scheme: String,
     pub language: Language,
     /// Code size in the viewer.
     pub font_size: f32,
@@ -148,7 +140,7 @@ impl Default for Settings {
         Settings {
             // First launch is dark; a choice made in Settings is kept.
             appearance: Appearance::Dark,
-            scheme: Scheme::Default,
+            scheme: "default".into(),
             language: Language::System,
             font_size: 12.0,
             ui_font_size: 13.0,
@@ -206,8 +198,8 @@ impl Settings {
         if let Some(v) = map.get("appearance") {
             s.appearance = Appearance::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Appearance::Dark);
         }
-        if let Some(v) = map.get("colorScheme") {
-            s.scheme = Scheme::from_key(v).unwrap_or_default();
+        if let Some(v) = map.get("colorScheme").filter(|v| !v.is_empty()) {
+            s.scheme = v.to_string();
         }
         if let Some(v) = map.get("language") {
             s.language = Language::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Language::System);
@@ -264,6 +256,11 @@ impl Settings {
         s
     }
 
+    /// Where imported theme files are kept: `themes` beside settings.ini.
+    pub fn themes_dir(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.parent()?.join("themes"))
+    }
+
     pub fn save(&self) {
         let Some(file) = &self.file else { return };
         let mut out = String::new();
@@ -274,7 +271,7 @@ impl Settings {
             out.push('\n');
         };
         put("appearance", self.appearance.key().into());
-        put("colorScheme", self.scheme.key().into());
+        put("colorScheme", self.scheme.clone());
         put("language", self.language.key().into());
         put("fontSize", self.font_size.to_string());
         put("uiFontSize", self.ui_font_size.to_string());
@@ -348,8 +345,8 @@ mod tests {
         let file = dir.path().join("settings.ini");
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
-        assert_eq!(s.scheme, Scheme::Default);
-        s.scheme = Scheme::Solarized;
+        assert_eq!(s.scheme, "default");
+        s.scheme = "custom:My Theme".into();
         s.unified = true;
         s.wrap_lines = true;
         s.ui_font_size = 15.0;
@@ -384,14 +381,18 @@ mod tests {
         assert_eq!(s.code_font, None);
     }
 
-    /// A scheme this version does not know (written by a later one) draws in the default colours.
+    /// A scheme this version does not know (written by a later one) stays as written; `Themes` draws it in the
+    /// default colours.
     #[test]
     fn reads_the_color_scheme() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.ini");
         std::fs::write(&file, "colorScheme=solarized\n").unwrap();
-        assert_eq!(Settings::load(&file).scheme, Scheme::Solarized);
-        std::fs::write(&file, "colorScheme=dracula\n").unwrap();
-        assert_eq!(Settings::load(&file).scheme, Scheme::Default);
+        assert_eq!(Settings::load(&file).scheme, "solarized");
+        std::fs::write(&file, "colorScheme=monokai\n").unwrap();
+        assert_eq!(Settings::load(&file).scheme, "monokai");
+        std::fs::write(&file, "colorScheme=\n").unwrap();
+        assert_eq!(Settings::load(&file).scheme, "default");
+        assert_eq!(Settings::load(&file).themes_dir(), Some(dir.path().join("themes")));
     }
 }

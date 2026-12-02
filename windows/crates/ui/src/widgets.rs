@@ -146,10 +146,10 @@ pub fn draw_checkbox(ui: &mut Ui, rect: Rect, state: Check, enabled: bool, hover
         Check::On | Check::Mixed => {
             ui.round(b, radius, t.accent.alpha(alpha));
             if state == Check::On {
-                ui.icon(Icon::Checkmark, b.inset(t.s(1.0)), Color::WHITE.alpha(alpha));
+                ui.icon(Icon::Checkmark, b.inset(t.s(1.0)), t.on_accent.alpha(alpha));
             } else {
                 let bar = Rect::new(b.x + size * 0.25, b.center().y - t.s(1.0), size * 0.5, t.s(2.0).max(1.5));
-                ui.round(bar, 1.0, Color::WHITE.alpha(alpha));
+                ui.round(bar, 1.0, t.on_accent.alpha(alpha));
             }
         }
     }

@@ -18,16 +18,8 @@ use crate::input::Key;
 use crate::paint::{Overflow, Placement, VectorPath, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
-use crate::theme::{Scheme, SOLARIZED_ACCENTS};
 use crate::ui::{layer, Align, Id, Response, Ui};
 use crate::widgets::{icon_button, splitter_clicks};
-
-const PALETTE: [u32; 8] = [0x5C92F7, 0x57B46F, 0xE5A04B, 0xB57BEE, 0xEF6F8E, 0x3DBFC6, 0xD9B43B, 0xE5736B];
-
-fn lane_color(scheme: Scheme, index: u32) -> Color {
-    let table = if scheme == Scheme::Solarized { &SOLARIZED_ACCENTS } else { &PALETTE };
-    Color::hex(table[index as usize % table.len()])
-}
 
 fn filter_id() -> Id {
     Id::new("graph-branch-filter")
@@ -424,11 +416,11 @@ fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect) {
     paths.sort_by_key(|(c, _)| *c);
     let at = Placement { offset: Point::new(0.0, 0.0), scale: 1.0 };
     for (color, path) in &paths {
-        ui.painter.stroke_path(path, at, 1.6, lane_color(t.scheme, *color));
+        ui.painter.stroke_path(path, at, 1.6, t.lane(*color));
     }
 
     let center = Point::new(x(row.column), mid);
-    let color = lane_color(t.scheme, row.color);
+    let color = t.lane(row.color);
     let background = t.elevated;
     let is_head = row.commit.refs.iter().any(|r| r == "HEAD" || r.starts_with("HEAD -> "));
     if is_head {

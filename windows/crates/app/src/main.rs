@@ -106,12 +106,11 @@ fn main() {
 
 /// `--solarized` draws the gallery and the diff renders in Solarized; the app takes its scheme from its settings.
 #[cfg(target_os = "macos")]
-fn scheme_flag(args: &[String]) -> diffcode_ui::theme::Scheme {
-    if args.iter().any(|a| a == "--solarized") {
-        diffcode_ui::theme::Scheme::Solarized
-    } else {
-        diffcode_ui::theme::Scheme::Default
-    }
+/// The built-in scheme `--scheme <key>` names (`--solarized` for short), or DiffCode's own.
+fn scheme_flag(args: &[String]) -> &'static diffcode_ui::theme_file::ThemeSpec {
+    let named = args.windows(2).find(|w| w[0] == "--scheme").map(|w| w[1].as_str());
+    let key = named.or_else(|| args.iter().any(|a| a == "--solarized").then_some("solarized")).unwrap_or("default");
+    diffcode_ui::theme_file::builtin(key).unwrap_or_else(diffcode_ui::theme_file::standard)
 }
 
 /// Renders one file's diff in the code canvas, the way the viewer shows it.
@@ -291,14 +290,26 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             self.0 = Some(text.to_string());
         }
     }
-    /// The clipboard, and the reply a fake GitHub gives to the update check (`--update-json <file>`).
-    struct Harness(Clip, Option<String>);
+    /// The clipboard, the reply a fake GitHub gives to the update check (`--update-json <file>`), and what the
+    /// file dialogs answer (`--pick-file <file>`, `--save-file <file>`).
+    struct Harness(Clip, Option<String>, Option<PathBuf>, Option<PathBuf>);
     impl Platform for Harness {
         fn clipboard(&mut self) -> &mut dyn Clipboard {
             &mut self.0
         }
         fn pick_folder(&mut self, _: &str) -> Option<PathBuf> {
             None
+        }
+        fn pick_file(&mut self, title: &str, kind: &diffcode_ui::platform::FileKind) -> Option<PathBuf> {
+            eprintln!("pick file: {title} ({} *.{})", kind.name, kind.extension);
+            self.2.clone()
+        }
+        fn save_file(&mut self, title: &str, name: &str, kind: &diffcode_ui::platform::FileKind) -> Option<PathBuf> {
+            eprintln!("save file: {title}, {name} ({} *.{})", kind.name, kind.extension);
+            self.3.clone()
+        }
+        fn open_folder(&mut self, path: &Path) {
+            eprintln!("open folder {}", path.display());
         }
         fn open_url(&mut self, url: &str) {
             eprintln!("open {url}");
@@ -357,7 +368,12 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     let mut app = App::new(settings);
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
-    let mut platform = Harness(Clip(None), flag("--update-json").and_then(|p| std::fs::read_to_string(p).ok()));
+    let mut platform = Harness(
+        Clip(None),
+        flag("--update-json").and_then(|p| std::fs::read_to_string(p).ok()),
+        flag("--pick-file").map(PathBuf::from),
+        flag("--save-file").map(PathBuf::from),
+    );
 
     let mut run = |app: &mut App, st: &mut UiState, event: Option<Event>, write: bool| {
         if let Some(e) = &event {

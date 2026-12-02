@@ -22,10 +22,34 @@ pub type HttpGet = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 /// Wakes the interface from another thread: the shell runs a frame soon after, on its own thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
+/// The files a file dialog offers, as its filter shows them: "DiffCode theme (*.json)".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileKind {
+    /// What they are: "DiffCode theme".
+    pub name: String,
+    /// Their extension, without the dot: "json".
+    pub extension: String,
+}
+
 pub trait Platform {
     fn clipboard(&mut self) -> &mut dyn Clipboard;
     /// The system's folder picker; `None` when cancelled.
     fn pick_folder(&mut self, title: &str) -> Option<PathBuf>;
+    /// The system's file picker, offering files of one kind; `None` when cancelled.
+    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
+        let _ = (title, kind);
+        None
+    }
+    /// The system's save dialog, starting with the file name `name`; `None` when cancelled. It asks before
+    /// replacing a file that is there.
+    fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
+        let _ = (title, name, kind);
+        None
+    }
+    /// Opens a folder in the file manager.
+    fn open_folder(&mut self, path: &Path) {
+        self.reveal(path);
+    }
     fn open_url(&mut self, url: &str);
     /// Shows the file selected in the file manager.
     fn reveal(&mut self, path: &Path);

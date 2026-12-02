@@ -5,7 +5,7 @@ use super::components::{self, ViewState};
 use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group};
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, Language, Scheme};
+use crate::app::settings::{Appearance, Language};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -835,12 +835,13 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         app.settings.save();
     }
 
+    // Built in, or a theme file the user imported (#26); the menu also imports, exports and shows the folder.
     let r = row(ui, &mut y, &l("Color scheme", "配色方案"));
-    let titles: Vec<String> = Scheme::ALL.iter().map(|s| s.title()).collect();
-    let current = Scheme::ALL.iter().position(|s| *s == app.settings.scheme).unwrap_or(0);
-    if let Some(i) = segmented(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-        app.settings.scheme = Scheme::ALL[i];
-        app.settings.save();
+    let key = app.themes.key();
+    let title = if crate::theme_file::BUILTIN_KEYS.contains(&key) { crate::theme_file::builtin_title(key) } else { app.themes.spec().name.clone() };
+    if let Some(at) = dropdown_button(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+        let items = app.scheme_menu();
+        app.open_choice_menu(at, items);
     }
 
     let r = row(ui, &mut y, &l("Language", "语言"));
@@ -858,7 +859,7 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
         let hit = ui.interact(Id::new("restart"), b);
         ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
-        ui.label_with(b, &button, bf, Color::WHITE, Align::Center, Overflow::Clip);
+        ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
         let note = l("Shows after DiffCode restarts", "重启 DiffCode 后生效");
         let nw = ui.text_width(&note, t.font(11.5)).ceil();
         ui.label_with(Rect::new(b.x - t.s(8.0) - nw, line.y, nw + 1.0, line.h), &note, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
@@ -951,7 +952,7 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         let offer = app.update.available.is_some() && !app.update.checking;
         if offer {
             ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
-            ui.label_with(b, &button, bf, Color::WHITE, Align::Center, Overflow::Clip);
+            ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
         } else {
             ui.round(b, t.s(6.0), if hit.hovered && enabled { t.hover } else { t.text.alpha(0.06) });
             ui.label_with(b, &button, bf, if enabled { t.text } else { t.text3 }, Align::Center, Overflow::Clip);

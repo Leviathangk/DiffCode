@@ -106,7 +106,7 @@ private struct ConflictBar: View {
             } label: {
                 Text(L("Mark as Resolved", "标记为已解决"))
                     .font(.ui(size: 11.5, weight: .semibold))
-                    .foregroundStyle(count == 0 ? Color.white : Color.difText)
+                    .foregroundStyle(count == 0 ? Color.difOnAccent : Color.difText)
                     .padding(.horizontal, 10)
                     .frame(height: UI.s(24))
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
