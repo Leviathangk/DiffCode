@@ -217,6 +217,70 @@ pub fn push(branch: &str, set_upstream_to: Option<&str>, dir: &Path, cancel: Opt
     c.run().map(|_| ())
 }
 
+/// What bringing a branch that is not checked out up to its upstream came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchUpdate {
+    /// Moved forward to the upstream, by this many commits.
+    Updated(usize),
+    /// The upstream has nothing the branch lacks; `ahead` of the branch's own commits are not on it yet.
+    UpToDate { ahead: usize },
+    /// Each has commits the other lacks: only a merge or a rebase brings them together, on the branch checked out.
+    Diverged { ahead: usize, behind: usize },
+}
+
+/// The remote (a name, a URL, or "." for this repository) and the branch there that `branch` follows, as its
+/// settings say; None when it follows nothing, or nothing a plain fetch of one branch can bring in.
+pub fn fetch_source(branch: &str, dir: &Path) -> Option<(String, String)> {
+    let config = |key: String| run_string(dir, ["config".to_string(), "--get".into(), key]).unwrap_or_default().trim().to_string();
+    let remote = config(format!("branch.{branch}.remote"));
+    let merge = config(format!("branch.{branch}.merge"));
+    // A branch's name never holds ':', '*' or a space; anything else would make the refspec more than one branch
+    // onto another. A remote starting with '-' would be read as an option.
+    let plain = merge.starts_with("refs/heads/") && !merge.contains([':', '*']) && !merge.chars().any(char::is_whitespace);
+    (plain && !remote.is_empty() && !remote.starts_with('-')).then_some((remote, merge))
+}
+
+/// Brings `branch`, which is not checked out, up to its upstream as `git fetch <remote> <its branch>:<branch>` does:
+/// only ever forward, and without touching HEAD, the index or any work tree. Git itself refuses a branch that is
+/// checked out in any work tree.
+pub fn update_branch(branch: &str, dir: &Path, cancel: Option<&git::CancelToken>) -> Result<BranchUpdate> {
+    let Some((remote, source)) = fetch_source(branch, dir) else {
+        return Err(git::Error::Failed { status: 128, message: crate::lf!("{branch} follows no remote branch.", "{branch} 没有跟踪的远程分支。") });
+    };
+    let local = format!("refs/heads/{branch}");
+    let tip = || crate::history::resolve_commit(&local, dir);
+    let fetch = |refspec: String| {
+        let mut c = cmd(dir, ["fetch".to_string(), "--quiet".into(), remote.clone(), refspec]);
+        if let Some(t) = cancel {
+            c = c.cancel(t);
+        }
+        c.run()
+    };
+    let before = tip();
+    let fetched = fetch(format!("{source}:{local}"));
+    if let (Some(before), Some(after)) = (&before, &tip()) {
+        if before != after {
+            let count = run_string(dir, ["rev-list".to_string(), "--count".into(), format!("{before}..{after}")]).unwrap_or_default();
+            return Ok(BranchUpdate::Updated(count.trim().parse().unwrap_or(0)));
+        }
+    }
+    let Err(e) = fetched else { return Ok(BranchUpdate::UpToDate { ahead: 0 }) };
+    // 1 is the branch turned away as not a fast-forward, which --quiet leaves at that (a failure to reach the remote,
+    // or a branch checked out somewhere, is 128). Which way it is, the upstream's tip tells: fetched on its own, which
+    // also brings the upstream's tracking branch along (some versions of git leave that behind with the rejection).
+    if e.status() != Some(1) {
+        return Err(e);
+    }
+    fetch(source)?;
+    let counts = run_string(dir, ["rev-list".to_string(), "--left-right".into(), "--count".into(), format!("{local}...FETCH_HEAD")]).unwrap_or_default();
+    let numbers: Vec<usize> = counts.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    match numbers[..] {
+        [ahead, 0] if ahead > 0 => Ok(BranchUpdate::UpToDate { ahead }),
+        [ahead, behind] if ahead > 0 && behind > 0 => Ok(BranchUpdate::Diverged { ahead, behind }),
+        _ => Err(e),
+    }
+}
+
 /// Commits a push would send: those not on the upstream, or with none, those on no branch of `remote`.
 pub fn outgoing_commits(upstream: Option<&str>, remote: Option<&str>, dir: &Path, limit: usize) -> Vec<Commit> {
     let mut args: Vec<String> = vec!["log".into(), format!("--format={LOG_FORMAT}"), format!("--max-count={limit}")];
@@ -434,5 +498,166 @@ mod tests {
     fn overwritten_list() {
         let msg = "error: Your local changes to the following files would be overwritten by checkout:\n\ta.kt\n\tb.kt\nPlease commit";
         assert_eq!(overwritten_files(msg), vec!["a.kt", "b.kt"]);
+    }
+
+    // MARK: Updating a branch that is not checked out
+
+    use crate::working_tree::tests::{repo, sh};
+
+    /// A work repository on main with a feature branch, both pushed to a bare origin (in the second folder) and
+    /// followed from there.
+    fn with_origin() -> (tempfile::TempDir, tempfile::TempDir) {
+        let work = repo();
+        let root = work.path();
+        std::fs::write(root.join("f.txt"), "1\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "one"]);
+        let server = tempfile::tempdir().unwrap();
+        sh(server.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let origin = server.path().join("origin.git").to_string_lossy().into_owned();
+        sh(root, &["remote", "add", "origin", &origin]);
+        sh(root, &["push", "-q", "-u", "origin", "main"]);
+        sh(root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("g.txt"), "feature\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "feature"]);
+        sh(root, &["push", "-q", "-u", "origin", "feature"]);
+        sh(root, &["checkout", "-q", "main"]);
+        (work, server)
+    }
+
+    /// A colleague's clone (made the first time) pushes `n` more commits to feature.
+    fn colleague_pushes(server: &Path, n: usize) {
+        let other = server.join("colleague");
+        if !other.exists() {
+            sh(server, &["clone", "-q", "origin.git", "colleague"]);
+            for (key, value) in [("user.email", "c@example.com"), ("user.name", "c"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+                sh(&other, &["config", key, value]);
+            }
+            sh(&other, &["checkout", "-q", "feature"]);
+        }
+        for _ in 0..n {
+            let file = other.join("c.txt");
+            let text = std::fs::read_to_string(&file).unwrap_or_default() + "more\n";
+            std::fs::write(&file, text).unwrap();
+            sh(&other, &["add", "."]);
+            sh(&other, &["commit", "-q", "-m", "colleague"]);
+        }
+        sh(&other, &["push", "-q", "origin", "feature"]);
+    }
+
+    #[test]
+    fn a_branch_not_checked_out_comes_up_to_its_upstream_and_nothing_else_moves() {
+        if !git::is_available() {
+            return;
+        }
+        let (work, server) = with_origin();
+        let root = work.path();
+        colleague_pushes(server.path(), 2);
+        // Local work in progress, staged and not, on the branch that is checked out.
+        std::fs::write(root.join("f.txt"), "staged\n").unwrap();
+        sh(root, &["add", "f.txt"]);
+        std::fs::write(root.join("f.txt"), "unstaged\n").unwrap();
+        let head = sh(root, &["rev-parse", "HEAD"]);
+
+        assert_eq!(update_branch("feature", root, None), Ok(BranchUpdate::Updated(2)));
+        assert_eq!(sh(root, &["rev-parse", "feature"]), sh(root, &["rev-parse", "origin/feature"]));
+        assert_eq!(sh(root, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+        assert_eq!(sh(root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(root.join("f.txt")).unwrap(), "unstaged\n");
+        assert_eq!(sh(root, &["diff", "--cached", "--name-only"]).trim(), "f.txt");
+        assert!(!root.join("c.txt").exists(), "the colleague's file stays out of the work tree");
+
+        assert_eq!(update_branch("feature", root, None), Ok(BranchUpdate::UpToDate { ahead: 0 }));
+    }
+
+    #[test]
+    fn a_branch_ahead_of_its_upstream_is_told_from_one_that_parted_from_it() {
+        if !git::is_available() {
+            return;
+        }
+        let (work, server) = with_origin();
+        let root = work.path();
+        sh(root, &["checkout", "-q", "feature"]);
+        std::fs::write(root.join("g.txt"), "mine\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "mine"]);
+        sh(root, &["checkout", "-q", "main"]);
+        let mine = sh(root, &["rev-parse", "feature"]);
+        assert_eq!(update_branch("feature", root, None), Ok(BranchUpdate::UpToDate { ahead: 1 }));
+
+        colleague_pushes(server.path(), 3);
+        assert_eq!(update_branch("feature", root, None), Ok(BranchUpdate::Diverged { ahead: 1, behind: 3 }));
+        assert_eq!(sh(root, &["rev-parse", "feature"]), mine, "the branch stays where it was");
+        // What came in is there to pull once the branch is checked out.
+        assert_eq!(sh(root, &["rev-list", "--count", "feature..origin/feature"]).trim(), "3");
+    }
+
+    #[test]
+    fn a_branch_checked_out_elsewhere_or_following_nothing_is_refused() {
+        if !git::is_available() {
+            return;
+        }
+        let (work, server) = with_origin();
+        let root = work.path();
+        let linked = server.path().join("linked").to_string_lossy().into_owned();
+        sh(root, &["worktree", "add", "-q", &linked, "feature"]);
+        let checked_out = git::checked_out_branches(root);
+        assert!(checked_out.contains("refs/heads/main") && checked_out.contains("refs/heads/feature"), "{checked_out:?}");
+        colleague_pushes(server.path(), 1);
+        let refused = update_branch("feature", root, None).unwrap_err();
+        assert_eq!(refused.status(), Some(128));
+        assert!(refused.message().contains("checked out"), "{}", refused.message());
+
+        sh(root, &["branch", "solo"]);
+        let alone = update_branch("solo", root, None).unwrap_err();
+        assert!(alone.message().contains("solo"), "{}", alone.message());
+    }
+
+    #[test]
+    fn a_branch_following_one_of_this_repository_comes_up_to_it() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join("f.txt"), "1\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "one"]);
+        sh(root, &["branch", "-q", "--track", "follower", "main"]);
+        std::fs::write(root.join("f.txt"), "2\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "two"]);
+        assert_eq!(fetch_source("follower", root), Some((".".to_string(), "refs/heads/main".to_string())));
+        assert_eq!(update_branch("follower", root, None), Ok(BranchUpdate::Updated(1)));
+        assert_eq!(sh(root, &["rev-parse", "follower"]), sh(root, &["rev-parse", "main"]));
+    }
+
+    #[test]
+    fn only_a_plain_upstream_is_fetched_from() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        let set = |remote: &str, merge: &str| {
+            sh(root, &["config", "branch.x.remote", remote]);
+            sh(root, &["config", "branch.x.merge", merge]);
+        };
+        set("origin", "refs/heads/release/1.2");
+        assert_eq!(fetch_source("x", root), Some(("origin".to_string(), "refs/heads/release/1.2".to_string())));
+        set("origin", "refs/heads/a:refs/heads/b");
+        assert_eq!(fetch_source("x", root), None);
+        set("origin", "+refs/heads/a");
+        assert_eq!(fetch_source("x", root), None);
+        set("origin", "refs/heads/*");
+        assert_eq!(fetch_source("x", root), None);
+        // A value git config would take for an option, written as an editor would.
+        set("origin", "refs/heads/a");
+        sh(root, &["config", "--unset", "branch.x.remote"]);
+        let config = root.join(".git").join("config");
+        let text = std::fs::read_to_string(&config).unwrap() + "[branch \"x\"]\n\tremote = --upload-pack=x\n";
+        std::fs::write(&config, text).unwrap();
+        assert_eq!(sh(root, &["config", "--get", "branch.x.remote"]).trim(), "--upload-pack=x");
+        assert_eq!(fetch_source("x", root), None);
+        assert_eq!(fetch_source("nothing", root), None);
     }
 }

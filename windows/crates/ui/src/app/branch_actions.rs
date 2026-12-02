@@ -452,6 +452,57 @@ impl App {
         );
     }
 
+    /// Brings a branch that is not checked out up to its upstream (`git fetch <remote> x:x`), leaving HEAD, the index
+    /// and the work tree as they are. Only ever forward: a branch that parted from its upstream is offered a checkout.
+    pub fn update_branch(&mut self, r: GitRef, id: ProjectId) {
+        let (Some(branch), Some(upstream)) = (r.name.strip_prefix("refs/heads/").map(str::to_string), r.upstream.clone()) else { return };
+        let name = branch.clone();
+        self.run_activity(
+            lf!("Updating {branch}…", "正在更新 {branch}…"),
+            true,
+            id,
+            move |dir, token| remote::update_branch(&name, dir, Some(token)),
+            move |app, result: git::Result<remote::BranchUpdate>| {
+                // The upstream came in even when the branch could not follow it: the lists show it either way.
+                app.after_branches_changed(id);
+                match result {
+                    Ok(remote::BranchUpdate::Updated(count)) => app.show_toast(if count == 1 {
+                        lf!("Updated {branch} · 1 commit from {upstream}", "已更新 {branch} · 从 {upstream} 拉取 1 个提交")
+                    } else {
+                        lf!("Updated {branch} · {count} commits from {upstream}", "已更新 {branch} · 从 {upstream} 拉取 {count} 个提交")
+                    }),
+                    Ok(remote::BranchUpdate::UpToDate { ahead: 0 }) => app.show_toast(lf!("{branch} is up to date", "{branch} 已是最新")),
+                    Ok(remote::BranchUpdate::UpToDate { ahead }) => {
+                        app.show_toast(lf!("{branch} is up to date · ahead of {upstream} by {ahead}", "{branch} 已是最新 · 本地多 {ahead} 个提交"))
+                    }
+                    Ok(remote::BranchUpdate::Diverged { ahead, behind }) => app.offer_checkout_to_pull(r, branch, upstream, ahead, behind, id),
+                    Err(e) if is_cancelled(&e) => {}
+                    Err(e) => app.show_failure(l("Update failed", "更新失败"), &e, App::remote_note(&e.message())),
+                }
+            },
+        );
+    }
+
+    /// A branch and its upstream each have commits the other lacks: a merge or a rebase brings them together, and
+    /// those work on the branch that is checked out.
+    fn offer_checkout_to_pull(&mut self, r: GitRef, branch: String, upstream: String, ahead: usize, behind: usize, id: ProjectId) {
+        let commits = |n: usize| if n == 1 { l("1 commit", "1 个提交") } else { lf!("{n} commits", "{n} 个提交") };
+        let (theirs, mine) = (commits(behind), commits(ahead));
+        let mut request = DialogRequest::new(
+            DialogStyle::Caution,
+            Icon::Branch,
+            lf!("{branch} and {upstream} have diverged", "{branch} 和 {upstream} 已经分叉"),
+            l("Check Out", "检出"),
+        )
+        .message(lf!(
+            "{upstream} has {theirs} that {branch} does not, and {branch} has {mine} of its own. Only a merge or a rebase brings them together, and those happen on the branch that is checked out: check out {branch}, then pull.",
+            "{upstream} 有 {theirs}是 {branch} 没有的，{branch} 自己也有 {mine}。只有合并或变基能把两边合到一起，而这要在检出的分支上做：先检出 {branch}，再拉取。"
+        ))
+        .confirm(move |app| app.checkout(r, id));
+        request.cancel_title = Some(l("Close", "关闭"));
+        self.ask(request);
+    }
+
     fn ask_how_to_reconcile(&mut self, branch: String, upstream: String, id: ProjectId, autostash: bool) {
         let mut request = DialogRequest::new(
             DialogStyle::Info,

@@ -799,10 +799,13 @@ struct ResizeHandle: View {
     @Binding var width: Double
     var range: ClosedRange<Double>
     var onEnd: () -> Void = {}
+    var color = Color.difBorder
+    /// A double-click on the divider, where it puts the width back (nil: a double-click is two clicks).
+    var onDoubleClick: (() -> Void)? = nil
     @State private var startWidth: Double?
 
     var body: some View {
-        DividerGrip(axis: .columns) { translation in
+        DividerGrip(axis: .columns, color: color, onDrag: { translation in
             guard let translation else {
                 startWidth = nil
                 onEnd()
@@ -811,7 +814,7 @@ struct ResizeHandle: View {
             let base = startWidth ?? width
             if startWidth == nil { startWidth = width }
             width = min(range.upperBound, max(range.lowerBound, base + translation))
-        }
+        }, onDoubleClick: onDoubleClick)
     }
 }
 

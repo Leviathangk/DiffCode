@@ -291,6 +291,53 @@ extension AppStore {
         }
     }
 
+    /// Brings a branch that is not checked out up to its upstream (`git fetch <remote> x:x`), leaving HEAD, the index
+    /// and the work tree as they are. Only ever forward: a branch that parted from its upstream is offered a checkout.
+    func updateBranch(_ ref: GitRef, in project: Project? = nil) {
+        guard let project = project ?? currentProject, ref.kind == .local, ref.name.hasPrefix("refs/heads/"),
+              let upstream = ref.upstream else { return }
+        let branch = String(ref.name.dropFirst("refs/heads/".count))
+        runActivity(L("Updating \(branch)…", "正在更新 \(branch)…"), cancellable: true, in: project) { [weak self] in
+            do {
+                let result = try await Git.updateBranch(branch, in: project.url)
+                guard let self else { return }
+                // The upstream came in even when the branch could not follow it: the lists show it either way.
+                self.afterBranchesChanged(project)
+                switch result {
+                case .updated(let count):
+                    self.showToast(count == 1 ? L("Updated \(branch) · 1 commit from \(upstream)", "已更新 \(branch) · 从 \(upstream) 拉取 1 个提交")
+                                              : L("Updated \(branch) · \(count) commits from \(upstream)", "已更新 \(branch) · 从 \(upstream) 拉取 \(count) 个提交"))
+                case .upToDate(ahead: 0):
+                    self.showToast(L("\(branch) is up to date", "\(branch) 已是最新"))
+                case .upToDate(let ahead):
+                    self.showToast(L("\(branch) is up to date · ahead of \(upstream) by \(ahead)", "\(branch) 已是最新 · 本地多 \(ahead) 个提交"))
+                case .diverged(let ahead, let behind):
+                    self.offerCheckoutToPull(ref, branch: branch, upstream: upstream, ahead: ahead, behind: behind, in: project)
+                }
+            } catch is CancellationError {
+                self?.afterBranchesChanged(project)
+            } catch {
+                guard let self else { return }
+                self.afterBranchesChanged(project)
+                self.showFailure(L("Update failed", "更新失败"), error, note: self.remoteNote(error))
+            }
+        }
+    }
+
+    /// A branch and its upstream each have commits the other lacks: a merge or a rebase brings them together, and
+    /// those work on the branch that is checked out.
+    private func offerCheckoutToPull(_ ref: GitRef, branch: String, upstream: String, ahead: Int, behind: Int, in project: Project) {
+        func commits(_ n: Int) -> String { n == 1 ? L("1 commit", "1 个提交") : L("\(n) commits", "\(n) 个提交") }
+        let (theirs, mine) = (commits(behind), commits(ahead))
+        var request = DialogRequest(style: .caution, symbol: "arrow.triangle.branch",
+                                    title: L("\(branch) and \(upstream) have diverged", "\(branch) 和 \(upstream) 已经分叉"),
+                                    message: L("\(upstream) has \(theirs) that \(branch) does not, and \(branch) has \(mine) of its own. Only a merge or a rebase brings them together, and those happen on the branch that is checked out: check out \(branch), then pull.",
+                                               "\(upstream) 有 \(theirs)是 \(branch) 没有的，\(branch) 自己也有 \(mine)。只有合并或变基能把两边合到一起，而这要在检出的分支上做：先检出 \(branch)，再拉取。"),
+                                    confirmTitle: L("Check Out", "检出"), cancelTitle: L("Close", "关闭"))
+        request.onConfirm = { [weak self] in self?.checkout(ref, in: project) }
+        ask(request)
+    }
+
     private func askHowToReconcile(_ branch: String, _ upstream: String, in project: Project, autostash: Bool) {
         var request = DialogRequest(style: .info, symbol: "arrow.triangle.merge",
                                     title: L("\(branch) and \(upstream) both have new commits", "\(branch) 与 \(upstream) 各有新提交"),

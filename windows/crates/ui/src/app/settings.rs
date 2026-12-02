@@ -104,6 +104,10 @@ pub struct Settings {
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them (unscaled); None
     /// is the usual height.
     pub log_details_height: Option<f32>,
+    /// The Git graph dropdown over the whole window (its Maximize button).
+    pub git_graph_maximized: bool,
+    /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
+    pub git_graph_branches_width: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
     pub follow_file: bool,
     /// Projects in the sidebar, in order, and the one selected.
@@ -148,6 +152,8 @@ impl Default for Settings {
             commit_box_height: 140.0,
             projects_height: None,
             log_details_height: None,
+            git_graph_maximized: false,
+            git_graph_branches_width: None,
             follow_file: false,
             projects: Vec::new(),
             selected_project: None,
@@ -220,6 +226,8 @@ impl Settings {
         }
         s.projects_height = f("projectsHeight").map(|v| v.max(0.0));
         s.log_details_height = f("logDetailsHeight").map(|v| v.max(0.0));
+        s.git_graph_maximized = b("gitGraphMaximized").unwrap_or(false);
+        s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
         s.follow_file = b("followFile").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -274,6 +282,10 @@ impl Settings {
         if let Some(v) = self.log_details_height {
             put("logDetailsHeight", v.to_string());
         }
+        put("gitGraphMaximized", self.git_graph_maximized.to_string());
+        if let Some(v) = self.git_graph_branches_width {
+            put("gitGraphBranchesWidth", v.to_string());
+        }
         put("followFile", self.follow_file.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
@@ -327,6 +339,8 @@ mod tests {
         s.window = Some((10, 20, 1200, 800, true));
         s.check_updates = false;
         s.log_details_height = Some(480.0);
+        s.git_graph_maximized = true;
+        s.git_graph_branches_width = Some(312.0);
         s.skipped_update = Some("0.3.1".into());
         s.code_font = Some("JetBrainsMono Nerd Font Mono".into());
         s.terminal_font = Some("Cascadia Mono NF".into());

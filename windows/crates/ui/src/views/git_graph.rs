@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::caption;
 use super::components::{self, ListView, ViewState};
 use super::project_panel::labels_and_subject;
 use crate::app::git_graph::{BranchRow, BranchRowKind};
@@ -18,6 +19,7 @@ use crate::paint::{Overflow, Placement, VectorPath, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{layer, Align, Id, Response, Ui};
+use crate::widgets::{icon_button, splitter_clicks};
 
 const PALETTE: [u32; 8] = [0x5C92F7, 0x57B46F, 0xE5A04B, 0xB57BEE, 0xEF6F8E, 0x3DBFC6, 0xD9B43B, 0xE5736B];
 
@@ -29,6 +31,37 @@ fn filter_id() -> Id {
     Id::new("graph-branch-filter")
 }
 
+/// The branch list's width (unscaled): the least it is dragged to, and what it has until it is.
+pub const LEAST_BRANCHES: f32 = 140.0;
+pub const USUAL_BRANCHES: f32 = 230.0;
+/// What the commit graph keeps beside the branch list, at the least (unscaled).
+const LEAST_GRAPH: f32 = 520.0;
+
+/// Where the dropdown sits in `window`: under the branch that opened it (`anchor`), at most 940 × 580 (times
+/// `scale`); maximized, over the whole window below its top bar (`top_bar` tall), with a margin.
+pub fn graph_rect(window: Rect, anchor: Point, maximized: bool, top_bar: f32, scale: f32) -> Rect {
+    if maximized {
+        let top = top_bar + 4.0;
+        return Rect::new(8.0, top, (window.w - 16.0).max(0.0), (window.h - top - 8.0).max(0.0));
+    }
+    let width = (940.0 * scale).round().min(window.w - 16.0);
+    let top = anchor.y.min(window.h * 0.4);
+    let height = (580.0 * scale).round().min(window.h - top - 12.0);
+    let left = anchor.x.max(8.0).min(window.w - width - 8.0);
+    Rect::new(left, top, width, height)
+}
+
+/// The most the branch list may take of a dropdown `panel` wide (both unscaled): what leaves the graph its room.
+pub fn most_branches(panel: f32) -> f32 {
+    (panel - 1.0 - LEAST_GRAPH).max(LEAST_BRANCHES)
+}
+
+/// How wide the branch list is in a dropdown `panel` wide (both unscaled): as dragged, or the usual width, within
+/// what the panel allows.
+pub fn branches_width(chosen: Option<f32>, panel: f32) -> f32 {
+    chosen.unwrap_or(USUAL_BRANCHES).clamp(LEAST_BRANCHES, most_branches(panel))
+}
+
 pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let t = ui.theme;
     ui.with_layer(layer::POPUP, |ui| {
@@ -38,12 +71,8 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             app.dismiss_popup(true);
             return;
         }
-        let width = t.s(940.0).min(window.w - 16.0);
         let anchor = app.git_graph.anchor.unwrap_or(Point::new(12.0, 4.0));
-        let top = anchor.y.min(window.h * 0.4);
-        let height = t.s(580.0).min(window.h - top - 12.0);
-        let left = anchor.x.max(8.0).min(window.w - width - 8.0);
-        let rect = Rect::new(left, top, width, height).snapped(ui.painter.scale());
+        let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, caption::bar_height(ui), t.scale).snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(12.0));
         ui.block(Id::new("graph-panel"), rect);
 
@@ -56,8 +85,10 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
 
         let footer_h = t.s(34.0);
         let body = Rect::new(rect.x, rect.y, rect.w, rect.h - footer_h - 1.0);
-        let branches_w = t.s(230.0);
-        let branches = Rect::new(body.x, body.y, branches_w, body.h);
+        // The branch list as dragged (widths here are unscaled), the graph beside it.
+        let panel = rect.w / t.scale.max(0.5);
+        let chosen = branches_width(app.settings.git_graph_branches_width, panel);
+        let branches = Rect::new(body.x, body.y, t.s(chosen), body.h);
         let graph = Rect::new(branches.right() + 1.0, body.y, body.right() - branches.right() - 1.0, body.h);
         branch_list(app, vs, ui, platform, branches);
         ui.vline(branches.right(), body.y, body.h, t.hairline);
@@ -67,6 +98,22 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         commit_graph(app, vs, ui, graph);
         if app.popup.is_none() {
             return;
+        }
+        // Over both lists' edges, so a drag on the line between them resizes rather than selects. The width is kept;
+        // a double-click puts back the usual one.
+        let mut w = chosen;
+        let grip = Rect::new(branches.right() - 3.0, body.y, 7.0, body.h);
+        let split = Id::new("split-graph-branches");
+        let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_BRANCHES, most_branches(panel), 1.0 / t.scale.max(0.5));
+        if reset {
+            app.settings.git_graph_branches_width = None;
+            app.settings.save();
+        } else if w != chosen && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
+            // Only a drag that moved: a click on the line leaves the width as it was.
+            app.settings.git_graph_branches_width = Some(w);
+        }
+        if ended {
+            app.settings.save();
         }
         ui.hline(rect.x, body.bottom(), rect.w, t.hairline);
         footer(app, ui, Rect::new(rect.x, body.bottom() + 1.0, rect.w, footer_h));
@@ -406,8 +453,16 @@ fn footer(app: &mut App, ui: &mut Ui, rect: Rect) {
         x = caps.right() + t.s(4.0) + w + t.s(14.0);
     }
 
-    // From the right: Fetch, Pull and Push (or what is running), the summary, the spinner.
-    let mut right = rect.right() - t.s(14.0);
+    // From the right: Maximize, then Fetch, Pull and Push (or what is running), the summary, the spinner.
+    let s = t.s(24.0);
+    let button = Rect::new(rect.right() - t.s(8.0) - s, cy - s / 2.0, s, s);
+    let (icon, tip) = if app.settings.git_graph_maximized { (Icon::ArrowMinimize, l("Restore", "还原")) } else { (Icon::ArrowMaximize, l("Maximize", "最大化")) };
+    if icon_button(ui, Id::new("graph-maximize"), button, icon, &tip, true, false).clicked {
+        app.toggle_git_graph_maximized();
+    }
+    let mut right = button.x - t.s(4.0);
+    ui.vline(right, cy - t.s(8.0), t.s(16.0), t.hairline);
+    right -= t.s(8.0);
     let current = app.selected.filter(|id| Some(*id) == app.git_graph.project);
     if let Some(id) = current {
         let (activity, cancellable, ahead, behind) = match app.project(id) {
@@ -480,4 +535,34 @@ fn footer_button(ui: &mut Ui, id: Id, right: &mut f32, cy: f32, icon: Icon, titl
     ui.label_with(Rect::new(r.x + t.s(7.0) + is + t.s(4.0), r.y, tw + 1.0, r.h), title, f, color, Align::Left, Overflow::Clip);
     ui.tooltip(&hit, tip);
     hit.clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dropdown_hangs_under_its_branch_or_takes_the_window() {
+        let window = Rect::new(0.0, 0.0, 1600.0, 1000.0);
+        let under = graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.0);
+        assert_eq!(under, Rect::new(30.0, 120.0, 940.0, 580.0));
+        // Near the right edge it moves in; in a short window it gets shorter.
+        let small = Rect::new(0.0, 0.0, 900.0, 520.0);
+        assert_eq!(graph_rect(small, Point::new(300.0, 120.0), false, 38.0, 1.0), Rect::new(8.0, 120.0, 884.0, 388.0));
+        // Maximized: the whole window below the top bar (where Windows' caption buttons are), with a margin.
+        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), true, 38.0, 1.0), Rect::new(8.0, 42.0, 1584.0, 950.0));
+        assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.5).w, 1410.0);
+    }
+
+    #[test]
+    fn the_branch_list_keeps_its_width_within_what_the_graph_leaves() {
+        assert_eq!(branches_width(None, 940.0), USUAL_BRANCHES);
+        assert_eq!(branches_width(Some(320.0), 940.0), 320.0);
+        assert_eq!(branches_width(Some(20.0), 940.0), LEAST_BRANCHES);
+        // As wide as dragged in a maximized dropdown; back in the usual one, as much as leaves the graph its room.
+        assert_eq!(branches_width(Some(900.0), 1584.0), 900.0);
+        assert_eq!(branches_width(Some(900.0), 940.0), 419.0);
+        // A dropdown too narrow for both still shows the least of the list.
+        assert_eq!(branches_width(Some(300.0), 600.0), LEAST_BRANCHES);
+    }
 }

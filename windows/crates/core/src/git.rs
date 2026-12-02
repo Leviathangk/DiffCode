@@ -508,6 +508,11 @@ pub fn worktrees(dir: &Path) -> Vec<Worktree> {
     run_string(dir, ["worktree", "list", "--porcelain"]).map(|text| parse_worktrees(&text, |p| path_from_git(dir, p))).unwrap_or_default()
 }
 
+/// The branches checked out in the repository's work trees ("refs/heads/x"), which git moves only from there.
+pub fn checked_out_branches(dir: &Path) -> HashSet<String> {
+    worktrees(dir).into_iter().filter_map(|w| w.branch).collect()
+}
+
 pub fn parse_worktrees(text: &str, path: impl Fn(&str) -> PathBuf) -> Vec<Worktree> {
     let mut list: Vec<Worktree> = Vec::new();
     for line in text.lines() {

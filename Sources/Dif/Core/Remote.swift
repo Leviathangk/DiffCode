@@ -33,6 +33,16 @@ enum PullMode: Equatable {
     case rebase
 }
 
+/// What bringing a branch that is not checked out up to its upstream came to.
+enum BranchUpdate: Equatable {
+    /// Moved forward to the upstream, by this many commits.
+    case updated(Int)
+    /// The upstream has nothing the branch lacks; `ahead` of the branch's own commits are not on it yet.
+    case upToDate(ahead: Int)
+    /// Each has commits the other lacks: only a merge or a rebase brings them together, on the branch checked out.
+    case diverged(ahead: Int, behind: Int)
+}
+
 /// Branches, remotes and git's interrupted operations. Each runs git as the user would in a terminal; nothing here
 /// forces anything (no `--force`, no `reset --hard`).
 extension Git {
@@ -142,6 +152,57 @@ extension Git {
         if mode != .rebase { args.append("--no-edit") }
         if autostash { args.append("--autostash") }
         _ = try await run(args, in: dir, environment: ["GIT_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"])
+    }
+
+    /// Where a branch's upstream is fetched from: its remote ("." for this repository) and the branch there
+    /// ("refs/heads/x"), when both are plain enough to hand to `git fetch` as they are.
+    static func fetchSource(of branch: String, in dir: URL) async -> (remote: String, merge: String)? {
+        func config(_ key: String) async -> String {
+            ((try? await runString(["config", "--get", key], in: dir)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let remote = await config("branch.\(branch).remote")
+        let merge = await config("branch.\(branch).merge")
+        let plain = merge.hasPrefix("refs/heads/") && !merge.contains(":") && !merge.contains("*") && !merge.contains(where: \.isWhitespace)
+        guard plain, !remote.isEmpty, !remote.hasPrefix("-") else { return nil }
+        return (remote, merge)
+    }
+
+    /// Brings a branch that is not checked out up to its upstream (`git fetch <remote> x:x`), leaving HEAD, the index
+    /// and the work tree as they are. Only ever forward; git refuses a branch checked out in any work tree.
+    static func updateBranch(_ branch: String, in dir: URL) async throws -> BranchUpdate {
+        guard let source = await fetchSource(of: branch, in: dir) else {
+            throw WorkingTree.Failure(message: L("\(branch) follows no remote branch.", "\(branch) 没有跟踪的远程分支。"))
+        }
+        let local = "refs/heads/" + branch
+        let before = await resolveCommit(local, in: dir)
+        var rejection: Failure?
+        do {
+            _ = try await run(["fetch", "--quiet", source.remote, "\(source.merge):\(local)"], in: dir)
+        } catch let failure as Failure where failure.status == 1 {
+            // Turned away as not a fast-forward (a failure to reach the remote, or a branch checked out somewhere, is 128).
+            rejection = failure
+        }
+        if let before, let after = await resolveCommit(local, in: dir), before != after {
+            let count = ((try? await runString(["rev-list", "--count", "\(before)..\(after)"], in: dir)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return .updated(Int(count) ?? 0)
+        }
+        guard let rejection else { return .upToDate(ahead: 0) }
+        // Which way it is, the upstream's tip tells: fetched on its own, which also brings the upstream's tracking
+        // branch along (some versions of git leave that behind with the rejection).
+        _ = try await run(["fetch", "--quiet", source.remote, source.merge], in: dir)
+        let counts = (try? await runString(["rev-list", "--left-right", "--count", "\(local)...FETCH_HEAD"], in: dir)) ?? ""
+        let numbers = counts.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        guard numbers.count == 2 else { throw rejection }
+        let (ahead, behind) = (numbers[0], numbers[1])
+        if ahead > 0, behind == 0 { return .upToDate(ahead: ahead) }
+        if ahead > 0, behind > 0 { return .diverged(ahead: ahead, behind: behind) }
+        throw rejection
+    }
+
+    /// The branches checked out in the repository's work trees ("refs/heads/x"), which git moves only from there.
+    static func checkedOutBranches(in dir: URL) async -> Set<String> {
+        Set(await worktrees(in: dir).compactMap(\.branch))
     }
 
     /// Pushes the current branch to its upstream, or to `remote` under its own name (then tracked from there).

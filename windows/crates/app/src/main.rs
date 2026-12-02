@@ -100,7 +100,7 @@ fn main() {
         return;
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--rclick x,y] [--drag x,y:x,y] [--files-over x,y] [--size WxH] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -338,7 +338,8 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         })
         .unwrap_or(Size::new(1280.0, 820.0));
     diffcode_ui::core::lang::set_chinese(args.iter().any(|a| a == "--zh"));
-    let mut settings = Settings::default();
+    // A settings file of the test's own (`--settings <file>`) starts from what it holds and takes what the run saves.
+    let mut settings = flag("--settings").map(|f| Settings::load(Path::new(&f))).unwrap_or_default();
     settings.projects = values("--project").into_iter().map(PathBuf::from).collect();
     settings.appearance = if dark { Appearance::Dark } else { Appearance::Light };
     settings.code_font = flag("--code-font");
@@ -429,29 +430,39 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
         settle(&mut app, &mut st, &mut run, 400);
     }
-    for pos in values("--click").into_iter().filter_map(point) {
-        run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);
-        run(&mut app, &mut st, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }), false);
-        run(&mut app, &mut st, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }), false);
-        settle(&mut app, &mut st, &mut run, 800);
-    }
-    for pos in values("--rclick").into_iter().filter_map(point) {
-        run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);
-        run(&mut app, &mut st, Some(Event::MouseDown { pos, button: MouseButton::Right, clicks: 1, mods: Modifiers::NONE }), false);
-        run(&mut app, &mut st, Some(Event::MouseUp { pos, button: MouseButton::Right, mods: Modifiers::NONE }), false);
-        settle(&mut app, &mut st, &mut run, 300);
-    }
-    for drag in values("--drag") {
-        let Some((a, b)) = drag.split_once(':') else { continue };
-        let (Some(a), Some(b)) = (point(a.to_string()), point(b.to_string())) else { continue };
-        run(&mut app, &mut st, Some(Event::MouseMove(a)), false);
-        run(&mut app, &mut st, Some(Event::MouseDown { pos: a, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }), false);
-        for i in 1..=8 {
-            let f = i as f32 / 8.0;
-            run(&mut app, &mut st, Some(Event::MouseMove(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))), false);
+    // The mouse in the order given, so a click can pick from the menu a right-click before it opened; `--wait ms`
+    // lets work in the background (a fetch) finish.
+    let mouse: Vec<(String, String)> = args
+        .windows(2)
+        .filter(|w| matches!(w[0].as_str(), "--click" | "--dclick" | "--rclick" | "--drag" | "--wait"))
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect();
+    for (kind, value) in mouse {
+        match kind.as_str() {
+            "--click" | "--dclick" | "--rclick" => {
+                let Some(pos) = point(value) else { continue };
+                let button = if kind == "--rclick" { MouseButton::Right } else { MouseButton::Left };
+                run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);
+                for clicks in if kind == "--dclick" { 1..=2 } else { 1..=1 } {
+                    run(&mut app, &mut st, Some(Event::MouseDown { pos, button, clicks, mods: Modifiers::NONE }), false);
+                    run(&mut app, &mut st, Some(Event::MouseUp { pos, button, mods: Modifiers::NONE }), false);
+                }
+                settle(&mut app, &mut st, &mut run, if kind == "--click" { 800 } else if kind == "--dclick" { 600 } else { 300 });
+            }
+            "--drag" => {
+                let Some((a, b)) = value.split_once(':') else { continue };
+                let (Some(a), Some(b)) = (point(a.to_string()), point(b.to_string())) else { continue };
+                run(&mut app, &mut st, Some(Event::MouseMove(a)), false);
+                run(&mut app, &mut st, Some(Event::MouseDown { pos: a, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }), false);
+                for i in 1..=8 {
+                    let f = i as f32 / 8.0;
+                    run(&mut app, &mut st, Some(Event::MouseMove(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))), false);
+                }
+                run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                settle(&mut app, &mut st, &mut run, 300);
+            }
+            _ => settle(&mut app, &mut st, &mut run, value.parse().unwrap_or(0)),
         }
-        run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
-        settle(&mut app, &mut st, &mut run, 300);
     }
     if let Some(pos) = flag("--files-over").and_then(point) {
         run(&mut app, &mut st, Some(Event::FilesHover(Some(pos))), false);

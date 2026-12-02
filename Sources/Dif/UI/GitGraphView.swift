@@ -6,35 +6,57 @@ struct GitGraphLayer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let window = proxy.size
-            let width = min(UI.s(940), window.width - 16)
             let anchor = store.gitGraphAnchor ?? CGPoint(x: store.sidebarVisible ? 12 : 78, y: store.titlebarHeight + 4)
-            let top = min(anchor.y, window.height * 0.4)
-            let height = min(UI.s(580), window.height - top - 12)
-            let left = min(max(8, anchor.x), window.width - width - 8)
+            let frame = Self.frame(in: proxy.size, anchor: anchor, maximized: store.settings.gitGraphMaximized,
+                                   titlebar: store.titlebarHeight)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.06)
                     .contentShape(Rectangle())
                     .onTapGesture { store.dismissPopup() }
-                GitGraphDropdown()
-                    .frame(width: width, height: height)
+                GitGraphDropdown(width: frame.width)
+                    .frame(width: frame.width, height: frame.height)
                     .popupPanel(cornerRadius: 12)
-                    .offset(x: left, y: top)
+                    .offset(x: frame.minX, y: frame.minY)
             }
         }
+    }
+
+    /// Where the dropdown sits in a `window` this big: under the branch that opened it (`anchor`), at most 940 × 580;
+    /// maximized, over the whole window below the title bar (`titlebar` tall), with a margin.
+    static func frame(in window: CGSize, anchor: CGPoint, maximized: Bool, titlebar: CGFloat) -> CGRect {
+        if maximized {
+            let top = titlebar + 4
+            return CGRect(x: 8, y: top, width: max(0, window.width - 16), height: max(0, window.height - top - 8))
+        }
+        let width = min(UI.s(940), window.width - 16)
+        let top = min(anchor.y, window.height * 0.4)
+        let height = min(UI.s(580), window.height - top - 12)
+        let left = min(max(8, anchor.x), window.width - width - 8)
+        return CGRect(x: left, y: top, width: width, height: height)
     }
 }
 
 struct GitGraphDropdown: View {
     @Environment(AppStore.self) private var store
+    /// How wide the dropdown is, which bounds the branch list.
+    var width: CGFloat
 
     var body: some View {
         let model = store.gitGraph
+        let branches = Self.branchesWidth(chosen: store.settings.gitGraphBranchesWidth, panel: width)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 BranchList(model: model)
-                    .frame(width: UI.s(230))
-                Rectangle().fill(Color.difHairline).frame(width: 1)
+                    .frame(width: branches)
+                // Dragged, the list shows more of long branch names. The width is kept; a double-click puts back the
+                // usual one.
+                ResizeHandle(width: Binding(get: { branches }, set: { store.settings.gitGraphBranchesWidth = $0 }),
+                             range: Self.leastBranches...Self.mostBranches(panel: width),
+                             onEnd: { store.settings.save() }, color: .difHairline,
+                             onDoubleClick: {
+                                 store.settings.gitGraphBranchesWidth = nil
+                                 store.settings.save()
+                             })
                 CommitGraphList(model: model)
             }
             Rectangle().fill(Color.difHairline).frame(height: 1)
@@ -49,13 +71,40 @@ struct GitGraphDropdown: View {
                     .font(.ui(size: 11))
                     .foregroundStyle(Color.difText3)
                     .lineLimit(1)
-                if let project = store.currentProject, project.id == model.projectID {
-                    RemoteButtons(project: project)
+                HStack(spacing: 4) {
+                    if let project = store.currentProject, project.id == model.projectID {
+                        RemoteButtons(project: project)
+                    }
+                    let maximized = store.settings.gitGraphMaximized
+                    Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
+                    IconButton(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                               help: maximized ? L("Restore", "还原") : L("Maximize", "最大化"), size: 11) {
+                        store.toggleGitGraphMaximized()
+                    }
                 }
+                // The buttons first: otherwise the row shares its width out evenly and cuts their titles short
+                // while the space between the hints and the summary stays empty.
+                .layoutPriority(1)
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
             .frame(height: UI.s(34))
         }
+    }
+
+    /// The branch list's width: the least it is dragged to, and what it has until it is.
+    static var leastBranches: Double { Double(UI.s(140)) }
+    static var usualBranches: Double { Double(UI.s(230)) }
+
+    /// The most the branch list may take of a dropdown `panel` wide: what leaves the commit graph its room.
+    static func mostBranches(panel: CGFloat) -> Double {
+        max(Double(panel) - 1 - Double(UI.s(520)), leastBranches)
+    }
+
+    /// How wide the branch list is in a dropdown `panel` wide: as dragged, or the usual width, within what the panel
+    /// allows.
+    static func branchesWidth(chosen: Double?, panel: CGFloat) -> Double {
+        min(max(chosen ?? usualBranches, leastBranches), mostBranches(panel: panel))
     }
 
     private func hint(_ keys: String, _ text: String) -> some View {

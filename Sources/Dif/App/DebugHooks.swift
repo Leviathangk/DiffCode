@@ -442,6 +442,13 @@ enum DebugHooks {
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
         // Git graph
         case "graph": store.toggleGitGraph()
+        case "graphmax":
+            // "graphmax:on" / "graphmax:off", as the dropdown's Maximize / Restore button; "graphmax" toggles.
+            if argument.isEmpty || store.settings.gitGraphMaximized != (argument == "on") { store.toggleGitGraphMaximized() }
+        case "graphbranches":
+            // "graphbranches:320" sets the branch list's width as a drag would; "graphbranches:reset" as a double-click.
+            store.settings.gitGraphBranchesWidth = Double(argument)
+            store.settings.save()
         case "graphscope":
             // "graphscope:all", or a full ref name: as a click on that row of the branch list.
             let id = argument == "all" ? "scope:all" : (argument == "head" ? "scope:head" : "ref:" + argument)
@@ -468,6 +475,8 @@ enum DebugHooks {
             let model = store.gitGraph
             let lanes = model.rows.prefix(12).map { "\($0.commit.shortHash)@\($0.column)" }.joined(separator: " ")
             FileHandle.standardError.write(Data("graph: scope=\(model.scopeTitle) rows=\(model.rows.count) lanes=\(model.laneCount) refs=\(model.refs.count) selected=\(model.selectedCommitID?.prefix(7) ?? "-") branch=\(model.selectedBranchID ?? "-") [\(lanes)]\n".utf8))
+            let width = store.settings.gitGraphBranchesWidth.map { "\(Int($0))" } ?? "usual"
+            FileHandle.standardError.write(Data("graph: maximized=\(store.settings.gitGraphMaximized) branchesWidth=\(width) checkedOut=\(model.checkedOut.sorted())\n".utf8))
         // Commit
         case "include", "exclude":
             if let project = store.currentProject {

@@ -45,6 +45,8 @@ final class GitGraphModel {
     private(set) var projectID: UUID?
     var scope: Scope = .all
     var refs: [GitRef] = []
+    /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
+    @ObservationIgnored var checkedOut: Set<String> = []
     var rows: [GraphRow] = []
     /// Lanes the graph column is sized for.
     var laneCount = 1
@@ -143,9 +145,12 @@ final class GitGraphModel {
         guard let root else { return }
         refsTask?.cancel()
         refsTask = Task { @MainActor [weak self] in
-            let refs = (try? await Git.refs(in: root)) ?? []
+            async let refs = (try? await Git.refs(in: root)) ?? []
+            async let checkedOut = Git.checkedOutBranches(in: root)
+            let (loaded, busy) = await (refs, checkedOut)
             guard let self, !Task.isCancelled else { return }
-            if refs != self.refs { self.refs = refs }
+            self.checkedOut = busy
+            if loaded != self.refs { self.refs = loaded }
         }
     }
 
@@ -241,6 +246,12 @@ final class GitGraphModel {
             let title = ref.kind == .tag ? L("Checkout Tag…", "检出标签…") : L("Checkout", "检出")
             menu.addItem(ClosureMenuItem(title) { [weak self] in self?.store?.checkout(ref) })
         }
+        if let upstream = Self.updatableUpstream(ref, checkedOut: checkedOut) {
+            menu.addItem(ClosureMenuItem(L("Update from \(upstream)", "从 \(upstream) 更新")) { [weak self] in
+                guard let self, let store = self.store else { return }
+                store.updateBranch(ref, in: self.projectID.flatMap { store.project($0) })
+            })
+        }
         menu.addItem(ClosureMenuItem(L("New Branch from \(ref.shortName)…", "从 \(ref.shortName) 新建分支…")) { [weak self] in
             self?.store?.newBranch(from: ref.name, startTitle: ref.shortName)
         })
@@ -259,6 +270,13 @@ final class GitGraphModel {
         }
         menu.addItem(ClosureMenuItem(L("Copy Name", "复制名称")) { [weak self] in self?.copy(ref.shortName) })
         return menu
+    }
+
+    /// The upstream a local branch can be brought up to without a checkout (`git fetch <remote> x:x`): one it follows
+    /// that still exists, while no work tree has the branch checked out. Git refuses those; the one checked out here pulls.
+    static func updatableUpstream(_ ref: GitRef, checkedOut: Set<String>) -> String? {
+        guard ref.kind == .local, !ref.isHead, !ref.upstreamGone, !checkedOut.contains(ref.name) else { return nil }
+        return ref.upstream
     }
 
     private func copy(_ text: String) {
@@ -300,6 +318,12 @@ final class GitGraphModel {
 }
 
 extension AppStore {
+    /// The dropdown's Maximize / Restore button: over the whole window or under its branch, kept between launches.
+    func toggleGitGraphMaximized() {
+        settings.gitGraphMaximized.toggle()
+        settings.save()
+    }
+
     /// ⌥⌘B: opens the current project's Git graph under its branch in the sidebar, or closes it.
     func toggleGitGraph() {
         if popup == .gitGraph {

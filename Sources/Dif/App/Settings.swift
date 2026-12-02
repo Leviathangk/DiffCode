@@ -118,6 +118,10 @@ final class Settings {
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
     /// usual height.
     var logDetailsHeight: Double?
+    /// The Git graph dropdown over the whole window (its Maximize button).
+    var gitGraphMaximized: Bool
+    /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
+    var gitGraphBranchesWidth: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
     var followFile: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
@@ -148,6 +152,8 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
+        gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
+        gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
@@ -171,6 +177,8 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
+        defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
+        defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a

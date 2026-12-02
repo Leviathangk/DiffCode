@@ -54,6 +54,8 @@ pub struct GitGraph {
     pub project: Option<ProjectId>,
     pub scope: GraphScope,
     pub refs: Vec<GitRef>,
+    /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
+    pub checked_out: HashSet<String>,
     pub rows: Vec<GraphRow>,
     /// Lanes the graph column is sized for.
     pub lane_count: usize,
@@ -86,6 +88,7 @@ impl Default for GitGraph {
             project: None,
             scope: GraphScope::All,
             refs: Vec::new(),
+            checked_out: HashSet::new(),
             rows: Vec::new(),
             lane_count: 1,
             has_more: false,
@@ -167,6 +170,15 @@ impl GitGraph {
     }
 }
 
+/// The upstream a local branch can be brought up to without a checkout (`git fetch <remote> x:x`): one it follows
+/// that still exists, while no work tree has the branch checked out. Git refuses those; the one checked out here pulls.
+pub fn updatable_upstream<'a>(r: &'a GitRef, checked_out: &HashSet<String>) -> Option<&'a str> {
+    if r.kind != RefKind::Local || r.is_head || r.upstream_gone || checked_out.contains(&r.name) {
+        return None;
+    }
+    r.upstream.as_deref()
+}
+
 impl App {
     /// Called as the dropdown opens: reloads, since commits and branches may have moved since last time.
     fn prepare_git_graph(&mut self, id: ProjectId) {
@@ -204,9 +216,13 @@ impl App {
         self.git_graph.refs_generation += 1;
         let generation = self.git_graph.refs_generation;
         self.jobs.spawn(
-            move || history::refs(&root).unwrap_or_default(),
-            move |app: &mut App, refs: Vec<GitRef>| {
-                if app.git_graph.refs_generation == generation && refs != app.git_graph.refs {
+            move || (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root)),
+            move |app: &mut App, (refs, checked_out): (Vec<GitRef>, HashSet<String>)| {
+                if app.git_graph.refs_generation != generation {
+                    return;
+                }
+                app.git_graph.checked_out = checked_out;
+                if refs != app.git_graph.refs {
                     app.git_graph.refs = refs;
                 }
             },
@@ -346,6 +362,10 @@ impl App {
             let target = r.clone();
             items.push(MenuItem::new(title, move |app| app.checkout(target, id)));
         }
+        if let Some(upstream) = updatable_upstream(r, &self.git_graph.checked_out) {
+            let target = r.clone();
+            items.push(MenuItem::new(lf!("Update from {upstream}", "从 {upstream} 更新"), move |app| app.update_branch(target, id)));
+        }
         {
             let (name, short) = (r.name.clone(), short.clone());
             items.push(MenuItem::new(lf!("New Branch from {short}…", "从 {short} 新建分支…"), move |app| app.new_branch_from(Some(name), Some(short), None, id)));
@@ -365,6 +385,12 @@ impl App {
         self.add_branch_edit_items(&mut items, r, id);
         items.push(MenuItem::new(l("Copy Name", "复制名称"), move |app| app.copy_text(short)));
         items
+    }
+
+    /// The dropdown's Maximize / Restore button: over the whole window or under its branch, kept between launches.
+    pub fn toggle_git_graph_maximized(&mut self) {
+        self.settings.git_graph_maximized = !self.settings.git_graph_maximized;
+        self.settings.save();
     }
 
     /// Ctrl+Shift+`: opens the current project's Git graph under its branch in the sidebar, or closes it.
@@ -445,5 +471,42 @@ impl App {
     /// A commit named elsewhere (Annotate) shown in the Log of the current project.
     pub fn show_commit_in_history(&mut self, hash: String) {
         self.show_commit_in_log(hash);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn branch(name: &str, upstream: Option<&str>) -> GitRef {
+        GitRef {
+            name: format!("refs/heads/{name}"),
+            short_name: name.into(),
+            kind: RefKind::Local,
+            target: "a".repeat(40),
+            upstream: upstream.map(str::to_string),
+            ahead: 0,
+            behind: 2,
+            upstream_gone: false,
+            is_head: false,
+            date: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_branch_no_work_tree_has_checked_out_updates_from_its_upstream() {
+        let none = HashSet::new();
+        let feature = branch("feature", Some("origin/feature"));
+        assert_eq!(updatable_upstream(&feature, &none), Some("origin/feature"));
+        // The one checked out here pulls; one checked out in another work tree is git's to refuse.
+        assert_eq!(updatable_upstream(&GitRef { is_head: true, ..feature.clone() }, &none), None);
+        let elsewhere: HashSet<String> = ["refs/heads/feature".to_string()].into();
+        assert_eq!(updatable_upstream(&feature, &elsewhere), None);
+        // Nothing to update from.
+        assert_eq!(updatable_upstream(&branch("solo", None), &none), None);
+        assert_eq!(updatable_upstream(&GitRef { upstream_gone: true, ..feature.clone() }, &none), None);
+        // Remote branches and tags are not updated this way.
+        let remote = GitRef { name: "refs/remotes/origin/feature".into(), short_name: "origin/feature".into(), kind: RefKind::Remote, upstream: None, ..feature };
+        assert_eq!(updatable_upstream(&remote, &none), None);
     }
 }

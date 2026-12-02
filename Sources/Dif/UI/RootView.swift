@@ -15,7 +15,7 @@ struct RootView: View {
                             SidebarView()
                                 .frame(width: settings.sidebarWidth)
                                 .transition(.move(edge: .leading))
-                            ResizeHandle(width: $settings.sidebarWidth, range: Settings.sidebarRange) { settings.save() }
+                            ResizeHandle(width: $settings.sidebarWidth, range: Settings.sidebarRange, onEnd: { settings.save() })
                         }
                         if store.gitMissing {
                             GitMissingView()
@@ -26,7 +26,7 @@ struct RootView: View {
                                 if store.listVisible {
                                     ProjectPanel(project: project)
                                         .frame(width: settings.listWidth)
-                                    ResizeHandle(width: $settings.listWidth, range: 236...620) { settings.save() }
+                                    ResizeHandle(width: $settings.listWidth, range: 236...620, onEnd: { settings.save() })
                                 }
                                 ViewerPanel(project: project)
                             }
