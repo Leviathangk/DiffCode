@@ -350,6 +350,10 @@ enum DebugHooks {
                 """.utf8))
         case "memory":
             FileHandle.standardError.write(Data(String(format: "memory: %.1f MB\n", AppStore.footprintMB()).utf8))
+        case "toolpath":
+            // The PATH git and its hooks get (#25): the login shell's, once read.
+            let shell = ShellPath.value(waitingUpTo: 5)
+            FileHandle.standardError.write(Data("toolpath: shell=\(shell ?? "-") git=\(AppEnvironment.toolEnvironment()["PATH"] ?? "-")\n".utf8))
         case "relief":
             // Hands memory malloc holds but no longer uses back to the system, and reports what that saved.
             let before = AppStore.footprintMB()

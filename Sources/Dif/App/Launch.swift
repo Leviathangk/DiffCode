@@ -24,6 +24,8 @@ public enum Edition: Sendable {
         AppEnvironment.updater = updater
         // Before anything reads a setting.
         LegacyDefaults.migrateIfNeeded()
+        // Ready long before the first commit runs a hook that needs it.
+        ShellPath.readInBackground()
         let application = NSApplication.shared
         let delegate = AppDelegate()
         // The application holds its delegate weakly.
@@ -59,6 +61,26 @@ enum AppEnvironment {
     /// The app's environment as handed to child processes: git, the terminal's shell.
     static var childEnvironment: [String: String] {
         ProcessInfo.processInfo.environment.filter { !ownProcessOnlyKeys.contains($0.key) }
+    }
+
+    /// Homebrew's folders, where most of the tools a git hook calls live on a Mac: on git's PATH until the login
+    /// shell's own PATH is known, or when it cannot be read.
+    static let homebrewFolders = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"]
+
+    /// The environment for git and the hooks it runs (#25): the app's own, with the PATH of the user's login shell
+    /// in front once that is known. Opened from the Dock or Finder, the app itself has only launchd's bare PATH.
+    /// (The terminal keeps `childEnvironment`: its login shell sets up the PATH itself.)
+    /// - Parameter timeout: how long to wait for the login shell's PATH while it is still being read.
+    static func toolEnvironment(waitingUpTo timeout: TimeInterval = 0) -> [String: String] {
+        var env = childEnvironment
+        let own = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        if let shell = ShellPath.value(waitingUpTo: timeout) {
+            env["PATH"] = ShellPath.merge(shell, own)
+        } else {
+            let homebrew = homebrewFolders.filter { FileManager.default.fileExists(atPath: $0) }
+            env["PATH"] = ShellPath.merge(own, homebrew.joined(separator: ":"))
+        }
+        return env
     }
 }
 

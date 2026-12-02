@@ -76,22 +76,40 @@ enum Git {
     /// False only in the sandbox with no developer tools installed: then nothing here can work.
     static var isAvailable: Bool { !Sandbox.isActive || executable != shim }
 
-    private static let baseEnvironment: [String: String] = {
-        var env = AppEnvironment.childEnvironment
-        env["GIT_OPTIONAL_LOCKS"] = "0"
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        env["GIT_PAGER"] = "cat"
-        env["LC_ALL"] = "C"
-        return env
-    }()
+    private static let gitVariables = ["GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat", "LC_ALL": "C"]
 
+    /// Commands that can run hooks, which call tools from the user's PATH (a linter, `node`).
+    static let hookCommands: Set<String> = ["am", "checkout", "cherry-pick", "clone", "commit", "merge", "pull", "push",
+                                            "rebase", "revert", "switch", "worktree"]
+
+    /// The git command in `args`, past the options before it (`--literal-pathspecs`, `-c name=value`).
+    static func subcommand(_ args: [String]) -> String? {
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if arg == "-c" || arg == "-C" {
+                index += 2
+            } else if arg.hasPrefix("-") {
+                index += 1
+            } else {
+                return arg
+            }
+        }
+        return nil
+    }
+
+    /// The tools' environment (the login shell's PATH, #25) with git's own settings. A command that can run hooks,
+    /// started while the login shell is still being read (in the first moment after launch), waits for its PATH.
+    ///
     /// In the sandbox `$HOME` is the app's container, where git finds none of the user's settings. Once the user
     /// granted their home folder, git gets the real one and behaves as in a shell (settings, includes, global ignores);
     /// with only the settings file granted, it reads that. Checked on every launch, since a grant can come at any time.
     /// Never a file it cannot read: git stops on a settings file the sandbox refuses rather than skipping it.
-    private static var environment: [String: String] {
-        guard Sandbox.isActive else { return baseEnvironment }
-        var env = baseEnvironment
+    private static func environment(for args: [String]) -> [String: String] {
+        let runsHooks = subcommand(args).map(hookCommands.contains) ?? false
+        var env = AppEnvironment.toolEnvironment(waitingUpTo: runsHooks ? 5 : 0)
+        env.merge(gitVariables) { _, git in git }
+        guard Sandbox.isActive else { return env }
         if Sandbox.canReadHome {
             env["HOME"] = Sandbox.realHome
         } else if FileManager.default.isReadableFile(atPath: Sandbox.globalGitConfig) {
@@ -137,7 +155,7 @@ enum Git {
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = baseArgs + args
         p.currentDirectoryURL = dir
-        p.environment = extraEnvironment.isEmpty ? environment : environment.merging(extraEnvironment) { _, extra in extra }
+        p.environment = environment(for: args).merging(extraEnvironment) { _, extra in extra }
         p.standardInput = FileHandle.nullDevice
         return p
     }
