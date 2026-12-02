@@ -290,7 +290,7 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     let row_ids: Vec<String> = g.rows.iter().map(|r| r.commit.hash.clone()).collect();
     let selected = g.selected_commit_id.clone();
     let multi = g.selected_commit_ids.clone();
-    let lanes = g.lane_count;
+    let lanes = shown_lanes(g.lane_count, area.w, t.s(14.0));
     let mem = vs.list(memory);
     if mem.scroll.offset == 0.0 {
         mem.scroll = app.git_graph.graph_scroll;
@@ -352,6 +352,14 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
 
 fn lanes_width(ui: &Ui, lanes: usize) -> f32 {
     lanes as f32 * ui.theme.s(14.0) + 6.0
+}
+
+/// Of the `needed` lanes, how many the graph column shows beside commits `width` wide, with lanes `lane` apart: all of
+/// them that fit in a third of the width, and never fewer than 12, so a wider (or maximized) graph shows more. Lines in
+/// the lanes beyond are cut off at the column's edge.
+fn shown_lanes(needed: usize, width: f32, lane: f32) -> usize {
+    let fit = ((width / 3.0 - 6.0) / lane).floor().max(0.0) as usize;
+    needed.min(fit.max(12)).max(1)
 }
 
 fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) {
@@ -552,6 +560,18 @@ mod tests {
         // Maximized: the whole window below the top bar (where Windows' caption buttons are), with a margin.
         assert_eq!(graph_rect(window, Point::new(30.0, 120.0), true, 38.0, 1.0), Rect::new(8.0, 42.0, 1584.0, 950.0));
         assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.5).w, 1410.0);
+    }
+
+    #[test]
+    fn the_graph_column_shows_as_many_lanes_as_a_third_of_the_commits_holds() {
+        // Room for 16 lanes in a third of the width.
+        let width = 3.0 * (6.0 + 16.0 * 14.0) + 1.0;
+        assert_eq!(shown_lanes(5, width, 14.0), 5);
+        assert_eq!(shown_lanes(30, width, 14.0), 16);
+        // Never fewer than 12, however narrow; never more than there are.
+        assert_eq!(shown_lanes(30, 200.0, 14.0), 12);
+        assert_eq!(shown_lanes(30, 3.0 * (6.0 + 40.0 * 14.0), 14.0), 30);
+        assert_eq!(shown_lanes(0, width, 14.0), 1);
     }
 
     #[test]

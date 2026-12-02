@@ -37,8 +37,6 @@ final class GitGraphModel {
     /// The most commits the dropdown loads. Each row shown stays in memory while it is open (about 25 KB, so
     /// thousands of rows cost tens of megabytes); the Log, with its search, is the place for older history.
     static let maxCommits = 1200
-    /// The graph column never grows wider than this many lanes; lines beyond it are cut off.
-    static let maxLanes = 12
 
     @ObservationIgnored weak var store: AppStore?
 
@@ -48,7 +46,8 @@ final class GitGraphModel {
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
     @ObservationIgnored var checkedOut: Set<String> = []
     var rows: [GraphRow] = []
-    /// Lanes the graph column is sized for.
+    /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room
+    /// (`GraphLanes.shownLanes`).
     var laneCount = 1
     var hasMore = false
     /// There is more history than `maxCommits`, and the dropdown stops there.
@@ -181,7 +180,7 @@ final class GitGraphModel {
                 self.commits += page.filter { !known.contains($0.hash) }
             }
             self.rows = CommitGraph.layout(self.commits)
-            self.laneCount = min(Self.maxLanes, max(1, self.rows.lazy.map(\.width).max() ?? 1))
+            self.laneCount = max(1, self.rows.lazy.map(\.width).max() ?? 1)
             let full = page.count >= Self.pageSize
             self.hasMore = full && self.commits.count < Self.maxCommits
             self.isCapped = full && !self.hasMore

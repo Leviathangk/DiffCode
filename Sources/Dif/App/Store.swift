@@ -843,7 +843,18 @@ final class AppStore {
     }
 
     func toggleSidebar() {
+        // Hidden with the keyboard in its file tree, the sidebar hands it to the diff.
+        let treeFocused = sidebarVisible && focusedListName == KeyboardListName.tree
         withAnimation(.snappy(duration: 0.2)) { sidebarVisible.toggle() }
+        if treeFocused { viewer.focusCanvas() }
+    }
+
+    /// The diff header's list button: shows or hides the middle column, on whichever tab it is.
+    func toggleList() {
+        guard currentProject != nil else { return }
+        let listFocused = listVisible && focusedListName.map { $0 != KeyboardListName.tree } == true
+        withAnimation(.snappy(duration: 0.2)) { listVisible.toggle() }
+        if listFocused { viewer.focusCanvas() }
     }
 
     /// The custom list that has the keyboard, by the name it was given ("tree", "list", …).

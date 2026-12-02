@@ -164,6 +164,41 @@ final class GitGraphLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testTheGraphColumnShowsAsManyLanesAsAThirdOfTheCommitsHolds() {
+        let lane = GraphLanes.laneWidth
+        // Room for 16 lanes in a third of the width.
+        let width = 3 * (6 + 16 * lane) + 1
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 5, width: width), 5)
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: width), 16)
+        // Never fewer than 12, however narrow; never more than there are.
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: 200), 12)
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 30, width: 3 * (6 + 40 * lane)), 30)
+        XCTAssertEqual(GraphLanes.shownLanes(needed: 0, width: width), 1)
+    }
+
+    @MainActor
+    func testLanesBeyondTheColumnAreCutOffAtItsEdge() {
+        // Twenty branches side by side, two commits each on a shared base: all twenty lanes run past the last tip.
+        func commit(_ hash: String, _ parents: [String]) -> Commit {
+            Commit(hash: hash, parents: parents, author: "a", email: "", date: Date(), refs: [], subject: hash)
+        }
+        let rows = CommitGraph.layout((0..<20).map { commit("t\($0)", ["m\($0)"]) } + (0..<20).map { commit("m\($0)", ["base"]) }
+                                      + [commit("base", [])])
+        let wide = rows[19]
+        XCTAssertEqual(wide.width, 20)
+        let view = GraphLanes.LanesView(frame: NSRect(x: 0, y: 0, width: 800, height: 26))
+        view.row = wide
+        view.inset = 8
+        view.lanes = 12
+        view.updateLayer()
+        let column = view.layer?.sublayers?.first
+        XCTAssertEqual(view.layer?.sublayers?.count, 1)
+        XCTAssertEqual(column?.masksToBounds, true)
+        XCTAssertEqual(column?.frame, CGRect(x: 0, y: 0, width: 8 + GraphLanes.width(lanes: 12), height: 26))
+        XCTAssertFalse(column?.sublayers?.isEmpty ?? true)
+    }
+
+    @MainActor
     func testTheDropdownHangsUnderItsBranchOrTakesTheWindow() {
         let window = CGSize(width: 1600, height: 1000)
         let anchor = CGPoint(x: 30, y: 120)

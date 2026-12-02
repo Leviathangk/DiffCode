@@ -1416,7 +1416,24 @@ impl App {
     }
 
     pub fn toggle_sidebar(&mut self) {
+        // Hidden with the keyboard in its file tree, the sidebar hands it to the diff.
+        let in_tree = self.sidebar_visible && self.focus == Some(ids::tree());
         self.sidebar_visible = !self.sidebar_visible;
+        if in_tree {
+            self.focus_viewer();
+        }
+    }
+
+    /// The diff header's list switch: shows or hides the middle column, on whichever tab it is.
+    pub fn toggle_list(&mut self) {
+        if self.current_project().is_none() {
+            return;
+        }
+        let in_list = self.list_visible && self.focus.is_some_and(|f| f == ids::list() || f == ids::log_files());
+        self.list_visible = !self.list_visible;
+        if in_list {
+            self.focus_viewer();
+        }
     }
 
     /// Alt+0 / Alt+9: show that tool window, or hide the list if it is already showing it.

@@ -57,7 +57,7 @@ struct GitGraphDropdown: View {
                                  store.settings.gitGraphBranchesWidth = nil
                                  store.settings.save()
                              })
-                CommitGraphList(model: model)
+                CommitGraphList(model: model, width: max(0, width - 1 - CGFloat(branches)))
             }
             Rectangle().fill(Color.difHairline).frame(height: 1)
             HStack(spacing: 14) {
@@ -280,6 +280,8 @@ private struct BranchRowView: View {
 
 private struct CommitGraphList: View {
     let model: GitGraphModel
+    /// How wide the list is, which bounds the graph column.
+    let width: CGFloat
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -292,7 +294,7 @@ private struct CommitGraphList: View {
                                detail: model.errorText ?? "")
             }
         } else {
-            let lanes = model.laneCount
+            let lanes = GraphLanes.shownLanes(needed: model.laneCount, width: width)
             @Bindable var model = model
             KeyboardList(rows: model.rows, selection: Binding(get: { model.selectedCommitID }, set: { model.selectedCommitID = $0 }),
                          multiSelection: $model.selectedCommitIDs,
@@ -357,7 +359,7 @@ private struct GraphRowView: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 14)
-        .overlay(GraphLanes(row: row, inset: 8, model: model))
+        .overlay(GraphLanes(row: row, lanes: lanes, inset: 8, model: model))
         .help("\(commit.subject)\n\(commit.author) · \(commit.date.formatted(date: .abbreviated, time: .shortened)) · \(commit.shortHash)")
     }
 }
@@ -371,12 +373,21 @@ private struct GraphRowView: View {
 /// `.contextMenu` kept some 20 KB per row, most of the dropdown's memory once a few thousand rows had been seen.
 struct GraphLanes: NSViewRepresentable {
     let row: GraphRow
+    /// How many lanes the graph column shows; lines in the lanes beyond are cut off at its edge.
+    let lanes: Int
     /// Where the first lane starts.
     var inset: CGFloat = 0
     weak var model: GitGraphModel?
 
     static var laneWidth: CGFloat { UI.s(14) }
     static func width(lanes: Int) -> CGFloat { CGFloat(lanes) * laneWidth + 6 }
+
+    /// Of the `needed` lanes, how many the graph column shows beside commits `width` wide: all of them that fit
+    /// in a third of the width, and never fewer than 12, so a wider (or maximized) graph shows more.
+    static func shownLanes(needed: Int, width: CGFloat) -> Int {
+        let fit = Int(((width / 3 - 6) / laneWidth).rounded(.down))
+        return max(1, min(needed, max(12, fit)))
+    }
 
     static let palette: [NSColor] = [0x5C92F7, 0x57B46F, 0xE5A04B, 0xB57BEE, 0xEF6F8E, 0x3DBFC6, 0xD9B43B, 0xE5736B]
         .map { NSColor(hex: $0) }
@@ -389,6 +400,9 @@ struct GraphLanes: NSViewRepresentable {
         }
         var inset: CGFloat = 0 {
             didSet { if inset != oldValue { needsDisplay = true } }
+        }
+        var lanes = 1 {
+            didSet { if lanes != oldValue { needsDisplay = true } }
         }
         weak var model: GitGraphModel?
         private var drawnSize: CGSize = .zero
@@ -441,6 +455,12 @@ struct GraphLanes: NSViewRepresentable {
             let mid = (height / 2).rounded()
             // The layer's own coordinates run bottom-up whatever the view's do; draw top-down and flip once.
             func y(_ value: CGFloat) -> CGFloat { layer.isGeometryFlipped ? value : height - value }
+            // Everything goes in the graph column, which cuts off the lanes it has no room for: the view lies over
+            // the whole row, and they would run over the labels and the subject.
+            let column = CALayer()
+            column.frame = CGRect(x: 0, y: 0, width: min(bounds.width, inset + GraphLanes.width(lanes: lanes)), height: height)
+            column.masksToBounds = true
+            layer.addSublayer(column)
 
             var lines: [Int: CGMutablePath] = [:]
             for segment in row.segments {
@@ -476,7 +496,7 @@ struct GraphLanes: NSViewRepresentable {
                 shape.strokeColor = GraphLanes.color(color).cgColor
                 shape.lineWidth = 1.6
                 shape.lineCap = .round
-                layer.addSublayer(shape)
+                column.addSublayer(shape)
             }
 
             let center = CGPoint(x: x(row.column), y: y(mid))
@@ -490,7 +510,7 @@ struct GraphLanes: NSViewRepresentable {
                 shape.fillColor = fill
                 shape.strokeColor = stroke
                 shape.lineWidth = width
-                layer.addSublayer(shape)
+                column.addSublayer(shape)
             }
             let background = Palette.window.cgColor
             if row.commit.refs.contains(where: { $0 == "HEAD" || $0.hasPrefix("HEAD -> ") }) {
@@ -514,6 +534,7 @@ struct GraphLanes: NSViewRepresentable {
     func updateNSView(_ view: LanesView, context: Context) {
         view.row = row
         view.inset = inset
+        view.lanes = lanes
         view.model = model
     }
 }

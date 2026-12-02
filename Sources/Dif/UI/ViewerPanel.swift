@@ -128,7 +128,8 @@ private struct ViewerHeader: View {
     @Environment(AppStore.self) private var store
 
     /// How much a narrow column leaves out, least needed first: the counts, then the view toggles (they have
-    /// shortcuts and menu items), then the rest of the diff's buttons. Finding and the terminal stay.
+    /// shortcuts and menu items), then the rest of the diff's buttons. Finding and the switches for the sidebar,
+    /// the list and the terminal stay: they are what makes room.
     private enum Shed: Int, Comparable {
         case nothing, counts, toggles, buttons
         static func < (a: Shed, b: Shed) -> Bool { a.rawValue < b.rawValue }
@@ -239,13 +240,29 @@ private struct ViewerHeader: View {
                 IconButton(symbol: "magnifyingglass", help: L("Find in File (⌘F)", "在文件中查找 (⌘F)"), isActive: viewer.findVisible) {
                     if viewer.findVisible { viewer.hideFind() } else { viewer.showFind() }
                 }
-                if AppEnvironment.hasTerminal {
-                    Divider().frame(height: 14)
-                }
+                Divider().frame(height: 14)
+            }
+            // What the window shows besides the diff, in the order it lies: each switch lights up while its part shows.
+            IconButton(symbol: "sidebar.left",
+                       help: store.sidebarVisible ? L("Hide Sidebar (⌃⌘S)", "隐藏侧边栏 (⌃⌘S)") : L("Show Sidebar (⌃⌘S)", "显示侧边栏 (⌃⌘S)"),
+                       isActive: store.sidebarVisible, size: 12.5) {
+                store.toggleSidebar()
+            }
+            IconButton(symbol: "list.bullet.rectangle", help: listHelp, isActive: store.listVisible, size: 12.5) {
+                store.toggleList()
             }
             if AppEnvironment.hasTerminal {
                 TerminalToggle(project: project)
             }
+        }
+    }
+
+    private var listHelp: String {
+        switch (store.listVisible, project.tab) {
+        case (true, .changes): L("Hide Changes", "隐藏变更列表")
+        case (true, .log): L("Hide Log", "隐藏提交历史")
+        case (false, .changes): L("Show Changes", "显示变更列表")
+        case (false, .log): L("Show Log", "显示提交历史")
         }
     }
 

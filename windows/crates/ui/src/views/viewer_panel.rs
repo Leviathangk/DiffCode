@@ -155,6 +155,8 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     // The switches for the terminal and for find keep a short name beside them, and go after that (their
     // shortcuts and the sidebar's terminal button stay).
     let essential = |right: f32, count: f32| right - count * (size.w + t.s(2.0)) - t.s(11.0) >= rect.x + t.s(100.0);
+    // The switches for what the window shows besides the diff, in the order it lies (from the right: the terminals,
+    // the list, the sidebar). Each lights up while its part shows.
     // The terminals' switch: lit while they show, with a dot when one rang while they were hidden.
     if app.has_terminal() && essential(right, 1.0) {
         let visible = app.terminals.visible;
@@ -167,6 +169,26 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
             let d = 6.0;
             let color = Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 });
             ui.painter.fill_ellipse(Point::new(r.right() - 3.0 - d / 2.0, r.y + 3.0 + d / 2.0), d / 2.0, d / 2.0, color);
+        }
+    }
+    if essential(right, 1.0) {
+        let visible = app.list_visible;
+        let log = app.project(id).is_some_and(|p| p.tab == ProjectTab::Log);
+        let tip = match (visible, log) {
+            (true, false) => l("Hide Changes", "隐藏变更列表"),
+            (true, true) => l("Hide Log", "隐藏提交历史"),
+            (false, false) => l("Show Changes", "显示变更列表"),
+            (false, true) => l("Show Log", "显示提交历史"),
+        };
+        if icon_button(ui, Id::new("viewer-list"), next(&mut right), Icon::TextBulletListSquare, &tip, true, visible).clicked {
+            app.toggle_list();
+        }
+    }
+    if essential(right, 1.0) {
+        let visible = app.sidebar_visible;
+        let tip = if visible { l("Hide Sidebar", "隐藏侧边栏") } else { l("Show Sidebar", "显示侧边栏") };
+        if icon_button(ui, Id::new("viewer-sidebar"), next(&mut right), Icon::PanelLeft, &tip, true, visible).clicked {
+            app.toggle_sidebar();
         }
         if has_request && essential(right, 1.0) {
             divider(ui, &mut right);

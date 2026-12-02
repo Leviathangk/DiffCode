@@ -47,8 +47,6 @@ impl BranchRow {
 pub const PAGE_SIZE: usize = 400;
 /// The most commits the dropdown loads; the Log, with its search, is the place for older history.
 pub const MAX_COMMITS: usize = 1200;
-/// The graph column never grows wider than this many lanes; lines beyond it are cut off.
-pub const MAX_LANES: usize = 12;
 
 pub struct GitGraph {
     pub project: Option<ProjectId>,
@@ -57,7 +55,8 @@ pub struct GitGraph {
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
     pub checked_out: HashSet<String>,
     pub rows: Vec<GraphRow>,
-    /// Lanes the graph column is sized for.
+    /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room (`shown_lanes`
+    /// in the view).
     pub lane_count: usize,
     pub has_more: bool,
     /// There is more history than `MAX_COMMITS`, and the dropdown stops there.
@@ -262,7 +261,7 @@ impl App {
                     g.commits.extend(page.iter().filter(|c| !known.contains(&c.hash)).cloned());
                 }
                 g.rows = history::graph_layout(g.commits.clone());
-                g.lane_count = (g.rows.iter().map(|r| r.width as usize).max().unwrap_or(1)).clamp(1, MAX_LANES);
+                g.lane_count = g.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
                 let full = page.len() >= PAGE_SIZE;
                 g.has_more = full && g.commits.len() < MAX_COMMITS;
                 g.is_capped = full && !g.has_more;
