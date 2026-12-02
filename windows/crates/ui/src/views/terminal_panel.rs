@@ -420,7 +420,7 @@ fn pane_body(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, body: Rect
     let t = ui.theme;
     let tid = ids::terminal(id);
     let scroll_id = Id::new("terminal-scrollbar").with(id);
-    let palette = Palette::new(t.dark);
+    let palette = Palette::new(t.scheme, t.dark);
     ui.fill(body, Color::hex(palette.background));
     let inner = body.inset_by(10.0, 4.0, 4.0, 4.0);
     let font = Font::terminal(app.settings.terminal_font_size);

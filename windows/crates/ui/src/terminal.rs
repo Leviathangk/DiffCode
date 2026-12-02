@@ -25,6 +25,7 @@ use crate::app::project::ProjectId;
 use crate::core::lf;
 use crate::input::{Key, Modifiers, MouseButton};
 use crate::platform::Waker;
+use crate::theme::Scheme;
 
 pub type SessionId = u64;
 
@@ -588,7 +589,7 @@ pub fn mouse_report(mode: TermMode, button: Option<MouseButton>, wheel: Option<b
 
 // MARK: - Colours
 
-/// The terminal's palette: a background, a foreground and the 16 ANSI colours, in DiffCode's own light and dark.
+/// The terminal's palette: a background, a foreground and the 16 ANSI colours, light or dark, in each colour scheme.
 pub struct Palette {
     pub background: u32,
     pub foreground: u32,
@@ -598,7 +599,20 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub fn new(dark: bool) -> Palette {
+    pub fn new(scheme: Scheme, dark: bool) -> Palette {
+        if scheme == Scheme::Solarized {
+            // Solarized's own sixteen: base02, the accents, base2, then base03, orange, base01, base00, base0, violet,
+            // base1 and base3 as the bright ones. Only the background, text and cursor differ between light and dark.
+            let ansi = [
+                0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5, 0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496,
+                0x6C71C4, 0x93A1A1, 0xFDF6E3,
+            ];
+            return if dark {
+                Palette { background: 0x002B36, foreground: 0x839496, cursor: 0x93A1A1, selection: (0x268BD2, 0.40), ansi }
+            } else {
+                Palette { background: 0xFDF6E3, foreground: 0x657B83, cursor: 0x586E75, selection: (0x268BD2, 0.28), ansi }
+            };
+        }
         if dark {
             Palette {
                 background: 0x1E1F22,
@@ -759,9 +773,19 @@ mod tests {
 
     #[test]
     fn palette_cube() {
-        let p = Palette::new(true);
+        let p = Palette::new(Scheme::Default, true);
         assert_eq!(p.indexed(16), 0x000000);
         assert_eq!(p.indexed(231), 0xFFFFFF);
         assert_eq!(p.indexed(232), 0x080808);
+    }
+
+    #[test]
+    fn solarized_terminals_share_the_sixteen_and_swap_the_background() {
+        let (light, dark) = (Palette::new(Scheme::Solarized, false), Palette::new(Scheme::Solarized, true));
+        assert_eq!(light.ansi, dark.ansi);
+        assert_eq!((light.background, light.foreground), (0xFDF6E3, 0x657B83));
+        assert_eq!((dark.background, dark.foreground), (0x002B36, 0x839496));
+        assert_eq!(light.indexed(4), 0x268BD2);
+        assert_eq!(Palette::new(Scheme::Default, false).background, 0xFFFFFF);
     }
 }

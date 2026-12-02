@@ -211,6 +211,21 @@ struct CommitMessageEditor: NSViewRepresentable {
             super.keyDown(with: event)
         }
 
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+            }
+        }
+
+        @objc private func schemeChanged() {
+            textColor = Palette.textPrimary
+            insertionPointColor = Palette.accent
+            typingAttributes[.foregroundColor] = Palette.textPrimary
+            needsDisplay = true
+        }
+
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
             guard string.isEmpty, !hasMarkedText() else { return }

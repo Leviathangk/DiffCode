@@ -34,61 +34,172 @@ extension NSColor {
     }
 }
 
-/// Chrome colours, resolved automatically for light and dark appearance.
-enum Palette {
-    static let window = NSColor.dyn(0xFFFFFF, 0x1E1F22)
-    static let sidebar = NSColor.dyn(0xF0F1F4, 0x232428)
-    static let panel = NSColor.dyn(0xF7F8FA, 0x2B2D30)
-    static let elevated = NSColor.dyn(0xFFFFFF, 0x2F3136)
-    static let border = NSColor.dyn(0xE1E3E8, 0x14151A)
-    static let hairline = NSColor.dyn(0xEBECF0, 0x393B40)
-    static let textPrimary = NSColor.dyn(0x1F2329, 0xDFE1E5)
-    static let textSecondary = NSColor.dyn(0x6C707E, 0x9DA0A8)
-    static let textTertiary = NSColor.dyn(0xA2A6B3, 0x868A91)
-    static let accent = NSColor.dyn(0x3574F0, 0x548AF7)
-    static let hover = NSColor.dyn(0x000000, 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.06)
-    static let selection = NSColor.dyn(0x3574F0, 0x548AF7, lightAlpha: 0.16, darkAlpha: 0.28)
-    static let chip = NSColor.dyn(0x000000, 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.09)
-    static let added = NSColor.dyn(0x1E8A34, 0x73BD79)
-    static let removed = NSColor.dyn(0xC7392F, 0xE5736B)
+/// The colours the whole window is drawn in: DiffCode's own, or Ethan Schoonover's Solarized. Each has a light and a
+/// dark side; Settings ▸ Appearance picks which one shows.
+enum Scheme: String, CaseIterable, Sendable {
+    case standard = "default"
+    case solarized
 
-    static func status(_ kind: FileChange.Kind?) -> NSColor {
+    var title: String {
+        switch self {
+        case .standard: return L("Default", "默认")
+        case .solarized: return "Solarized"
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Settings picked another colour scheme. SwiftUI views follow by themselves (they read it through `Palette`);
+    /// AppKit views that keep colours of their own listen for this.
+    static let difSchemeChanged = Notification.Name("DifSchemeChanged")
+}
+
+/// The chrome colours of one scheme, each resolved automatically for light and dark appearance.
+struct ChromeColors {
+    let window: NSColor
+    let sidebar: NSColor
+    let panel: NSColor
+    let elevated: NSColor
+    let border: NSColor
+    let hairline: NSColor
+    let textPrimary: NSColor
+    let textSecondary: NSColor
+    let textTertiary: NSColor
+    let accent: NSColor
+    let hover: NSColor
+    let selection: NSColor
+    let chip: NSColor
+    let added: NSColor
+    let removed: NSColor
+    // A file's change, in lists and the file tree (added files use `added`).
+    let modified: NSColor
+    let deleted: NSColor
+    let renamed: NSColor
+    let untracked: NSColor
+    let conflicted: NSColor
+    /// The commit graph's lanes, the same in light and dark.
+    let lanes: [NSColor]
+
+    func status(_ kind: FileChange.Kind?) -> NSColor {
         switch kind {
-        case .modified: return NSColor.dyn(0x1F5FD0, 0x6CA6F5)
+        case .modified: return modified
         case .added: return added
-        case .deleted: return NSColor.dyn(0x7A7E87, 0x8C9199)
-        case .renamed: return NSColor.dyn(0x17858A, 0x4EC9B0)
-        case .untracked: return NSColor.dyn(0xB3402E, 0xE0766B)
-        case .conflicted: return NSColor.dyn(0xD12F2F, 0xF26C6C)
+        case .deleted: return deleted
+        case .renamed: return renamed
+        case .untracked: return untracked
+        case .conflicted: return conflicted
         case nil: return textPrimary
         }
     }
 }
 
+/// Chrome colours of the scheme Settings picked, resolved automatically for light and dark appearance.
+enum Palette {
+    static let standard = ChromeColors(
+        window: .dyn(0xFFFFFF, 0x1E1F22),
+        sidebar: .dyn(0xF0F1F4, 0x232428),
+        panel: .dyn(0xF7F8FA, 0x2B2D30),
+        elevated: .dyn(0xFFFFFF, 0x2F3136),
+        border: .dyn(0xE1E3E8, 0x14151A),
+        hairline: .dyn(0xEBECF0, 0x393B40),
+        textPrimary: .dyn(0x1F2329, 0xDFE1E5),
+        textSecondary: .dyn(0x6C707E, 0x9DA0A8),
+        textTertiary: .dyn(0xA2A6B3, 0x868A91),
+        accent: .dyn(0x3574F0, 0x548AF7),
+        hover: .dyn(0x000000, 0xFFFFFF, lightAlpha: 0.05, darkAlpha: 0.06),
+        selection: .dyn(0x3574F0, 0x548AF7, lightAlpha: 0.16, darkAlpha: 0.28),
+        chip: .dyn(0x000000, 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.09),
+        added: .dyn(0x1E8A34, 0x73BD79),
+        removed: .dyn(0xC7392F, 0xE5736B),
+        modified: .dyn(0x1F5FD0, 0x6CA6F5),
+        deleted: .dyn(0x7A7E87, 0x8C9199),
+        renamed: .dyn(0x17858A, 0x4EC9B0),
+        untracked: .dyn(0xB3402E, 0xE0766B),
+        conflicted: .dyn(0xD12F2F, 0xF26C6C),
+        lanes: [0x5C92F7, 0x57B46F, 0xE5A04B, 0xB57BEE, 0xEF6F8E, 0x3DBFC6, 0xD9B43B, 0xE5736B].map { NSColor(hex: $0) }
+    )
+
+    /// Solarized: base3/base2 backgrounds and base02/base00/base1 text in light, base03/base02 and base2/base1/base00
+    /// in dark, the eight accents for everything that has a colour.
+    static let solarized = ChromeColors(
+        window: .dyn(0xFDF6E3, 0x002B36),
+        sidebar: .dyn(0xEEE8D5, 0x03303B),
+        panel: .dyn(0xF5EFDC, 0x073642),
+        elevated: .dyn(0xFDF6E3, 0x0A3A46),
+        border: .dyn(0xDDD6C1, 0x00212B),
+        hairline: .dyn(0xE6DFCB, 0x1C454F),
+        textPrimary: .dyn(0x073642, 0xEEE8D5),
+        textSecondary: .dyn(0x657B83, 0x93A1A1),
+        textTertiary: .dyn(0x93A1A1, 0x657B83),
+        accent: .dyn(0x268BD2, 0x268BD2),
+        hover: .dyn(0x586E75, 0x93A1A1, lightAlpha: 0.08, darkAlpha: 0.08),
+        selection: .dyn(0x268BD2, 0x268BD2, lightAlpha: 0.18, darkAlpha: 0.30),
+        chip: .dyn(0x586E75, 0x93A1A1, lightAlpha: 0.10, darkAlpha: 0.12),
+        added: .dyn(0x859900, 0x859900),
+        removed: .dyn(0xDC322F, 0xDC322F),
+        modified: .dyn(0x268BD2, 0x268BD2),
+        deleted: .dyn(0x839496, 0x839496),
+        renamed: .dyn(0x2AA198, 0x2AA198),
+        untracked: .dyn(0xCB4B16, 0xCB4B16),
+        conflicted: .dyn(0xDC322F, 0xDC322F),
+        lanes: [0x268BD2, 0x859900, 0xCB4B16, 0x6C71C4, 0xD33682, 0x2AA198, 0xB58900, 0xDC322F].map { NSColor(hex: $0) }
+    )
+
+    static func of(_ scheme: Scheme) -> ChromeColors {
+        switch scheme {
+        case .standard: return standard
+        case .solarized: return solarized
+        }
+    }
+
+    /// The picked scheme's colours. Read in a SwiftUI view's body, it redraws the view when the pick changes.
+    @MainActor static var current: ChromeColors { of(Settings.shared.scheme) }
+
+    @MainActor static var window: NSColor { current.window }
+    @MainActor static var sidebar: NSColor { current.sidebar }
+    @MainActor static var panel: NSColor { current.panel }
+    @MainActor static var elevated: NSColor { current.elevated }
+    @MainActor static var border: NSColor { current.border }
+    @MainActor static var hairline: NSColor { current.hairline }
+    @MainActor static var textPrimary: NSColor { current.textPrimary }
+    @MainActor static var textSecondary: NSColor { current.textSecondary }
+    @MainActor static var textTertiary: NSColor { current.textTertiary }
+    @MainActor static var accent: NSColor { current.accent }
+    @MainActor static var hover: NSColor { current.hover }
+    @MainActor static var selection: NSColor { current.selection }
+    @MainActor static var chip: NSColor { current.chip }
+    @MainActor static var added: NSColor { current.added }
+    @MainActor static var removed: NSColor { current.removed }
+    @MainActor static func status(_ kind: FileChange.Kind?) -> NSColor { current.status(kind) }
+}
+
+/// The NSColors behind these are made once per scheme: a view drawn again with the same scheme gets equal colours, and
+/// with another scheme different ones, which is what redraws it.
 extension Color {
     init(_ ns: NSColor) { self.init(nsColor: ns) }
-    static let difWindow = Color(Palette.window)
-    static let difSidebar = Color(Palette.sidebar)
-    static let difPanel = Color(Palette.panel)
-    static let difElevated = Color(Palette.elevated)
-    static let difBorder = Color(Palette.border)
-    static let difHairline = Color(Palette.hairline)
-    static let difText = Color(Palette.textPrimary)
-    static let difText2 = Color(Palette.textSecondary)
-    static let difText3 = Color(Palette.textTertiary)
-    static let difAccent = Color(Palette.accent)
-    static let difHover = Color(Palette.hover)
-    static let difSelection = Color(Palette.selection)
-    static let difChip = Color(Palette.chip)
-    static let difAdded = Color(Palette.added)
-    static let difRemoved = Color(Palette.removed)
-    static func status(_ kind: FileChange.Kind?) -> Color { Color(Palette.status(kind)) }
+    @MainActor static var difWindow: Color { Color(Palette.window) }
+    @MainActor static var difSidebar: Color { Color(Palette.sidebar) }
+    @MainActor static var difPanel: Color { Color(Palette.panel) }
+    @MainActor static var difElevated: Color { Color(Palette.elevated) }
+    @MainActor static var difBorder: Color { Color(Palette.border) }
+    @MainActor static var difHairline: Color { Color(Palette.hairline) }
+    @MainActor static var difText: Color { Color(Palette.textPrimary) }
+    @MainActor static var difText2: Color { Color(Palette.textSecondary) }
+    @MainActor static var difText3: Color { Color(Palette.textTertiary) }
+    @MainActor static var difAccent: Color { Color(Palette.accent) }
+    @MainActor static var difHover: Color { Color(Palette.hover) }
+    @MainActor static var difSelection: Color { Color(Palette.selection) }
+    @MainActor static var difChip: Color { Color(Palette.chip) }
+    @MainActor static var difAdded: Color { Color(Palette.added) }
+    @MainActor static var difRemoved: Color { Color(Palette.removed) }
+    @MainActor static func status(_ kind: FileChange.Kind?) -> Color { Color(Palette.status(kind)) }
 }
 
 // MARK: - Code canvas theme
 
 /// Pre-resolved CGColors for the code canvas, so drawing never touches dynamic colour lookup.
 struct CanvasTheme {
+    let scheme: Scheme
     let isDark: Bool
     let background: CGColor
     let text: CGColor
@@ -100,7 +211,7 @@ struct CanvasTheme {
     let added: CGColor, addedWord: CGColor, addedMark: CGColor
     let deleted: CGColor, deletedWord: CGColor, deletedMark: CGColor
     // Unified view uses the universal red/green.
-    let removedLine: CGColor, removedWord: CGColor
+    let removedLine: CGColor, removedWord: CGColor, removedMark: CGColor
     let selection: CGColor
     let searchMatch: CGColor
     let searchCurrent: CGColor
@@ -111,7 +222,15 @@ struct CanvasTheme {
 
     private static func c(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor { NSColor(hex: hex, alpha: alpha).cgColor }
 
+    static func of(_ scheme: Scheme, dark: Bool) -> CanvasTheme {
+        switch scheme {
+        case .standard: return dark ? .dark : .light
+        case .solarized: return dark ? .solarizedDark : .solarizedLight
+        }
+    }
+
     static let dark = CanvasTheme(
+        scheme: .standard,
         isDark: true,
         background: c(0x1E1F22),
         text: c(0xBCBEC4),
@@ -132,7 +251,7 @@ struct CanvasTheme {
         modified: c(0x3574F0, 0.20), modifiedWord: c(0x3574F0, 0.40), modifiedMark: c(0x5C92F7),
         added: c(0x3FA65A, 0.20), addedWord: c(0x3FA65A, 0.42), addedMark: c(0x57B46F),
         deleted: c(0x868A93, 0.20), deletedWord: c(0x868A93, 0.40), deletedMark: c(0x8E929B),
-        removedLine: c(0xE5534B, 0.17), removedWord: c(0xE5534B, 0.38),
+        removedLine: c(0xE5534B, 0.17), removedWord: c(0xE5534B, 0.38), removedMark: c(0xE5534B),
         selection: c(0x2F65CA, 0.55),
         searchMatch: c(0xE8B339, 0.35),
         searchCurrent: c(0xF5A623, 0.85),
@@ -143,6 +262,7 @@ struct CanvasTheme {
     )
 
     static let light = CanvasTheme(
+        scheme: .standard,
         isDark: false,
         background: c(0xFFFFFF),
         text: c(0x1F2329),
@@ -163,7 +283,7 @@ struct CanvasTheme {
         modified: c(0x3574F0, 0.13), modifiedWord: c(0x3574F0, 0.28), modifiedMark: c(0x3574F0),
         added: c(0x2DA44E, 0.15), addedWord: c(0x2DA44E, 0.32), addedMark: c(0x2DA44E),
         deleted: c(0x6E7481, 0.14), deletedWord: c(0x6E7481, 0.28), deletedMark: c(0x868B97),
-        removedLine: c(0xE5534B, 0.12), removedWord: c(0xE5534B, 0.28),
+        removedLine: c(0xE5534B, 0.12), removedWord: c(0xE5534B, 0.28), removedMark: c(0xE5534B),
         selection: c(0x3574F0, 0.28),
         searchMatch: c(0xF5C542, 0.45),
         searchCurrent: c(0xF59E0B, 0.90),
@@ -171,6 +291,72 @@ struct CanvasTheme {
         separator: c(0xEBECF0),
         rulerThumb: c(0x000000, 0.10),
         accent: c(0x3574F0)
+    )
+
+    // Solarized: text in base00 (light) or base0 (dark), comments in base1 or base01, keywords green, strings cyan,
+    // numbers magenta, functions and tags blue, constants violet, annotations orange, attributes yellow.
+    static let solarizedLight = CanvasTheme(
+        scheme: .solarized,
+        isDark: false,
+        background: c(0xFDF6E3),
+        text: c(0x657B83),
+        gutterText: c(0x93A1A1),
+        gutterTextStrong: c(0x586E75),
+        syntax: [
+            c(0x657B83), // plain
+            c(0x859900), // keyword
+            c(0x2AA198), // string
+            c(0x93A1A1), // comment
+            c(0xD33682), // number
+            c(0xCB4B16), // annotation
+            c(0x268BD2), // function
+            c(0x6C71C4), // constant
+            c(0x268BD2), // tag
+            c(0xB58900), // attribute
+        ],
+        modified: c(0x268BD2, 0.15), modifiedWord: c(0x268BD2, 0.32), modifiedMark: c(0x268BD2),
+        added: c(0x859900, 0.18), addedWord: c(0x859900, 0.38), addedMark: c(0x859900),
+        deleted: c(0x93A1A1, 0.26), deletedWord: c(0x93A1A1, 0.48), deletedMark: c(0x93A1A1),
+        removedLine: c(0xDC322F, 0.12), removedWord: c(0xDC322F, 0.28), removedMark: c(0xDC322F),
+        selection: c(0x268BD2, 0.28),
+        searchMatch: c(0xB58900, 0.28),
+        searchCurrent: c(0xB58900, 0.62),
+        focusLine: c(0x586E75, 0.07),
+        separator: c(0xE6DFCB),
+        rulerThumb: c(0x586E75, 0.16),
+        accent: c(0x268BD2)
+    )
+
+    static let solarizedDark = CanvasTheme(
+        scheme: .solarized,
+        isDark: true,
+        background: c(0x002B36),
+        text: c(0x839496),
+        gutterText: c(0x586E75),
+        gutterTextStrong: c(0x93A1A1),
+        syntax: [
+            c(0x839496), // plain
+            c(0x859900), // keyword
+            c(0x2AA198), // string
+            c(0x586E75), // comment
+            c(0xD33682), // number
+            c(0xCB4B16), // annotation
+            c(0x268BD2), // function
+            c(0x6C71C4), // constant
+            c(0x268BD2), // tag
+            c(0xB58900), // attribute
+        ],
+        modified: c(0x268BD2, 0.22), modifiedWord: c(0x268BD2, 0.42), modifiedMark: c(0x268BD2),
+        added: c(0x859900, 0.22), addedWord: c(0x859900, 0.42), addedMark: c(0x859900),
+        deleted: c(0x586E75, 0.34), deletedWord: c(0x586E75, 0.56), deletedMark: c(0x657B83),
+        removedLine: c(0xDC322F, 0.20), removedWord: c(0xDC322F, 0.40), removedMark: c(0xDC322F),
+        selection: c(0x268BD2, 0.40),
+        searchMatch: c(0xB58900, 0.35),
+        searchCurrent: c(0xB58900, 0.70),
+        focusLine: c(0x93A1A1, 0.07),
+        separator: c(0x1C454F),
+        rulerThumb: c(0x93A1A1, 0.18),
+        accent: c(0x268BD2)
     )
 
     func line(_ kind: Hunk.Kind) -> CGColor {

@@ -194,6 +194,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Window
 
+    @objc private func schemeChanged() {
+        window.backgroundColor = Palette.window
+    }
+
     private func makeWindow() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -205,6 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
+        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
         window.depthLimit = .twentyfourBitRGB
         window.colorSpace = .sRGB

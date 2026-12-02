@@ -67,6 +67,9 @@ enum DebugHooks {
         case "split": if store.settings.unified { store.viewer.toggleUnified() }
         case "light": store.settings.appearance = .light; store.settings.applyAppearance()
         case "dark": store.settings.appearance = .dark; store.settings.applyAppearance()
+        case "scheme":
+            // "scheme:solarized" / "scheme:default", as picked in Settings.
+            if let scheme = Scheme(rawValue: argument) { store.settings.chooseScheme(scheme) }
         case "log": store.setTab(.log)
         case "changes": store.setTab(.changes)
         case "project":

@@ -389,10 +389,10 @@ struct GraphLanes: NSViewRepresentable {
         return max(1, min(needed, max(12, fit)))
     }
 
-    static let palette: [NSColor] = [0x5C92F7, 0x57B46F, 0xE5A04B, 0xB57BEE, 0xEF6F8E, 0x3DBFC6, 0xD9B43B, 0xE5736B]
-        .map { NSColor(hex: $0) }
-
-    static func color(_ index: Int) -> NSColor { palette[index % palette.count] }
+    @MainActor static func color(_ index: Int) -> NSColor {
+        let lanes = Palette.current.lanes
+        return lanes[index % lanes.count]
+    }
 
     final class LanesView: NSView {
         var row: GraphRow? {
@@ -434,6 +434,16 @@ struct GraphLanes: NSViewRepresentable {
             super.viewDidChangeEffectiveAppearance()
             needsDisplay = true
         }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
+            if window != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+            }
+        }
+
+        @objc private func schemeChanged() { needsDisplay = true }
 
         override func layout() {
             super.layout()

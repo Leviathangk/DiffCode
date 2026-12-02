@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use diffcode_core::text_editing::{character_boundary, word_boundary};
 
-use crate::geom::{Color, Point, Rect};
+use crate::geom::{Point, Rect};
 use crate::input::{EditCommand, Event, Key};
 use crate::paint::{CursorIcon, Font, Overflow, TextLayout, TextRequest, TextStyle};
 use crate::ui::{Id, Response, Ui};
@@ -335,8 +335,7 @@ impl TextField {
             ui.set_cursor(CursorIcon::Text);
         }
         let radius = t.s(5.0);
-        let fill = if t.dark { Color::hex(0x1E1F22) } else { Color::WHITE };
-        ui.round(rect, radius, fill);
+        ui.round(rect, radius, t.window);
         let border = if focused { t.accent } else { t.hairline.lerp(t.text3, 0.3) };
         ui.painter.stroke_round_rect(rect.inset(0.5), radius, if focused { 1.5 } else { 1.0 }, border);
         let pad = t.s(8.0);

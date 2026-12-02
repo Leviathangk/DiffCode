@@ -95,6 +95,8 @@ final class Settings {
     }
 
     var appearance: Appearance
+    /// The colours the window is drawn in; `appearance` picks their light or dark side.
+    var scheme: Scheme
     /// The language chosen in Settings. What this launch shows is `Localization.isChinese`.
     var language: Language
     var fontSize: Double
@@ -132,6 +134,7 @@ final class Settings {
     init() {
         // First launch is dark, as Android Studio's default theme is; a choice made in Settings is kept.
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .dark
+        scheme = Scheme(rawValue: defaults.string(forKey: "colorScheme") ?? "") ?? .standard
         language = Language.stored(in: defaults)
         fontSize = defaults.object(forKey: "fontSize") as? Double ?? 12
         uiFontSize = min(Self.uiFontRange.upperBound, max(Self.uiFontRange.lowerBound, defaults.object(forKey: "uiFontSize") as? Double ?? 13))
@@ -161,6 +164,7 @@ final class Settings {
 
     func save() {
         defaults.set(appearance.rawValue, forKey: "appearance")
+        defaults.set(scheme.rawValue, forKey: "colorScheme")
         defaults.set(fontSize, forKey: "fontSize")
         defaults.set(uiFontSize, forKey: "uiFontSize")
         defaults.set(terminalFontSize, forKey: "terminalFontSize")
@@ -208,5 +212,14 @@ final class Settings {
         case .light: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
+    }
+
+    /// Picks a colour scheme and redraws with it: SwiftUI views follow `scheme` by themselves, AppKit views that
+    /// keep colours of their own hear `difSchemeChanged`.
+    func chooseScheme(_ choice: Scheme) {
+        guard choice != scheme else { return }
+        scheme = choice
+        save()
+        NotificationCenter.default.post(name: .difSchemeChanged, object: nil)
     }
 }

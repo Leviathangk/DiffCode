@@ -689,6 +689,14 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            row(L("Color scheme", "配色方案")) {
+                Picker("", selection: Binding(get: { settings.scheme }, set: { settings.chooseScheme($0) })) {
+                    ForEach(Scheme.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             VStack(alignment: .trailing, spacing: 8) {
                 row(L("Language", "语言")) {
                     Picker("", selection: Binding(get: { settings.language }, set: { settings.chooseLanguage($0) })) {

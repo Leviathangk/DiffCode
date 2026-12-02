@@ -200,7 +200,10 @@ final class TerminalContainerView: NSView {
         wantsLayer = true
         addSubview(session.view)
         applyTheme()
+        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
     }
+
+    @objc private func schemeChanged() { applyTheme() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

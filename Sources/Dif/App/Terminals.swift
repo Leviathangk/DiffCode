@@ -74,8 +74,28 @@ struct TerminalTheme {
         ansi: [0x1F2329, 0xC7392F, 0x1E8A34, 0x9A7300, 0x1F5FD0, 0x9A3FA6, 0x17858A, 0x8C8F99,
                0x5A5E69, 0xE5534B, 0x2DA44E, 0xB8860B, 0x3574F0, 0xB85CC4, 0x1BA3A8, 0xA2A6B3])
 
+    /// Solarized's own sixteen: base02, the accents, base2, then base03, orange, base01, base00, base0, violet, base1
+    /// and base3 as the bright ones. Only the background, text and cursor differ between light and dark.
+    private static let solarizedANSI: [UInt32] = [0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+                                                 0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3]
+
+    static let solarizedDark = TerminalTheme(
+        background: 0x002B36, foreground: 0x839496, cursor: 0x93A1A1,
+        selection: NSColor(hex: 0x268BD2, alpha: 0.40),
+        ansi: solarizedANSI)
+
+    static let solarizedLight = TerminalTheme(
+        background: 0xFDF6E3, foreground: 0x657B83, cursor: 0x586E75,
+        selection: NSColor(hex: 0x268BD2, alpha: 0.28),
+        ansi: solarizedANSI)
+
+    @MainActor
     static func current(for appearance: NSAppearance) -> TerminalTheme {
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        switch Settings.shared.scheme {
+        case .standard: return dark ? .dark : .light
+        case .solarized: return dark ? .solarizedDark : .solarizedLight
+        }
     }
 }
 

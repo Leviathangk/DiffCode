@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
+pub use crate::theme::Scheme;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
 pub const CODE_FONT_RANGE: (f32, f32) = (9.0, 24.0);
@@ -37,6 +38,15 @@ impl Appearance {
             Appearance::System => "system",
             Appearance::Light => "light",
             Appearance::Dark => "dark",
+        }
+    }
+}
+
+impl Scheme {
+    pub fn title(self) -> String {
+        match self {
+            Scheme::Default => l("Default", "默认"),
+            Scheme::Solarized => "Solarized".into(),
         }
     }
 }
@@ -81,6 +91,8 @@ impl Language {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub appearance: Appearance,
+    /// The colours the window is drawn in; `appearance` picks their light or dark side.
+    pub scheme: Scheme,
     pub language: Language,
     /// Code size in the viewer.
     pub font_size: f32,
@@ -136,6 +148,7 @@ impl Default for Settings {
         Settings {
             // First launch is dark; a choice made in Settings is kept.
             appearance: Appearance::Dark,
+            scheme: Scheme::Default,
             language: Language::System,
             font_size: 12.0,
             ui_font_size: 13.0,
@@ -192,6 +205,9 @@ impl Settings {
         let b = |k: &str| map.get(k).map(|v| *v == "true");
         if let Some(v) = map.get("appearance") {
             s.appearance = Appearance::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Appearance::Dark);
+        }
+        if let Some(v) = map.get("colorScheme") {
+            s.scheme = Scheme::from_key(v).unwrap_or_default();
         }
         if let Some(v) = map.get("language") {
             s.language = Language::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Language::System);
@@ -258,6 +274,7 @@ impl Settings {
             out.push('\n');
         };
         put("appearance", self.appearance.key().into());
+        put("colorScheme", self.scheme.key().into());
         put("language", self.language.key().into());
         put("fontSize", self.font_size.to_string());
         put("uiFontSize", self.ui_font_size.to_string());
@@ -331,6 +348,8 @@ mod tests {
         let file = dir.path().join("settings.ini");
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
+        assert_eq!(s.scheme, Scheme::Default);
+        s.scheme = Scheme::Solarized;
         s.unified = true;
         s.wrap_lines = true;
         s.ui_font_size = 15.0;
@@ -363,5 +382,16 @@ mod tests {
         assert_eq!(s.language, Language::English);
         assert_eq!(s.terminal_font.as_deref(), Some("MesloLGS NF"));
         assert_eq!(s.code_font, None);
+    }
+
+    /// A scheme this version does not know (written by a later one) draws in the default colours.
+    #[test]
+    fn reads_the_color_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "colorScheme=solarized\n").unwrap();
+        assert_eq!(Settings::load(&file).scheme, Scheme::Solarized);
+        std::fs::write(&file, "colorScheme=dracula\n").unwrap();
+        assert_eq!(Settings::load(&file).scheme, Scheme::Default);
     }
 }

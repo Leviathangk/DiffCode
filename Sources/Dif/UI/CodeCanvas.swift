@@ -389,7 +389,6 @@ final class CodeCanvasView: NSView {
     /// Rows beyond the viewport that overlays are prepared for, so they are rebuilt only now and then.
     private static let overscan = 24
     private static let kinds: [Hunk.Kind] = [.modified, .added, .deleted]
-    private static let removedMark = NSColor(hex: 0xE5534B).cgColor
 
     private var lineCacheNew: [Int: CTLine] = [:]
     private var lineCacheOld: [Int: CTLine] = [:]
@@ -595,8 +594,9 @@ final class CodeCanvasView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        guard dark != theme.isDark else { return }
-        theme = dark ? .dark : .light
+        let scheme = Settings.shared.scheme
+        guard dark != theme.isDark || scheme != theme.scheme else { return }
+        theme = CanvasTheme.of(scheme, dark: dark)
         invalidateTextCaches()
         invalidate(.everything)
     }
@@ -608,11 +608,15 @@ final class CodeCanvasView: NSView {
         // The caret shows only while the window has the keyboard.
         NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
         if let window {
             NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged), name: NSWindow.didBecomeKeyNotification, object: window)
             NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged), name: NSWindow.didResignKeyNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         }
     }
+
+    @objc private func schemeChanged() { viewDidChangeEffectiveAppearance() }
 
     @objc private func keyWindowChanged() { invalidate(.selection) }
 
@@ -1163,7 +1167,7 @@ final class CodeCanvasView: NSView {
                 CTLineCreateWithAttributedString(NSAttributedString(string: "+", attributes: [
                     .font: codeFont.font, Self.colorKey: theme.addedMark])),
                 CTLineCreateWithAttributedString(NSAttributedString(string: "−", attributes: [
-                    .font: codeFont.font, Self.colorKey: Self.removedMark])),
+                    .font: codeFont.font, Self.colorKey: theme.removedMark])),
             ]
         }
         return signLines[added ? 0 : 1]
@@ -1902,7 +1906,7 @@ final class CodeCanvasView: NSView {
         var lineColors = Self.kinds.map { theme.line($0) }
         let markColors = Self.kinds.map { theme.mark($0) }
         var wordColors = Self.kinds.map { theme.word($0) }
-        var barColors = [theme.accent, Self.removedMark]
+        var barColors = [theme.accent, theme.removedMark]
 
         switch mode {
         case .sideBySide:

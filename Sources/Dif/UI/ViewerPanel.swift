@@ -578,12 +578,15 @@ private struct Checkerboard: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
+            NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+        @objc private func schemeChanged() { needsDisplay = true }
+
         override func updateLayer() {
-            // Colours are resolved to concrete values here so the grid follows light/dark changes.
+            // Colours are resolved to concrete values here so the grid follows light/dark and scheme changes.
             var base = CGColor(gray: 0.5, alpha: 1), check = CGColor(gray: 0.6, alpha: 1)
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 base = Palette.panel.cgColor

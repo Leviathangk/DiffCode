@@ -139,7 +139,7 @@ pub fn draw_checkbox(ui: &mut Ui, rect: Rect, state: Check, enabled: bool, hover
     let alpha = if enabled { 1.0 } else { 0.5 };
     match state {
         Check::Off => {
-            ui.round(b, radius, if t.dark { Color::hex(0x2B2D30) } else { Color::WHITE }.alpha(alpha));
+            ui.round(b, radius, if t.dark { t.panel } else { t.window }.alpha(alpha));
             let border = if hovered { t.accent } else { t.text3 };
             ui.painter.stroke_round_rect(b.inset(0.5), radius, 1.0, border.alpha(alpha));
         }

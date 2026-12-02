@@ -1701,7 +1701,7 @@ fn neighbour(files: &[FileChange], selected: Option<&str>, delta: i32) -> Option
 impl Program for App {
     fn theme(&mut self, system_dark: bool) -> Theme {
         self.system_dark = system_dark;
-        let mut theme = Theme::new(self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
+        let mut theme = Theme::new(self.settings.scheme, self.is_dark(), self.settings.ui_font_size, self.settings.font_size);
         theme.code_family = self.settings.code_font.as_deref().map(Arc::from);
         theme.terminal_family = self.settings.terminal_font.as_deref().map(Arc::from);
         theme

@@ -180,7 +180,6 @@ const RULER: f32 = 12.0;
 const CONNECTOR: f32 = 44.0;
 const TEXT_INSET: f32 = 10.0;
 const MAX_DISPLAY_BYTES: usize = 6000;
-const REMOVED_MARK: u32 = 0xE5534B;
 const HSCROLL: f32 = 8.0;
 
 pub struct CodeCanvas {
@@ -1901,7 +1900,7 @@ impl CodeCanvas {
                         self.fill_excluded(ui, t, side, first_line..first_line + (next - row), (pane, row, top), band, c);
                     }
                     if first.hunk.is_some_and(|h| Some(h as usize) == self.focused_hunk) {
-                        words.push((Rect::new(band.x, r.y, 2.5, r.h), if added { c.added_mark } else { Color::hex(REMOVED_MARK) }));
+                        words.push((Rect::new(band.x, r.y, 2.5, r.h), if added { c.added_mark } else { c.removed_mark }));
                     }
                     if let Some(hunk) = first.hunk.and_then(|h| doc.hunks().get(h as usize)) {
                         for (i, item) in data.iter().enumerate().take(next).skip(row) {
@@ -2124,7 +2123,7 @@ impl CodeCanvas {
                 if r.kind != RowKind::Context {
                     let added = r.kind == RowKind::Added;
                     let layout = ui.text_layout(if added { "+" } else { "−" }, TextStyle::new(font.font));
-                    let color = if added { c.added_mark } else { Color::hex(REMOVED_MARK) };
+                    let color = if added { c.added_mark } else { c.removed_mark };
                     ui.painter.text(layout.as_ref(), Point::new(gutter_x + shift + nw * 2.0 + 4.0, y + font.baseline - layout.baseline()), color);
                 }
             }

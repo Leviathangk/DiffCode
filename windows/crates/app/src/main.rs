@@ -63,7 +63,7 @@ fn main() {
     let dark = args.iter().any(|a| a == "--dark");
     let size = Size::new(1100.0, 700.0);
     let backend = mac::MacBackend::new();
-    let theme = Theme::new(dark, 13.0, 13.0);
+    let theme = Theme::new(scheme_flag(&args), dark, 13.0, 13.0);
     if let Some(out) = flag("--gallery") {
         let mut st = UiState::default();
         let mut g = gallery::Gallery::default();
@@ -102,6 +102,16 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
+}
+
+/// `--solarized` draws the gallery and the diff renders in Solarized; the app takes its scheme from its settings.
+#[cfg(target_os = "macos")]
+fn scheme_flag(args: &[String]) -> diffcode_ui::theme::Scheme {
+    if args.iter().any(|a| a == "--solarized") {
+        diffcode_ui::theme::Scheme::Solarized
+    } else {
+        diffcode_ui::theme::Scheme::Default
+    }
 }
 
 /// Renders one file's diff in the code canvas, the way the viewer shows it.
@@ -156,7 +166,7 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         })
         .unwrap_or(Size::new(1100.0, 700.0));
     let backend = mac::MacBackend::new();
-    let theme = Theme::new(dark, 13.0, 13.0);
+    let theme = Theme::new(scheme_flag(args), dark, 13.0, 13.0);
     let mut st = UiState::default();
     let id = Id::new("canvas");
     st.focus = Some(id);

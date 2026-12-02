@@ -391,7 +391,7 @@ pub fn search_field(
     let outcome = field_input(ui, platform, id, field);
     let focused = ui.has_focus(id);
     let radius = t.s(6.0);
-    ui.round(rect, radius, if t.dark { Color::hex(0x1E1F22) } else { Color::WHITE });
+    ui.round(rect, radius, t.window);
     ui.painter.stroke_round_rect(
         rect.inset(0.5),
         radius,

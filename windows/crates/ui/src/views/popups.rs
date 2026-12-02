@@ -5,7 +5,7 @@ use super::components::{self, ViewState};
 use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group};
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, Language};
+use crate::app::settings::{Appearance, Language, Scheme};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -800,7 +800,7 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    let rows = if app.has_terminal() { 9.0 } else { 7.0 } + if updates { 1.0 } else { 0.0 };
+    let rows = if app.has_terminal() { 10.0 } else { 8.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
@@ -832,6 +832,14 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     let current = Appearance::ALL.iter().position(|a| *a == app.settings.appearance).unwrap_or(0);
     if let Some(i) = segmented(ui, Id::new("set-appearance"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
         app.settings.appearance = Appearance::ALL[i];
+        app.settings.save();
+    }
+
+    let r = row(ui, &mut y, &l("Color scheme", "配色方案"));
+    let titles: Vec<String> = Scheme::ALL.iter().map(|s| s.title()).collect();
+    let current = Scheme::ALL.iter().position(|s| *s == app.settings.scheme).unwrap_or(0);
+    if let Some(i) = segmented(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+        app.settings.scheme = Scheme::ALL[i];
         app.settings.save();
     }
 
