@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.7.2</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.7.2</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>在 diff 顶栏隐藏侧边栏和列表。</b>diff 顶栏的终端按钮旁边多了两个开关，可以显示或隐藏侧边栏和中间一栏（变更列表；在“历史”页签上是提交列表），让 diff 占满整个窗口。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>Git 图里分支很多时的显示。</b>并排的分支超过 12 条时，多出来的分支线会压在分支标签和提交标题上。现在分支线只画在 Git 图那一栏里；这一栏也会随空间变宽，最大化 Git 图后能看到多得多的分支。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Hide the sidebar and the list from the diff's header.</b> Two new switches beside the terminal button show and hide the sidebar and the middle column (the list of changes, or the commit list on the Log tab), so the diff can have the whole window.</li>
+</ul>
+
+<h3>Fixes</h3>
+<ul>
+  <li><b>Many branches in the Git graph.</b> With more than 12 branches side by side, the lines of the branches beyond were drawn over the branch labels and commit subjects. They now stay in the graph's column, which also widens with the room it has, so the maximized graph shows many more branches.</li>
+</ul>
+</body>
+</html>
