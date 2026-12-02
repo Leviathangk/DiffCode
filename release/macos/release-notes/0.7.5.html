@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.7.5</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.7.5</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>自定义主题和 Dracula。</b>设置 ▸ 配色方案 改成了下拉菜单：默认、Solarized、Dracula（深色是 Dracula，浅色是官方的 Alucard），以及你导入的主题。想自己配色，就选“导出当前主题…”，把正在用的配色（浅色和深色的全部颜色）存成一个 JSON 文件；用任意文本编辑器改好名字和颜色，再选“导入主题…”，DiffCode 会把它复制到主题文件夹并切换过去。主题文件可以只写要改的颜色，其余的取自内置配色。同一个文件在 Mac、Windows 和 Linux 上都能用，格式说明在 GitHub 上 DiffCode 仓库的 themes 文件夹里。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li>切换配色后，diff 行号栏里的勾选框和按钮仍是上一个配色的强调色。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Custom themes, and Dracula.</b> Settings ▸ Color scheme is now a menu: Default, Solarized and Dracula (Dracula when dark, its official light variant Alucard when light), plus the themes you import. To make your own, choose Export Current Theme…: it saves every color of the scheme in use, light and dark, as a JSON file. Change the name and the colors in any text editor, then choose Import Theme…: DiffCode copies the file into its themes folder and switches to it. A theme may give only the colors it changes; the rest come from a built-in scheme. The same file works on the Mac, Windows and Linux; the format is described in the themes folder of DiffCode's GitHub repository.</li>
+</ul>
+
+<h3>Fixes</h3>
+<ul>
+  <li>After switching color schemes, the check boxes and buttons in the diff's gutter kept the previous scheme's accent color.</li>
+</ul>
+</body>
+</html>
