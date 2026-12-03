@@ -2,13 +2,14 @@
 //!
 //! Loaded when the dropdown opens and let go when it closes, so nothing is kept around for a dropdown that is closed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::project::{ProjectId, ProjectTab};
 use super::{App, MenuItem, Popup};
 use crate::core::git::{self, Commit};
 use crate::core::history::{self, GitRef, GraphRow, RefKind};
+use crate::core::ref_edits;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::Point;
@@ -54,6 +55,8 @@ pub struct GitGraph {
     pub refs: Vec<GitRef>,
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
     pub checked_out: HashSet<String>,
+    /// The repository's remotes and where each is ("origin" → its URL), read with `refs`, for the branches' menus.
+    pub remote_urls: HashMap<String, String>,
     pub rows: Vec<GraphRow>,
     /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room (`shown_lanes`
     /// in the view).
@@ -88,6 +91,7 @@ impl Default for GitGraph {
             scope: GraphScope::All,
             refs: Vec::new(),
             checked_out: HashSet::new(),
+            remote_urls: HashMap::new(),
             rows: Vec::new(),
             lane_count: 1,
             has_more: false,
@@ -215,12 +219,13 @@ impl App {
         self.git_graph.refs_generation += 1;
         let generation = self.git_graph.refs_generation;
         self.jobs.spawn(
-            move || (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root)),
-            move |app: &mut App, (refs, checked_out): (Vec<GitRef>, HashSet<String>)| {
+            move || (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root), ref_edits::remote_urls(&root)),
+            move |app: &mut App, (refs, checked_out, remote_urls): (Vec<GitRef>, HashSet<String>, HashMap<String, String>)| {
                 if app.git_graph.refs_generation != generation {
                     return;
                 }
                 app.git_graph.checked_out = checked_out;
+                app.git_graph.remote_urls = remote_urls;
                 if refs != app.git_graph.refs {
                     app.git_graph.refs = refs;
                 }
@@ -337,12 +342,21 @@ impl App {
             items.push(MenuItem::new(l("New Branch Here…", "在此新建分支…"), move |app| app.new_branch_from(Some(hash), Some(short), None, id)));
         }
         {
+            let c = commit.clone();
+            items.push(MenuItem::new(l("New Tag Here…", "在此新建标签…"), move |app| app.new_tag(c, id)));
+        }
+        {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Checkout Revision…", "检出此版本…"), move |app| app.checkout_revision(hash, short, id)));
         }
         items.push(MenuItem::separator());
         let commits = self.menu_commits(&commit, &self.git_graph.selected_commit_ids.clone(), &list);
         self.add_history_edit_items(&mut items, &commit, commits, &list, id);
+        items.push(MenuItem::separator());
+        {
+            let (hash, short) = (hash.clone(), short.clone());
+            items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(hash, short, id)));
+        }
         items.push(MenuItem::separator());
         let subject = commit.subject.clone();
         items.push(MenuItem::new(l("Copy Hash", "复制哈希"), move |app| app.copy_text(hash)));
@@ -382,6 +396,10 @@ impl App {
         }
         items.push(MenuItem::separator());
         self.add_branch_edit_items(&mut items, r, id);
+        {
+            let (name, short) = (r.name.clone(), short.clone());
+            items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(name, short, id)));
+        }
         items.push(MenuItem::new(l("Copy Name", "复制名称"), move |app| app.copy_text(short)));
         items
     }

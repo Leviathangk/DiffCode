@@ -653,6 +653,8 @@ impl Viewer {
                 CanvasAction::ContextMenu { at, hunk } => self.events.push(ViewerEvent::ContextMenu { at, hunk }),
                 CanvasAction::Edited => self.did_edit(),
                 CanvasAction::UserScrolled => self.detached_from_focus = true,
+                // Kept in the settings by the panel that shows the canvas.
+                CanvasAction::DividerMoved(_) => {}
                 CanvasAction::Zoom(delta) => {
                     let size = (*font_size + delta as f32).clamp(9.0, 28.0);
                     if size != *font_size {

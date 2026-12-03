@@ -67,6 +67,56 @@ enum ProjectTree {
         }
     }
 
+    // MARK: Groups
+
+    /// A line of the projects' list: a plain folder the user added (a group of the repositories in it), or a project.
+    enum Line: Equatable {
+        /// `index` in the groups' list; `members`, the projects at the top level inside it (indices), in order.
+        case group(index: Int, members: [Int])
+        case project(Row)
+    }
+
+    /// The nearest group folder that holds `path` (an index in `groups`).
+    static func group(of path: String, in groups: [String]) -> Int? {
+        var best: Int?
+        for (index, folder) in groups.enumerated() where path.hasPrefix(folder + "/") {
+            if best.map({ folder.count > groups[$0].count }) ?? true { best = index }
+        }
+        return best
+    }
+
+    /// The rows with the groups among them: each group where the first of its projects is, with all its projects
+    /// (and what is under them) after it, one level in; nothing of a collapsed group. A group with no project in
+    /// it is not shown, and nor is one inside a repository listed: its repositories sit under that one.
+    static func lines(rows: [Row], paths: [String], groups: [String], collapsed: Set<String> = []) -> [Line] {
+        // Each top-level row with what follows it until the next one.
+        var blocks: [[Row]] = []
+        for row in rows {
+            if row.depth == 0 || blocks.isEmpty { blocks.append([row]) } else { blocks[blocks.count - 1].append(row) }
+        }
+        let owner = blocks.map { $0[0].depth == 0 ? group(of: paths[$0[0].index], in: groups) : nil }
+        var lines: [Line] = []
+        var shown = Set<Int>()
+        for (position, block) in blocks.enumerated() {
+            guard let index = owner[position] else {
+                lines += block.map { .project($0) }
+                continue
+            }
+            guard shown.insert(index).inserted else { continue }
+            let members = blocks.indices.filter { owner[$0] == index }
+            lines.append(.group(index: index, members: members.map { blocks[$0][0].index }))
+            guard !collapsed.contains(groups[index]) else { continue }
+            for member in members {
+                lines += blocks[member].map { row in
+                    var row = row
+                    row.depth += 1
+                    return .project(row)
+                }
+            }
+        }
+        return lines
+    }
+
     /// Everything under a project, however deep (indices), given each one's parent.
     static func descendants(of index: Int, parents: [Int?]) -> [Int] {
         parents.indices.filter { candidate in

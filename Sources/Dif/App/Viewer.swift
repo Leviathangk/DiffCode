@@ -10,6 +10,8 @@ import Observation
 final class ViewerModel: CodeCanvasDelegate {
     var request: DiffRequest?
     var document: DiffDocument?
+    /// Where the left side ends in the canvas, side by side (nil otherwise): the titles above the sides follow it.
+    var dividerX: CGFloat?
     var isLoading = false
     var hunkCount = 0
     var focusedHunk: Int?
@@ -100,7 +102,11 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.delegate = self
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines
+        container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
+        container.onDividerPlaced = { [weak self] x in
+            if let self, self.dividerX != x { self.dividerX = x }
+        }
         container.show(document, mode: canvasMode, preserveScroll: false)
         container.canvas.showsRevertButtons = canRevertHunks
         container.canvas.editor = editor
@@ -529,6 +535,11 @@ final class ViewerModel: CodeCanvasDelegate {
     func canvas(_ canvas: CodeCanvasView, openAnnotation entry: LineAnnotations.Entry) {
         annotationHover = nil
         onOpenAnnotation?(entry)
+    }
+
+    func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?) {
+        settings.diffSplit = fraction.map(Double.init)
+        settings.save()
     }
 
     func canvasDidMagnify(_ canvas: CodeCanvasView, by delta: CGFloat) {

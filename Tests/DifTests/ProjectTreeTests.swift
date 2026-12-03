@@ -69,4 +69,25 @@ final class ProjectTreeTests: XCTestCase {
         let rows = ProjectTree.rows(paths: ["/w/ws", "/w/ws/api/services/core"])
         XCTAssertEqual(rows.map(\.depth), [0, 1])
     }
+
+    /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;
+    /// a repository inside another stays under that one.
+    func testAGroupHoldsTheRepositoriesInItsFolder() {
+        let paths = ["/g/app", "/solo", "/g/svc/user", "/g/app/plugin", "/g-2/x", "/mono", "/mono/pkgs/a"]
+        let groups = ["/g", "/mono/pkgs", "/empty"]
+        func shown(_ collapsed: Set<String> = []) -> [String] {
+            let rows = ProjectTree.rows(paths: paths, collapsed: collapsed)
+            return ProjectTree.lines(rows: rows, paths: paths, groups: groups, collapsed: collapsed).map { line in
+                switch line {
+                case .group(let index, let members): return "[\(groups[index])] \(members)"
+                case .project(let row): return String(repeating: "  ", count: row.depth) + paths[row.index]
+                }
+            }
+        }
+        XCTAssertEqual(shown(), ["[/g] [0, 2]", "  /g/app", "    /g/app/plugin", "  /g/svc/user", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
+        XCTAssertEqual(shown(["/g"]), ["[/g] [0, 2]", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
+        XCTAssertEqual(shown(["/g/app"]), ["[/g] [0, 2]", "  /g/app", "  /g/svc/user", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
+        XCTAssertEqual(ProjectTree.group(of: "/g/svc/user", in: ["/g", "/g/svc"]), 1, "the nearest folder")
+        XCTAssertNil(ProjectTree.group(of: "/g-2/x", in: groups))
+    }
 }

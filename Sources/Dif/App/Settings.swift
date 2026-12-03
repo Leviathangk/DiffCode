@@ -128,6 +128,8 @@ final class Settings {
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
     var gitGraphBranchesWidth: Double?
+    /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; nil is half.
+    var diffSplit: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
     var followFile: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
@@ -162,6 +164,7 @@ final class Settings {
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
         gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
+        diffSplit = (defaults.object(forKey: "diffSplit") as? Double).map { min(0.95, max(0.05, $0)) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
@@ -189,6 +192,7 @@ final class Settings {
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
+        defaults.set(diffSplit, forKey: "diffSplit")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a

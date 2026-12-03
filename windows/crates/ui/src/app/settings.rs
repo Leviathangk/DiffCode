@@ -116,13 +116,18 @@ pub struct Settings {
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
     pub git_graph_branches_width: Option<f32>,
+    /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; None is half.
+    pub diff_split: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
     pub follow_file: bool,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
-    /// The projects whose repositories inside are folded away in the sidebar.
+    /// The projects whose repositories inside are folded away in the sidebar, and the groups folded away.
     pub collapsed: Vec<PathBuf>,
+    /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
+    /// a group (#32).
+    pub groups: Vec<PathBuf>,
     /// The window's place: x, y, width, height in pixels, and whether maximised.
     pub window: Option<(i32, i32, i32, i32, bool)>,
     pub recent_actions: Vec<String>,
@@ -168,7 +173,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 4] = ["project", "selectedProject", "collapsed", "window"];
+const MAIN_WINDOW_KEYS: [&str; 5] = ["project", "selectedProject", "collapsed", "group", "window"];
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -199,10 +204,12 @@ impl Default for Settings {
             log_message_height: None,
             git_graph_maximized: false,
             git_graph_branches_width: None,
+            diff_split: None,
             follow_file: false,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
+            groups: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
             check_updates: true,
@@ -229,6 +236,7 @@ impl Settings {
             match k {
                 "project" => s.projects.push(PathBuf::from(v)),
                 "collapsed" => s.collapsed.push(PathBuf::from(v)),
+                "group" => s.groups.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
                 _ => {
                     map.insert(k, v);
@@ -279,6 +287,7 @@ impl Settings {
         s.log_message_height = f("logMessageHeight").map(|v| v.max(0.0));
         s.git_graph_maximized = b("gitGraphMaximized").unwrap_or(false);
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
+        s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -342,6 +351,9 @@ impl Settings {
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
         }
+        if let Some(v) = self.diff_split {
+            put("diffSplit", v.to_string());
+        }
         put("followFile", self.follow_file.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
@@ -362,6 +374,9 @@ impl Settings {
         }
         for p in &self.collapsed {
             put("collapsed", p.display().to_string());
+        }
+        for p in &self.groups {
+            put("group", p.display().to_string());
         }
         for a in &self.recent_actions {
             put("recentAction", a.clone());
@@ -451,6 +466,8 @@ mod tests {
         s.log_message_height = Some(96.0);
         s.git_graph_maximized = true;
         s.git_graph_branches_width = Some(312.0);
+        s.diff_split = Some(0.375);
+        s.groups = vec![PathBuf::from("C:\\work"), PathBuf::from("D:\\x y")];
         s.skipped_update = Some("0.3.1".into());
         s.code_font = Some("JetBrainsMono Nerd Font Mono".into());
         s.terminal_font = Some("Cascadia Mono NF".into());
@@ -500,6 +517,7 @@ mod tests {
         repo.projects = vec![PathBuf::from("D:\\work\\app")];
         repo.selected_project = Some(PathBuf::from("D:\\work\\app"));
         repo.collapsed = vec![PathBuf::from("D:\\work\\app")];
+        repo.groups = vec![PathBuf::from("D:\\work")];
         repo.window = Some((50, 60, 900, 700, true));
         repo.scheme = "dracula".into();
         repo.save();
@@ -507,6 +525,7 @@ mod tests {
         assert_eq!(t.projects, vec![PathBuf::from("C:\\a")]);
         assert_eq!(t.selected_project, Some(PathBuf::from("C:\\a")));
         assert!(t.collapsed.is_empty());
+        assert!(t.groups.is_empty());
         assert_eq!(t.window, Some((1, 2, 800, 600, false)));
         assert_eq!(t.scheme, "dracula");
     }

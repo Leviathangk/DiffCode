@@ -268,41 +268,102 @@ extension AppStore {
         }
     }
 
+    /// "Drop Commit…": takes a commit of the current branch out of it, replaying the commits after it onto its parent.
+    /// Says what leaves the branch and which commits are rewritten, and that pushed ones would need a force push.
+    func dropCommit(_ commit: Commit, in project: Project, autostash: Bool = false, confirmed: Bool = false) {
+        guard readyToRewrite(project) else { return }
+        guard let name = project.status.branch else {
+            showToast(L("No branch is checked out (detached HEAD) · nothing to drop from", "当前不在任何分支上（游离 HEAD）· 无法丢弃"))
+            return
+        }
+        Task { @MainActor [weak self] in
+            let root = project.url
+            if let problem = await Git.dropProblem(commit, in: root) {
+                self?.showToast(problem)
+                return
+            }
+            guard confirmed else {
+                let after = await Git.count("\(commit.hash)..HEAD", in: root)
+                let pushed = !(await Git.remoteBranches(containing: commit.hash, in: root)).isEmpty
+                var lines = [L("Its changes leave \(name).", "它的改动会从 \(name) 中去掉。")]
+                if after > 0 {
+                    lines.append(after == 1 ? L("The commit after it is replayed as a new commit.", "它之后的 1 个提交会重新应用，成为新的提交。")
+                                            : L("The \(after) commits after it are replayed as new commits.", "它之后的 \(after) 个提交会重新应用，成为新的提交。"))
+                }
+                if pushed {
+                    lines.append(L("It is already on the remote: afterwards \(name) can only be pushed by force.",
+                                   "它已经推送到远程：之后 \(name) 只能强制推送。"))
+                }
+                var request = DialogRequest(style: .destructive, symbol: "minus.circle",
+                                            title: L("Drop \(commit.shortHash) from \(name)?", "从 \(name) 丢弃 \(commit.shortHash)？"),
+                                            message: lines.joined(separator: "\n"), confirmTitle: L("Drop", "丢弃"))
+                request.items = [DialogRequest.Item(title: commit.subject, detail: commit.shortHash, symbol: "minus.circle")]
+                request.onConfirm = { [weak self] in self?.dropCommit(commit, in: project, confirmed: true) }
+                self?.ask(request)
+                return
+            }
+            self?.runActivity(L("Dropping \(commit.shortHash)…", "正在丢弃 \(commit.shortHash)…"), in: project) { [weak self] in
+                do {
+                    let move = try await Git.dropCommit(commit.hash, autostash: autostash, in: root)
+                    guard let self else { return }
+                    self.afterBranchesChanged(project)
+                    self.announce(L("Dropped \(commit.shortHash) from \(name)", "已从 \(name) 丢弃 \(commit.shortHash)"), undoing: move, in: project)
+                } catch {
+                    guard let self else { return }
+                    self.afterBranchesChanged(project)
+                    await self.reportStop(of: .rebase, error, in: project, retry: autostash ? nil : { [weak self] in
+                        self?.dropCommit(commit, in: project, autostash: true, confirmed: true)
+                    })
+                }
+            }
+        }
+    }
+
     // MARK: Branches
 
     /// Merges `ref` into the current branch ("Merge into Current"), with git's own message.
-    func merge(_ ref: GitRef, in project: Project, autostash: Bool = false) {
+    func merge(_ ref: GitRef, in project: Project) {
+        merge(ref.name, title: ref.shortName, in: project)
+    }
+
+    /// Merges a branch or a commit (`revision`, called `title`) into the current branch, with git's own message.
+    func merge(_ revision: String, title: String, in project: Project, autostash: Bool = false) {
         guard readyToRewrite(project) else { return }
         guard let current = project.status.branch else {
             showToast(L("No branch is checked out (detached HEAD) · nothing to merge into", "当前不在任何分支上（游离 HEAD）· 无法合并"))
             return
         }
-        runActivity(L("Merging \(ref.shortName)…", "正在合并 \(ref.shortName)…"), in: project) { [weak self] in
+        runActivity(L("Merging \(title)…", "正在合并 \(title)…"), in: project) { [weak self] in
             do {
-                let (outcome, move) = try await Git.merge(ref.name, autostash: autostash, in: project.url)
+                let (outcome, move) = try await Git.merge(revision, autostash: autostash, in: project.url)
                 guard let self else { return }
                 self.afterBranchesChanged(project)
                 switch outcome {
                 case .upToDate:
-                    self.showToast(L("\(current) already has everything in \(ref.shortName)", "\(current) 已包含 \(ref.shortName) 的全部提交"))
+                    self.showToast(L("\(current) already has everything in \(title)", "\(current) 已包含 \(title) 的全部提交"))
                 case .fastForward:
-                    self.announce(L("Merged \(ref.shortName) into \(current) · fast-forward", "已将 \(ref.shortName) 合并到 \(current) · 快进"), undoing: move, in: project)
+                    self.announce(L("Merged \(title) into \(current) · fast-forward", "已将 \(title) 合并到 \(current) · 快进"), undoing: move, in: project)
                 case .merged:
-                    self.announce(L("Merged \(ref.shortName) into \(current)", "已将 \(ref.shortName) 合并到 \(current)"), undoing: move, in: project)
+                    self.announce(L("Merged \(title) into \(current)", "已将 \(title) 合并到 \(current)"), undoing: move, in: project)
                 }
             } catch {
                 guard let self else { return }
                 self.afterBranchesChanged(project)
                 await self.reportStop(of: .merge, error, in: project, retry: autostash ? nil : { [weak self] in
-                    self?.merge(ref, in: project, autostash: true)
+                    self?.merge(revision, title: title, in: project, autostash: true)
                 })
             }
         }
     }
 
-    /// Replays the current branch's own commits on top of `ref` ("Rebase Current onto Selected"). Asks first when
-    /// some of them were pushed: they would have to be force-pushed.
-    func rebase(onto ref: GitRef, in project: Project, autostash: Bool = false, confirmed: Bool = false) {
+    /// Replays the current branch's own commits on top of `ref` ("Rebase Current onto Selected").
+    func rebase(onto ref: GitRef, in project: Project) {
+        rebase(onto: ref.name, title: ref.shortName, in: project)
+    }
+
+    /// Replays the current branch's own commits on top of a branch or a commit (`revision`, called `title`). Asks
+    /// first when some of them were pushed: they would have to be force-pushed.
+    func rebase(onto revision: String, title: String, in project: Project, autostash: Bool = false, confirmed: Bool = false) {
         guard readyToRewrite(project) else { return }
         guard let current = project.status.branch else {
             showToast(L("No branch is checked out (detached HEAD) · nothing to rebase", "当前不在任何分支上（游离 HEAD）· 无法变基"))
@@ -311,8 +372,8 @@ extension AppStore {
         Task { @MainActor [weak self] in
             let root = project.url
             if !confirmed {
-                let own = await Git.count("\(ref.name)..HEAD", in: project.url)
-                let unpushed = await Git.count("\(ref.name)..HEAD", "--not", "--remotes", in: root)
+                let own = await Git.count("\(revision)..HEAD", in: project.url)
+                let unpushed = await Git.count("\(revision)..HEAD", "--not", "--remotes", in: root)
                 if own > unpushed {
                     var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                                 title: L("Rebase pushed commits?", "变基已推送的提交？"),
@@ -322,26 +383,26 @@ extension AppStore {
                                                     : L("\(own - unpushed) commits of \(current) that would be replayed are already on the remote. Afterwards they are new commits, and \(current) can only be pushed by force.",
                                                         "\(current) 上要重放的提交中，有 \(own - unpushed) 个已经推送到远程。变基后它们会变成新的提交，\(current) 只能强制推送。"),
                                                 confirmTitle: L("Rebase", "变基"))
-                    request.onConfirm = { [weak self] in self?.rebase(onto: ref, in: project, autostash: autostash, confirmed: true) }
+                    request.onConfirm = { [weak self] in self?.rebase(onto: revision, title: title, in: project, autostash: autostash, confirmed: true) }
                     self?.ask(request)
                     return
                 }
             }
-            self?.runActivity(L("Rebasing onto \(ref.shortName)…", "正在变基到 \(ref.shortName)…"), in: project) { [weak self] in
+            self?.runActivity(L("Rebasing onto \(title)…", "正在变基到 \(title)…"), in: project) { [weak self] in
                 do {
-                    let move = try await Git.rebase(onto: ref.name, autostash: autostash, in: root)
+                    let move = try await Git.rebase(onto: revision, autostash: autostash, in: root)
                     guard let self else { return }
                     self.afterBranchesChanged(project)
                     if move.before == move.after {
-                        self.showToast(L("\(current) is already on top of \(ref.shortName)", "\(current) 已经在 \(ref.shortName) 之上"))
+                        self.showToast(L("\(current) is already on top of \(title)", "\(current) 已经在 \(title) 之上"))
                     } else {
-                        self.announce(L("Rebased \(current) onto \(ref.shortName)", "已将 \(current) 变基到 \(ref.shortName)"), undoing: move, in: project)
+                        self.announce(L("Rebased \(current) onto \(title)", "已将 \(current) 变基到 \(title)"), undoing: move, in: project)
                     }
                 } catch {
                     guard let self else { return }
                     self.afterBranchesChanged(project)
                     await self.reportStop(of: .rebase, error, in: project, retry: autostash ? nil : { [weak self] in
-                        self?.rebase(onto: ref, in: project, autostash: true, confirmed: true)
+                        self?.rebase(onto: revision, title: title, in: project, autostash: true, confirmed: true)
                     })
                 }
             }
@@ -512,7 +573,7 @@ extension AppStore {
         return seen
     }
 
-    /// Cherry-pick, Revert and Reset for a commit's right-click menu (the Log's and the Git graph's).
+    /// Cherry-pick, Revert, Merge, Rebase, Reset and Drop for a commit's right-click menu (the Log's and the Git graph's).
     /// - Parameters:
     ///   - commits: what the menu acts on (`menuCommits`), newest first; reset takes the clicked one.
     ///   - list: the commits on screen, to tell which the current branch has (`commitsInHead`).
@@ -535,15 +596,34 @@ extension AppStore {
         revert.isEnabled = !revertible.isEmpty
         menu.addItem(revert)
         let name = project.status.branch ?? "HEAD"
+        // A commit the branch does not have yet can be merged into it, or the branch moved on top of it.
+        let elsewhere = !several && inHead?.contains(commit.hash) != true && project.status.branch != nil
+        let merge = ClosureMenuItem(L("Merge into \(name)", "合并到 \(name)")) { [weak self] in
+            self?.merge(commit.hash, title: commit.shortHash, in: project)
+        }
+        merge.isEnabled = elsewhere
+        menu.addItem(merge)
+        let rebase = ClosureMenuItem(L("Rebase \(name) onto Here", "将 \(name) 变基到这里")) { [weak self] in
+            self?.rebase(onto: commit.hash, title: commit.shortHash, in: project)
+        }
+        rebase.isEnabled = elsewhere
+        menu.addItem(rebase)
         let reset = ClosureMenuItem(L("Reset \(name) to Here…", "将 \(name) 重置到这里…")) { [weak self] in
             self?.resetCurrentBranch(to: commit, in: project)
         }
         reset.isEnabled = !several && commit.hash != project.status.headOID
         menu.addItem(reset)
+        let drop = ClosureMenuItem(L("Drop Commit…", "丢弃提交…")) { [weak self] in
+            self?.dropCommit(commit, in: project)
+        }
+        drop.isEnabled = !several && !commit.isMerge && !commit.parents.isEmpty && inHead?.contains(commit.hash) != false
+            && project.status.branch != nil
+        menu.addItem(drop)
     }
 
-    /// Merge, Rebase, Rename and Delete for a branch's right-click menu in the Git graph.
-    func addBranchEditItems(to menu: NSMenu, ref: GitRef, project: Project) {
+    /// Merge, Rebase, Push, Create Pull Request, Rename and Delete for a branch's right-click menu in the Git graph;
+    /// Push and Delete for a tag's. `remoteURLs`: the repository's remotes and their URLs.
+    func addBranchEditItems(to menu: NSMenu, ref: GitRef, project: Project, remoteURLs: [String: String]) {
         let current = project.status.branch
         if ref.kind != .tag, !(ref.kind == .local && ref.isHead), let current {
             menu.addItem(ClosureMenuItem(L("Merge \(ref.shortName) into \(current)", "将 \(ref.shortName) 合并到 \(current)")) { [weak self] in
@@ -554,8 +634,17 @@ extension AppStore {
             })
             menu.addItem(.separator())
         }
+        let pullRequest = Self.pullRequestPage(for: ref, remoteURLs: remoteURLs).map { page in
+            ClosureMenuItem(L("Create Pull Request…", "创建拉取请求…")) { NSWorkspace.shared.open(page) }
+        }
+        let remotes = remoteURLs.keys.sorted()
         switch ref.kind {
         case .local:
+            let push = ClosureMenuItem(L("Push…", "推送…")) { [weak self] in self?.pushBranch(ref, in: project) }
+            push.isEnabled = !remotes.isEmpty
+            menu.addItem(push)
+            if let pullRequest { menu.addItem(pullRequest) }
+            menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Rename…", "重命名…")) { [weak self] in self?.renameBranch(ref, in: project) })
             let delete = ClosureMenuItem(L("Delete", "删除")) { [weak self] in self?.deleteBranch(ref, in: project) }
             delete.isEnabled = !ref.isHead
@@ -564,12 +653,23 @@ extension AppStore {
         case .remote:
             let remote = ref.shortName.split(separator: "/", maxSplits: 1).first.map(String.init) ?? "origin"
             let branch = ref.shortName.split(separator: "/", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+            if let pullRequest { menu.addItem(pullRequest) }
             let delete = ClosureMenuItem(L("Delete from \(remote)…", "从 \(remote) 删除…")) { [weak self] in self?.deleteRemoteBranch(ref, in: project) }
             delete.isEnabled = !Git.protectedBranches.contains(branch) && branch != "HEAD"
             menu.addItem(delete)
             menu.addItem(.separator())
         case .tag:
-            break
+            for remote in remotes {
+                menu.addItem(ClosureMenuItem(L("Push to \(remote)", "推送到 \(remote)")) { [weak self] in self?.pushTag(ref, to: remote, in: project) })
+            }
+            if !remotes.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(ClosureMenuItem(L("Delete", "删除")) { [weak self] in self?.deleteTag(ref, in: project) })
+            for remote in remotes {
+                menu.addItem(ClosureMenuItem(L("Delete from \(remote)…", "从 \(remote) 删除…")) { [weak self] in
+                    self?.deleteRemoteTag(ref, from: remote, in: project)
+                })
+            }
+            menu.addItem(.separator())
         }
     }
 }

@@ -34,7 +34,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 ## Features
 
 **A diff that is easy to read**
-- Side-by-side diff with clear colours (blue changed, green added, grey deleted), curved connectors between the sides, word-level highlights and a change overview bar. `⌥⌘V` switches to a unified view.
+- Side-by-side diff with clear colours (blue changed, green added, grey deleted), curved connectors between the sides, word-level highlights and a change overview bar. Drag the strip between the sides to give either one more room; double-click it to put it back in the middle. `⌥⌘V` switches to a unified view.
 - `F7` / `⇧F7` jump between changes and carry on into the next file.
 - Edit the working-tree side directly. Changes save after a second of idle, keep the file's encoding and line endings byte for byte, and never silently overwrite an agent that is editing the same file.
 - Syntax highlighting for Kotlin, Java, Swift, JavaScript/TypeScript, Python, Go, Rust, C/C++, C#, Dart, Groovy, XML, JSON, YAML, Markdown and more. Image diffs, ignore whitespace, find in file.
@@ -45,13 +45,13 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Roll back a file or a single hunk, delete new files to the Trash — everything can be undone with `⌘Z`.
 
 **All your repositories in one window**
-- A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`.
+- A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together and folded away with a click.
 - Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
 - A file tree designed for a narrow sidebar, a built-in terminal per project, and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 
 **Branches and history, when you need them**
-- Click the branch name to open the Git graph: branches, tags and remotes on the left, a commit graph on the right. Check out, create, merge, rebase, rename or delete branches; fetch, pull and push. Force-push uses `--force-with-lease` and is never offered for `main` or `master`.
-- Cherry-pick, revert and reset from any commit. Every one of these offers *Undo* afterwards.
+- Click the branch name to open the Git graph: branches, tags and remotes on the left, a commit graph on the right. Check out, create, merge, rebase, rename, push or delete branches, and open the page that starts a pull request on GitHub, GitLab or Bitbucket; create, push and delete tags; fetch, pull and push. Force-push uses `--force-with-lease` and is never offered for `main` or `master`.
+- Cherry-pick, revert, reset, merge, rebase onto or drop a commit from any commit's menu. Every one of these offers *Undo* afterwards. *Export Archive…* saves the files of a commit, branch or tag as a .zip or .tar.gz.
 - Merge conflicts get a banner with *Continue*, *Skip* and *Abort*, and *Keep HEAD*, *Take Incoming* or *Both* on every conflict.
 - Stashes, blame (annotate) with commit details on hover, history of a file or of the selected lines, and *Compare with Branch* to review everything an agent did since it branched off — committed and uncommitted together.
 

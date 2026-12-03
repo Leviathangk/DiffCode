@@ -117,6 +117,9 @@ pub enum CanvasAction {
     UserScrolled,
     /// Ctrl+wheel: a step bigger or smaller.
     Zoom(i32),
+    /// The line between the sides was dragged to this share of the room both have, or double-clicked back to the
+    /// middle (None).
+    DividerMoved(Option<f32>),
 }
 
 /// The code font's metrics, rounded the way rows are laid out.
@@ -143,6 +146,8 @@ enum Drag {
     Ruler,
     Select,
     HScroll { grab: f32 },
+    /// The line between the sides, grabbed this far right of where the left side ends.
+    Divider { grab: f32 },
     Revert(usize),
     Tick(usize),
     Conflict(usize, ConflictChoice),
@@ -246,6 +251,8 @@ pub struct CodeCanvas {
     pending_scroll: Option<(f64, f32, bool)>,
     /// A line of the right side to keep where it was on screen once the wrapping is up to date (after an edit).
     wrap_anchor: Option<(usize, f32)>,
+    /// How much of the room the two sides share the left one takes, side by side.
+    split: f32,
 }
 
 impl Default for CodeCanvas {
@@ -301,6 +308,7 @@ impl CodeCanvas {
             wrap_cell: 7.2,
             pending_scroll: None,
             wrap_anchor: None,
+            split: 0.5,
         }
     }
 
@@ -508,8 +516,47 @@ impl CodeCanvas {
         (self.gutter_digits() as f32 * self.font().char_width).ceil() + 20.0
     }
 
+    /// How much of the room the two sides share the left one takes, side by side (the user drags the strip with the
+    /// connectors between them).
+    pub fn split(&self) -> f32 {
+        self.split
+    }
+
+    pub fn set_split(&mut self, split: f32) {
+        let split = split.clamp(0.05, 0.95);
+        if split != self.split {
+            self.split = split;
+            // The narrower side may now scroll less far sideways; the wrapping follows the widths by itself.
+            self.clamp_scroll();
+        }
+    }
+
+    /// Each side keeps room for its line numbers and a few characters.
     fn pane_width(&self) -> f32 {
-        ((self.bounds.w - RULER - CONNECTOR) / 2.0).floor()
+        self.pane_width_in(self.bounds.w)
+    }
+
+    /// Where the left side ends in a canvas `width` wide, side by side: the titles above the sides follow it.
+    pub fn pane_width_in(&self, width: f32) -> f32 {
+        let room = (width - RULER - CONNECTOR).max(0.0);
+        let least = (room / 2.0).floor().min(self.gutter_width() + 80.0);
+        (room * self.split).max(least).min(room - least).floor()
+    }
+
+    /// The strip with the connectors between the sides, which drags the line between them (relative to the canvas);
+    /// None unless side by side.
+    fn divider_rect(&self) -> Option<Rect> {
+        (self.mode() == Mode::SideBySide && self.is_text()).then(|| Rect::new(self.pane_width(), 0.0, CONNECTOR, self.bounds.h))
+    }
+
+    /// The share of the room that puts the line between the sides at `x` (where the left side ends).
+    fn split_ending_left_at(&self, x: f32) -> f32 {
+        let room = self.bounds.w - RULER - CONNECTOR;
+        if room <= 0.0 {
+            0.5
+        } else {
+            (x / room).clamp(0.05, 0.95)
+        }
     }
 
     fn annotation_width(&self) -> f32 {
@@ -1595,6 +1642,8 @@ impl CodeCanvas {
             let over_hscroll = self.max_x() > 0.0 && mouse.y >= self.bounds.h - HSCROLL;
             if self.hovered_revert.is_some() || self.hovered_tick.is_some() || self.hovered_conflict.is_some() || line.is_some() {
                 ui.set_cursor(CursorIcon::Hand);
+            } else if !over_hscroll && self.divider_rect().is_some_and(|d| d.contains(mouse)) {
+                ui.set_cursor(CursorIcon::ResizeHorizontal);
             } else if in_annotations || over_ruler || over_hscroll {
                 ui.set_cursor(CursorIcon::Arrow);
             } else if self.is_text() {
@@ -1653,6 +1702,17 @@ impl CodeCanvas {
                 self.drag = Drag::Conflict(b, c);
                 return;
             }
+            if let Some(divider) = self.divider_rect().filter(|d| d.contains(mouse)) {
+                // The strip between the sides moves the line between them; a double click puts it back in the middle.
+                self.selection = None;
+                if r.double_clicked {
+                    self.set_split(0.5);
+                    self.actions.push(CanvasAction::DividerMoved(None));
+                } else {
+                    self.drag = Drag::Divider { grab: mouse.x - divider.x };
+                }
+                return;
+            }
             let aw = self.annotation_width();
             if aw > 0.0 && mouse.x >= self.annotation_x() && mouse.x < self.annotation_x() + aw {
                 // A click on a line with a commit shows that commit; the column never selects text.
@@ -1694,6 +1754,10 @@ impl CodeCanvas {
             match self.drag {
                 Drag::Ruler => self.scroll_ruler(mouse.y),
                 Drag::HScroll { .. } => self.drag_hscroll(mouse.x),
+                Drag::Divider { grab } => {
+                    self.set_split(self.split_ending_left_at(mouse.x - grab));
+                    ui.set_cursor(CursorIcon::ResizeHorizontal);
+                }
                 Drag::Select => {
                     if let Some(current) = self.selection {
                         if mouse.y < 0.0 {
@@ -1719,6 +1783,7 @@ impl CodeCanvas {
             let at = local(*pos);
             let drag = std::mem::replace(&mut self.drag, Drag::None);
             match drag {
+                Drag::Divider { .. } => self.actions.push(CanvasAction::DividerMoved(Some(self.split))),
                 Drag::Tick(h) => {
                     if self.tick_hit(at) == Some(h) {
                         self.actions.push(CanvasAction::ToggleCommitHunk(h));
@@ -2521,7 +2586,8 @@ fn draw_tick(ui: &mut Ui, r: Rect, state: Inclusion, hot: bool, c: &CanvasColors
 
 #[cfg(test)]
 mod tests {
-    use super::word_range;
+    use super::*;
+    use crate::core::diff::{Hunk, TextBuffer};
 
     #[test]
     fn words() {
@@ -2529,5 +2595,37 @@ mod tests {
         assert_eq!(word_range("let foo_bar = 1;", 12), 12..13);
         assert_eq!(word_range("变量名 = 1", 3), 0..9);
         assert_eq!(word_range("", 0), 0..0);
+    }
+
+    fn side_by_side() -> CodeCanvas {
+        let left = TextBuffer::new((0..20).map(|i| format!("old {i}")).collect());
+        let right = TextBuffer::new((0..21).map(|i| format!("new {i}")).collect());
+        let hunk = Hunk { left_start: 4, left_count: 1, right_start: 4, right_count: 2, left_inline: Vec::new(), right_inline: Vec::new() };
+        let doc = DiffDocument::new(left, right, vec![hunk], crate::core::syntax::detect("a.txt"));
+        let mut canvas = CodeCanvas::new();
+        canvas.set_document(Some(doc), Mode::SideBySide, false);
+        canvas.bounds = Rect::new(0.0, 0.0, 1056.0, 400.0);
+        canvas
+    }
+
+    /// The line between the sides of the side-by-side view (#31) sits where the share asks, each side keeping room
+    /// for its numbers and a few characters; only side by side is there one.
+    #[test]
+    fn the_line_between_the_sides_follows_its_share() {
+        let mut canvas = side_by_side();
+        let room = 1056.0 - RULER - CONNECTOR;
+        assert_eq!(canvas.divider_rect(), Some(Rect::new((room / 2.0).floor(), 0.0, CONNECTOR, 400.0)));
+        canvas.set_split(0.3);
+        assert_eq!(canvas.divider_rect().unwrap().x, (room * 0.3).floor());
+        let at = canvas.split_ending_left_at(500.0);
+        canvas.set_split(at);
+        assert_eq!(canvas.divider_rect().unwrap().x, 500.0);
+        canvas.set_split(0.0);
+        let least = canvas.gutter_width() + 80.0;
+        assert!(canvas.divider_rect().unwrap().x >= least);
+        canvas.set_split(1.0);
+        assert!(canvas.divider_rect().unwrap().x <= room - least);
+        canvas.set_mode(Mode::Unified);
+        assert_eq!(canvas.divider_rect(), None);
     }
 }

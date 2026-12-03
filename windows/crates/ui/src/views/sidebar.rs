@@ -5,7 +5,7 @@ use super::components::{self, ViewState};
 use super::file_tree;
 use crate::app::project::ProjectId;
 use crate::app::project_tree;
-use crate::app::{ids, App, MenuItem, PlatformRequest, Popup};
+use crate::app::{self, ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::{Color, Point, Rect, Size};
@@ -17,6 +17,7 @@ use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
 use crate::widgets::{badge, button, button_width, icon_button, scroll_area, splitter_clicks, ButtonKind};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 const ROW_SPACING: f32 = 2.0;
 const BOTTOM_PADDING: f32 = 6.0;
@@ -62,7 +63,7 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         let room = area.h;
         let tree_min = t.s(TREE_MINIMUM);
         let chosen = app.settings.projects_height.map(|v| v * t.scale);
-        let h = projects_height(t.s(40.0), app.project_rows().len(), rect.h, chosen, room, tree_min);
+        let h = projects_height(t.s(40.0), app.project_lines().len(), rect.h, chosen, room, tree_min);
         let list = area.take_top(h.min(area.h));
         projects(app, vs, ui, list);
         let line = area.y;
@@ -139,17 +140,21 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     let row_h = t.s(40.0);
     let step = row_h + ROW_SPACING;
-    let all = app.project_rows();
+    let all = app.project_lines();
     let query = app.project_query();
     let found = if query.is_empty() { HashSet::new() } else { app.project_matches(&query) };
-    let rows = if query.is_empty() { all.clone() } else { app.project_rows_matching(&found) };
+    let lines = if query.is_empty() { all.clone() } else { app.project_lines_matching(&found) };
     // Room for the arrows only when something can be folded, so a plain list looks as it always did.
-    let nested = all.iter().any(|r| r.has_children || r.depth > 0);
-    let content = rows.len() as f32 * step - ROW_SPACING + BOTTOM_PADDING;
+    let nested = all.iter().any(|line| match line {
+        project_tree::Line::Project(r) => r.has_children || r.depth > 0,
+        project_tree::Line::Group { .. } => true,
+    });
+    let content = lines.len() as f32 * step - ROW_SPACING + BOTTOM_PADDING;
     let scroll = vs.scroll(Id::new("projects"));
     if std::mem::take(&mut app.reveal_selected_project) {
         // The selected project in sight, as a search that ended leaves the whole list.
-        if let Some(i) = rows.iter().position(|r| Some(app.projects[r.index].id) == app.selected) {
+        let at = lines.iter().position(|line| matches!(line, project_tree::Line::Project(r) if Some(app.projects[r.index].id) == app.selected));
+        if let Some(i) = at {
             let top = i as f32 * step;
             scroll.offset = scroll.offset.min(top).max(top + row_h + BOTTOM_PADDING - rect.h);
         }
@@ -157,34 +162,131 @@ fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     ui.block(Id::new("projects-back"), rect);
     scroll_area(ui, Id::new("projects-scroll"), rect, content, scroll);
     let offset = scroll.offset;
-    let items: Vec<(ProjectId, project_tree::Row, Option<ProjectId>)> =
-        rows.iter().map(|r| (app.projects[r.index].id, *r, r.parent.map(|p| app.projects[p].id))).collect();
+    enum Item {
+        Group(PathBuf, Vec<usize>),
+        Project(ProjectId, project_tree::Row, Option<ProjectId>, Option<PathBuf>),
+    }
+    let items: Vec<Item> = lines
+        .iter()
+        .map(|line| match line {
+            project_tree::Line::Group { index, members } => Item::Group(app.settings.groups[*index].clone(), members.clone()),
+            project_tree::Line::Project(r) => {
+                let id = app.projects[r.index].id;
+                let group = app.group_of_project(id).map(|g| app.settings.groups[g].clone());
+                Item::Project(id, *r, r.parent.map(|p| app.projects[p].id), group)
+            }
+        })
+        .collect();
     ui.clipped(rect, |ui| {
-        for (i, (id, tree, parent)) in items.into_iter().enumerate() {
+        for (i, item) in items.into_iter().enumerate() {
             let y = rect.y + i as f32 * step - offset;
             let row = Rect::new(rect.x + t.s(8.0), y, rect.w - t.s(16.0), row_h);
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
-            // While searching nothing folds, so there are no arrows; a project shown only because one found is
-            // inside it is dimmed.
-            let (tree, dim) = if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
-            project_row(app, ui, id, row, tree, nested, parent, dim);
+            match item {
+                // While searching nothing folds; the group is there for the projects found in it.
+                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, query.is_empty()),
+                Item::Project(id, tree, parent, group) => {
+                    // While searching nothing folds, so there are no arrows; a project shown only because one found
+                    // is inside it is dimmed.
+                    let (tree, dim) =
+                        if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
+                    project_row(app, ui, id, row, tree, nested, parent, group, dim);
+                }
+            }
         }
     });
-    if !query.is_empty() && rows.is_empty() {
+    if !query.is_empty() && lines.is_empty() {
         let text = l("No projects match", "没有匹配的项目");
         ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
     }
 }
 
+/// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
+fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool) {
+    let t = ui.theme;
+    let collapsed = can_fold && app.is_group_collapsed(folder);
+    let inside = app.projects_in_group(members);
+    let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changes().len()).sum();
+    let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
+    let key = project_tree::key(folder);
+    let r = ui.interact(Id::new("group-row").with(&key), row);
+    if r.hovered {
+        ui.round(row, t.s(8.0), t.hover);
+    }
+    let left = row.x + t.s(8.0);
+    let gutter = Rect::new(left - t.s(5.0), row.y, t.s(16.0), row.h);
+    if can_fold {
+        let s = t.s(10.0);
+        let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if r.hovered { t.text } else { t.text3 });
+    }
+    let avatar = t.s(24.0);
+    let mark = Rect::new(gutter.right() + t.s(3.0), row.center().y - avatar / 2.0, avatar, avatar);
+    ui.round(mark, avatar * 0.28, t.chip);
+    ui.icon(if collapsed { Icon::Folder } else { Icon::FolderOpen }, mark.inset(t.s(5.0)), t.text2);
+    let text_x = mark.right() + t.s(9.0);
+    let mut right = row.right() - t.s(8.0);
+    if changes > 0 {
+        let b = badge(ui, right, row.center().y, &changes.to_string(), t.chip, t.text2);
+        right = b.x - t.s(4.0);
+    }
+    let name = app::group_name(folder);
+    ui.label(Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0)), &name, t.font_w(13.0, Weight::Medium), t.text);
+    let count = if repositories == 1 { l("1 repository", "1 个仓库") } else { lf!("{repositories} repositories", "{repositories} 个仓库") };
+    ui.label_with(Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0)), &count, t.font(11.0), t.text2, Align::Left, Overflow::Ellipsis);
+    if !can_fold {
+        ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
+    }
+    let mut tip = folder.display().to_string();
+    if changes > 0 {
+        tip.push('\n');
+        tip.push_str(&lf!("{changes} changes in its repositories", "其中各仓库共有 {changes} 处改动"));
+    }
+    ui.tooltip(&r, &tip);
+    if r.clicked && can_fold {
+        app.toggle_group_collapsed(folder.to_path_buf());
+    }
+    if r.secondary {
+        group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
+    }
+}
+
+fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
+    let collapsed = app.is_group_collapsed(&folder);
+    let path = folder.display().to_string();
+    let (a, b, c, d, e) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
+    let items = vec![
+        MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
+        MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
+        MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
+        MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)),
+        MenuItem::separator(),
+        MenuItem::new(l("Ungroup", "取消分组"), move |app| app.ungroup(d)),
+        MenuItem::new(l("Remove from DiffCode…", "从 DiffCode 中移除…"), move |app| app.remove_group(e, members)),
+    ];
+    app.open_menu(at, items);
+}
+
 #[allow(clippy::too_many_arguments)]
-fn project_row(app: &mut App, ui: &mut Ui, id: ProjectId, row: Rect, tree: project_tree::Row, nested: bool, parent: Option<ProjectId>, dim: bool) {
+fn project_row(
+    app: &mut App,
+    ui: &mut Ui,
+    id: ProjectId,
+    row: Rect,
+    tree: project_tree::Row,
+    nested: bool,
+    parent: Option<ProjectId>,
+    group: Option<PathBuf>,
+    dim: bool,
+) {
     let t = ui.theme;
     let selected = app.selected == Some(id);
     let collapsed = app.is_collapsed(id);
     let hidden = app.hidden_changes(id);
-    let parent_key = parent.and_then(|p| app.project(p)).map(|p| project_tree::key(&p.url));
+    // Under its parent a repository goes by its path from there, and so it does in a group.
+    let parent_key = parent.and_then(|p| app.project(p)).map(|p| project_tree::key(&p.url)).or(group.map(|g| project_tree::key(&g)));
     let Some(p) = app.project(id) else { return };
     let avatar_name = p.name.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);

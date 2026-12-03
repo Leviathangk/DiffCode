@@ -38,7 +38,7 @@ struct SidebarView: View {
                     GeometryReader { middle in
                         // The projects take the room they need, up to about a third; once the divider has been
                         // dragged, exactly that much, blank space and all. The tree keeps at least its bar.
-                        let height = Self.projectsHeight(count: store.projectRows.count, available: proxy.size.height,
+                        let height = Self.projectsHeight(count: store.projectLines.count, available: proxy.size.height,
                                                          chosen: store.settings.projectsHeight, room: middle.size.height)
                         VStack(spacing: 0) {
                             projects.frame(height: height)
@@ -75,32 +75,47 @@ struct SidebarView: View {
     }
 
     private var projects: some View {
-        let all = store.projectRows
+        let all = store.projectLines
         let query = searchQuery
         let found = query.isEmpty ? [] : store.projectMatches(query)
-        let rows = query.isEmpty ? all : store.projectRows(matching: found)
+        let lines = query.isEmpty ? all : store.projectLines(matching: found)
         // Room for the arrows only when something can be folded, so a plain list looks as it always did.
-        let nested = all.contains { $0.hasChildren || $0.depth > 0 }
+        let nested = all.contains { line in
+            if case .project(let row) = line { return row.hasChildren || row.depth > 0 }
+            return true
+        }
+        let paths = store.projects.map(\.url.path)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
-                    ForEach(rows.map { ProjectRowItem(project: store.projects[$0.index], row: $0) }) { item in
-                        let (project, row) = (item.project, item.row)
-                        // While searching nothing folds, so there are no arrows; a project shown only because one
-                        // found is inside it is dimmed.
-                        ProjectRow(project: project, isSelected: project.id == store.selectedProjectID,
-                                   depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
-                                   parent: row.parent.map { store.projects[$0] })
-                            .frame(height: Self.rowHeight)
-                            .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
-                            .id(project.id)
+                    ForEach(lines.map { ProjectLineItem(line: $0, store: store) }) { item in
+                        switch item.line {
+                        case .group(let index, let members):
+                            // While searching nothing folds; the group is there for the projects found in it.
+                            GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty)
+                                .frame(height: Self.rowHeight)
+                                .opacity(query.isEmpty ? 1 : 0.5)
+                                .id(item.id)
+                        case .project(let row):
+                            let project = store.projects[row.index]
+                            let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
+                            // While searching nothing folds, so there are no arrows; a project shown only because one
+                            // found is inside it is dimmed.
+                            ProjectRow(project: project, isSelected: project.id == store.selectedProjectID,
+                                       depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
+                                       parent: row.parent.map { store.projects[$0] },
+                                       groupFolder: group.map { store.projectGroups[$0] })
+                                .frame(height: Self.rowHeight)
+                                .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
+                                .id(item.id)
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, Self.bottomPadding)
             }
             .overlay {
-                if !query.isEmpty, rows.isEmpty {
+                if !query.isEmpty, lines.isEmpty {
                     Text(L("No projects match", "没有匹配的项目"))
                         .font(.ui(size: 12))
                         .foregroundStyle(Color.difText3)
@@ -109,7 +124,7 @@ struct SidebarView: View {
             .onChange(of: revealToken) { _, _ in
                 // After the list is back in full.
                 guard let id = store.selectedProjectID else { return }
-                DispatchQueue.main.async { proxy.scrollTo(id) }
+                DispatchQueue.main.async { proxy.scrollTo(id.uuidString) }
             }
         }
     }
@@ -275,11 +290,92 @@ private struct BranchLabel: View {
     }
 }
 
-/// A row of the projects' tree, known by its project whatever its place.
-private struct ProjectRowItem: Identifiable {
-    let project: Project
-    let row: ProjectTree.Row
-    var id: UUID { project.id }
+/// A line of the projects' list, known by its project (or its group's folder) whatever its place.
+private struct ProjectLineItem: Identifiable {
+    let line: ProjectTree.Line
+    let id: String
+
+    @MainActor init(line: ProjectTree.Line, store: AppStore) {
+        self.line = line
+        switch line {
+        case .group(let index, _): id = "group:" + store.projectGroups[index]
+        case .project(let row): id = store.projects[row.index].id.uuidString
+        }
+    }
+}
+
+/// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
+private struct GroupRow: View {
+    let folder: String
+    let members: [Int]
+    var canFold = true
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        let collapsed = canFold && store.collapsedProjects.contains(folder)
+        let inside = store.projects(inGroup: members)
+        let changes = inside.reduce(0) { $0 + $1.changes.count }
+        let repositories = inside.filter { $0.worktreeOf == nil }.count
+        HStack(spacing: 9) {
+            Group {
+                if canFold {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .foregroundStyle(Color.difText3)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: UI.s(12))
+            .padding(.leading, -3)
+            .padding(.trailing, -5)
+            RoundedRectangle(cornerRadius: UI.s(24) * 0.28, style: .continuous)
+                .fill(Color.difChip)
+                .frame(width: UI.s(24), height: UI.s(24))
+                .overlay(Image(systemName: collapsed ? "folder.fill" : "folder").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
+            VStack(alignment: .leading, spacing: 1) {
+                Text((folder as NSString).lastPathComponent)
+                    .font(.ui(size: 13, weight: .medium))
+                    .foregroundStyle(Color.difText)
+                    .lineLimit(1)
+                Text(repositories == 1 ? L("1 repository", "1 个仓库") : L("\(repositories) repositories", "\(repositories) 个仓库"))
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText2)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if changes > 0 {
+                Text("\(changes)")
+                    .font(.ui(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Color.difText2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.difChip))
+                    .help(L("Changes in its repositories", "其中各仓库的改动"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+        .contentShape(Rectangle())
+        .onTapGesture { if canFold { store.toggleCollapsed(group: folder) } }
+        .onHover { hovering = $0 }
+        .help(folder)
+        .contextMenu {
+            Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
+            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+            Button(L("Copy Path", "复制路径")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(folder, forType: .string)
+            }
+            Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
+            Divider()
+            Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }
+            Button(L("Remove from \(appName)…", "从 \(appName) 中移除…"), role: .destructive) { store.removeGroup(folder, members: members) }
+        }
+    }
 }
 
 private struct ProjectRow: View {
@@ -290,14 +386,16 @@ private struct ProjectRow: View {
     /// Whether any project is inside another: then every row leaves room for the arrow.
     var nested = false
     var parent: Project?
+    /// The group's folder, for a project at the top of a group.
+    var groupFolder: String?
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
-    /// Under its parent a repository goes by its path from there ("services/core"); a work tree by its folder's
-    /// name, wherever that folder is.
+    /// Under its parent a repository goes by its path from there ("services/core"), and so it does in a group; a
+    /// work tree by its folder's name, wherever that folder is.
     private var title: String {
-        guard let parent, project.worktreeOf == nil, project.url.path.hasPrefix(parent.url.path + "/") else { return project.name }
-        return String(project.url.path.dropFirst(parent.url.path.count + 1))
+        guard project.worktreeOf == nil, let above = parent?.url.path ?? groupFolder, project.url.path.hasPrefix(above + "/") else { return project.name }
+        return String(project.url.path.dropFirst(above.count + 1))
     }
 
     var body: some View {

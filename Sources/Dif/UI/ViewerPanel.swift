@@ -28,7 +28,7 @@ struct ViewerPanel: View {
             }
             if viewer.findVisible { FindBar() }
             if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile {
-                PaneTitles(left: doc.leftTitle, right: doc.rightTitle, unified: store.settings.unified)
+                PaneTitles(left: doc.leftTitle, right: doc.rightTitle, unified: store.settings.unified, dividerX: viewer.dividerX)
             }
             ZStack {
                 // Always mounted, so switching between a diff and an image never rebuilds the canvas.
@@ -390,12 +390,19 @@ private struct PaneTitles: View {
     var left: String
     var right: String
     var unified: Bool
+    /// Where the left side ends, as the canvas lays it out (the user can drag it); nil puts it in the middle.
+    var dividerX: CGFloat?
 
     var body: some View {
         HStack(spacing: 0) {
             if unified {
                 label("\(left) → \(right)")
                 Spacer()
+            } else if let dividerX {
+                label(left).frame(width: max(0, dividerX), alignment: .leading)
+                Spacer().frame(width: 44)
+                label(right).frame(maxWidth: .infinity, alignment: .leading)
+                Spacer().frame(width: 12)
             } else {
                 label(left).frame(maxWidth: .infinity, alignment: .leading)
                 Spacer().frame(width: 44)

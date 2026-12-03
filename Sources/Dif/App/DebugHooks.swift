@@ -358,6 +358,43 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "groupfold":
+            // "groupfold:ws": folds or unfolds the group of the folder of that name (#32).
+            if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) { store.toggleCollapsed(group: folder) }
+        case "groupstate":
+            let lines = store.projectLines.map { line -> String in
+                switch line {
+                case .group(let index, let members): return "[group \(store.projectGroups[index]) members=\(members.count)]"
+                case .project(let row): return String(repeating: "  ", count: row.depth) + store.projects[row.index].name
+                }
+            }
+            FileHandle.standardError.write(Data("groups: \(store.projectGroups) collapsed=\(store.collapsedProjects.sorted())\n\(lines.joined(separator: "\n"))\n".utf8))
+        case "shot":
+            // "shot:/path/out.png": the window as it is now, without quitting.
+            if let window = store.window { write(window: window, to: argument) }
+        case "dividerdrag", "dividerdouble":
+            // "dividerdrag:-200": drags the strip between the sides that far (points); "dividerdouble" double-clicks it.
+            // Handed to the canvas directly, as the strip's own mouse handling gets them, so no focus is needed.
+            guard let window = store.window, let canvas = store.viewer.container?.canvas, let strip = canvas.dividerRect else {
+                FileHandle.standardError.write(Data("\(parts[0]): no strip\n".utf8))
+                break
+            }
+            let dx = Double(argument) ?? 0
+            let double = parts[0] == "dividerdouble"
+            func event(_ type: NSEvent.EventType, _ x: Double) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: canvas.convert(NSPoint(x: x, y: 100), to: nil), modifierFlags: [],
+                                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                   eventNumber: 0, clickCount: double ? 2 : 1, pressure: 1)
+            }
+            let x0 = Double(strip.midX)
+            if let down = event(.leftMouseDown, x0) { canvas.handleMouseDown(down) }
+            if !double {
+                for step in 1...6 { if let drag = event(.leftMouseDragged, x0 + dx * Double(step) / 6) { canvas.handleMouseDragged(drag) } }
+            }
+            if let up = event(.leftMouseUp, x0 + (double ? 0 : dx)) { canvas.handleMouseUp(up) }
+        case "dividerstate":
+            let canvas = store.viewer.container?.canvas
+            FileHandle.standardError.write(Data("divider: strip=\(canvas?.dividerRect.map { "\($0.minX)" } ?? "none") titles=\(store.viewer.dividerX.map { "\($0)" } ?? "nil") split=\(store.settings.diffSplit.map { "\($0)" } ?? "nil") canvasWidth=\(canvas?.bounds.width ?? -1)\n".utf8))
         case "dropgrants": UserDefaults.standard.removeObject(forKey: "folderBookmarks") // the next launch starts without them
         case "gitident":
             // Who git thinks is committing, as the sandbox lets it see the user's settings.
@@ -495,6 +532,7 @@ enum DebugHooks {
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
         // Git graph
         case "graph": store.toggleGitGraph()
+        case "graphshow": if store.popup != .gitGraph { store.toggleGitGraph() } // opens it unless it is open already
         case "graphmax":
             // "graphmax:on" / "graphmax:off", as the dropdown's Maximize / Restore button; "graphmax" toggles.
             if argument.isEmpty || store.settings.gitGraphMaximized != (argument == "on") { store.toggleGitGraphMaximized() }

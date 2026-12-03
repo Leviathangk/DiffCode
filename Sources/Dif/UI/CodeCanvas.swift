@@ -58,6 +58,9 @@ protocol CodeCanvasDelegate: AnyObject {
     func canvas(_ canvas: CodeCanvasView, hoverAnnotation entry: LineAnnotations.Entry?, anchor: CGPoint)
     /// The Annotate label of a line was clicked.
     func canvas(_ canvas: CodeCanvasView, openAnnotation entry: LineAnnotations.Entry)
+    /// The line between the two sides was dragged to `fraction` (of the room both have), or double-clicked back
+    /// to the middle (nil).
+    func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?)
 }
 
 // MARK: - Layers
@@ -399,6 +402,20 @@ final class CodeCanvasView: NSView {
     private var hunkRows: [Int] = []
     private var draggingRuler = false
     private var dragSelecting = false
+    /// While the line between the sides is dragged: how far right of where the left side ends the pointer took it.
+    private var draggingDivider: CGFloat?
+
+    /// How much of the room the two sides share the left one takes, side by side (the user drags the strip with
+    /// the connectors between them). Each side keeps room for its line numbers and a few characters.
+    var splitFraction: CGFloat = 0.5 {
+        didSet {
+            guard splitFraction != oldValue else { return }
+            wrapStale = true
+            invalidate([.geometry, .scroll])
+            container?.updateDocumentSize()
+            container?.dividerMoved()
+        }
+    }
 
     private let root = StillLayer()
     private let panes = [Pane(side: .left), Pane(side: .right)]
@@ -532,6 +549,7 @@ final class CodeCanvasView: NSView {
         wrapStale = true
         rebuildHunkRows()
         invalidate(.everything)
+        container?.dividerMoved()
     }
 
     func setMode(_ mode: Mode) {
@@ -540,6 +558,7 @@ final class CodeCanvasView: NSView {
         let caret = editSelection
         requestedMode = mode
         selection = nil
+        container?.dividerMoved()
         wrapStore.needsLayout = true
         wrapStale = true
         rebuildHunkRows()
@@ -635,6 +654,7 @@ final class CodeCanvasView: NSView {
         if changed {
             wrapStale = true
             invalidate([.geometry, .scroll])
+            container?.dividerMoved()
         }
     }
 
@@ -919,7 +939,24 @@ final class CodeCanvasView: NSView {
         return (CGFloat(digits(max(doc.left.lines.count, doc.right.lines.count))) * codeFont.charWidth).rounded(.up) + 20
     }
 
-    private var paneWidth: CGFloat { floor((bounds.width - rulerWidth - connectorWidth) / 2) }
+    private var paneWidth: CGFloat {
+        let room = max(0, bounds.width - rulerWidth - connectorWidth)
+        let least = min(floor(room / 2), gutterWidth + 80)
+        return floor(min(max(room * splitFraction, least), room - least))
+    }
+
+    /// The strip with the connectors between the sides, which drags the line between them; nil unless side by side.
+    var dividerRect: CGRect? {
+        guard mode == .sideBySide, document != nil else { return nil }
+        return CGRect(x: paneWidth, y: 0, width: connectorWidth, height: bounds.height)
+    }
+
+    /// The share of the room that puts the line between the sides at `x` (where the left side ends).
+    private func splitFraction(endingLeftAt x: CGFloat) -> CGFloat {
+        let room = bounds.width - rulerWidth - connectorWidth
+        guard room > 0 else { return 0.5 }
+        return min(0.95, max(0.05, x / room))
+    }
 
     private func textRect(_ pane: Side) -> CGRect {
         let h = bounds.height, g = gutterWidth, a = annotationWidth
@@ -2534,6 +2571,8 @@ final class CodeCanvasView: NSView {
         guard let point else { return }
         if hit != nil || tick != nil || conflict != nil {
             NSCursor.arrow.set()
+        } else if let divider = dividerRect, divider.contains(point) {
+            ResizeAxis.columns.cursor.set()
         } else if line != nil {
             NSCursor.pointingHand.set()
         } else if annotationWidth > 0, point.x >= annotationX, point.x < annotationX + annotationWidth {
@@ -2651,6 +2690,18 @@ final class CodeCanvasView: NSView {
             pressedConflict = hit
             return
         }
+        if let divider = dividerRect, divider.contains(point) {
+            // The strip between the sides moves the line between them; a double click puts it back in the middle.
+            selection = nil
+            if event.clickCount == 2 {
+                splitFraction = 0.5
+                delegate?.canvas(self, didMoveDividerTo: nil)
+            } else {
+                draggingDivider = point.x - divider.minX
+                ResizeAxis.columns.cursor.set()
+            }
+            return
+        }
         if annotationWidth > 0, point.x >= annotationX, point.x < annotationX + annotationWidth {
             // The Annotate column: a click on a line with a commit shows that commit; it never selects text.
             if let line = annotatedLine(at: point), let entry = annotations?.entry(atLine: line) {
@@ -2685,6 +2736,11 @@ final class CodeCanvasView: NSView {
             scrollRuler(to: point)
             return
         }
+        if let grab = draggingDivider {
+            splitFraction = splitFraction(endingLeftAt: point.x - grab)
+            ResizeAxis.columns.cursor.set()
+            return
+        }
         guard pressedRevert == nil, pressedTick == nil, pressedConflict == nil, dragSelecting, let current = selection else { return }
         if point.y < 0 {
             container?.scrollBy(dx: 0, dy: max(-60, point.y))
@@ -2699,6 +2755,11 @@ final class CodeCanvasView: NSView {
     func handleMouseUp(_ event: NSEvent) {
         draggingRuler = false
         dragSelecting = false
+        if draggingDivider != nil {
+            draggingDivider = nil
+            delegate?.canvas(self, didMoveDividerTo: splitFraction)
+            return
+        }
         if let pressed = pressedTick {
             pressedTick = nil
             if tickHit(at: convert(event.locationInWindow, from: nil)) == pressed {
@@ -2945,7 +3006,17 @@ private final class ForwardingDocumentView: NSView {
     override func resetCursorRects() {
         // Stops short of the edges: the dividers around the viewer reach a few points over it,
         // and there the resize pointer has to win over the I-beam.
-        addCursorRect(visibleRect.insetBy(dx: DividerGrip.grabWidth / 2 + 1, dy: DividerGrip.grabWidth / 2 + 1), cursor: .iBeam)
+        let text = visibleRect.insetBy(dx: DividerGrip.grabWidth / 2 + 1, dy: DividerGrip.grabWidth / 2 + 1)
+        guard let strip = canvas?.dividerRect?.offsetBy(dx: visibleRect.minX, dy: visibleRect.minY) else {
+            addCursorRect(text, cursor: .iBeam)
+            return
+        }
+        // Side by side, the strip between the sides drags the line between them.
+        let (left, rest) = text.divided(atDistance: max(0, strip.minX - text.minX), from: .minXEdge)
+        let (middle, right) = rest.divided(atDistance: strip.width, from: .minXEdge)
+        addCursorRect(left, cursor: .iBeam)
+        addCursorRect(middle, cursor: ResizeAxis.columns.cursor)
+        addCursorRect(right, cursor: .iBeam)
     }
 }
 
@@ -2957,6 +3028,8 @@ final class CodeScrollContainer: NSView {
     private var animationTimer: Timer?
     /// Called when the user scrolls by hand, so keyboard navigation can re-anchor to the viewport.
     var onUserScroll: (() -> Void)?
+    /// Where the left side now ends (nil unless side by side), for the titles above the sides to follow.
+    var onDividerPlaced: ((CGFloat?) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -3012,11 +3085,19 @@ final class CodeScrollContainer: NSView {
     }
 
     var documentWidth: CGFloat { spacer.frame.width }
+
+    /// The line between the sides moved, or there is a document or mode with or without one: the pointer over it changes.
+    func dividerMoved() {
+        window?.invalidateCursorRects(for: spacer)
+        onDividerPlaced?(canvas.dividerRect?.minX)
+    }
     var scrollY: CGFloat { scrollView.contentView.bounds.origin.y }
     private var maxScrollY: CGFloat { max(0, spacer.frame.height - scrollView.contentView.bounds.height) }
     private var maxScrollX: CGFloat { max(0, spacer.frame.width - scrollView.contentView.bounds.width) }
 
     func updateDocumentSize() {
+        // The font or the document may have changed how much room a side keeps for itself.
+        onDividerPlaced?(canvas.dividerRect?.minX)
         let size = canvas.documentSize(viewport: bounds.size)
         // Wrapped lines never scroll sideways, so there is no scroller for it.
         if scrollView.hasHorizontalScroller == canvas.wrapsLines { scrollView.hasHorizontalScroller = !canvas.wrapsLines }

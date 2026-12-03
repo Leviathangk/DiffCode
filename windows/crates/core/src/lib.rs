@@ -15,6 +15,7 @@ pub mod working_tree;
 pub mod commit;
 pub mod history;
 pub mod history_edits;
+pub mod ref_edits;
 pub mod annotations;
 pub mod fuzzy;
 pub mod watcher;

@@ -20,6 +20,7 @@ pub mod launch;
 pub mod partial;
 pub mod project;
 pub mod project_tree;
+pub mod ref_actions;
 pub mod search;
 pub mod settings;
 pub mod stash_actions;
@@ -302,6 +303,7 @@ impl App {
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
+        viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
         let themes = themes::Themes::load(&settings.scheme, settings.themes_dir().as_deref());
         App {
             settings,
@@ -514,8 +516,14 @@ impl App {
         // Work trees listed by git are not the user's list: they come back from git.
         self.settings.projects = self.projects.iter().filter(|p| !p.is_derived).map(|p| p.url.clone()).collect();
         self.settings.selected_project = self.current_project().map(|p| p.url.clone());
+        // A group whose repositories have all been removed goes with the last of them.
+        let mut listed = self.project_keys();
+        self.settings.groups.retain(|g| {
+            let folder = project_tree::key(g) + "/";
+            listed.iter().any(|k| k.starts_with(&folder))
+        });
+        listed.extend(self.group_keys());
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
-        let listed = self.project_keys();
         self.settings.collapsed.retain(|c| listed.contains(&project_tree::key(c)));
         self.settings.save();
     }
@@ -670,6 +678,7 @@ impl App {
                 let mut roots = Vec::new();
                 let mut rejected = 0;
                 let mut refusal = None;
+                let mut groups = Vec::new();
                 for path in paths {
                     let directory = if path.is_dir() {
                         path.clone()
@@ -685,12 +694,23 @@ impl App {
                         if refusal.is_none() {
                             refusal = git::refusal(&directory, &[]);
                         }
+                    } else if path.is_dir() && git::repository_root(&directory).is_none() {
+                        // A plain folder stays in the list as the group of its repositories (#32).
+                        groups.push(directory.clone());
                     }
                     roots.extend(found);
                 }
-                (roots, rejected, refusal)
+                (roots, rejected, refusal, groups)
             },
-            |app: &mut App, (roots, rejected, refusal): (Vec<PathBuf>, usize, Option<git::Refusal>)| {
+            |app: &mut App, (roots, rejected, refusal, groups): (Vec<PathBuf>, usize, Option<git::Refusal>, Vec<PathBuf>)| {
+                // In the main window: a window of one folder is that group already.
+                if app.single.is_none() {
+                    for folder in groups {
+                        if !app.settings.groups.iter().any(|g| same_path(g, &folder)) {
+                            app.settings.groups.push(folder);
+                        }
+                    }
+                }
                 let mut landed = None;
                 for root in roots {
                     if let Some(existing) = app.projects.iter_mut().find(|p| same_path(&p.url, &root)) {
@@ -797,7 +817,14 @@ impl App {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     fn update_dormancy(&mut self) {
-        let visible: Vec<ProjectId> = self.project_rows().iter().map(|r| self.projects[r.index].id).collect();
+        let visible: Vec<ProjectId> = self
+            .project_lines()
+            .iter()
+            .filter_map(|line| match line {
+                project_tree::Line::Project(r) => Some(self.projects[r.index].id),
+                project_tree::Line::Group { .. } => None,
+            })
+            .collect();
         let selected = self.selected;
         for p in self.projects.iter_mut().filter(|p| p.is_derived) {
             let dormant = !visible.contains(&p.id) && Some(p.id) != selected;
@@ -927,19 +954,25 @@ impl App {
     }
 
     /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
-    /// also goes by its path from there ("services/core"), as its row shows it.
+    /// also goes by its path from there ("services/core"), as its row shows it, and one in a group by its path from
+    /// the group's folder.
     pub fn project_matches(&self, query: &str) -> HashSet<usize> {
         let keys = self.project_keys();
         let parents = self.project_parents();
+        let groups = self.group_keys();
         (0..self.projects.len())
             .filter(|&i| {
                 let p = &self.projects[i];
                 let mut names = vec![p.name.clone()];
+                let full = p.url.to_string_lossy().replace('\\', "/");
+                let under = |folder: &str| full.trim_end_matches('/').chars().skip(folder.chars().count() + 1).collect::<String>();
                 if let Some(parent) = parents[i].filter(|_| p.worktree_of.is_none()) {
                     if keys[i].starts_with(&(keys[parent].clone() + "/")) {
-                        let full = p.url.to_string_lossy().replace('\\', "/");
-                        names.push(full.trim_end_matches('/').chars().skip(keys[parent].chars().count() + 1).collect());
+                        names.push(under(&keys[parent]));
                     }
+                } else if let Some(g) = parents[i].is_none().then(|| project_tree::group_of(&keys[i], &groups)).flatten() {
+                    names.push(under(&groups[g]));
+                    names.push(group_name(&self.settings.groups[g]));
                 }
                 project_tree::matches(&names.iter().map(String::as_str).collect::<Vec<_>>(), query)
             })
@@ -949,6 +982,129 @@ impl App {
     /// The sidebar's rows while searching: the projects `found`, and those above them.
     pub fn project_rows_matching(&self, found: &HashSet<usize>) -> Vec<project_tree::Row> {
         project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i))
+    }
+
+    // Groups (#32).
+
+    fn group_keys(&self) -> Vec<String> {
+        self.settings.groups.iter().map(|g| project_tree::key(g)).collect()
+    }
+
+    /// The sidebar's lines: the rows, with the groups of plain folders among them.
+    pub fn project_lines(&self) -> Vec<project_tree::Line> {
+        project_tree::lines(&self.project_rows(), &self.project_keys(), &self.group_keys(), &self.collapsed_keys())
+    }
+
+    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups.
+    pub fn project_lines_matching(&self, found: &HashSet<usize>) -> Vec<project_tree::Line> {
+        project_tree::lines(&self.project_rows_matching(found), &self.project_keys(), &self.group_keys(), &[])
+    }
+
+    /// The group a top-level project is in (an index in `settings.groups`).
+    pub fn group_of_project(&self, id: ProjectId) -> Option<usize> {
+        let index = self.projects.iter().position(|p| p.id == id)?;
+        if self.project_parents()[index].is_some() {
+            return None;
+        }
+        project_tree::group_of(&project_tree::key(&self.projects[index].url), &self.group_keys())
+    }
+
+    /// The projects of a group (its top-level ones, given as `members`) and everything under them.
+    pub fn projects_in_group(&self, members: &[usize]) -> Vec<ProjectId> {
+        let parents = self.project_parents();
+        let mut all: Vec<usize> = members.to_vec();
+        for m in members {
+            all.extend(project_tree::descendants(*m, &parents));
+        }
+        all.into_iter().filter_map(|i| self.projects.get(i).map(|p| p.id)).collect()
+    }
+
+    pub fn is_group_collapsed(&self, folder: &Path) -> bool {
+        self.collapsed_keys().contains(&project_tree::key(folder))
+    }
+
+    pub fn toggle_group_collapsed(&mut self, folder: PathBuf) {
+        let key = project_tree::key(&folder);
+        if self.is_group_collapsed(&folder) {
+            self.settings.collapsed.retain(|c| project_tree::key(c) != key);
+        } else {
+            self.settings.collapsed.push(folder);
+        }
+        self.update_dormancy();
+        self.persist_projects();
+    }
+
+    /// The group's Refresh: its repositories' changes, and the repositories that appeared in its folder since, added
+    /// to it.
+    pub fn refresh_group(&mut self, folder: PathBuf) {
+        let inside = project_tree::key(&folder) + "/";
+        for p in self.projects.iter_mut().filter(|p| project_tree::key(&p.url).starts_with(&inside)) {
+            p.refresh();
+        }
+        self.jobs.spawn(
+            move || git::repositories_for(&folder, 3),
+            move |app: &mut App, found: Vec<PathBuf>| {
+                let mut added = 0;
+                for root in found {
+                    if app.projects.iter().any(|p| same_path(&p.url, &root)) {
+                        continue;
+                    }
+                    let id = app.install(root);
+                    if let Some(p) = app.project_mut(id) {
+                        p.refresh();
+                    }
+                    added += 1;
+                }
+                if added == 0 {
+                    return;
+                }
+                app.persist_projects();
+                app.show_toast(if added == 1 {
+                    l("Added 1 repository found in the folder", "已添加文件夹里新发现的 1 个仓库")
+                } else {
+                    lf!("Added {added} repositories found in the folder", "已添加文件夹里新发现的 {added} 个仓库")
+                });
+            },
+        );
+    }
+
+    /// The repositories stay, each on its own in the list; only the group goes.
+    pub fn ungroup(&mut self, folder: PathBuf) {
+        let key = project_tree::key(&folder);
+        self.settings.groups.retain(|g| project_tree::key(g) != key);
+        self.settings.collapsed.retain(|c| project_tree::key(c) != key);
+        self.update_dormancy();
+        self.persist_projects();
+    }
+
+    /// Takes the group and its repositories out of the list, once confirmed. Nothing on disk changes.
+    pub fn remove_group(&mut self, folder: PathBuf, members: Vec<usize>) {
+        let inside = self.projects_in_group(&members);
+        let name = group_name(&folder);
+        let n = inside.len();
+        let mut request = dialog::DialogRequest::new(
+            dialog::DialogStyle::Destructive,
+            crate::icons::Icon::Folder,
+            lf!("Remove “{name}” and its {n} projects from DiffCode?", "从 DiffCode 中移除“{name}”及其中的 {n} 个项目？"),
+            l("Remove", "移除"),
+        )
+        .message(l("Only the list changes: the folders and their files stay as they are.", "只是从列表中移除：文件夹和其中的文件都不会改动。"));
+        request.items = inside
+            .iter()
+            .take(8)
+            .filter_map(|id| self.project(*id))
+            .map(|p| dialog::DialogItem { title: p.name.clone(), detail: p.url.display().to_string(), kind: None, icon: Some(crate::icons::Icon::Folder) })
+            .collect();
+        request.hidden_count = n.saturating_sub(8);
+        let request = request.confirm(move |app| {
+            for id in inside {
+                if app.project(id).is_some_and(|p| !p.is_derived) {
+                    app.remove_project(id);
+                }
+            }
+            app.ungroup(folder);
+        });
+        self.ask(request);
     }
 
     /// What the sidebar's search looks for, trimmed; empty without a search.
@@ -1004,11 +1160,14 @@ impl App {
         self.project(id).is_some_and(|p| self.collapsed_keys().contains(&project_tree::key(&p.url)))
     }
 
-    /// The projects next to this one under the same parent, in order (itself included).
+    /// The projects next to this one under the same parent (or in the same group), in order (itself included).
     fn siblings(&self, id: ProjectId) -> Vec<ProjectId> {
         let parents = self.project_parents();
+        let (keys, groups) = (self.project_keys(), self.group_keys());
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return Vec::new() };
-        (0..self.projects.len()).filter(|i| parents[*i] == parents[index]).map(|i| self.projects[i].id).collect()
+        let group = |i: usize| if parents[i].is_none() { project_tree::group_of(&keys[i], &groups) } else { None };
+        let own = group(index);
+        (0..self.projects.len()).filter(|i| parents[*i] == parents[index] && group(*i) == own).map(|i| self.projects[i].id).collect()
     }
 
     pub fn can_move_project(&self, id: ProjectId, delta: isize) -> bool {
@@ -1065,7 +1224,13 @@ impl App {
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let Some(index) = self.projects.iter().position(|p| p.id == id) {
             let keys = self.project_keys();
-            let above: Vec<String> = project_tree::ancestors(index, &self.project_parents()).into_iter().map(|i| keys[i].clone()).collect();
+            let ancestors = project_tree::ancestors(index, &self.project_parents());
+            let top = ancestors.last().copied().unwrap_or(index);
+            let mut above: Vec<String> = ancestors.into_iter().map(|i| keys[i].clone()).collect();
+            let groups = self.group_keys();
+            if let Some(g) = project_tree::group_of(&keys[top], &groups) {
+                above.push(groups[g].clone());
+            }
             self.settings.collapsed.retain(|c| !above.contains(&project_tree::key(c)));
         }
         if self.selected != Some(id) {
@@ -1769,6 +1934,11 @@ pub enum ClipboardCommand {
     Cut,
     Copy,
     Paste,
+}
+
+/// What a group is called in the sidebar: its folder's name.
+pub fn group_name(folder: &Path) -> String {
+    folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

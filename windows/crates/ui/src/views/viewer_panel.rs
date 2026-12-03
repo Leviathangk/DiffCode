@@ -6,6 +6,7 @@ use super::components::{self, ViewState};
 use crate::app::project::{ProjectId, ProjectTab};
 use crate::app::viewer::ViewerEvent;
 use crate::app::{ids, App, ClipboardCommand};
+use crate::canvas::CanvasAction;
 use crate::core::diff::Content;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -56,7 +57,9 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
     let titles = app.viewer.document().filter(|d| matches!(d.content, Content::Text) && !d.is_plain_file).map(|d| (d.left_title.clone(), d.right_title.clone()));
     if let Some((left, right)) = titles {
         let bar = area.take_top(t.s(22.0));
-        pane_titles(ui, bar, &left, &right, app.settings.unified);
+        // The canvas below is as wide as the bar: the titles follow the line between the sides wherever it was dragged.
+        let half = app.viewer.canvas.pane_width_in(bar.w);
+        pane_titles(ui, bar, &left, &right, app.settings.unified, half);
     }
 
     // The canvas.
@@ -84,6 +87,12 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
                 app.viewer.canvas.handle_input(ui, platform.clipboard());
             }
             let actions = app.viewer.canvas.show(ui, ids::canvas(), area, focused);
+            for action in &actions {
+                if let CanvasAction::DividerMoved(split) = action {
+                    app.settings.diff_split = *split;
+                    app.settings.save();
+                }
+            }
             let mut size = app.settings.font_size;
             if app.viewer.handle_canvas_actions(actions, &mut size) {
                 app.settings.font_size = size;
@@ -526,7 +535,7 @@ fn find_bar(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect)
 }
 
 /// Revision labels above each pane.
-fn pane_titles(ui: &mut Ui, rect: Rect, left: &str, right: &str, unified: bool) {
+fn pane_titles(ui: &mut Ui, rect: Rect, left: &str, right: &str, unified: bool, half: f32) {
     let t = ui.theme;
     ui.fill(rect, t.window);
     ui.hline(rect.x, rect.bottom() - 1.0, rect.w, t.hairline.alpha(0.6));
@@ -535,9 +544,9 @@ fn pane_titles(ui: &mut Ui, rect: Rect, left: &str, right: &str, unified: bool) 
     if unified {
         ui.label(rect.inset_xy(pad, 0.0), &format!("{left} → {right}"), font, t.text3);
     } else {
-        let half = (rect.w - 44.0 - 12.0) / 2.0;
-        ui.label(Rect::new(rect.x + pad, rect.y, half - pad * 2.0, rect.h), left, font, t.text3);
-        ui.label(Rect::new(rect.x + half + 44.0 + pad, rect.y, half - pad * 2.0, rect.h), right, font, t.text3);
+        let right_w = rect.w - half - 44.0 - 12.0;
+        ui.label(Rect::new(rect.x + pad, rect.y, (half - pad * 2.0).max(0.0), rect.h), left, font, t.text3);
+        ui.label(Rect::new(rect.x + half + 44.0 + pad, rect.y, (right_w - pad * 2.0).max(0.0), rect.h), right, font, t.text3);
     }
 }
 

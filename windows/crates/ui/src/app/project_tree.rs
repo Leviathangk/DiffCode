@@ -84,6 +84,57 @@ pub fn matches(names: &[&str], query: &str) -> bool {
     })
 }
 
+// Groups.
+
+/// A line of the projects' list: a plain folder the user added (a group of the repositories in it), or a project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// `index` in the groups' list; `members`, the projects at the top level inside it (indices), in order.
+    Group { index: usize, members: Vec<usize> },
+    Project(Row),
+}
+
+/// The nearest group folder that holds `key` (an index in `groups`, compared as keys).
+pub fn group_of(key: &str, groups: &[String]) -> Option<usize> {
+    (0..groups.len()).filter(|g| inside(key, &groups[*g])).max_by_key(|g| groups[*g].len())
+}
+
+/// The rows with the groups among them: each group where the first of its projects is, with all its projects (and
+/// what is under them) after it, one level in; nothing of a collapsed group. A group with no project in it is not
+/// shown, and nor is one inside a repository listed: its repositories sit under that one.
+pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[String]) -> Vec<Line> {
+    // Each top-level row with what follows it until the next one.
+    let mut blocks: Vec<Vec<Row>> = Vec::new();
+    for row in rows {
+        match blocks.last_mut() {
+            Some(block) if row.depth > 0 => block.push(*row),
+            _ => blocks.push(vec![*row]),
+        }
+    }
+    let owner: Vec<Option<usize>> = blocks.iter().map(|b| if b[0].depth == 0 { group_of(&keys[b[0].index], groups) } else { None }).collect();
+    let mut lines = Vec::new();
+    let mut shown = Vec::new();
+    for (position, block) in blocks.iter().enumerate() {
+        let Some(index) = owner[position] else {
+            lines.extend(block.iter().map(|r| Line::Project(*r)));
+            continue;
+        };
+        if shown.contains(&index) {
+            continue;
+        }
+        shown.push(index);
+        let members: Vec<usize> = (0..blocks.len()).filter(|b| owner[*b] == Some(index)).collect();
+        lines.push(Line::Group { index, members: members.iter().map(|b| blocks[*b][0].index).collect() });
+        if collapsed.contains(&groups[index]) {
+            continue;
+        }
+        for member in members {
+            lines.extend(blocks[member].iter().map(|r| Line::Project(Row { depth: r.depth + 1, ..*r })));
+        }
+    }
+    lines
+}
+
 /// The projects above one, nearest first.
 pub fn ancestors(index: usize, parents: &[Option<usize>]) -> Vec<usize> {
     let mut found = Vec::new();
@@ -154,6 +205,33 @@ mod tests {
         // The words may be in different names: the folder's, and the path under its parent.
         assert!(matches(&["core", "services/core"], "services core"));
         assert!(matches(&["any"], "  "));
+    }
+
+    /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in; a
+    /// repository inside another stays under that one.
+    #[test]
+    fn a_group_holds_the_repositories_in_its_folder() {
+        let k = |p: &str| key(Path::new(p));
+        let keys: Vec<String> = ["C:\\g\\app", "C:\\solo", "C:\\G\\svc\\user", "C:\\g\\app\\plugin", "C:\\g-2\\x", "C:\\mono", "C:\\mono\\pkgs\\a"]
+            .iter()
+            .map(|p| k(p))
+            .collect();
+        let groups = vec![k("C:\\g"), k("C:\\mono\\pkgs"), k("C:\\empty")];
+        let shown = |collapsed: &[String]| -> Vec<String> {
+            let rows = rows(&keys, &[], collapsed);
+            lines(&rows, &keys, &groups, collapsed)
+                .into_iter()
+                .map(|line| match line {
+                    Line::Group { index, members } => format!("[{index}] {members:?}"),
+                    Line::Project(r) => format!("{}{}", "  ".repeat(r.depth), r.index),
+                })
+                .collect()
+        };
+        assert_eq!(shown(&[]), vec!["[0] [0, 2]", "  0", "    3", "  2", "1", "4", "5", "  6"]);
+        assert_eq!(shown(&[k("C:\\g")]), vec!["[0] [0, 2]", "1", "4", "5", "  6"]);
+        assert_eq!(shown(&[k("C:\\g\\app")]), vec!["[0] [0, 2]", "  0", "  2", "1", "4", "5", "  6"]);
+        assert_eq!(group_of(&k("C:\\g\\svc\\user"), &[k("C:\\g"), k("C:\\g\\svc")]), Some(1), "the nearest folder");
+        assert_eq!(group_of(&k("C:\\g-2\\x"), &groups), None);
     }
 
     /// A linked work tree sits under its repository wherever its folder is: beside it, or inside another project.

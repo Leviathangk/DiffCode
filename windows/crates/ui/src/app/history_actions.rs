@@ -421,6 +421,10 @@ impl App {
             items.push(MenuItem::new(l("New Branch Here…", "在此新建分支…"), move |app| app.new_branch_from(Some(hash), Some(short), None, id)));
         }
         {
+            let c = commit.clone();
+            items.push(MenuItem::new(l("New Tag Here…", "在此新建标签…"), move |app| app.new_tag(c, id)));
+        }
+        {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Checkout Revision…", "检出此版本…"), move |app| app.checkout_revision(hash, short, id)));
         }
@@ -428,6 +432,11 @@ impl App {
         let picked = self.menu_commits(commit, &p.selected_commit_ids, &p.commits);
         let list = p.commits.clone();
         self.add_history_edit_items(&mut items, commit, picked, &list, id);
+        items.push(MenuItem::separator());
+        {
+            let (hash, short) = (hash.clone(), short.clone());
+            items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(hash, short, id)));
+        }
         items.push(MenuItem::separator());
         let subject = commit.subject.clone();
         items.push(MenuItem::new(l("Copy Hash", "复制哈希"), move |app| app.copy_text(hash)));

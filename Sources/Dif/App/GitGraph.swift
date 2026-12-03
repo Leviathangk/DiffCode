@@ -45,6 +45,8 @@ final class GitGraphModel {
     var refs: [GitRef] = []
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
     @ObservationIgnored var checkedOut: Set<String> = []
+    /// The repository's remotes and where each is ("origin" → its URL), read with `refs`, for the branches' menus.
+    @ObservationIgnored var remoteURLs: [String: String] = [:]
     var rows: [GraphRow] = []
     /// Lanes the graph needs: as many as its widest row touches. How many show depends on the room
     /// (`GraphLanes.shownLanes`).
@@ -146,9 +148,11 @@ final class GitGraphModel {
         refsTask = Task { @MainActor [weak self] in
             async let refs = (try? await Git.refs(in: root)) ?? []
             async let checkedOut = Git.checkedOutBranches(in: root)
-            let (loaded, busy) = await (refs, checkedOut)
+            async let remotes = Git.remoteURLs(in: root)
+            let (loaded, busy, urls) = await (refs, checkedOut, remotes)
             guard let self, !Task.isCancelled else { return }
             self.checkedOut = busy
+            self.remoteURLs = urls
             if loaded != self.refs { self.refs = loaded }
         }
     }
@@ -222,6 +226,10 @@ final class GitGraphModel {
         menu.addItem(ClosureMenuItem(L("New Branch Here…", "在此新建分支…")) { [weak self] in
             self?.store?.newBranch(from: row.commit.hash, startTitle: row.commit.shortHash)
         })
+        menu.addItem(ClosureMenuItem(L("New Tag Here…", "在此新建标签…")) { [weak self] in
+            guard let self, let store = self.store, let project = self.projectID.flatMap({ store.project($0) }) else { return }
+            store.newTag(at: row.commit, in: project)
+        })
         menu.addItem(ClosureMenuItem(L("Checkout Revision…", "检出此版本…")) { [weak self] in
             self?.store?.checkoutRevision(row.commit.hash, title: row.commit.shortHash)
         })
@@ -230,6 +238,10 @@ final class GitGraphModel {
             let list = rows.map(\.commit)
             store.addHistoryEditItems(to: menu, commit: row.commit, commits: store.menuCommits(row.commit, picked: selectedCommitIDs, in: list),
                                       list: list, project: project)
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak store] in
+                store?.exportArchive(row.commit.hash, title: row.commit.shortHash, in: project)
+            })
             menu.addItem(.separator())
         }
         menu.addItem(ClosureMenuItem(L("Copy Hash", "复制哈希")) { [weak self] in self?.copy(row.commit.hash) })
@@ -265,7 +277,10 @@ final class GitGraphModel {
         })
         menu.addItem(.separator())
         if let store, let project = projectID.flatMap({ store.project($0) }) {
-            store.addBranchEditItems(to: menu, ref: ref, project: project)
+            store.addBranchEditItems(to: menu, ref: ref, project: project, remoteURLs: remoteURLs)
+            menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak store] in
+                store?.exportArchive(ref.name, title: ref.shortName, in: project)
+            })
         }
         menu.addItem(ClosureMenuItem(L("Copy Name", "复制名称")) { [weak self] in self?.copy(ref.shortName) })
         return menu

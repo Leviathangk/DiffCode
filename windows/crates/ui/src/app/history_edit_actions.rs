@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use super::dialog::{DialogChoice, DialogItem, DialogRequest, DialogStyle};
 use super::project::ProjectId;
-use super::{App, AppCallback, MenuItem};
+use super::{App, AppCallback, MenuItem, PlatformRequest};
 use crate::core::git::{self, Commit};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, HeadMove, MergeOutcome, ResetMode, PROTECTED_BRANCHES};
+use crate::core::ref_edits;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::{self, RepoOperation};
@@ -450,10 +451,93 @@ impl App {
         );
     }
 
+    /// "Drop Commit…": takes a commit of the current branch out of it, replaying the commits after it onto its parent.
+    /// Says what leaves the branch and which commits are rewritten, and that pushed ones would need a force push.
+    pub fn drop_commit(&mut self, commit: Commit, id: ProjectId, autostash: bool, confirmed: bool) {
+        if !self.ready_to_rewrite(id) {
+            return;
+        }
+        let Some(name) = self.project(id).and_then(|p| p.status.branch.clone()) else {
+            self.show_toast(l("No branch is checked out (detached HEAD) · nothing to drop from", "当前不在任何分支上（游离 HEAD）· 无法丢弃"));
+            return;
+        };
+        let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
+        if !confirmed {
+            struct Plan {
+                problem: Option<String>,
+                after: usize,
+                pushed: bool,
+            }
+            let c = commit.clone();
+            self.jobs.spawn(
+                move || {
+                    let problem = ref_edits::drop_problem(&c, &url);
+                    if problem.is_some() {
+                        return Plan { problem, after: 0, pushed: false };
+                    }
+                    let after = history_edits::count(&[&format!("{}..HEAD", c.hash)], &url);
+                    let pushed = !history_edits::remote_branches_containing(&c.hash, &url).is_empty();
+                    Plan { problem, after, pushed }
+                },
+                move |app: &mut App, plan: Plan| {
+                    if let Some(problem) = plan.problem {
+                        app.show_toast(problem);
+                        return;
+                    }
+                    let mut lines = vec![lf!("Its changes leave {name}.", "它的改动会从 {name} 中去掉。")];
+                    let after = plan.after;
+                    if after == 1 {
+                        lines.push(l("The commit after it is replayed as a new commit.", "它之后的 1 个提交会重新应用，成为新的提交。"));
+                    } else if after > 1 {
+                        lines.push(lf!("The {after} commits after it are replayed as new commits.", "它之后的 {after} 个提交会重新应用，成为新的提交。"));
+                    }
+                    if plan.pushed {
+                        lines.push(lf!(
+                            "It is already on the remote: afterwards {name} can only be pushed by force.",
+                            "它已经推送到远程：之后 {name} 只能强制推送。"
+                        ));
+                    }
+                    let hash = commit.short_hash();
+                    let mut request = DialogRequest::new(DialogStyle::Destructive, Icon::Subtract, lf!("Drop {hash} from {name}?", "从 {name} 丢弃 {hash}？"), l("Drop", "丢弃"))
+                        .message(lines.join("\n"));
+                    (request.items, request.hidden_count) = commit_items(std::slice::from_ref(&commit), 1, Icon::Subtract);
+                    request.on_confirm = Some(Box::new(move |app: &mut App| app.drop_commit(commit, id, false, true)));
+                    app.ask(request);
+                },
+            );
+            return;
+        }
+        let gd = self.git_directory_of(id);
+        let target = commit.hash.clone();
+        let hash = commit.short_hash();
+        self.run_activity(
+            lf!("Dropping {hash}…", "正在丢弃 {hash}…"),
+            false,
+            id,
+            move |dir, _| ref_edits::drop_commit(&target, autostash, dir).map_err(|e| stop_of(e.message(), gd.as_deref(), dir)),
+            move |app, result| {
+                app.after_branches_changed(id);
+                match result {
+                    Ok(moved) => app.announce(lf!("Dropped {hash} from {name}", "已从 {name} 丢弃 {hash}"), moved, id),
+                    Err(stop) => {
+                        let retry: Option<AppCallback> =
+                            if autostash { None } else { Some(Box::new(move |app: &mut App| app.drop_commit(commit, id, true, true))) };
+                        app.report_stop(RepoOperation::Rebase, stop, retry);
+                    }
+                }
+            },
+        );
+    }
+
     // MARK: Branches
 
     /// Merges `r` into the current branch ("Merge into Current"), with git's own message.
     pub fn merge_ref(&mut self, r: GitRef, id: ProjectId, autostash: bool) {
+        self.merge_revision(r.name, r.short_name, id, autostash);
+    }
+
+    /// Merges a branch or a commit (`name`, called `short_name`) into the current branch, with git's own message.
+    pub fn merge_revision(&mut self, name: String, short_name: String, id: ProjectId, autostash: bool) {
         if !self.ready_to_rewrite(id) {
             return;
         }
@@ -462,13 +546,12 @@ impl App {
             return;
         };
         let gd = self.git_directory_of(id);
-        let name = r.name.clone();
-        let short_name = r.short_name.clone();
+        let revision = name.clone();
         self.run_activity(
             lf!("Merging {short_name}…", "正在合并 {short_name}…"),
             false,
             id,
-            move |dir, _| history_edits::merge(&name, autostash, dir).map_err(|e| stop_of(e.message, gd.as_deref(), dir)),
+            move |dir, _| history_edits::merge(&revision, autostash, dir).map_err(|e| stop_of(e.message, gd.as_deref(), dir)),
             move |app, result| {
                 app.after_branches_changed(id);
                 match result {
@@ -480,7 +563,8 @@ impl App {
                     }
                     Ok((MergeOutcome::Merged, moved)) => app.announce(lf!("Merged {short_name} into {current}", "已将 {short_name} 合并到 {current}"), moved, id),
                     Err(stop) => {
-                        let retry: Option<AppCallback> = if autostash { None } else { Some(Box::new(move |app: &mut App| app.merge_ref(r, id, true))) };
+                        let retry: Option<AppCallback> =
+                            if autostash { None } else { Some(Box::new(move |app: &mut App| app.merge_revision(name, short_name, id, true))) };
                         app.report_stop(RepoOperation::Merge, stop, retry);
                     }
                 }
@@ -491,6 +575,11 @@ impl App {
     /// Replays the current branch's own commits on top of `r` ("Rebase Current onto Selected"). Asks first when some
     /// of them were pushed: they would have to be force-pushed.
     pub fn rebase_onto(&mut self, r: GitRef, id: ProjectId, autostash: bool, confirmed: bool) {
+        self.rebase_onto_revision(r.name, r.short_name, id, autostash, confirmed);
+    }
+
+    /// Replays the current branch's own commits on top of a branch or a commit (`name`, called `short_name`).
+    pub fn rebase_onto_revision(&mut self, name: String, short_name: String, id: ProjectId, autostash: bool, confirmed: bool) {
         if !self.ready_to_rewrite(id) {
             return;
         }
@@ -500,16 +589,16 @@ impl App {
         };
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         if !confirmed {
-            let name = r.name.clone();
+            let revision = name.clone();
             self.jobs.spawn(
                 move || {
-                    let own = history_edits::count(&[&format!("{name}..HEAD")], &url);
-                    let unpushed = history_edits::count(&[&format!("{name}..HEAD"), "--not", "--remotes"], &url);
+                    let own = history_edits::count(&[&format!("{revision}..HEAD")], &url);
+                    let unpushed = history_edits::count(&[&format!("{revision}..HEAD"), "--not", "--remotes"], &url);
                     own.saturating_sub(unpushed)
                 },
                 move |app: &mut App, pushed: usize| {
                     if pushed == 0 {
-                        app.rebase_onto(r, id, autostash, true);
+                        app.rebase_onto_revision(name, short_name, id, autostash, true);
                         return;
                     }
                     let message = if pushed == 1 {
@@ -525,20 +614,19 @@ impl App {
                     };
                     let request = DialogRequest::new(DialogStyle::Caution, Icon::Warning, l("Rebase pushed commits?", "变基已推送的提交？"), l("Rebase", "变基"))
                         .message(message)
-                        .confirm(move |app| app.rebase_onto(r, id, autostash, true));
+                        .confirm(move |app| app.rebase_onto_revision(name, short_name, id, autostash, true));
                     app.ask(request);
                 },
             );
             return;
         }
         let gd = self.git_directory_of(id);
-        let name = r.name.clone();
-        let short_name = r.short_name.clone();
+        let revision = name.clone();
         self.run_activity(
             lf!("Rebasing onto {short_name}…", "正在变基到 {short_name}…"),
             false,
             id,
-            move |dir, _| history_edits::rebase(&name, autostash, dir).map_err(|e| stop_of(e.message, gd.as_deref(), dir)),
+            move |dir, _| history_edits::rebase(&revision, autostash, dir).map_err(|e| stop_of(e.message, gd.as_deref(), dir)),
             move |app, result| {
                 app.after_branches_changed(id);
                 match result {
@@ -547,8 +635,11 @@ impl App {
                     }
                     Ok(moved) => app.announce(lf!("Rebased {current} onto {short_name}", "已将 {current} 变基到 {short_name}"), moved, id),
                     Err(stop) => {
-                        let retry: Option<AppCallback> =
-                            if autostash { None } else { Some(Box::new(move |app: &mut App| app.rebase_onto(r, id, true, true))) };
+                        let retry: Option<AppCallback> = if autostash {
+                            None
+                        } else {
+                            Some(Box::new(move |app: &mut App| app.rebase_onto_revision(name, short_name, id, true, true)))
+                        };
                         app.report_stop(RepoOperation::Rebase, stop, retry);
                     }
                 }
@@ -793,7 +884,7 @@ impl App {
         Some(seen)
     }
 
-    /// Cherry-pick, Revert and Reset for a commit's right-click menu (the Log's and the Git graph's).
+    /// Cherry-pick, Revert, Merge, Rebase, Reset and Drop for a commit's right-click menu (the Log's and the Git graph's).
     /// `commits`: what the menu acts on (`menu_commits`), newest first; reset takes the clicked one.
     /// `list`: the commits on screen, to tell which the current branch has (`commits_in_head`).
     pub fn add_history_edit_items(&self, items: &mut Vec<MenuItem>, commit: &Commit, commits: Vec<Commit>, list: &[Commit], id: ProjectId) {
@@ -810,12 +901,31 @@ impl App {
         items.push(MenuItem::new(pick_title, move |app| app.cherry_pick(pickable, id)).disabled(np == 0));
         items.push(MenuItem::new(revert_title, move |app| app.revert(revertible, id)).disabled(nr == 0));
         let name = p.status.branch.clone().unwrap_or("HEAD".into());
+        let on_branch = p.status.branch.is_some();
+        // A commit the branch does not have yet can be merged into it, or the branch moved on top of it.
+        let elsewhere = !several && on_branch && in_head.as_ref().is_none_or(|s| !s.contains(&commit.hash));
+        let (hash, short) = (commit.hash.clone(), commit.short_hash());
+        {
+            let (hash, short) = (hash.clone(), short.clone());
+            items.push(MenuItem::new(lf!("Merge into {name}", "合并到 {name}"), move |app| app.merge_revision(hash, short, id, false)).disabled(!elsewhere));
+        }
+        items.push(
+            MenuItem::new(lf!("Rebase {name} onto Here", "将 {name} 变基到这里"), move |app| app.rebase_onto_revision(hash, short, id, false, false)).disabled(!elsewhere),
+        );
         let is_head = head.as_deref() == Some(commit.hash.as_str());
         let c = commit.clone();
         items.push(MenuItem::new(lf!("Reset {name} to Here…", "将 {name} 重置到这里…"), move |app| app.reset_current_branch(c, id)).disabled(several || is_head));
+        let droppable = !several
+            && on_branch
+            && !commit.is_merge()
+            && !commit.parents.is_empty()
+            && in_head.as_ref().is_none_or(|s| s.contains(&commit.hash));
+        let c = commit.clone();
+        items.push(MenuItem::new(l("Drop Commit…", "丢弃提交…"), move |app| app.drop_commit(c, id, false, false)).disabled(!droppable));
     }
 
-    /// Merge, Rebase, Rename and Delete for a branch's right-click menu in the Git graph.
+    /// Merge, Rebase, Push, Create Pull Request, Rename and Delete for a branch's right-click menu in the Git graph;
+    /// Push and Delete for a tag's.
     pub fn add_branch_edit_items(&self, items: &mut Vec<MenuItem>, r: &GitRef, id: ProjectId) {
         let Some(p) = self.project(id) else { return };
         let short_name = r.short_name.clone();
@@ -829,8 +939,18 @@ impl App {
                 items.push(MenuItem::separator());
             }
         }
+        let urls = &self.git_graph.remote_urls;
+        let mut remotes: Vec<String> = urls.keys().cloned().collect();
+        remotes.sort();
+        let pull_request = App::pull_request_page(r, urls).map(|page| {
+            MenuItem::new(l("Create Pull Request…", "创建拉取请求…"), move |app| app.requests.push(PlatformRequest::OpenUrl(page)))
+        });
         match r.kind {
             RefKind::Local => {
+                let a = r.clone();
+                items.push(MenuItem::new(l("Push…", "推送…"), move |app| app.push_branch(a, id)).disabled(remotes.is_empty()));
+                items.extend(pull_request);
+                items.push(MenuItem::separator());
                 let (a, b) = (r.clone(), r.clone());
                 items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.rename_branch(a, id)));
                 items.push(MenuItem::new(l("Delete", "删除"), move |app| app.delete_branch(b, id, false)).disabled(r.is_head));
@@ -839,11 +959,27 @@ impl App {
             RefKind::Remote => {
                 let (remote_name, branch) = r.short_name.split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or(("origin".into(), String::new()));
                 let blocked = PROTECTED_BRANCHES.contains(&branch.as_str()) || branch == "HEAD";
+                items.extend(pull_request);
                 let a = r.clone();
                 items.push(MenuItem::new(lf!("Delete from {remote_name}…", "从 {remote_name} 删除…"), move |app| app.delete_remote_branch(a, id)).disabled(blocked));
                 items.push(MenuItem::separator());
             }
-            RefKind::Tag => {}
+            RefKind::Tag => {
+                for remote_name in &remotes {
+                    let (a, rm) = (r.clone(), remote_name.clone());
+                    items.push(MenuItem::new(lf!("Push to {remote_name}", "推送到 {remote_name}"), move |app| app.push_tag(a, rm, id)));
+                }
+                if !remotes.is_empty() {
+                    items.push(MenuItem::separator());
+                }
+                let a = r.clone();
+                items.push(MenuItem::new(l("Delete", "删除"), move |app| app.delete_tag(a, id)));
+                for remote_name in &remotes {
+                    let (a, rm) = (r.clone(), remote_name.clone());
+                    items.push(MenuItem::new(lf!("Delete from {remote_name}…", "从 {remote_name} 删除…"), move |app| app.delete_remote_tag(a, rm, id)));
+                }
+                items.push(MenuItem::separator());
+            }
         }
     }
 }

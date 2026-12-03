@@ -304,12 +304,19 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("New Branch Here…", "在此新建分支…")) { [weak self] in
             self?.newBranch(from: commit.hash, startTitle: commit.shortHash, in: project)
         })
+        menu.addItem(ClosureMenuItem(L("New Tag Here…", "在此新建标签…")) { [weak self] in
+            self?.newTag(at: commit, in: project)
+        })
         menu.addItem(ClosureMenuItem(L("Checkout Revision…", "检出此版本…")) { [weak self] in
             self?.checkoutRevision(commit.hash, title: commit.shortHash, in: project)
         })
         menu.addItem(.separator())
         addHistoryEditItems(to: menu, commit: commit, commits: menuCommits(commit, picked: project.selectedCommitIDs, in: project.commits),
                             list: project.commits, project: project)
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak self] in
+            self?.exportArchive(commit.hash, title: commit.shortHash, in: project)
+        })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("Copy Hash", "复制哈希")) { [weak self] in self?.copyText(commit.hash) })
         menu.addItem(ClosureMenuItem(L("Copy Message", "复制提交信息")) { [weak self] in self?.copyText(commit.subject) })

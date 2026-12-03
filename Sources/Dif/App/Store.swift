@@ -36,8 +36,11 @@ final class AppStore {
     @ObservationIgnored var branchLabelFrames: [UUID: CGRect] = [:]
 
     var projects: [Project] = []
-    /// The projects whose repositories inside are folded away in the sidebar, by path.
+    /// The projects whose repositories inside are folded away in the sidebar, by path; and the groups folded away.
     var collapsedProjects: Set<String> = []
+    /// Plain folders the user added (not repositories themselves), by path: the repositories in each are listed
+    /// under it as a group (#32).
+    var projectGroups: [String] = []
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
     var selectedProjectID: UUID? { didSet { if selectedProjectID != oldValue { terminals.updatePolling() } } }
@@ -162,6 +165,7 @@ final class AppStore {
             install(Project(url: URL(fileURLWithPath: path)))
         }
         collapsedProjects = Set(defaults.stringArray(forKey: "collapsedProjects") ?? [])
+        projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if let last, !projects.contains(where: { $0.url.path == last }) { awaitedSelection = last }
@@ -227,8 +231,12 @@ final class AppStore {
         // Work trees listed by git are not the user's list: they come back from git.
         defaults.set(projects.filter { !$0.isDerived }.map(\.url.path), forKey: "projects")
         defaults.set(currentProject?.url.path, forKey: "selectedProject")
+        // A group whose repositories have all been removed goes with the last of them.
+        let paths = projects.map(\.url.path)
+        projectGroups.removeAll { folder in !paths.contains { $0.hasPrefix(folder + "/") } }
+        defaults.set(projectGroups, forKey: "projectGroups")
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
-        defaults.set(projects.map(\.url.path).filter(collapsedProjects.contains), forKey: "collapsedProjects")
+        defaults.set((paths + projectGroups).filter(collapsedProjects.contains), forKey: "collapsedProjects")
     }
 
     var isWindowVisible: Bool {
@@ -286,6 +294,12 @@ final class AppStore {
                 let directory = isDirectory.boolValue ? url : url.deletingLastPathComponent()
                 // The repository chosen, or those in a plain folder, and the repositories inside them.
                 let roots = await Git.repositories(for: directory)
+                // A plain folder stays in the list as the group of its repositories (#32), in the main window: a
+                // window of one folder is that group already.
+                if !roots.isEmpty, isDirectory.boolValue, self.single == nil, await Git.repositoryRoot(for: directory) == nil {
+                    let folder = directory.standardizedFileURL.path
+                    if !self.projectGroups.contains(folder) { self.projectGroups.append(folder) }
+                }
                 if roots.isEmpty {
                     rejected += 1
                     if refusal == nil { refusal = await Git.refusal(at: directory) }
@@ -448,8 +462,14 @@ final class AppStore {
         return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners, collapsed: collapsedProjects)
     }
 
+    /// The sidebar's lines: the rows, with the groups of plain folders among them.
+    var projectLines: [ProjectTree.Line] {
+        ProjectTree.lines(rows: projectRows, paths: projects.map(\.url.path), groups: projectGroups, collapsed: collapsedProjects)
+    }
+
     /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
-    /// also goes by its path from there ("services/core"), as its row shows it.
+    /// also goes by its path from there ("services/core"), as its row shows it, and one in a group by its path
+    /// from the group's folder.
     func projectMatches(_ query: String) -> Set<Int> {
         let paths = projects.map(\.url.path)
         let parents = projectParents
@@ -457,6 +477,10 @@ final class AppStore {
             var names = [projects[index].name]
             if projects[index].worktreeOf == nil, let parent = parents[index], paths[index].hasPrefix(paths[parent] + "/") {
                 names.append(String(paths[index].dropFirst(paths[parent].count + 1)))
+            } else if parents[index] == nil, let group = ProjectTree.group(of: paths[index], in: projectGroups) {
+                let folder = projectGroups[group]
+                names.append(String(paths[index].dropFirst(folder.count + 1)))
+                names.append((folder as NSString).lastPathComponent)
             }
             return ProjectTree.matches(names, query: query)
         })
@@ -468,11 +492,86 @@ final class AppStore {
         return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners) { found.contains($0) }
     }
 
-    /// The projects next to this one under the same parent, in order (itself included).
+    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups.
+    func projectLines(matching found: Set<Int>) -> [ProjectTree.Line] {
+        ProjectTree.lines(rows: projectRows(matching: found), paths: projects.map(\.url.path), groups: projectGroups)
+    }
+
+    // MARK: Groups
+
+    /// The projects of a group (its top-level ones, given as `members`) and everything under them.
+    func projects(inGroup members: [Int]) -> [Project] {
+        let parents = projectParents
+        let all = members + members.flatMap { ProjectTree.descendants(of: $0, parents: parents) }
+        return all.filter(projects.indices.contains).map { projects[$0] }
+    }
+
+    func toggleCollapsed(group folder: String) {
+        if collapsedProjects.remove(folder) == nil { collapsedProjects.insert(folder) }
+        updateDormancy()
+        persistProjects()
+    }
+
+    /// The group's Refresh: its repositories' changes, and the repositories that appeared in its folder since,
+    /// added to it.
+    func refreshAndDiscover(group folder: String) {
+        let paths = projects.map(\.url.path)
+        for project in projects where project.url.path.hasPrefix(folder + "/") { project.refresh() }
+        Task { @MainActor in
+            let found = await Git.repositories(for: URL(fileURLWithPath: folder))
+            var added = 0
+            for root in found {
+                let path = root.standardizedFileURL.path
+                guard !paths.contains(path), !self.projects.contains(where: { $0.url.path == path }),
+                      FolderAccess.shared.covers(path) else { continue }
+                let project = Project(url: root)
+                self.install(project)
+                project.refresh()
+                added += 1
+            }
+            guard added > 0 else { return }
+            self.persistProjects()
+            self.showToast(added == 1 ? L("Added 1 repository found in the folder", "已添加文件夹里新发现的 1 个仓库")
+                                      : L("Added \(added) repositories found in the folder", "已添加文件夹里新发现的 \(added) 个仓库"))
+        }
+    }
+
+    /// The repositories stay, each on its own in the list; only the group goes.
+    func ungroup(_ folder: String) {
+        projectGroups.removeAll { $0 == folder }
+        collapsedProjects.remove(folder)
+        updateDormancy()
+        persistProjects()
+    }
+
+    /// Takes the group and its repositories out of the list, once confirmed. Nothing on disk changes.
+    func removeGroup(_ folder: String, members: [Int]) {
+        let inside = projects(inGroup: members)
+        let name = (folder as NSString).lastPathComponent
+        var request = DialogRequest(style: .destructive, symbol: "folder",
+                                    title: L("Remove “\(name)” and its \(inside.count) projects from \(appName)?",
+                                             "从 \(appName) 中移除“\(name)”及其中的 \(inside.count) 个项目？"),
+                                    confirmTitle: L("Remove", "移除"))
+        request.message = L("Only the list changes: the folders and their files stay as they are.", "只是从列表中移除：文件夹和其中的文件都不会改动。")
+        request.items = inside.prefix(8).map { DialogRequest.Item(title: $0.name, detail: $0.url.path, symbol: "folder") }
+        request.hiddenCount = max(0, inside.count - 8)
+        request.onConfirm = { [weak self] in
+            guard let self else { return }
+            for project in inside where self.projects.contains(where: { $0.id == project.id }) && !project.isDerived {
+                self.remove(project)
+            }
+            self.ungroup(folder)
+        }
+        ask(request)
+    }
+
+    /// The projects next to this one under the same parent (or in the same group), in order (itself included).
     private func siblings(of project: Project) -> [Project] {
         let parents = projectParents
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return [] }
-        return projects.indices.filter { parents[$0] == parents[index] }.map { projects[$0] }
+        func group(_ i: Int) -> Int? { parents[i] == nil ? ProjectTree.group(of: projects[i].url.path, in: projectGroups) : nil }
+        let own = group(index)
+        return projects.indices.filter { parents[$0] == parents[index] && group($0) == own }.map { projects[$0] }
     }
 
     func canMove(_ project: Project, by delta: Int) -> Bool {
@@ -519,7 +618,10 @@ final class AppStore {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     private func updateDormancy() {
-        let visible = Set(projectRows.map { projects[$0.index].id })
+        let visible = Set(projectLines.compactMap { line -> UUID? in
+            if case .project(let row) = line { return projects[row.index].id }
+            return nil
+        })
         for project in projects where project.isDerived {
             let dormant = !visible.contains(project.id) && project.id != selectedProjectID
             guard dormant != project.isDormant else { continue }
@@ -588,7 +690,10 @@ final class AppStore {
     func select(_ project: Project) {
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
-            let folded = ProjectTree.ancestors(of: index, parents: projectParents).map { projects[$0].url.path }
+            let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
+            var folded = ancestors.map { projects[$0].url.path }
+            let top = ancestors.last ?? index
+            if let group = ProjectTree.group(of: projects[top].url.path, in: projectGroups) { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
         }
         if selectedProjectID != project.id {
