@@ -91,8 +91,8 @@ Source: "..\target\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignorevers
 [Icons]
 ; Started in its own folder: DiffCode started in another folder opens that folder's repositories instead.
 Name: "{autoprograms}\DiffCode"; Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"
-; Started in no folder of its own: Explorer's address bar takes DiffCode typed there for this shortcut, which then
-; starts in the folder shown. Opened from the desktop, it starts there, and DiffCode knows the desktop.
+; Started in no folder of its own (StartInNoFolder, below): Explorer's address bar takes DiffCode typed there for this
+; shortcut, which then starts in the folder shown. Opened from the desktop, it starts there, and DiffCode knows that.
 Name: "{autodesktop}\DiffCode"; Filename: "{app}\DiffCode.exe"; Tasks: desktopicon
 
 [Registry]
@@ -161,6 +161,30 @@ begin
   Delete(Path, P, Length(Folder) + 1);
   Path := Copy(Path, 2, Length(Path) - 2);
   RegWriteExpandStringValue(EnvironmentRoot, EnvironmentKey, 'Path', Path);
+end;
+
+{ Takes the start folder out of a shortcut: Setup gives every shortcut one, the program's folder, when its entry
+  names none. }
+procedure StartInNoFolder(Link: String);
+var
+  Shell, Shortcut: Variant;
+begin
+  if not FileExists(Link) then
+    exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Link);
+    Shortcut.WorkingDirectory := '';
+    Shortcut.Save;
+  except
+    Log('Could not take the start folder out of ' + Link + ': ' + GetExceptionMessage);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    StartInNoFolder(ExpandConstant('{autodesktop}\DiffCode.lnk'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
