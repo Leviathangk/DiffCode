@@ -87,7 +87,7 @@ pub fn window_title(file: Option<&str>, project: Option<&str>, single: Option<&S
 /// The folder a launch asks to open in a window of its own: the first argument that is not a flag (a file stands for
 /// the folder it is in), or else the working directory. Not a working directory a plain launch starts in: the home
 /// folder (where the Run box and a new terminal start), a drive's root, or anywhere in `inside` (DiffCode's own
-/// folder, the system's, the temporary one). A restart (`--relaunch`) comes back from its arguments alone.
+/// folder; on Windows also the system's and the desktop). A restart (`--relaunch`) comes back from its arguments alone.
 pub fn requested_folder(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf]) -> Option<PathBuf> {
     if let Some(arg) = args.iter().find(|a| !a.starts_with('-')) {
         let path = PathBuf::from(arg);
@@ -175,10 +175,12 @@ mod tests {
         let home = dir.path().join("home");
         let repo = home.join("work").join("app");
         let own = dir.path().join("Programs").join("DiffCode");
+        let desktop = home.join("Desktop");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::create_dir_all(own.join("bin")).unwrap();
+        std::fs::create_dir_all(&desktop).unwrap();
         std::fs::write(repo.join("README.md"), "hi").unwrap();
-        let inside = [own.clone()];
+        let inside = [own.clone(), desktop.clone()];
         let ask = |a: &[&str], cwd: &Path| requested_folder(&args(a), Some(cwd), Some(&home), &inside);
         // Named: as given, relative to the working directory, or the folder of a file.
         assert_eq!(ask(&[repo.to_str().unwrap()], &home), Some(repo.clone()));
@@ -194,6 +196,7 @@ mod tests {
         assert_eq!(ask(&[], &home), None);
         assert_eq!(ask(&[], &own), None);
         assert_eq!(ask(&[], &own.join("bin")), None);
+        assert_eq!(ask(&[], &desktop), None);
         assert_eq!(ask(&[], Path::new("/")), None);
         assert_eq!(ask(&["--relaunch"], &repo), None);
         assert_eq!(requested_folder(&[], None, Some(&home), &inside), None);

@@ -91,7 +91,9 @@ Source: "..\target\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignorevers
 [Icons]
 ; Started in its own folder: DiffCode started in another folder opens that folder's repositories instead.
 Name: "{autoprograms}\DiffCode"; Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\DiffCode"; Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+; Started in no folder of its own: Explorer's address bar takes DiffCode typed there for this shortcut, which then
+; starts in the folder shown. Opened from the desktop, it starts there, and DiffCode knows the desktop.
+Name: "{autodesktop}\DiffCode"; Filename: "{app}\DiffCode.exe"; Tasks: desktopicon
 
 [Registry]
 ; DiffCode by name in Explorer's address bar and the Run box, started in the folder Explorer shows.

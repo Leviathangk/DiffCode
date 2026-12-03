@@ -522,10 +522,13 @@ fn main() {
     let relaunch = args.iter().any(|a| a == "--relaunch");
     let env_path = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
     let cwd = std::env::current_dir().ok();
-    // Where a plain launch starts: DiffCode's own folder (the installer, shortcuts) and the system's.
+    // Where a plain launch starts: DiffCode's own folder (the installer, the Start menu), the system's, and the
+    // desktop. The desktop shortcut names no start folder: Explorer's address bar takes DiffCode typed there for that
+    // shortcut, which then starts in the folder shown.
     let inside: Vec<std::path::PathBuf> = [std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())), env_path("WINDIR")]
         .into_iter()
         .flatten()
+        .chain(win::desktop_folders())
         .collect();
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside);
     let (mut single, mut handed) = (None, None);

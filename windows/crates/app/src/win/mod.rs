@@ -184,6 +184,20 @@ unsafe fn received_folder(lparam: LPARAM) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(units)))
 }
 
+/// The desktop folders, the user's and everyone's. DiffCode's desktop shortcut names no start folder, so opened from
+/// the desktop it starts in one of these.
+pub fn desktop_folders() -> Vec<PathBuf> {
+    [&FOLDERID_Desktop, &FOLDERID_PublicDesktop]
+        .into_iter()
+        .filter_map(|id| unsafe {
+            let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+            let folder = path.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(path.0 as *const _));
+            folder
+        })
+        .collect()
+}
+
 /// Whether Windows shows its own interface in Chinese.
 pub fn system_chinese() -> bool {
     const LANG_CHINESE: u16 = 0x04;
