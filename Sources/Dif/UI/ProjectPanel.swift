@@ -832,11 +832,22 @@ struct LogPanel: View {
         return max(0, min(height, Double(room - 1 - UI.s(44))))
     }
 
-    /// The most a long message may take of the details `panel`: what the commit's files leave, but half at least.
-    static func messageRoom(panel: CGFloat, fileRows: Int) -> CGFloat {
+    /// The least a message may be dragged to: two lines.
+    static var leastMessageRoom: CGFloat { UI.s(36) }
+
+    /// The most a long message may take of the details `panel`: as dragged (`chosen`), or else what the commit's
+    /// files leave, but half at least.
+    static func messageRoom(panel: CGFloat, fileRows: Int, chosen: Double? = nil) -> CGFloat {
+        if let chosen { return min(max(CGFloat(chosen), leastMessageRoom), mostMessageRoom(panel: panel, fileRows: fileRows)) }
         // The padding above and below, the author's line and the hairline under them; then all the files' rows.
         let files = UI.s(24) * CGFloat(max(fileRows, 1)) + 8
         return max(UI.s(68), panel * 0.5, panel - UI.s(37) - files)
+    }
+
+    /// The most the line under a message may be dragged down to in the details `panel`: what leaves two of the
+    /// commit's files (one when it has one), but two lines of the message at least.
+    static func mostMessageRoom(panel: CGFloat, fileRows: Int) -> CGFloat {
+        max(leastMessageRoom, panel - UI.s(37) - UI.s(24) * CGFloat(min(max(fileRows, 1), 2)) - 8)
     }
 
     /// The commits, newest first; more load on the way down.
@@ -1009,6 +1020,11 @@ private struct CommitDetail: View {
     /// The whole panel's height, which a long message and the files share.
     var height: CGFloat
     @Environment(AppStore.self) private var store
+    /// How tall the message shows and how tall all of it is: where a drag of the line under it starts, and how far
+    /// down the line can go.
+    @State private var shownMessage: CGFloat = 0
+    @State private var wholeMessage: CGFloat = 0
+    @State private var dragStart: CGFloat?
 
     var body: some View {
         let rows = ChangeTree.rows(changes: project.commitFiles, flat: store.settings.flatList,
@@ -1042,7 +1058,7 @@ private struct CommitDetail: View {
                 .padding(.vertical, 8)
                 // Laid out before the files, which take what it leaves: else the two would share the panel evenly.
                 .layoutPriority(1)
-                Rectangle().fill(Color.difHairline).frame(height: 1)
+                messageLine(fileRows: rows.count)
             }
             KeyboardList(rows: rows,
                          selection: Binding(get: { project.selectedCommitFileID }, set: { id in
@@ -1082,7 +1098,8 @@ private struct CommitDetail: View {
 
     /// The whole message, subject and body. A short one takes the room it needs. A long one gets what the files
     /// below leave, but half the panel at least, and scrolls there, fading at the foot so that it shows there is
-    /// more. So many files get the other half, and the taller the panel is dragged, the more of them show.
+    /// more. So many files get the other half, and the taller the panel is dragged, the more of them show. The line
+    /// under the message moves that share: dragged, it sets the most every message takes.
     private func message(_ text: String, fileRows: Int) -> some View {
         let fade = UI.s(14)
         let label = Text(text)
@@ -1091,7 +1108,9 @@ private struct CommitDetail: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-        let room = LogPanel.messageRoom(panel: height, fileRows: fileRows)
+            // All of it, scrolling or not: how far down the line under it can be dragged.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wholeMessage = $0 }
+        let room = LogPanel.messageRoom(panel: height, fileRows: fileRows, chosen: store.settings.logMessageHeight)
         return ViewThatFits(in: .vertical) {
             label
             ScrollView {
@@ -1108,6 +1127,30 @@ private struct CommitDetail: View {
         // As tall as the message, up to the room: the scrolling one is picked only when the message is taller.
         .frame(maxHeight: room)
         .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shownMessage = $0 }
+    }
+
+    /// The line between the message and the files. Dragged, it sets the most a message takes, for every commit: a
+    /// shorter one still takes only what it needs. A double-click shares the details out by themselves again.
+    private func messageLine(fileRows: Int) -> some View {
+        DividerGrip(axis: .rows, color: .difHairline, onDrag: { translation in
+            guard let translation else {
+                if dragStart != nil { store.settings.save() }
+                dragStart = nil
+                return
+            }
+            let start = dragStart ?? shownMessage
+            if dragStart == nil { dragStart = start }
+            // A message too short to scroll in two lines cannot be made shorter.
+            let least = min(LogPanel.leastMessageRoom, start)
+            let most = max(least, min(wholeMessage, LogPanel.mostMessageRoom(panel: height, fileRows: fileRows)))
+            let value = min(most, max(least, start + translation)).rounded()
+            // Only a drag that moves the line: one past the end of a short message leaves the setting as it was.
+            if abs(value - shownMessage) >= 1 { store.settings.logMessageHeight = Double(value) }
+        }, onDoubleClick: {
+            store.settings.logMessageHeight = nil
+            store.settings.save()
+        })
     }
 
     private func toggle(_ row: ChangeRow) {

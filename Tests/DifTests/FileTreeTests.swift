@@ -192,6 +192,18 @@ final class LogLayoutTests: XCTestCase {
         XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 40), panel * 0.5)
         XCTAssertEqual(LogPanel.messageRoom(panel: 100, fileRows: 40), UI.s(68))
     }
+
+    /// Dragged, the line under the message sets its room, between two lines and what leaves two files (#28).
+    @MainActor
+    func testTheMessageTakesWhatItsLineWasDraggedTo() {
+        let panel: CGFloat = 600
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 40, chosen: 120), 120)
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 40, chosen: 550), panel - UI.s(37) - UI.s(24) * 2 - 8)
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 1, chosen: 5000), panel - UI.s(37) - UI.s(24) - 8)
+        XCTAssertEqual(LogPanel.messageRoom(panel: panel, fileRows: 40, chosen: 0), LogPanel.leastMessageRoom)
+        // In details too short to leave two files, the message keeps its two lines.
+        XCTAssertEqual(LogPanel.messageRoom(panel: 100, fileRows: 40, chosen: 80), LogPanel.leastMessageRoom)
+    }
 }
 
 final class ShellTests: XCTestCase {

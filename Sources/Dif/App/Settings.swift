@@ -121,6 +121,9 @@ final class Settings {
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
     /// usual height.
     var logDetailsHeight: Double?
+    /// The most a commit's message may take of those details, as the user dragged the line under it; nil shares them
+    /// out by itself.
+    var logMessageHeight: Double?
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
@@ -156,6 +159,7 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
+        logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
         gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
@@ -182,6 +186,7 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
+        defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")

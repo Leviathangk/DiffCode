@@ -1148,13 +1148,55 @@ fn details_height(chosen: Option<f32>, room: f32) -> f32 {
     h.min(room - 1.0 - COMMIT_ROW).max(0.0)
 }
 
-/// The most a long message may take of the details `panel`: what the commit's files leave, but half at least.
-/// `s` scales a length as the theme does.
-fn message_room(panel: f32, file_rows: usize, s: impl Fn(f32) -> f32) -> f32 {
-    // The padding above and below, the author's line and the hairline under them; then all the files' rows.
-    let fixed = s(8.0) + s(4.0) + s(16.0) + s(8.0) + 1.0;
+/// The least a message may be dragged to: two lines (unscaled).
+const LEAST_MESSAGE: f32 = 36.0;
+
+/// What the details take around the message: the padding above and below, the author's line and the hairline under
+/// them. `s` scales a length as the theme does.
+fn message_frame(s: impl Fn(f32) -> f32) -> f32 {
+    s(8.0) + s(4.0) + s(16.0) + s(8.0) + 1.0
+}
+
+/// The most a long message may take of the details `panel`: as dragged (`chosen`, unscaled), or else what the
+/// commit's files leave, but half at least. `s` scales a length as the theme does.
+fn message_room(panel: f32, file_rows: usize, chosen: Option<f32>, s: impl Fn(f32) -> f32) -> f32 {
+    if let Some(h) = chosen {
+        return s(h).max(s(LEAST_MESSAGE)).min(most_message(panel, file_rows, &s));
+    }
+    // All the files' rows.
     let files = s(24.0) * file_rows.max(1) as f32 + s(8.0);
-    s(68.0).max(panel * 0.5).max(panel - fixed - files)
+    s(68.0).max(panel * 0.5).max(panel - message_frame(&s) - files)
+}
+
+/// The most the line under a message may be dragged down to in the details `panel`: what leaves two of the commit's
+/// files (one when it has one), but two lines of the message at least.
+fn most_message(panel: f32, file_rows: usize, s: impl Fn(f32) -> f32) -> f32 {
+    let files = s(24.0) * file_rows.clamp(1, 2) as f32 + s(8.0);
+    (panel - message_frame(&s) - files).max(s(LEAST_MESSAGE))
+}
+
+/// The line between a commit's message and its files, at `line_y` in the details `rect`, under a message showing
+/// `shown` of its height and able to show `longest`. Dragged, it sets the most a message takes, for every commit:
+/// a shorter one still takes only what it needs. A double-click shares the details out by themselves again.
+fn message_divider(app: &mut App, ui: &mut Ui, rect: Rect, line_y: f32, shown: f32, longest: f32) {
+    let unscale = 1.0 / ui.theme.scale.max(0.5);
+    let shown = shown * unscale;
+    // A message too short to scroll in two lines cannot be made shorter.
+    let least = LEAST_MESSAGE.min(shown);
+    let mut h = shown;
+    let grip = Rect::new(rect.x, line_y - 3.0, rect.w, 7.0);
+    let split = Id::new("split-log-message");
+    let (ended, reset) = splitter_clicks(ui, split, grip, false, &mut h, least, (longest * unscale).max(least), unscale);
+    if reset {
+        app.settings.log_message_height = None;
+        app.settings.save();
+    } else if (h - shown).abs() >= 1.0 && ui.st.is_active(split) && (ui.mouse().y - ui.press_pos().y).abs() >= 1.0 {
+        // Only a drag that moved the line: one past the end of a short message leaves the setting as it was.
+        app.settings.log_message_height = Some(h);
+    }
+    if ended {
+        app.settings.save();
+    }
 }
 
 fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
@@ -1303,6 +1345,8 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let mut area = rect;
     let Some(p) = app.project(id) else { return };
     let file_rows = p.commit_files.len();
+    // Where the line under the message is, how tall the message shows, and the most it could show.
+    let mut message_line = None;
     if let Some(commit) = p.selected_commit().cloned() {
         let message = if p.commit_body.is_empty() { commit.subject.clone() } else { p.commit_body.clone() };
         let mut style = crate::paint::TextStyle::new(t.font(12.0));
@@ -1313,8 +1357,9 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let text_h = layout.size().h;
         // The whole message. A short one takes the room it needs. A long one gets what the files below leave, but
         // half the panel at least, and scrolls there, fading at the foot so that it shows there is more. So many
-        // files get the other half, and the taller the panel is dragged, the more of them show.
-        let room = message_room(rect.h, file_rows, |v| t.s(v));
+        // files get the other half, and the taller the panel is dragged, the more of them show. The line under the
+        // message moves that share: dragged, it sets the most every message takes.
+        let room = message_room(rect.h, file_rows, app.settings.log_message_height, |v| t.s(v));
         let scrolls = text_h > room + 0.5;
         let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
@@ -1361,6 +1406,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let text = format!("{}   {}", commit.author, date_time_text(commit.date));
         ui.label(Rect::new(info.x, info.y, (b.x - t.s(6.0) - info.x).max(0.0), info.h), &text, t.font(11.0), t.text3);
         ui.hline(area.x, area.y, area.w, t.hairline);
+        message_line = Some((area.y, view_h, text_h.min(most_message(rect.h, file_rows, |v| t.s(v)))));
         area.take_top(1.0);
     }
 
@@ -1377,6 +1423,10 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
     });
+    // After the files, so that it takes the clicks on the line over their first row.
+    if let Some((line_y, shown, longest)) = message_line {
+        message_divider(app, ui, rect, line_y, shown, longest);
+    }
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(sel) = result.select.clone() {
@@ -1481,8 +1531,23 @@ mod tests {
     #[test]
     fn many_files_share_the_details_with_a_long_message() {
         let same = |v: f32| v;
-        assert_eq!(message_room(600.0, 2, same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
-        assert_eq!(message_room(600.0, 40, same), 300.0);
-        assert_eq!(message_room(100.0, 40, same), 68.0);
+        assert_eq!(message_room(600.0, 2, None, same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 40, None, same), 300.0);
+        assert_eq!(message_room(100.0, 40, None, same), 68.0);
+    }
+
+    /// Dragged, the line under the message sets its room, between two lines and what leaves two files (#28).
+    #[test]
+    fn the_message_takes_what_its_line_was_dragged_to() {
+        let same = |v: f32| v;
+        assert_eq!(message_room(600.0, 40, Some(120.0), same), 120.0);
+        assert_eq!(message_room(600.0, 40, Some(550.0), same), 600.0 - 37.0 - 24.0 * 2.0 - 8.0);
+        assert_eq!(message_room(600.0, 1, Some(5000.0), same), 600.0 - 37.0 - 24.0 - 8.0);
+        assert_eq!(message_room(600.0, 40, Some(0.0), same), LEAST_MESSAGE);
+        // In details too short to leave two files, the message keeps its two lines.
+        assert_eq!(message_room(100.0, 40, Some(80.0), same), LEAST_MESSAGE);
+        // Heights are kept unscaled.
+        let double = |v: f32| v * 2.0;
+        assert_eq!(message_room(1200.0, 40, Some(120.0), double), 240.0);
     }
 }
