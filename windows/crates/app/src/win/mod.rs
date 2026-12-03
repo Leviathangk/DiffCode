@@ -23,7 +23,7 @@ use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
 use windows::core::{implement, w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, ValidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -264,7 +264,16 @@ impl Window {
         self.busy.set(false);
         if drawing {
             painter.end();
-        } else {
+            if self.st.repaint_now {
+                // A frame that asks for the next (an animation's) waits for the compositor to show it first: frames
+                // are presented without waiting for the display, and an animation would otherwise draw as fast as
+                // it can, not once a refresh.
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+        } else if pixels.0 > 0 && pixels.1 > 0 {
+            // Drawn once the input waiting has been handled (a minimized window has nothing to draw).
             unsafe {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
@@ -955,15 +964,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         let w = &mut *ptr;
         match msg {
+            // Validated before the frame, not after: a frame that asks for the next one (an animation's next step)
+            // invalidates the window again, and validating afterwards would undo that, so the animation only moved
+            // on when some other message came (#30).
             WM_PAINT => {
-                w.frame(None);
                 let _ = ValidateRect(Some(hwnd), None);
+                w.frame(None);
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_SIZE => {
-                w.frame(None);
                 let _ = ValidateRect(Some(hwnd), None);
+                w.frame(None);
                 LRESULT(0)
             }
             WM_DPICHANGED => {
