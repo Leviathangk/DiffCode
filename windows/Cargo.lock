@@ -219,6 +219,7 @@ dependencies = [
  "gtk",
  "libc",
  "pangocairo",
+ "tempfile",
  "windows",
  "windows-core",
  "windows-numerics",

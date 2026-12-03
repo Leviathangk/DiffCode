@@ -1,0 +1,43 @@
+#!/bin/sh
+# diffcode [folder]: opens the folder's Git repositories in a DiffCode window of their own, or brings forward the
+# window that has them; a folder holding none goes to the main window, which says so.
+# Without a folder: the folder this terminal is in; in the home folder, the main window.
+#
+# Installed from DiffCode's Settings as a link in /usr/local/bin to this copy inside the app. The folder goes to the
+# app through a request file in the user's temporary folder and a diffcode:// link naming it, so a link alone, from
+# a web page, opens no folder.
+set -eu
+
+case "${1:-}" in
+    -h|--help)
+        echo "usage: diffcode [folder]"
+        exit 0
+        ;;
+esac
+
+# The app this script is inside, wherever the link to it is.
+app=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
+
+if [ $# -eq 0 ]; then
+    folder=$PWD
+    case "$folder" in
+        "$HOME" | /) exec open -a "$app" "diffcode://main" ;;
+    esac
+else
+    folder=$1
+fi
+# A file stands for the folder it is in.
+if [ -f "$folder" ]; then
+    folder=$(dirname -- "$folder")
+fi
+if [ ! -d "$folder" ]; then
+    echo "diffcode: no such folder: $folder" >&2
+    exit 1
+fi
+folder=$(cd -- "$folder" && pwd -P)
+
+requests="$(getconf DARWIN_USER_TEMP_DIR)DiffCode-open"
+mkdir -p -m 700 "$requests"
+id=$(uuidgen)
+printf '%s' "$folder" > "$requests/$id"
+exec open -a "$app" "diffcode://open/$id"

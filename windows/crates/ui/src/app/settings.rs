@@ -1,5 +1,6 @@
 //! User preferences, kept in a small `key=value` file (on Windows, `%APPDATA%\DiffCode\settings.ini`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -131,8 +132,43 @@ pub struct Settings {
     pub skipped_update: Option<String>,
     /// The editor F4 opens files in; None until the user picks one.
     pub editor: Option<ExternalEditor>,
+    /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
+    /// projects and the window's place to the main window.
+    pub single_repository: bool,
     file: Option<PathBuf>,
+    /// The values as this program last read or wrote them (see `save`).
+    written: Written,
 }
+
+/// Each key's values as last read from or written to the file, in the file's order. Not compared: two settings are
+/// equal when their values are.
+#[derive(Clone, Debug, Default)]
+struct Written(RefCell<Vec<(String, Vec<String>)>>);
+
+impl PartialEq for Written {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Lines grouped by key, keys in the order they first appear (`project` and the like take a line per value).
+fn grouped(lines: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (k, v) in lines {
+        match groups.iter_mut().find(|(key, _)| *key == k) {
+            Some((_, values)) => values.push(v),
+            None => groups.push((k, vec![v])),
+        }
+    }
+    groups
+}
+
+fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
+    groups.iter().find(|(k, _)| k == key).map_or(&[], |(_, v)| v.as_slice())
+}
+
+/// What a window of one folder's repositories never writes.
+const MAIN_WINDOW_KEYS: [&str; 4] = ["project", "selectedProject", "collapsed", "window"];
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -172,7 +208,9 @@ impl Default for Settings {
             check_updates: true,
             skipped_update: None,
             editor: None,
+            single_repository: false,
             file: None,
+            written: Written::default(),
         }
     }
 }
@@ -181,7 +219,7 @@ impl Settings {
     /// Reads the settings in `file`; missing or unreadable values keep their defaults.
     pub fn load(file: &Path) -> Settings {
         let mut s = Settings { file: Some(file.to_path_buf()), ..Settings::default() };
-        let Ok(text) = std::fs::read_to_string(file) else { return s };
+        let text = std::fs::read_to_string(file).unwrap_or_default();
         // Notepad may have saved it with a byte order mark, which would hide the first key.
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let mut map: HashMap<&str, &str> = HashMap::new();
@@ -258,6 +296,7 @@ impl Settings {
                 }
             }
         }
+        *s.written.0.borrow_mut() = grouped(s.lines());
         s
     }
 
@@ -266,15 +305,10 @@ impl Settings {
         Some(self.file.as_ref()?.parent()?.join("themes"))
     }
 
-    pub fn save(&self) {
-        let Some(file) = &self.file else { return };
-        let mut out = String::new();
-        let mut put = |k: &str, v: String| {
-            out.push_str(k);
-            out.push('=');
-            out.push_str(&v);
-            out.push('\n');
-        };
+    /// The file's lines for these settings, key and value.
+    fn lines(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut put = |k: &str, v: String| out.push((k.to_string(), v));
         put("appearance", self.appearance.key().into());
         put("colorScheme", self.scheme.clone());
         put("language", self.language.key().into());
@@ -332,6 +366,57 @@ impl Settings {
         for a in &self.recent_actions {
             put("recentAction", a.clone());
         }
+        out
+    }
+
+    /// Writes what changed since this program last read or wrote the file, over what the file holds now: several
+    /// DiffCode windows share the file, and each keeps the others' changes. Keys this version does not know stay.
+    pub fn save(&self) {
+        let Some(file) = &self.file else { return };
+        let now = grouped(self.lines());
+        let mut changed: Vec<String> = {
+            let before = self.written.0.borrow();
+            let mut keys: Vec<String> = now.iter().chain(before.iter()).map(|(k, _)| k.clone()).collect();
+            keys.sort();
+            keys.dedup();
+            keys.retain(|k| values(&now, k) != values(&before, k));
+            keys
+        };
+        if self.single_repository {
+            changed.retain(|k| !MAIN_WINDOW_KEYS.contains(&k.as_str()));
+        }
+        *self.written.0.borrow_mut() = now.clone();
+        if changed.is_empty() {
+            return;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let mut out = String::new();
+        let mut put = |k: &str, v: &str| {
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+            out.push('\n');
+        };
+        // The file's keys in their order, each changed one with this program's values; then the new ones.
+        let mut done: Vec<String> = Vec::new();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            if !changed.iter().any(|c| c == k) {
+                put(k, v);
+            } else if !done.iter().any(|d| d == k) {
+                for v in values(&now, k) {
+                    put(k, v);
+                }
+                done.push(k.to_string());
+            }
+        }
+        for k in changed.iter().filter(|k| !done.contains(*k)) {
+            for v in values(&now, k) {
+                put(k, v);
+            }
+        }
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -376,6 +461,54 @@ mod tests {
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);
+    }
+
+    /// Two windows share the file: each writes only what it changed, over what the other wrote (#27).
+    #[test]
+    fn two_windows_keep_each_others_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "fontSize=14\nproject=C:\\a\nproject=C:\\b\nfutureKey=kept\n").unwrap();
+        let mut main = Settings::load(&file);
+        let mut other = Settings::load(&file);
+        main.scheme = "solarized".into();
+        main.projects.push(PathBuf::from("C:\\c"));
+        main.save();
+        other.font_size = 16.0;
+        other.save();
+        let both = Settings::load(&file);
+        assert_eq!(both.scheme, "solarized");
+        assert_eq!(both.font_size, 16.0);
+        assert_eq!(both.projects, vec![PathBuf::from("C:\\a"), PathBuf::from("C:\\b"), PathBuf::from("C:\\c")]);
+        // A key a later version wrote stays; nothing changed, nothing is written.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("futureKey=kept"), "{text}");
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        both.save();
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+
+    /// A window of one folder's repositories keeps its settings but leaves the main window's own (#27).
+    #[test]
+    fn a_repository_window_leaves_the_project_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "project=C:\\a\nselectedProject=C:\\a\nwindow=1,2,800,600,0\n").unwrap();
+        let mut repo = Settings::load(&file);
+        repo.single_repository = true;
+        repo.projects = vec![PathBuf::from("D:\\work\\app")];
+        repo.selected_project = Some(PathBuf::from("D:\\work\\app"));
+        repo.collapsed = vec![PathBuf::from("D:\\work\\app")];
+        repo.window = Some((50, 60, 900, 700, true));
+        repo.scheme = "dracula".into();
+        repo.save();
+        let t = Settings::load(&file);
+        assert_eq!(t.projects, vec![PathBuf::from("C:\\a")]);
+        assert_eq!(t.selected_project, Some(PathBuf::from("C:\\a")));
+        assert!(t.collapsed.is_empty());
+        assert_eq!(t.window, Some((1, 2, 800, 600, false)));
+        assert_eq!(t.scheme, "dracula");
     }
 
     /// Edited by hand and saved by Notepad as UTF-8 with a byte order mark.

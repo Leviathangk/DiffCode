@@ -5,6 +5,7 @@
 //! message, so a burst of keys is never folded into a single frame. Signals only touch that queue — never the shell —
 //! so an input method answering synchronously cannot borrow the frame state a second time.
 
+pub mod instance;
 mod paint;
 mod web;
 
@@ -60,7 +61,9 @@ fn system_dark() -> bool {
     std::env::var("GTK_THEME").is_ok_and(|theme| theme.to_ascii_lowercase().contains("dark"))
 }
 
-pub fn run(program: Box<dyn Program>) {
+/// Runs `program` in a window until it closes. `instance`: the window's lock, through which later launches for it
+/// bring it forward (and hand the main window folders).
+pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     if gtk::init().is_err() {
         eprintln!("DiffCode needs a display (X11 or Wayland).");
         std::process::exit(1);
@@ -99,6 +102,7 @@ pub fn run(program: Box<dyn Program>) {
         clipboard: LinuxClipboard,
     };
     let queue = EventQueue::default();
+    let handed: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
     let dark = Rc::new(Cell::new(system_dark()));
     let ime_enabled = Rc::new(Cell::new(false));
     let im_context = gtk::IMMulticontext::new();
@@ -111,6 +115,7 @@ pub fn run(program: Box<dyn Program>) {
         platform,
         events: VecDeque::new(),
         incoming: queue.clone(),
+        handed: handed.clone(),
         dark: dark.clone(),
         closing: false,
         generation: Rc::new(Cell::new(0)),
@@ -142,7 +147,21 @@ pub fn run(program: Box<dyn Program>) {
         im_context.set_client_window(Some(&gdk_window));
     }
     area.queue_draw();
+    if let Some(instance) = &instance {
+        let (window, area) = (window.clone(), area.clone());
+        instance.listen(move |message| {
+            if let Some(startup) = &message.startup {
+                window.set_startup_id(startup);
+            }
+            if let Some(folder) = message.folder {
+                handed.borrow_mut().push(folder);
+                area.queue_draw();
+            }
+            window.present();
+        });
+    }
     gtk::main();
+    drop(instance);
     // The scratch folder holds deleted-file undo copies for this run; nothing needs them after the loop ends.
     diffcode_core::diff::cleanup();
 }
@@ -481,6 +500,8 @@ struct Shell {
     /// Input that arrived while a frame was running, and input not handled yet.
     incoming: EventQueue,
     events: VecDeque<Event>,
+    /// Folders another launch handed over, for the next frame to add.
+    handed: Rc<RefCell<Vec<PathBuf>>>,
     dark: Rc<Cell<bool>>,
     closing: bool,
     /// Bumped every frame, so a timer scheduled by an earlier frame does nothing when it fires.
@@ -498,6 +519,10 @@ impl Shell {
             return;
         }
         self.incoming.drain_into(&mut self.events);
+        let handed = std::mem::take(&mut *self.handed.borrow_mut());
+        if !handed.is_empty() {
+            self.program.open_folders(handed);
+        }
         let event = self.events.pop_front();
         if let Some(event) = &event {
             self.st.observe(event);

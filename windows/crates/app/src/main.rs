@@ -100,7 +100,7 @@ fn main() {
         return;
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -366,6 +366,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     settings.code_font = flag("--code-font");
     settings.terminal_font = flag("--terminal-font");
     let mut app = App::new(settings);
+    // A window of one folder's repositories (`--single <folder>`), as a launch in that folder opens.
+    if let Some(single) = flag("--single").and_then(|f| diffcode_ui::app::launch::SingleRepository::find(PathBuf::from(f))) {
+        app.open_single(single);
+    }
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
     let mut platform = Harness(
@@ -503,18 +507,41 @@ fn render_app(args: &[String], out: &str, dark: bool) {
 
 #[cfg(windows)]
 fn main() {
+    use diffcode_ui::app::launch::{self, Launch};
     use diffcode_ui::app::settings::Settings;
     use diffcode_ui::app::App;
+    use diffcode_ui::platform::Program as _;
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--gallery") {
         win::run(Box::new(gallery::GalleryProgram::default()));
         return;
     }
-    // One DiffCode at a time: a second launch brings the first one forward.
+    // A folder named, or the one a terminal or Explorer's address bar is in, opens in a window of its own, one per
+    // folder; anything else is the main window, one at a time (#27). Opened again, either comes forward.
     let relaunch = args.iter().any(|a| a == "--relaunch");
-    let Some(_instance) = win::single_instance(relaunch) else { return };
-    let dir = std::env::var_os("APPDATA").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(".")).join("DiffCode");
+    let env_path = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    // Where a plain launch starts: DiffCode's own folder (the installer, shortcuts) and the system's.
+    let inside: Vec<std::path::PathBuf> = [std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())), env_path("WINDIR")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside);
+    let (mut single, mut handed) = (None, None);
+    let _instance = match launch {
+        Launch::Single(repository) => {
+            let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
+            single = Some(repository);
+            instance
+        }
+        Launch::Main(folder) => {
+            let Some(instance) = win::single_instance(relaunch, folder.as_deref()) else { return };
+            handed = folder;
+            instance
+        }
+    };
+    let dir = env_path("APPDATA").unwrap_or_else(|| std::path::PathBuf::from(".")).join("DiffCode");
     let _ = std::fs::create_dir_all(&dir);
     let settings = Settings::load(&dir.join("settings.ini"));
     // The language is fixed for the run, before any text is made.
@@ -522,13 +549,23 @@ fn main() {
     diffcode_ui::core::lang::set_chinese(settings.language.is_chinese(system_chinese));
     let mut app = App::new(settings);
     app.system_chinese = system_chinese;
+    if let Some(repository) = single {
+        app.open_single(repository);
+    }
+    // A folder with no repository: the main window says so.
+    if let Some(folder) = handed {
+        app.open_folders(vec![folder]);
+    }
     win::run(Box::new(app));
 }
 
 #[cfg(target_os = "linux")]
 fn main() {
+    use diffcode_ui::app::launch::{self, Launch};
     use diffcode_ui::app::settings::Settings;
     use diffcode_ui::app::App;
+    use diffcode_ui::platform::Program as _;
+    use linux::instance::{Instance, Message};
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
@@ -536,9 +573,27 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--gallery") {
-        linux::run(Box::new(gallery::GalleryProgram::default()));
+        linux::run(Box::new(gallery::GalleryProgram::default()), None);
         return;
     }
+    // A folder named, or the terminal's, opens in a window of its own, one per folder; anything else is the main
+    // window, one at a time (#27). Opened again, either comes forward.
+    let relaunch = args.iter().any(|a| a == "--relaunch");
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    // Where a plain launch starts: DiffCode's own folder.
+    let inside: Vec<std::path::PathBuf> = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).into_iter().collect();
+    let (single, handed, instance) = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside) {
+        Launch::Single(repository) => {
+            let name = format!("folder-{:016x}", repository.key());
+            let Some(instance) = Instance::take(&name, relaunch, &Message::new(None)) else { return };
+            (Some(repository), None, instance)
+        }
+        Launch::Main(folder) => {
+            let Some(instance) = Instance::take("main", relaunch, &Message::new(folder.clone())) else { return };
+            (None, folder, instance)
+        }
+    };
     let dir = linux::config_dir();
     let _ = std::fs::create_dir_all(&dir);
     let settings = Settings::load(&dir.join("settings.ini"));
@@ -546,7 +601,14 @@ fn main() {
     diffcode_ui::core::lang::set_chinese(settings.language.is_chinese(system_chinese));
     let mut app = App::new(settings);
     app.system_chinese = system_chinese;
-    linux::run(Box::new(app));
+    if let Some(repository) = single {
+        app.open_single(repository);
+    }
+    // A folder with no repository: the main window says so.
+    if let Some(folder) = handed {
+        app.open_folders(vec![folder]);
+    }
+    linux::run(Box::new(app), Some(instance));
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

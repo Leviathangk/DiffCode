@@ -19,12 +19,13 @@ struct RecentFile: Hashable {
     var path: String
 }
 
-/// Application state: the project list, the viewer, and the transient popups.
+/// One window's state: its project list, the viewer, and the transient popups. The main window has the project list
+/// the user keeps; a window of one folder's repositories (`single`) lists those alone (#27).
 @MainActor
 @Observable
 final class AppStore {
-    static let shared = AppStore()
-
+    /// The folder this window lists the repositories of; nil for the main window.
+    let single: SingleRepository?
     let settings = Settings.shared
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
@@ -75,7 +76,8 @@ final class AppStore {
     @ObservationIgnored private weak var responderBeforePopup: NSResponder?
     @ObservationIgnored private var panelsBeforeMaximize: (sidebar: Bool, list: Bool)?
 
-    private init() {
+    init(single: SingleRepository? = nil) {
+        self.single = single
         viewer.settings = settings
         viewer.onExit = { [weak self] in
             guard let self else { return }
@@ -113,10 +115,41 @@ final class AppStore {
     // MARK: Lifecycle
 
     func bootstrap() {
+        gitMissing = !Git.isAvailable
+        if let single {
+            bootstrapSingle(single)
+        } else {
+            bootstrapMain()
+        }
+        memoryMB = Self.footprintMB()
+        visibilityChanged()
+    }
+
+    /// The window of one folder: its repositories, the first selected, and the repositories inside them a moment
+    /// later (git takes a while to find those).
+    private func bootstrapSingle(_ single: SingleRepository) {
+        let access = FolderAccess.shared
+        for root in single.roots {
+            let project = Project(url: root)
+            // Asks for its folder when selected, as a project of the main window's would.
+            project.needsAccess = !access.covers(root.path)
+            install(project)
+        }
+        selectedProjectID = projects.first?.id
+        projects.forEach { $0.refresh() }
+        syncViewer()
+        for project in projects {
+            Task { @MainActor in
+                let found = await Git.repositories(for: project.url)
+                self.listInside(project, found)
+            }
+        }
+    }
+
+    private func bootstrapMain() {
         let defaults = UserDefaults.standard
         let access = FolderAccess.shared
         access.restore()
-        gitMissing = !Git.isAvailable
         for path in defaults.stringArray(forKey: "projects") ?? [] {
             if !access.covers(path) {
                 // Kept, so the project is not lost; it asks for its folder when selected.
@@ -135,9 +168,17 @@ final class AppStore {
         selectedProjectID = (projects.first { $0.url.path == last } ?? projects.first)?.id
         projects.forEach { $0.refresh() }
         syncViewer()
+    }
 
-        memoryMB = Self.footprintMB()
-        visibilityChanged()
+    /// The window of one folder is closing: what it typed goes to the files, its terminals end, and nothing of it
+    /// keeps watching or ticking.
+    func closeDown() {
+        _ = viewer.saveEdits()
+        terminals.terminateAll()
+        projects.forEach { $0.stopWatching() }
+        memoryTimer?.invalidate()
+        memoryTimer = nil
+        toastWork?.cancel()
     }
 
     /// The app came to the front or went to the back, or the window was covered or uncovered. Periodic work runs
@@ -180,6 +221,8 @@ final class AppStore {
     }
 
     private func persistProjects() {
+        // A window of one folder's repositories leaves the user's list alone: what is added there is for that window.
+        guard single == nil else { return }
         let defaults = UserDefaults.standard
         // Work trees listed by git are not the user's list: they come back from git.
         defaults.set(projects.filter { !$0.isDerived }.map(\.url.path), forKey: "projects")
@@ -310,25 +353,64 @@ final class AppStore {
         if project.gitDirectory != nil { syncWorktrees(of: project, force: true) }
         Task { @MainActor in
             let found = await Git.repositories(for: project.url)
-            guard self.projects.contains(where: { $0.id == project.id }) else { return }
-            var added = 0
-            for root in found {
-                let path = root.standardizedFileURL.path
-                guard !self.projects.contains(where: { $0.url.path == path }) else { continue }
-                let inner = Project(url: root)
-                self.install(inner)
-                // Below the project and the repositories of its already listed.
-                let below = project.url.path + "/"
-                if let last = self.projects.dropLast().lastIndex(where: { $0.id == project.id || $0.url.path.hasPrefix(below) }) {
-                    self.projects.move(fromOffsets: IndexSet(integer: self.projects.count - 1), toOffset: last + 1)
-                }
-                inner.refresh()
-                added += 1
-            }
+            let added = self.listInside(project, found)
             guard added > 0 else { return }
             self.persistProjects()
             self.showToast(added == 1 ? L("Added 1 repository found inside", "已添加新发现的 1 个子仓库")
                                       : L("Added \(added) repositories found inside", "已添加新发现的 \(added) 个子仓库"))
+        }
+    }
+
+    /// Lists the repositories `found` in `project` that are not listed yet, right below it and the repositories of
+    /// its already listed; how many.
+    @discardableResult
+    private func listInside(_ project: Project, _ found: [URL]) -> Int {
+        guard projects.contains(where: { $0.id == project.id }) else { return 0 }
+        var added = 0
+        for root in found {
+            let path = root.standardizedFileURL.path
+            guard !projects.contains(where: { $0.url.path == path }) else { continue }
+            let inner = Project(url: root)
+            install(inner)
+            // Below the project and the repositories of its already listed.
+            let below = project.url.path + "/"
+            if let last = projects.dropLast().lastIndex(where: { $0.id == project.id || $0.url.path.hasPrefix(below) }) {
+                projects.move(fromOffsets: IndexSet(integer: projects.count - 1), toOffset: last + 1)
+            }
+            inner.refresh()
+            added += 1
+        }
+        return added
+    }
+
+    /// Says that a folder holds no repository: git's reason, when it has one.
+    func reportNoRepository(at folder: URL) {
+        Task { @MainActor in
+            if let refusal = await Git.refusal(at: folder) {
+                self.showRefusal(refusal)
+            } else {
+                self.showToast(L("No Git repository found there", "这里没有找到 Git 仓库"))
+            }
+        }
+    }
+
+    /// File ▸ Open Folder in New Window: the folder's repositories in a window of their own (#27).
+    func presentOpenFolderWindow() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = L("Open", "打开")
+        panel.message = L("Choose a folder to open in a new window.", "选择要在新窗口中打开的文件夹。")
+        let open = { [weak self] in
+            guard let url = panel.url else { return }
+            (NSApp.delegate as? AppDelegate)?.openFolderWindow(url, reporting: self)
+        }
+        guard let window else {
+            if panel.runModal() == .OK { open() }
+            return
+        }
+        panel.beginSheetModal(for: window) { response in
+            if response == .OK { open() }
         }
     }
 
@@ -341,7 +423,8 @@ final class AppStore {
         terminals.removeAll(for: project)
         project.stopWatching()
         projects.removeAll { $0.id == project.id }
-        FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path))
+        // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
+        if single == nil { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
         if selectedProjectID == project.id {
             // A work tree that went: back to its repository.
             let owner = project.worktreeOf.flatMap { id in projects.first { $0.id == id } }

@@ -3,26 +3,67 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    /// The main window, with the user's project list.
     private var window: NSWindow!
-    private let store = AppStore.shared
+    private let mainStore = AppStore()
+    /// The windows of one folder's repositories, oldest first (#27).
+    private var folderWindows: [(window: NSWindow, store: AppStore)] = []
+    /// Folders being looked at for a window of their own, so that asking twice opens one.
+    private var opening: Set<String> = []
+    /// Windows of one folder whose closing was agreed to, although it ends what runs in their terminals.
+    private var closeAgreed: Set<ObjectIdentifier> = []
     private var monitor: Any?
     private var shiftDownAt: TimeInterval?
     private var lastShiftTap: TimeInterval?
     private var pendingURLs: [URL] = []
+    /// Folders asked for windows of their own, and the main window asked for, before launch finished.
+    private var pendingFolders: [URL] = []
+    private var pendingMain = false
     private var launched = false
     /// Set once quitting was agreed to (or, in an unattended test run, is not to be asked about).
     var quitConfirmed = false
     /// Restart (Settings, after a language change): once the quit goes through, DiffCode opens again.
     var relaunchAfterQuit = false
 
+    /// The store of the window in front: the key window's (or that of the window its sheet or panel belongs to), else
+    /// the main window's. Menus and shortcuts act on it.
+    private var store: AppStore { store(for: NSApp.keyWindow) ?? store(for: NSApp.mainWindow) ?? mainStore }
+
+    private func store(for window: NSWindow?) -> AppStore? {
+        var current = window
+        while let candidate = current {
+            if candidate === self.window { return mainStore }
+            if let entry = folderWindows.first(where: { $0.window === candidate }) { return entry.store }
+            current = candidate.sheetParent ?? candidate.parent
+        }
+        return nil
+    }
+
+    /// Every window's store, the one in front first.
+    private var stores: [AppStore] {
+        let front = store
+        return [front] + ([mainStore] + folderWindows.map(\.store)).filter { $0 !== front }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        store.settings.applyAppearance()
+        mainStore.settings.applyAppearance()
         buildMenu()
-        makeWindow()
-        store.bootstrap()
-        store.terminals.attach(to: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
+        window = makeWindow(for: mainStore)
+        window.center()
+        window.setFrameAutosaveName("DifMainWindow")
+        mainStore.bootstrap()
+        mainStore.terminals.attach(to: window)
         installEventMonitor()
         AppEnvironment.updater?.start()
+        // Finder's Services menu: Open in DiffCode (#27). A version launched for the first time has the system read the
+        // services again, so the menu has it without logging out.
+        NSApp.servicesProvider = self
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        if let build, Bundle.main.bundleURL.pathExtension == "app", UserDefaults.standard.string(forKey: "servicesBuild") != build {
+            NSUpdateDynamicServices()
+            UserDefaults.standard.set(build, forKey: "servicesBuild")
+        }
         launched = true
 
         // `dif <path>` from a terminal: every non-flag argument is a repository to open.
@@ -33,20 +74,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if argument.hasPrefix("-") { skipNext = argument.hasPrefix("-NS") || argument.hasPrefix("-Apple"); continue }
             urls.append(URL(fileURLWithPath: argument))
         }
-        if !urls.isEmpty { store.addProjects(urls) }
+        // Started only to open folders in windows of their own (`diffcode` in a terminal): the main window stays out of
+        // sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode) gives what
+        // it was started for a moment to arrive.
+        let plain = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
+        if pendingMain || !urls.isEmpty || (pendingFolders.isEmpty && plain) {
+            showMainWindow()
+        } else if pendingFolders.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if self.folderWindows.isEmpty, self.opening.isEmpty { self.showMainWindow() }
+            }
+        }
+        if !urls.isEmpty { mainStore.addProjects(urls) }
+        pendingFolders.forEach { openFolderWindow($0) }
         #if DEBUG || DIF_HOOKS
-        DebugHooks.run(store: store, window: window)
+        DebugHooks.run(store: mainStore, window: window)
         #endif
     }
 
+    /// Folders dropped on the Dock icon and opened with DiffCode in Finder join the main window's list; a
+    /// `diffcode://` link (the `diffcode` command) opens a folder in a window of its own, or the main window.
     func application(_ application: NSApplication, open urls: [URL]) {
-        if launched { store.addProjects(urls) } else { pendingURLs += urls }
+        var files: [URL] = []
+        for url in urls {
+            switch OpenRequest(url) {
+            case .main?:
+                if launched { showMainWindow() } else { pendingMain = true }
+            case .folder(let folder)?:
+                if launched { openFolderWindow(folder) } else { pendingFolders.append(folder) }
+            case nil:
+                if url.isFileURL { files.append(url) }
+            }
+        }
+        guard !files.isEmpty else { return }
+        if launched { mainStore.addProjects(files) } else { pendingURLs += files }
         window?.makeKeyAndOrderFront(nil)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { window.makeKeyAndOrderFront(nil) }
+        if !flag { showMainWindow() }
         return true
+    }
+
+    /// Brings the main window forward: Window ▸ Main Window, `diffcode` in the home folder, the Dock icon while no
+    /// window is up.
+    func showMainWindow() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
@@ -59,16 +134,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // A restart that has to ask first goes ahead only on a yes: a no calls it off along with the quit.
         let restarting = relaunchAfterQuit
-        // Typing not yet written goes to the file; if it cannot (or could not, in a file left since), ask rather than lose it.
-        let viewer = store.viewer
-        var unsaved = viewer.unsavedTexts.map { DialogRequest.Item(title: $0.name, symbol: "doc.text") }
-        if !quitConfirmed, !viewer.saveEdits(), let path = viewer.request?.path {
-            unsaved.insert(DialogRequest.Item(title: (path as NSString).lastPathComponent, symbol: "doc.text"), at: 0)
+        guard !quitConfirmed else { return .terminateNow }
+        // Typing not yet written goes to the file; if it cannot (or could not, in a file left since), ask rather than
+        // lose it. Every window's; the question goes to the first window that has some.
+        var unsaved: [DialogRequest.Item] = []
+        var asking: AppStore?
+        for store in stores {
+            let items = unsavedTexts(in: store)
+            if !items.isEmpty { asking = asking ?? store }
+            unsaved += items
         }
-        if !quitConfirmed, !unsaved.isEmpty {
+        if let store = asking {
             relaunchAfterQuit = false
             NSApp.unhide(nil)
-            window.makeKeyAndOrderFront(nil)
+            bringForward(store)
             store.ask(DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                     title: restarting ? L("Restart \(appName)? Your latest changes could not be saved.", "重启 \(appName)？最近的修改没能保存。")
                                                       : L("Quit \(appName)? Your latest changes could not be saved.", "退出 \(appName)？最近的修改没能保存。"),
@@ -79,16 +158,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                     onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
             return .terminateCancel
         }
-        let busy = store.terminals.busySessions
-        guard !busy.isEmpty, !quitConfirmed else { return .terminateNow }
+        // Every window's terminals; the question goes to the first window running one.
+        let busy = stores.flatMap { store in store.terminals.busySessions.map { (store, $0) } }
+        guard let store = busy.first?.0 else { return .terminateNow }
         relaunchAfterQuit = false
-        busy.forEach { $0.pollForeground() }
+        busy.forEach { $0.1.pollForeground() }
         // The question is asked in the window, so the window has to be where the user can see it.
         NSApp.unhide(nil)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        let items = busy.map { session in
-            DialogRequest.Item(title: session.processName, detail: store.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+        bringForward(store)
+        let items = busy.map { owner, session in
+            DialogRequest.Item(title: session.processName, detail: owner.project(session.projectID)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
         }
         let title: String
@@ -104,6 +183,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                 confirmTitle: restarting ? L("Restart", "重启") : L("Quit", "退出"),
                                 onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
         return .terminateCancel
+    }
+
+    /// The typing in a window's viewer that could not be written to its files (now, or in a file left since).
+    private func unsavedTexts(in store: AppStore) -> [DialogRequest.Item] {
+        let viewer = store.viewer
+        var unsaved = viewer.unsavedTexts.map { DialogRequest.Item(title: $0.name, symbol: "doc.text") }
+        if !viewer.saveEdits(), let path = viewer.request?.path {
+            unsaved.insert(DialogRequest.Item(title: (path as NSString).lastPathComponent, symbol: "doc.text"), at: 0)
+        }
+        return unsaved
+    }
+
+    /// A window, where the user can see the question about to be asked in it.
+    private func bringForward(_ store: AppStore) {
+        guard let window = store.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
     }
 
     /// The question was answered yes: quit (and open again, for a restart) without asking twice.
@@ -169,49 +265,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        store.settings.save()
-        store.terminals.terminateAll()
+        mainStore.settings.save()
+        for store in stores { store.terminals.terminateAll() }
         DiffLoader.cleanup()
         // Here, not when Restart is clicked: by now nothing can call the quit off.
         if relaunchAfterQuit { relaunchWhenGone() }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        store.visibilityChanged()
+        stores.forEach { $0.visibilityChanged() }
         // A theme file edited meanwhile shows its new colours; one added to the folder is listed.
         ThemeLibrary.shared.reloadIfChanged()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
-        store.visibilityChanged()
+        stores.forEach { $0.visibilityChanged() }
     }
 
     func applicationDidHide(_ notification: Notification) {
-        store.visibilityChanged()
+        stores.forEach { $0.visibilityChanged() }
     }
 
     func applicationDidUnhide(_ notification: Notification) {
-        store.visibilityChanged()
+        stores.forEach { $0.visibilityChanged() }
     }
 
     // MARK: Window
 
     @objc private func schemeChanged() {
-        window.backgroundColor = Palette.window
+        for store in stores { store.window?.backgroundColor = Palette.window }
     }
 
-    private func makeWindow() {
+    /// A window showing `store`: the main window, or one folder's (titled after it, for the Window menu and Mission
+    /// Control).
+    private func makeWindow(for store: AppStore) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = appName
+        window.title = store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
-        NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
         window.depthLimit = .twentyfourBitRGB
         window.colorSpace = .sRGB
@@ -226,19 +323,118 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         host.sizingOptions = []
         window.contentView = host
         window.delegate = self
-        window.center()
-        window.setFrameAutosaveName("DifMainWindow")
 
         store.window = window
         let titlebar = window.frame.height - window.contentLayoutRect.height
         if titlebar > 20 { store.titlebarHeight = titlebar }
-        self.window = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        return window
+    }
+
+    /// Opens a folder's repositories in a window of their own, or brings forward the window that has them (#27). A
+    /// folder holding none is said so of by `reporting` (the window that asked), else by the main window, brought
+    /// forward for it.
+    func openFolderWindow(_ folder: URL, reporting: AppStore? = nil) {
+        guard launched else { pendingFolders.append(folder); return }
+        let key = folder.standardizedFileURL.path
+        guard opening.insert(key).inserted else { return }
+        Task { @MainActor in
+            let found = await SingleRepository.find(folder)
+            self.opening.remove(key)
+            guard let single = found else {
+                let store = reporting ?? self.mainStore
+                if store === self.mainStore { self.showMainWindow() }
+                store.reportNoRepository(at: folder)
+                return
+            }
+            if let open = self.folderWindows.first(where: { $0.store.single?.identity == single.identity }) {
+                self.bringForward(open.store)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+            let store = AppStore(single: single)
+            let window = self.makeWindow(for: store)
+            self.place(window)
+            self.folderWindows.append((window, store))
+            store.bootstrap()
+            store.terminals.attach(to: window)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    /// A new window of one folder: as big as the window in front, a step down and to the right of it.
+    private func place(_ new: NSWindow) {
+        let front = store(for: NSApp.keyWindow)?.window ?? (window.isVisible ? window : folderWindows.last?.window)
+        guard let front, front.isVisible, !front.styleMask.contains(.fullScreen) else {
+            new.center()
+            return
+        }
+        var frame = front.frame
+        frame.origin.x += 28
+        frame.origin.y -= 28
+        new.setFrame(new.constrainFrameRect(frame, to: front.screen), display: false)
+    }
+
+    /// Finder ▸ Services ▸ Open in DiffCode: each folder chosen (a file stands for its folder) in a window of its own.
+    @objc func openInDiffCode(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        for url in urls {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            openFolderWindow(isDirectory.boolValue ? url : url.deletingLastPathComponent())
+        }
+    }
+
+    /// Closing a window of one folder ends its terminals, so it asks first, as quitting does; typing that could not be
+    /// saved asks too. The main window only goes out of sight (the Dock icon or Window ▸ Main Window brings it back).
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let store = store(for: sender), store !== mainStore, !closeAgreed.contains(ObjectIdentifier(sender)) else { return true }
+        let agree = { [weak self, weak sender] in
+            guard let self, let sender else { return }
+            self.closeAgreed.insert(ObjectIdentifier(sender))
+            sender.close()
+        }
+        let unsaved = unsavedTexts(in: store)
+        if !unsaved.isEmpty {
+            store.ask(DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
+                                    title: L("Close this window? Your latest changes could not be saved.", "关闭这个窗口？最近的修改没能保存。"),
+                                    message: L("Closing discards them.", "关闭会丢弃这些修改。"),
+                                    items: unsaved,
+                                    confirmTitle: L("Close Anyway", "仍然关闭"),
+                                    onConfirm: agree))
+            return false
+        }
+        let busy = store.terminals.busySessions
+        guard !busy.isEmpty else { return true }
+        busy.forEach { $0.pollForeground() }
+        let items = busy.map { session in
+            DialogRequest.Item(title: session.processName, detail: store.project(session.projectID)?.name ?? session.directory.lastPathComponent,
+                               symbol: "terminal")
+        }
+        store.ask(DialogRequest(style: .caution, symbol: "xmark.square",
+                                title: busy.count == 1 ? L("Close this window? A terminal is still running a program.", "关闭这个窗口？还有一个终端正在运行程序。")
+                                                       : L("Close this window? \(busy.count) terminals are still running programs.", "关闭这个窗口？还有 \(busy.count) 个终端正在运行程序。"),
+                                message: L("Closing terminates them.", "关闭会终止它们。"),
+                                items: items,
+                                confirmTitle: L("Close", "关闭"),
+                                onConfirm: agree))
+        return false
+    }
+
+    /// A window of one folder closed: it is done with, store and all.
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, let index = folderWindows.firstIndex(where: { $0.window === window }) else { return }
+        let store = folderWindows[index].store
+        folderWindows.remove(at: index)
+        closeAgreed.remove(ObjectIdentifier(window))
+        store.closeDown()
+        window.delegate = nil
+        // After the close has run its course: the interface goes, and with it what it holds of the store.
+        DispatchQueue.main.async { window.contentView = nil }
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        store.visibilityChanged()
+        store(for: notification.object as? NSWindow)?.visibilityChanged()
     }
 
     // In full screen the empty toolbar (there only to centre the traffic lights on our headers) would stay at the top
@@ -250,8 +446,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         proposedOptions.union([.autoHideToolbar, .autoHideMenuBar])
     }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { store.isFullScreen = true }
-    func windowDidExitFullScreen(_ notification: Notification) { store.isFullScreen = false }
+    func windowDidEnterFullScreen(_ notification: Notification) { store(for: notification.object as? NSWindow)?.isFullScreen = true }
+    func windowDidExitFullScreen(_ notification: Notification) { store(for: notification.object as? NSWindow)?.isFullScreen = false }
 
     // MARK: Events
 
@@ -259,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func installEventMonitor() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
+            let store = self.store(for: event.window) ?? self.store
             switch event.type {
             case .flagsChanged:
                 let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
@@ -270,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.shiftDownAt = nil
                     if let last = self.lastShiftTap, event.timestamp - last < 0.45 {
                         self.lastShiftTap = nil
-                        self.store.showQuickOpen(.all)
+                        store.showQuickOpen(.all)
                     } else {
                         self.lastShiftTap = event.timestamp
                     }
@@ -282,9 +479,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.shiftDownAt = nil
                 self.lastShiftTap = nil
                 // Escape while an input method composes is the input method's: it drops the composition.
-                let composing = (self.store.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
-                if event.keyCode == 53, self.store.popup != nil, !composing {
-                    self.store.dismissPopup()
+                let composing = (store.window?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+                if event.keyCode == 53, store.popup != nil, !composing {
+                    store.dismissPopup()
                     return nil
                 }
             default:
@@ -311,7 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             appMenu.addItem(withTitle: L("Check for Updates…", "检查更新…"), action: #selector(checkForUpdates(_:)), keyEquivalent: "").target = self
         }
         appMenu.addItem(.separator())
-        appMenu.addItem(ClosureMenuItem(L("Settings…", "设置…"), key: ",", modifiers: .command) { [store] in store.present(.settings) })
+        appMenu.addItem(ClosureMenuItem(L("Settings…", "设置…"), key: ",", modifiers: .command) { [weak self] in self?.store.present(.settings) })
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("Hide \(appName)", "隐藏 \(appName)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: L("Hide Others", "隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -321,7 +518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(withTitle: L("Quit \(appName)", "退出 \(appName)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         add(appMenu, title: appName, to: main)
 
-        let commands = store.commands
+        let commands = mainStore.commands
         add(menu(for: .file, commands), title: AppCommand.Group.file.title, to: main)
 
         let edit = NSMenu()
@@ -334,16 +531,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         edit.addItem(withTitle: L("Paste", "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: L("Select All", "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
-        edit.addItem(ClosureMenuItem(L("Find…", "查找…"), key: "f", modifiers: .command) { [store] in store.viewer.showFind() })
-        edit.addItem(ClosureMenuItem(L("Find Next", "查找下一个"), key: "g", modifiers: .command) { [store] in store.viewer.stepFind(1) })
-        edit.addItem(ClosureMenuItem(L("Find Previous", "查找上一个"), key: "g", modifiers: [.command, .shift]) { [store] in store.viewer.stepFind(-1) })
+        edit.addItem(ClosureMenuItem(L("Find…", "查找…"), key: "f", modifiers: .command) { [weak self] in self?.store.viewer.showFind() })
+        edit.addItem(ClosureMenuItem(L("Find Next", "查找下一个"), key: "g", modifiers: .command) { [weak self] in self?.store.viewer.stepFind(1) })
+        edit.addItem(ClosureMenuItem(L("Find Previous", "查找上一个"), key: "g", modifiers: [.command, .shift]) { [weak self] in self?.store.viewer.stepFind(-1) })
         add(edit, title: L("Edit", "编辑"), to: main)
 
         add(menu(for: .view, commands), title: AppCommand.Group.view.title, to: main)
         let navigate = menu(for: .navigate, commands)
         // F7 needs Fn on most Mac keyboards, so the IDE's "Next/Previous Change" chord works too.
         for (title, key, delta) in [("Next Change", "\u{F701}", 1), ("Previous Change", "\u{F700}", -1)] {
-            let item = ClosureMenuItem(title, key: key, modifiers: [.control, .option, .shift]) { [store] in store.viewer.stepDifference(delta) }
+            let item = ClosureMenuItem(title, key: key, modifiers: [.control, .option, .shift]) { [weak self] in self?.store.viewer.stepDifference(delta) }
             item.isHidden = true
             item.allowsKeyEquivalentWhenHidden = true
             navigate.addItem(item)
@@ -360,9 +557,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fullScreen = windowMenu.addItem(withTitle: L("Enter Full Screen", "进入全屏"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
         windowMenu.addItem(.separator())
+        // The main window, out of sight once closed while windows of single folders are up (#27).
+        windowMenu.addItem(ClosureMenuItem(L("Main Window", "主窗口")) { [weak self] in self?.showMainWindow() })
+        windowMenu.addItem(.separator())
         // ⌘W closes the terminal that has the keyboard, and the window otherwise.
-        windowMenu.addItem(ClosureMenuItem(L("Close", "关闭"), key: "w", modifiers: .command) { [store] in
-            if !store.terminals.closeFocused() { NSApp.keyWindow?.performClose(nil) }
+        windowMenu.addItem(ClosureMenuItem(L("Close", "关闭"), key: "w", modifiers: .command) { [weak self] in
+            if self?.store.terminals.closeFocused() != true { NSApp.keyWindow?.performClose(nil) }
         })
         add(windowMenu, title: L("Window", "窗口"), to: main)
         NSApp.windowsMenu = windowMenu
@@ -391,13 +591,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 modifiers.remove(.shift)
             }
             let title = command.shortcutLabel.map { "\(command.title)    \($0)" } ?? command.title
-            let item = ClosureMenuItem(title, key: key, modifiers: modifiers, handler: command.action)
-            item.enabledWhen = command.isEnabled
+            // The command of the window in front, whichever window that is when it runs.
+            let id = command.id
+            let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
+            if command.isEnabled != nil {
+                item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
+            }
             menu.addItem(item)
         }
         return menu
     }
+
+    /// The window in front's command `id`.
+    private func command(_ id: String) -> AppCommand? {
+        store.commands.first { $0.id == id }
+    }
 }
+
+#if DEBUG || DIF_HOOKS
+extension AppDelegate {
+    var folderWindowsForTesting: [(window: NSWindow, store: AppStore)] { folderWindows }
+    var mainStoreForTesting: AppStore { mainStore }
+}
+#endif
 
 extension AppDelegate: NSMenuItemValidation {
     @objc func checkForUpdates(_ sender: Any?) {

@@ -21,6 +21,9 @@ private final class MenuObserver: @unchecked Sendable {
 
 @MainActor
 enum DebugHooks {
+    /// The window later actions act on, once `inwindow:` picked one of a folder's; nil is the main window.
+    private static var target: AppStore?
+
     static func run(store: AppStore, window: NSWindow) {
         let env = ProcessInfo.processInfo.environment
         let actions = (env["DIF_ACTIONS"] ?? "").split(separator: ";").map(String.init)
@@ -34,7 +37,7 @@ enum DebugHooks {
 
         var delay = Double(env["DIF_DELAY"] ?? "") ?? 1.2
         for action in actions {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { perform(action, store: store) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { perform(action, store: target ?? store) }
             delay += 0.6
         }
         if bench {
@@ -43,7 +46,8 @@ enum DebugHooks {
         }
         if let snapshot {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.6) {
-                write(window: window, to: snapshot)
+                write(window: target?.window ?? window, to: snapshot)
+                target?.terminals.terminateAll()
                 store.terminals.terminateAll() // so the "still running" confirmation does not hold up an unattended run
                 // Nor may a question an action left open (a quit waiting on one would never finish).
                 if store.dialog != nil { store.answerDialog(confirmed: false) }
@@ -78,6 +82,42 @@ enum DebugHooks {
             store.exportTheme(to: URL(fileURLWithPath: argument))
         case "log": store.setTab(.log)
         case "changes": store.setTab(.changes)
+        case "folderwindow":
+            // "folderwindow:/path": as `diffcode /path` opens it (#27).
+            (NSApp.delegate as? AppDelegate)?.openFolderWindow(URL(fileURLWithPath: argument))
+        case "openurl":
+            // "openurl:diffcode://open/<id>": a link, as the `diffcode` command hands one over.
+            if let url = URL(string: argument) { (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [url]) }
+        case "service":
+            // "service:/path": Finder's Services ▸ Open in DiffCode on that folder.
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("DiffCodeTest-\(UUID().uuidString)"))
+            pasteboard.clearContents()
+            pasteboard.writeObjects([URL(fileURLWithPath: argument) as NSURL])
+            var error: NSString?
+            (NSApp.delegate as? AppDelegate)?.openInDiffCode(pasteboard, userData: nil, error: &error)
+            pasteboard.releaseGlobally()
+        case "inwindow":
+            // "inwindow:1": later actions act on the first window of a folder; "inwindow:0", on the main window.
+            let windows = (NSApp.delegate as? AppDelegate)?.folderWindowsForTesting ?? []
+            let index = Int(argument) ?? 0
+            target = index >= 1 && index <= windows.count ? windows[index - 1].store : nil
+        case "closewindow":
+            // "closewindow:1": the first window of a folder, as its close button closes it.
+            let windows = (NSApp.delegate as? AppDelegate)?.folderWindowsForTesting ?? []
+            if let index = Int(argument), index >= 1, index <= windows.count { windows[index - 1].window.performClose(nil) }
+        case "mainwindow": (NSApp.delegate as? AppDelegate)?.showMainWindow()
+        case "windowstate":
+            // Every window: its title, whether it is in front or out of sight, and the projects it lists.
+            let delegate = NSApp.delegate as? AppDelegate
+            var lines = ["windows: \((delegate?.folderWindowsForTesting.count ?? 0) + 1)"]
+            let all = [(delegate?.mainStoreForTesting.window, delegate?.mainStoreForTesting)] + (delegate?.folderWindowsForTesting ?? []).map { ($0.window, $0.store) }
+            for (window, owner) in all {
+                guard let window, let owner else { continue }
+                let state = window.isKeyWindow ? "key" : window.isVisible ? "visible" : "hidden"
+                let projects = owner.projects.map(\.name).joined(separator: ",")
+                lines.append("  \(window.title) [\(state)] single=\(owner.single?.identity ?? "-") projects=\(projects) selected=\(owner.currentProject?.name ?? "-")")
+            }
+            print(lines.joined(separator: "\n"))
         case "project":
             if let project = store.projects.first(where: { $0.name == argument }) { store.select(project) }
         case "next": store.viewer.stepDifference(1)

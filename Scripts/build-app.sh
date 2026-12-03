@@ -130,10 +130,15 @@ copy_license SwiftTerm "$ROOT/.build/checkouts/SwiftTerm/LICENSE"
 if [ "$EDITION" = direct ]; then
     copy_license Sparkle "$ROOT/.build/artifacts/sparkle/Sparkle/LICENSE"
 fi
-# The `dif` command links into /usr/local/bin, which the App Store edition can neither do nor offer.
+# The `dif` and `diffcode` commands link into /usr/local/bin, which the App Store edition can neither do nor offer.
 if [ "$EDITION" = direct ]; then
     cp "$ROOT/Scripts/dif" "$APP/Contents/Resources/dif"
-    chmod +x "$APP/Contents/Resources/dif"
+    cp "$ROOT/Scripts/diffcode" "$APP/Contents/Resources/diffcode"
+    chmod +x "$APP/Contents/Resources/dif" "$APP/Contents/Resources/diffcode"
+    # Finder's Services menu names the service in the language of the Mac.
+    mkdir -p "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/zh-Hans.lproj"
+    printf '"Open in DiffCode" = "Open in DiffCode";\n' > "$APP/Contents/Resources/en.lproj/ServicesMenu.strings"
+    printf '"Open in DiffCode" = "在 DiffCode 中打开";\n' > "$APP/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings"
 fi
 
 ICONSET="$(mktemp -d)/AppIcon.iconset"
@@ -151,6 +156,28 @@ EXTRA_KEYS="    <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><st
 if [ -n "$FEED_URL" ] && [ -n "$PUBLIC_KEY" ]; then
     EXTRA_KEYS+="    <key>SUFeedURL</key><string>$FEED_URL</string>
     <key>SUPublicEDKey</key><string>$PUBLIC_KEY</string>
+"
+fi
+# A folder in a window of its own (#27): Finder's Services ▸ Open in DiffCode, and the diffcode:// links the
+# `diffcode` command hands folders over with. Not in the App Store edition, which has no command to install.
+if [ "$EDITION" = direct ]; then
+    EXTRA_KEYS+="    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>$BUNDLE_ID.open</string>
+            <key>CFBundleURLSchemes</key><array><string>diffcode</string></array>
+        </dict>
+    </array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key><dict><key>default</key><string>Open in DiffCode</string></dict>
+            <key>NSMessage</key><string>openInDiffCode</string>
+            <key>NSPortName</key><string>$NAME</string>
+            <key>NSRequiredContext</key><dict/>
+            <key>NSSendFileTypes</key><array><string>public.folder</string></array>
+        </dict>
+    </array>
 "
 fi
 if [ "$EDITION" = appstore ]; then

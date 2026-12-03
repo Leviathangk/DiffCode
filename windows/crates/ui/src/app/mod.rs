@@ -16,6 +16,7 @@ pub mod git_graph;
 pub mod history_actions;
 pub mod history_edit_actions;
 pub mod jobs;
+pub mod launch;
 pub mod partial;
 pub mod project;
 pub mod project_tree;
@@ -184,6 +185,8 @@ pub enum PlatformRequest {
     PickFile { title: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     SaveFile { title: String, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     OpenFolder(PathBuf),
+    /// A folder's repositories in a window of their own.
+    NewWindow(PathBuf),
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -288,6 +291,10 @@ pub struct App {
     pub window_active: bool,
     /// The quit under way is a restart: DiffCode opens again once it has closed.
     pub restarting: bool,
+    /// This window lists one folder's repositories alone (#27).
+    pub single: Option<launch::SingleRepository>,
+    /// Folders handed to the window before it started, added once it has.
+    pending_folders: Vec<PathBuf>,
 }
 
 impl App {
@@ -348,6 +355,8 @@ impl App {
             project_search: None,
             reveal_selected_project: false,
             system_chinese: false,
+            single: None,
+            pending_folders: Vec::new(),
             window_active: true,
             restarting: false,
         }
@@ -392,12 +401,17 @@ impl App {
         self.jobs.set_waker(waker.clone());
         self.terminals.set_waker(waker.clone());
         self.viewer.jobs.set_waker(waker);
-        for path in self.settings.projects.clone() {
+        // A window of one folder lists its repositories alone, and none of the project list.
+        let listed = match &self.single {
+            Some(single) => single.roots.clone(),
+            None => self.settings.projects.clone(),
+        };
+        for path in listed {
             if path.is_dir() {
                 self.install(path);
             }
         }
-        let last = self.settings.selected_project.clone();
+        let last = if self.single.is_some() { None } else { self.settings.selected_project.clone() };
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if last.as_ref().is_some_and(|l| !self.projects.iter().any(|p| same_path(&p.url, l))) {
             self.awaited_selection = last.clone();
@@ -409,7 +423,64 @@ impl App {
         self.sync_viewer();
         // Without Git there is nothing to show; the panels make way for how to get it.
         self.git_missing = !git::is_available();
-        self.start_updates(platform.http_get());
+        // The main window looks for updates; one per folder would ask as often as there are windows.
+        if self.single.is_none() {
+            self.start_updates(platform.http_get());
+        }
+        // The repositories inside a window's own: looking for them takes git a while, so they come a moment later.
+        if self.single.is_some() {
+            for (id, url) in self.projects.iter().map(|p| (p.id, p.url.clone())).collect::<Vec<_>>() {
+                self.jobs.spawn(
+                    {
+                        let url = url.clone();
+                        move || git::repositories_for(&url, 3)
+                    },
+                    move |app: &mut App, found: Vec<PathBuf>| {
+                        app.list_inside(id, &url, found);
+                    },
+                );
+            }
+        }
+        let folders = std::mem::take(&mut self.pending_folders);
+        if !folders.is_empty() {
+            self.add_projects(folders);
+        }
+    }
+
+    /// Lists the repositories `found` in project `id` (at `url`) that are not listed yet, right below it and the
+    /// repositories of its already listed; how many.
+    fn list_inside(&mut self, id: ProjectId, url: &Path, found: Vec<PathBuf>) -> usize {
+        if self.project(id).is_none() {
+            return 0;
+        }
+        let below = |p: &Path| {
+            let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
+            norm(p).starts_with(&(norm(url) + "/"))
+        };
+        let mut added = 0;
+        for root in found {
+            if self.projects.iter().any(|p| same_path(&p.url, &root)) {
+                continue;
+            }
+            let inner = self.install(root);
+            // Below the project and the repositories of its already listed.
+            let count = self.projects.len();
+            if let Some(last) = self.projects[..count - 1].iter().rposition(|p| p.id == id || below(&p.url)) {
+                let project = self.projects.remove(count - 1);
+                self.projects.insert(last + 1, project);
+            }
+            if let Some(p) = self.project_mut(inner) {
+                p.refresh();
+            }
+            added += 1;
+        }
+        added
+    }
+
+    /// This window lists `single`'s repositories alone (#27).
+    pub fn open_single(&mut self, single: launch::SingleRepository) {
+        self.single = Some(single);
+        self.settings.single_repository = true;
     }
 
     /// Looks for Git again (after installing it).
@@ -436,6 +507,10 @@ impl App {
     }
 
     pub fn persist_projects(&mut self) {
+        // A window of one folder's repositories leaves the list alone: what is added there is for that window.
+        if self.single.is_some() {
+            return;
+        }
         // Work trees listed by git are not the user's list: they come back from git.
         self.settings.projects = self.projects.iter().filter(|p| !p.is_derived).map(|p| p.url.clone()).collect();
         self.settings.selected_project = self.current_project().map(|p| p.url.clone());
@@ -559,6 +634,36 @@ impl App {
         });
     }
 
+    /// File > Open Folder in New Window: the folder's repositories in a window of their own (#27).
+    pub fn present_open_window(&mut self) {
+        self.requests.push(PlatformRequest::PickFolder {
+            title: l("Choose a folder to open in a new window", "选择要在新窗口中打开的文件夹"),
+            then: Box::new(|app, folder| app.open_window(folder)),
+        });
+    }
+
+    /// The folder's repositories in a window of their own; with none there, this window says so.
+    pub fn open_window(&mut self, folder: PathBuf) {
+        self.jobs.spawn(
+            {
+                let folder = folder.clone();
+                move || match launch::SingleRepository::find(folder.clone()) {
+                    Some(_) => (true, None),
+                    None => (false, git::refusal(&folder, &[])),
+                }
+            },
+            move |app: &mut App, (found, refusal): (bool, Option<git::Refusal>)| {
+                if found {
+                    app.requests.push(PlatformRequest::NewWindow(folder));
+                } else if let Some(refusal) = refusal {
+                    app.show_refusal(refusal);
+                } else {
+                    app.show_toast(l("No Git repository found there", "这里没有找到 Git 仓库"));
+                }
+            },
+        );
+    }
+
     pub fn add_projects(&mut self, paths: Vec<PathBuf>) {
         self.jobs.spawn(
             move || {
@@ -648,30 +753,7 @@ impl App {
                 move || git::repositories_for(&url, 3)
             },
             move |app: &mut App, found: Vec<PathBuf>| {
-                if app.project(id).is_none() {
-                    return;
-                }
-                let below = |p: &Path| {
-                    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
-                    norm(p).starts_with(&(norm(&url) + "/"))
-                };
-                let mut added = 0;
-                for root in found {
-                    if app.projects.iter().any(|p| same_path(&p.url, &root)) {
-                        continue;
-                    }
-                    let inner = app.install(root);
-                    // Below the project and the repositories of its already listed.
-                    let count = app.projects.len();
-                    if let Some(last) = app.projects[..count - 1].iter().rposition(|p| p.id == id || below(&p.url)) {
-                        let project = app.projects.remove(count - 1);
-                        app.projects.insert(last + 1, project);
-                    }
-                    if let Some(p) = app.project_mut(inner) {
-                        p.refresh();
-                    }
-                    added += 1;
-                }
+                let added = app.list_inside(id, &url, found);
                 if added == 0 {
                     return;
                 }
@@ -1810,6 +1892,7 @@ impl Program for App {
                     }
                 }
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
+                PlatformRequest::NewWindow(path) => platform.open_window(&path),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
@@ -1821,11 +1904,12 @@ impl Program for App {
                 }
             }
         }
-        let title = match (self.current_project(), &self.viewer.request) {
-            (Some(p), Some(r)) => format!("{} — {} — DiffCode", crate::core::util::file_name(&r.path), p.name),
-            (Some(p), None) => format!("{} — DiffCode", p.name),
-            _ => "DiffCode".to_string(),
-        };
+        // A request made by one just run (a folder picked for a new window) runs in the next frame.
+        if !self.requests.is_empty() {
+            ui.request_repaint();
+        }
+        let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
+        let title = launch::window_title(file, self.current_project().map(|p| p.name.as_str()), self.single.as_ref());
         platform.set_title(&title);
     }
 
@@ -1839,12 +1923,24 @@ impl Program for App {
     }
 
     fn window_placement(&self) -> Option<(i32, i32, i32, i32, bool)> {
-        self.settings.window
+        // A window of one folder opens where the system puts new windows, not over the main one.
+        if self.single.is_some() { None } else { self.settings.window }
     }
 
     fn save_window_placement(&mut self, placement: (i32, i32, i32, i32, bool)) {
+        if self.single.is_some() {
+            return;
+        }
         self.settings.window = Some(placement);
         self.settings.save();
+    }
+
+    fn open_folders(&mut self, folders: Vec<PathBuf>) {
+        if self.started {
+            self.add_projects(folders);
+        } else {
+            self.pending_folders.extend(folders);
+        }
     }
 }
 
@@ -1872,8 +1968,14 @@ impl App {
     pub fn quit_agreed(&mut self) {
         if std::mem::take(&mut self.restarting) {
             if let Ok(exe) = std::env::current_exe() {
-                // Tells the new copy to wait for this one to close rather than hand over to it.
-                let _ = std::process::Command::new(exe).arg("--relaunch").spawn();
+                // Tells the new copy to wait for this one to close rather than hand over to it; a window of one
+                // folder comes back as one.
+                let mut command = std::process::Command::new(exe);
+                command.arg("--relaunch");
+                if let Some(single) = &self.single {
+                    command.arg(&single.folder);
+                }
+                let _ = command.spawn();
             }
         }
         self.quit_confirmed = true;

@@ -7,10 +7,10 @@
 
 mod render;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -58,37 +58,130 @@ const WM_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_REPAINT: usize = 1;
 
-/// Holds the one-instance lock while DiffCode runs.
-pub struct Instance(#[allow(dead_code)] HANDLE);
+/// Holds this DiffCode's locks while it runs: its window's, and the one every DiffCode holds.
+pub struct Instance(Vec<HANDLE>);
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
+        for handle in &self.0 {
+            unsafe {
+                let _ = CloseHandle(*handle);
+            }
         }
     }
 }
 
-/// Takes the one-instance lock, or brings the DiffCode already running forward and returns `None`.
+impl Instance {
+    /// Also holds the lock by which the installer knows that a DiffCode, any window of it, is running (it closes
+    /// them before replacing the program).
+    fn running(mut self) -> Instance {
+        if let Ok(handle) = unsafe { CreateMutexW(None, false, w!("Local\\DiffCode.Running")) } {
+            self.0.push(handle);
+        }
+        self
+    }
+}
+
+/// Takes the one-instance lock of the main window, or brings the DiffCode already running forward and returns
+/// `None`, handing it `folder` (a folder with no repository, which it says so of).
 /// `relaunch`: started by a DiffCode that is closing to restart; wait for it to go instead.
-pub fn single_instance(relaunch: bool) -> Option<Instance> {
+pub fn single_instance(relaunch: bool, folder: Option<&Path>) -> Option<Instance> {
+    let instance = take_lock(&HSTRING::from("Local\\DiffCode.Instance"), relaunch)?;
+    if instance.is_err() {
+        if let Some(other) = find_window(0) {
+            if let Some(folder) = folder {
+                send_folder(other, folder);
+            }
+            bring_forward(other);
+        }
+        return None;
+    }
+    instance.ok().map(Instance::running)
+}
+
+/// Takes the lock of the window of one folder's repositories known as `key`, or brings that window forward and
+/// returns `None`: a folder opened again goes to its window (#27).
+pub fn single_window(key: u64, relaunch: bool) -> Option<Instance> {
+    let instance = take_lock(&HSTRING::from(format!("Local\\DiffCode.Repository.{key:016x}")), relaunch)?;
+    match instance {
+        Ok(instance) => {
+            WINDOW_KEY.store(key, Ordering::Relaxed);
+            Some(instance.running())
+        }
+        Err(()) => {
+            // Not there yet when the other copy is still starting: it shows itself.
+            if let Some(other) = find_window(key) {
+                bring_forward(other);
+            }
+            None
+        }
+    }
+}
+
+/// The named lock, taken at once or within a few seconds of a restarting copy closing; `Err` when another copy
+/// holds it, `None` when it cannot be made at all.
+fn take_lock(name: &HSTRING, relaunch: bool) -> Option<Result<Instance, ()>> {
     unsafe {
-        let handle = CreateMutexW(None, false, w!("Local\\DiffCode.Instance")).ok()?;
-        // Taken at once, or within a few seconds of a restarting copy closing.
+        let handle = CreateMutexW(None, false, name).ok()?;
         let wait = if relaunch { 15_000 } else { 0 };
         let r = WaitForSingleObject(handle, wait);
         if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
-            return Some(Instance(handle));
+            return Some(Ok(Instance(vec![handle])));
         }
         let _ = CloseHandle(handle);
-        if let Ok(other) = FindWindowW(w!("DiffCodeWindow"), PCWSTR::null()) {
-            if IsIconic(other).as_bool() {
-                let _ = ShowWindow(other, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(other);
-        }
-        None
+        Some(Err(()))
     }
+}
+
+/// The key of this process's window of one folder's repositories; 0 for the main window.
+static WINDOW_KEY: AtomicU64 = AtomicU64::new(0);
+/// The window property holding that key, so that another copy can find the window.
+const KEY_PROPERTY: PCWSTR = w!("DiffCodeRepository");
+/// WM_COPYDATA's tag for a folder handed over (UTF-16).
+const COPY_FOLDER: usize = 0xD1FC_0027;
+
+/// DiffCode's window known as `key` (0: the main window), in another process.
+fn find_window(key: u64) -> Option<HWND> {
+    unsafe {
+        let mut after: Option<HWND> = None;
+        loop {
+            let hwnd = FindWindowExW(None, after, w!("DiffCodeWindow"), PCWSTR::null()).ok()?;
+            if GetPropW(hwnd, KEY_PROPERTY).0 as usize as u64 == key {
+                return Some(hwnd);
+            }
+            after = Some(hwnd);
+        }
+    }
+}
+
+fn bring_forward(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Hands a folder to DiffCode's window in another process, which adds it as a project.
+fn send_folder(hwnd: HWND, folder: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    let data = COPYDATASTRUCT { dwData: COPY_FOLDER, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
+    unsafe {
+        let _ = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None);
+    }
+}
+
+/// The folder in a WM_COPYDATA another copy sent, if it is one.
+unsafe fn received_folder(lparam: LPARAM) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let data = &*(lparam.0 as *const COPYDATASTRUCT);
+    if data.dwData != COPY_FOLDER || data.lpData.is_null() {
+        return None;
+    }
+    let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(units)))
 }
 
 /// Whether Windows shows its own interface in Chinese.
@@ -146,6 +239,7 @@ pub fn run(program: Box<dyn Program>) {
             tracking: false,
             tracking_nc: false,
             closing: false,
+            handed: RefCell::new(Vec::new()),
         });
         let placement = window.program.window_placement();
         let raw = Box::into_raw(window);
@@ -172,6 +266,11 @@ pub fn run(program: Box<dyn Program>) {
             drop(Box::from_raw(raw));
             return;
         };
+        // A window of one folder's repositories, found by the next copy asked for the same folder.
+        let key = WINDOW_KEY.load(Ordering::Relaxed);
+        if key != 0 {
+            let _ = SetPropW(hwnd, KEY_PROPERTY, Some(HANDLE(key as usize as *mut _)));
+        }
         let mut show = SW_SHOWDEFAULT;
         if let Some((x, y, w, h, maximized)) = placement.filter(|p| p.2 > 0 && p.3 > 0) {
             // SetWindowPlacement keeps a window whose monitor is gone on one that is still there.
@@ -221,6 +320,8 @@ struct Window {
     /// Watching for the mouse to leave the maximize button, which Windows treats as part of the frame.
     tracking_nc: bool,
     closing: bool,
+    /// Folders another copy handed over while a frame was running, added after it.
+    handed: RefCell<Vec<PathBuf>>,
 }
 
 impl Window {
@@ -284,6 +385,11 @@ impl Window {
     fn after_frame(&mut self) {
         if let Some(paths) = self.platform.as_mut().and_then(|p| p.pending_drag.take()) {
             self.drag_out(&paths);
+        }
+        let handed = self.handed.take();
+        if !handed.is_empty() {
+            self.program.open_folders(handed);
+            self.st.repaint_now = true;
         }
         if let Some(command) = self.platform.as_mut().and_then(|p| p.pending_command.take()) {
             unsafe {
@@ -959,6 +1065,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 WM_ERASEBKGND => LRESULT(1),
                 WM_NCCALCSIZE => client_area(hwnd, wparam, lparam),
+                WM_COPYDATA => match received_folder(lparam) {
+                    Some(folder) => {
+                        (*ptr).handed.borrow_mut().push(folder);
+                        LRESULT(1)
+                    }
+                    None => DefWindowProcW(hwnd, msg, wparam, lparam),
+                },
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             };
         }
@@ -973,6 +1086,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_COPYDATA => match received_folder(lparam) {
+                Some(folder) => {
+                    w.program.open_folders(vec![folder]);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    LRESULT(1)
+                }
+                None => DefWindowProcW(hwnd, msg, wparam, lparam),
+            },
             WM_SIZE => {
                 let _ = ValidateRect(Some(hwnd), None);
                 w.frame(None);

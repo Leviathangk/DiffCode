@@ -643,6 +643,8 @@ struct SettingsView: View {
     @State private var families: [String] = []
     /// Editors found on this Mac for the editor picker, also read when Settings opens.
     @State private var editors: [ExternalEditor] = []
+    /// The `diffcode` command leads to this app (#27).
+    @State private var commandInstalled = CommandLineTool.isInstalled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -737,8 +739,33 @@ struct SettingsView: View {
             if AppEnvironment.canOpenEditors {
                 row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
             }
+            if CommandLineTool.script != nil {
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("Command line", "命令行")) { commandLineControl }
+                    Text(L("diffcode [folder] in a terminal opens the folder's repositories in a window of their own",
+                           "在终端中输入 diffcode [文件夹]，在单独的窗口中打开其中的仓库"))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                }
+            }
         }
         .padding(20)
+    }
+
+    /// Installs the `diffcode` command, with an administrator's password; says so once it is there.
+    @ViewBuilder private var commandLineControl: some View {
+        if commandInstalled {
+            Text(L("diffcode is installed", "已安装 diffcode 命令"))
+                .font(.ui(size: 13))
+                .foregroundStyle(Color.difText2)
+        } else {
+            BannerButton(title: L("Install diffcode Command…", "安装 diffcode 命令…"), prominent: false) {
+                CommandLineTool.install { installed in
+                    commandInstalled = installed
+                    if installed { store.showToast(L("Installed: type diffcode in a terminal", "已安装：在终端中输入 diffcode")) }
+                }
+            }
+        }
     }
 
     /// A title and its control. Pickers get 240 points, right-aligned: in the Liquid Glass design (macOS 26 and later)

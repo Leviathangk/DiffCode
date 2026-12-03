@@ -60,3 +60,7 @@ pangocairo = "0.18"
 cairo-rs = { version = "0.18", features = ["png"] }
 async-channel = "2"
 libc = "0.2"
+
+# The Linux shell's tests (its window locks).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3"

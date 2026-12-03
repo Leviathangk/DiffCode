@@ -1,9 +1,11 @@
-; The Windows installer, built with Inno Setup 6 by .github/workflows/windows.yml:
+﻿; The Windows installer, built with Inno Setup 6 by .github/workflows/windows.yml:
 ;   ISCC /DAppVersion=0.7.5 /DAppBuild=25 windows\installer\DiffCode.iss
 ; after, in windows\, `cargo build -p diffcode --release` and `python installer\notices.py target\THIRD-PARTY-NOTICES.txt`.
 ;
 ; It installs for the current user (no administrator prompt) into %LOCALAPPDATA%\Programs\DiffCode, with a Start
 ; menu entry and, if asked, a desktop shortcut; /ALLUSERS on the command line installs for everyone instead.
+; A folder opens in a DiffCode window of its own from Explorer's address bar (DiffCode), its context menu and a
+; terminal (DiffCode [folder]), as installed below.
 ; Settings live in %APPDATA%\DiffCode and stay when DiffCode is uninstalled, as they do on the Mac.
 
 #ifndef AppVersion
@@ -37,8 +39,11 @@ PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
-; The single-instance lock DiffCode holds while it runs (Local\DiffCode.Instance).
-AppMutex=DiffCode.Instance
+; The locks DiffCode holds while it runs: every window's (Local\DiffCode.Running), and the main window's, all
+; that versions before 0.8 held (Local\DiffCode.Instance).
+AppMutex=DiffCode.Instance,DiffCode.Running
+; PATH changed: Explorer, and the terminals started from now on, see it.
+ChangesEnvironment=yes
 CloseApplications=yes
 RestartApplications=no
 SetupIconFile=..\crates\app\res\DiffCode.ico
@@ -63,8 +68,20 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 #endif
 
+[CustomMessages]
+english.OpenFolders=Open folders in DiffCode:
+chinesesimplified.OpenFolders=在 DiffCode 中打开文件夹：
+english.ContextMenu=Add "Open in DiffCode" to the context menu of folders
+chinesesimplified.ContextMenu=在文件夹的右键菜单中添加“在 DiffCode 中打开”
+english.AddToPath=Add DiffCode to PATH, to type DiffCode in a terminal (terminals opened afterwards)
+chinesesimplified.AddToPath=添加到 PATH，可在终端中输入 DiffCode（之后打开的终端生效）
+english.OpenInDiffCode=Open in DiffCode
+chinesesimplified.OpenInDiffCode=在 DiffCode 中打开
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "contextmenu"; Description: "{cm:ContextMenu}"; GroupDescription: "{cm:OpenFolders}"
+Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "{cm:OpenFolders}"
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -72,8 +89,80 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignor
 Source: "..\target\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\DiffCode"; Filename: "{app}\DiffCode.exe"
-Name: "{autodesktop}\DiffCode"; Filename: "{app}\DiffCode.exe"; Tasks: desktopicon
+; Started in its own folder: DiffCode started in another folder opens that folder's repositories instead.
+Name: "{autoprograms}\DiffCode"; Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\DiffCode"; Filename: "{app}\DiffCode.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Registry]
+; DiffCode by name in Explorer's address bar and the Run box, started in the folder Explorer shows.
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\DiffCode.exe"; ValueType: string; ValueName: ""; ValueData: "{app}\DiffCode.exe"; Flags: uninsdeletekey
+; Open in DiffCode on a folder, and on the empty part of a folder's window (Windows 11: under Show more options).
+Root: HKA; Subkey: "Software\Classes\Directory\shell\DiffCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInDiffCode}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\DiffCode"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\DiffCode.exe"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\DiffCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\DiffCode.exe"" ""%V"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInDiffCode}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\DiffCode.exe"""; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\DiffCode.exe"" ""%V"""; Tasks: contextmenu
+; DiffCode in a terminal: the user's PATH, or everyone's when installed for everyone; taken out on uninstall (below).
+Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: (not IsAdminInstallMode) and NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
+Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: IsAdminInstallMode and NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
 
 [Run]
-Filename: "{app}\DiffCode.exe"; Description: "{cm:LaunchProgram,DiffCode}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DiffCode.exe"; Description: "{cm:LaunchProgram,DiffCode}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ The PATH this installation adds to: the user's, or everyone's when installed for everyone. }
+function EnvironmentRoot: Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKEY_LOCAL_MACHINE
+  else
+    Result := HKEY_CURRENT_USER;
+end;
+
+function EnvironmentKey: String;
+begin
+  if IsAdminInstallMode then
+    Result := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+  else
+    Result := 'Environment';
+end;
+
+{ Where Folder is in Path (between semicolons, in any case) as a position in ';' + Path + ';', or 0. }
+function PathPosition(Path, Folder: String): Integer;
+begin
+  Result := Pos(';' + Uppercase(Folder) + ';', ';' + Uppercase(Path) + ';');
+end;
+
+function NeedsAddPath(Folder: String): Boolean;
+var
+  Path: String;
+begin
+  if not RegQueryStringValue(EnvironmentRoot, EnvironmentKey, 'Path', Path) then
+    Result := True
+  else
+    Result := (PathPosition(Path, Folder) = 0) and (PathPosition(Path, Folder + '\') = 0);
+end;
+
+{ Takes Folder out of PATH, leaving the rest as it was. }
+procedure RemovePath(Folder: String);
+var
+  Path: String;
+  P: Integer;
+begin
+  if not RegQueryStringValue(EnvironmentRoot, EnvironmentKey, 'Path', Path) then
+    exit;
+  P := PathPosition(Path, Folder);
+  if P = 0 then
+    exit;
+  Path := ';' + Path + ';';
+  Delete(Path, P, Length(Folder) + 1);
+  Path := Copy(Path, 2, Length(Path) - 2);
+  RegWriteExpandStringValue(EnvironmentRoot, EnvironmentKey, 'Path', Path);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RemovePath(ExpandConstant('{app}'));
+end;

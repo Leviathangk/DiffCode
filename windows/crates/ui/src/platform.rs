@@ -50,6 +50,13 @@ pub trait Platform {
     fn open_folder(&mut self, path: &Path) {
         self.reveal(path);
     }
+    /// Opens a folder's repositories in a DiffCode window of their own: DiffCode started again with the folder. That
+    /// one goes back to this window, with a word, when the folder holds no repository (#27).
+    fn open_window(&mut self, folder: &Path) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(folder).spawn();
+        }
+    }
     fn open_url(&mut self, url: &str);
     /// Shows the file selected in the file manager.
     fn reveal(&mut self, path: &Path);
@@ -118,5 +125,9 @@ pub trait Program {
     /// The window is closing at this place; it opens there next time.
     fn save_window_placement(&mut self, placement: (i32, i32, i32, i32, bool)) {
         let _ = placement;
+    }
+    /// Another DiffCode, started with these folders, handed them to this window: add them as projects (#27).
+    fn open_folders(&mut self, folders: Vec<PathBuf>) {
+        let _ = folders;
     }
 }

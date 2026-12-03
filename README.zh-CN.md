@@ -85,6 +85,13 @@ dif                     # 打开当前目录所在的仓库
 dif ~/work/app ~/work/lib
 ```
 
+`dif` 会把仓库加进项目列表。想让一个文件夹单独开一个窗口（只显示它里面的仓库，不动项目列表），可以在访达里右键这个文件夹，选「服务 → 在 DiffCode 中打开」；也可以在「设置 → 命令行」里安装 `diffcode` 命令：
+
+```bash
+diffcode                # 打开当前所在的文件夹
+diffcode ~/work/app     # 同一个仓库再次打开，会切回它已有的窗口
+```
+
 ### Windows
 
 **[下载安装包](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe)** 并运行。安装到当前账户，不需要管理员权限；有新版本时应用会提示。不想用安装包，也可以解压 [`DiffCode-windows-x64.zip`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-windows-x64.zip) 直接运行 `DiffCode.exe`。需要 64 位 Windows 10（1809）或 Windows 11，以及 [Git for Windows](https://git-scm.com/download/win)。
@@ -92,6 +99,8 @@ dif ~/work/app ~/work/lib
 安装包没有做代码签名（证书每年都要花钱），所以第一次运行时 SmartScreen 可能提示「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」即可。校验和在[发布页](https://github.com/ihou/DiffCode/releases/latest)的 `SHA256SUMS-windows.txt` 里，每个版本都由 GitHub Actions 从打了标签的源码构建。
 
 Windows 版是用 Rust 写的原生 Win32 应用，代码在 [`windows/`](windows/PORTING.md)。功能和 Mac 版一致；快捷键沿用 IDE 的 Windows 键位（Mac 上的 `⌘` 换成 `Ctrl`），按 `Ctrl+/` 查看全部。内置终端运行 PowerShell 或 cmd。
+
+用安装包安装后，在资源管理器的地址栏里输入 `DiffCode`，会把正在看的文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。安装时还可以选择在文件夹的右键菜单里加上「在 DiffCode 中打开」（Windows 11 在「显示更多选项」里），以及把 DiffCode 加入 `PATH`，之后在终端里可以用 `DiffCode [文件夹]`；在终端里不带文件夹运行时，打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
 
 ### Linux
 
@@ -103,6 +112,8 @@ DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 
 ```
 
 需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。暂时没有自动更新：运行新下载的 `install.sh` 即可更新。校验和在 `SHA256SUMS-linux.txt` 里。
+
+在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。
 
 自己构建：需要 Rust 1.85 及以上、pkg-config 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev`），然后在 [`windows/`](windows/PORTING.md) 里运行 `cargo build --release -p diffcode`。
 
