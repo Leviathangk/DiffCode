@@ -167,6 +167,9 @@ private final class Pane {
     let hits: RectGroup
     let currentHit: RectGroup
     let selection: RectGroup
+    /// The bars standing in for folded unchanged code, and the one under the pointer.
+    let foldBars: RectGroup
+    let hoveredFoldBar: RectGroup
 
     var gutterTiles: [Int: TileLayer] = [:]
     var textTiles: [TileKey: TileLayer] = [:]
@@ -180,6 +183,8 @@ private final class Pane {
         let band = self.band, text = self.text
         lines = (0..<3).map { _ in RectGroup(host: band, z: 0) }
         excluded = RectGroup(host: band, z: 0.5)
+        foldBars = RectGroup(host: band, z: 0.25)
+        hoveredFoldBar = RectGroup(host: band, z: 0.3)
         marks = (0..<3).map { _ in RectGroup(host: band, z: 1) }
         bars = (0..<2).map { _ in RectGroup(host: band, z: 6) }
         words = (0..<3).map { _ in RectGroup(host: text, z: 0) }
@@ -213,7 +218,7 @@ private final class Pane {
     }
 
     func clearDecor() {
-        (lines + marks + bars + words + [excluded, hits, currentHit, selection]).forEach { $0.clear() }
+        (lines + marks + bars + words + [excluded, hits, currentHit, selection, foldBars, hoveredFoldBar]).forEach { $0.clear() }
         focus.isHidden = true
         decorRows = 0..<0
     }
@@ -282,6 +287,55 @@ final class CodeCanvasView: NSView {
     /// Something the wrapping depends on may have changed (size, mode, document, hunks…): check before use.
     private var wrapStale = true
 
+    /// Unchanged code more than `foldContext` lines from a change is folded away behind a bar that unfolds it.
+    var foldsUnchanged = false {
+        didSet {
+            guard foldsUnchanged != oldValue else { return }
+            foldExpansions = []
+            foldsChanged()
+        }
+    }
+    /// How many unchanged lines stay in view on each side of a change when unchanged code is folded.
+    var foldContext = 3 {
+        didSet { if foldContext != oldValue, foldsUnchanged { foldsChanged() } }
+    }
+    /// Lines of the right side unfolded by hand; they stay unfolded while the file is shown.
+    private(set) var foldExpansions: [Range<Int>] = []
+    /// The fold whose bar is under the pointer.
+    private var hoveredFold: Int? {
+        didSet { if hoveredFold != oldValue { invalidate(.decor) } }
+    }
+    private var foldLabels: [Int: CTLine] = [:]
+
+    private func foldsChanged() {
+        hoveredFold = nil
+        wrapStore.needsLayout = true
+        wrapStale = true
+        panes.forEach { $0.dropTiles() }
+        container?.updateDocumentSize()
+        invalidate(.everything)
+    }
+
+    /// The folds now in effect, in the order they come.
+    var folds: [Fold] { wrap?.folds ?? [] }
+
+    /// Unfolds a fold, for as long as the file is shown.
+    func unfold(_ index: Int) {
+        guard let folds = wrap?.folds, folds.indices.contains(index) else { return }
+        foldExpansions.append(folds[index].lines)
+        foldsChanged()
+    }
+
+    /// Unfolds whatever fold holds a line of a side, so that it can be shown; true if there was one.
+    @discardableResult
+    func unfold(line: Int, side: Side) -> Bool {
+        guard let wrap, !wrap.folds.isEmpty, let doc = document else { return false }
+        let right = side == .right ? line : doc.rightLine(forLine: line, side: side)
+        guard let index = wrap.fold(rightLine: right) else { return false }
+        unfold(index)
+        return true
+    }
+
     var scrollOrigin: CGPoint = .zero {
         didSet {
             guard scrollOrigin != oldValue else { return }
@@ -292,7 +346,12 @@ final class CodeCanvasView: NSView {
     }
 
     var selection: TextSelection? {
-        didSet { if selection != oldValue { invalidate(.selection) } }
+        didSet {
+            guard selection != oldValue else { return }
+            invalidate(.selection)
+            // A fold never hides where the selection ends (the caret, a line jumped to, a search hit).
+            if foldsUnchanged, let sel = selection, let index = wrap?.fold(sel.pane, row: sel.head.row) { unfold(index) }
+        }
     }
 
     var focusedHunk: Int? {
@@ -521,7 +580,9 @@ final class CodeCanvasView: NSView {
         return doc.isPlainFile ? .single : requestedMode
     }
 
-    func setDocument(_ doc: DiffDocument?, mode: Mode) {
+    /// - Parameter keepFolds: the same file again: what was unfolded by hand stays unfolded.
+    func setDocument(_ doc: DiffDocument?, mode: Mode, keepFolds: Bool = false) {
+        if !keepFolds { foldExpansions = [] }
         document = doc
         editor = nil
         annotations = nil
@@ -586,6 +647,7 @@ final class CodeCanvasView: NSView {
         numberCache.removeAll()
         signLines.removeAll()
         annotationLabels.removeAll()
+        foldLabels.removeAll()
         cachedParagraphStyle = nil
     }
 
@@ -685,11 +747,12 @@ final class CodeCanvasView: NSView {
 
     // MARK: Wrapping
 
-    /// The wrapping, brought up to date; nil when lines do not wrap, and every row is then one line tall.
+    /// The wrapping and folding, brought up to date; nil when lines do not wrap and nothing is folded, and every
+    /// row is then one line tall.
     private var wrap: WrapLayout? {
-        guard wrapsLines, let doc = document, case .text = doc.content else { return nil }
+        guard wrapsLines || foldsUnchanged, let doc = document, case .text = doc.content else { return nil }
         if wrapStale { refreshWrap(doc) }
-        return wrapStore
+        return wrapsLines || !wrapStore.folds.isEmpty ? wrapStore : nil
     }
 
     /// How far a side's text may run before it breaks, in the current mode.
@@ -704,7 +767,7 @@ final class CodeCanvasView: NSView {
     private func refreshWrap(_ doc: DiffDocument) {
         wrapStale = false
         var changed = false
-        for side in [Side.left, .right] {
+        for side in [Side.left, .right] where wrapsLines {
             let width = wrapWidth(side)
             let count = doc.buffer(side).lines.count
             guard width != wrapStore.widths[side.rawValue] || wrapStore.breaks[side.rawValue].count != count else { continue }
@@ -717,7 +780,12 @@ final class CodeCanvasView: NSView {
             }
         }
         if changed || wrapStore.needsLayout {
-            wrapStore.build(doc, mode: mode)
+            var folds = foldsUnchanged ? Fold.folds(doc, mode: mode, context: foldContext, expanded: foldExpansions) : []
+            // Folding never hides where the selection ends: that fold stays open.
+            if let sel = selection, let index = folds.firstIndex(where: { $0.rows[mode == .sideBySide ? sel.pane.rawValue : 1].contains(sel.head.row) }) {
+                foldExpansions.append(folds.remove(at: index).lines)
+            }
+            wrapStore.build(doc, mode: mode, folds: folds)
             // Rows moved, so what was drawn for them is in the wrong place, and the scroll space changed height
             // (outside of whatever asked, which may be in the middle of drawing).
             dirty.formUnion(.everything)
@@ -902,13 +970,21 @@ final class CodeCanvasView: NSView {
         let last = doc.right.lines.count - 1
         var steps = delta
         while steps > 0 {
-            if sub + 1 < wrap.rows(.right, line) { sub += 1 } else if line < last { line += 1; sub = 0 } else {
+            let next = lineStepping(from: line, by: 1)
+            if sub + 1 < wrap.rows(.right, line) { sub += 1 } else if next == line { break } else if next <= last {
+                line = next
+                sub = 0
+            } else {
                 return TextPosition(row: last, column: doc.right.lines[last].utf16.count)
             }
             steps -= 1
         }
         while steps < 0 {
-            if sub > 0 { sub -= 1 } else if line > 0 { line -= 1; sub = wrap.rows(.right, line) - 1 } else {
+            let next = lineStepping(from: line, by: -1)
+            if sub > 0 { sub -= 1 } else if next == line { break } else if next >= 0 {
+                line = next
+                sub = wrap.rows(.right, line) - 1
+            } else {
                 return TextPosition(row: 0, column: 0)
             }
             steps += 1
@@ -1009,7 +1085,7 @@ final class CodeCanvasView: NSView {
         let lh = codeFont.lineHeight
         let height = CGFloat(scrollUnits) * lh + bottomPadding
         // Wrapped lines fit the width: nothing to scroll sideways to.
-        if wrap != nil { return CGSize(width: viewport.width, height: max(height, viewport.height)) }
+        if wrapsLines { return CGSize(width: viewport.width, height: max(height, viewport.height)) }
         let columns: Int
         let available: CGFloat
         switch mode {
@@ -1202,6 +1278,16 @@ final class CodeCanvasView: NSView {
         return line
     }
 
+    /// What a fold's bar says: how many lines it holds.
+    private func foldLabel(_ count: Int) -> CTLine {
+        if let line = foldLabels[count] { return line }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: L("⋯  \(count) unchanged lines", "⋯  \(count) 行未变更"),
+            attributes: [.font: codeFont.font, Self.colorKey: theme.gutterTextStrong, .ligature: 0]))
+        foldLabels[count] = line
+        return line
+    }
+
     private func signLine(added: Bool) -> CTLine {
         if signLines.isEmpty {
             signLines = [
@@ -1287,9 +1373,24 @@ final class CodeCanvasView: NSView {
         let lastRow = min(count - 1, wrap.row(pane, atUnit: endUnit - 1))
         guard firstRow <= lastRow else { return }
 
+        // Folded without wrapping, text still scrolls sideways, through columns of tiles.
+        let columnShift = wrapsLines ? 0 : CGFloat(tile.column) * tileWidth
         switch tile.kind {
         case .text:
-            for row in firstRow...lastRow {
+            var row = firstRow
+            while row <= lastRow {
+                if let index = wrap.fold(pane, row: row) {
+                    // A fold's bar says how much it holds; its lines are not drawn.
+                    let fold = wrap.folds[index], rows = fold.rows[pane.rawValue]
+                    let unit = wrap.top(pane, rows.lowerBound)
+                    if row == rows.lowerBound, unit >= firstUnit, unit < endUnit {
+                        ctx.textPosition = CGPoint(x: textInset - columnShift, y: CGFloat(unit - firstUnit) * lh + codeFont.baseline)
+                        CTLineDraw(foldLabel(fold.lines.count), ctx)
+                    }
+                    row = rows.upperBound
+                    continue
+                }
+                defer { row += 1 }
                 guard let src = source(pane: pane, row: row) else { continue }
                 let line = ctLine(src.side, src.line)
                 let top = wrap.top(pane, row)
@@ -1298,7 +1399,7 @@ final class CodeCanvasView: NSView {
                     guard unit >= firstUnit, unit < endUnit else { continue }
                     let span = wrap.span(src.side, src.line, sub: sub)
                     let x0 = rowPlacement(src.side, src.line, line, span, sub: sub).origin
-                    ctx.textPosition = CGPoint(x: textInset - x0, y: CGFloat(unit - firstUnit) * lh + codeFont.baseline)
+                    ctx.textPosition = CGPoint(x: textInset - x0 - columnShift, y: CGFloat(unit - firstUnit) * lh + codeFont.baseline)
                     if span == 0..<Int.max {
                         CTLineDraw(line, ctx)
                     } else {
@@ -1309,7 +1410,13 @@ final class CodeCanvasView: NSView {
         case .gutter:
             let shift = pane == .right ? annotationWidth : 0
             let numberWidth = unifiedNumberWidth
-            for row in firstRow...lastRow {
+            var row = firstRow
+            while row <= lastRow {
+                if let index = wrap.fold(pane, row: row) {
+                    row = wrap.folds[index].rows[pane.rawValue].upperBound
+                    continue
+                }
+                defer { row += 1 }
                 let top = wrap.top(pane, row)
                 let y = CGFloat(top - firstUnit) * lh
                 let first = top >= firstUnit
@@ -1458,7 +1565,16 @@ final class CodeCanvasView: NSView {
     private func contentWidth(_ pane: Pane, tile index: Int, rows: Range<Int>) -> CGFloat {
         if let cached = pane.contentWidths[index] { return cached }
         var widest = 0.0
-        for row in rows {
+        let wrap = self.wrap
+        var row = rows.lowerBound
+        while row < rows.upperBound {
+            if let wrap, let index = wrap.fold(pane.side, row: row) {
+                let fold = wrap.folds[index], folded = fold.rows[pane.side.rawValue]
+                if row == folded.lowerBound { widest = max(widest, CTLineGetTypographicBounds(foldLabel(fold.lines.count), nil, nil, nil)) }
+                row = folded.upperBound
+                continue
+            }
+            defer { row += 1 }
             guard let src = source(pane: pane.side, row: row) else { continue }
             widest = max(widest, CTLineGetTypographicBounds(ctLine(src.side, src.line), nil, nil, nil))
         }
@@ -1469,8 +1585,8 @@ final class CodeCanvasView: NSView {
 
     /// Creates the tiles that just scrolled into view and releases the ones that left.
     private func updateTiles(_ pane: Pane, top: CGFloat, x: CGFloat) {
-        // Rows of tiles hold `tileRows` lines each, or with wrapping that many visual rows.
-        let wrapped = wrap != nil
+        // Rows of tiles hold `tileRows` lines each, or with wrapping or folding that many visual rows.
+        let layout = wrap
         let count = paneUnits(pane.side)
         guard count > 0 else { pane.dropTiles(); return }
         let lh = codeFont.lineHeight
@@ -1504,8 +1620,16 @@ final class CodeCanvasView: NSView {
                 pane.gutterTiles[index] = makeTile(.gutter, pane: pane, index: index, column: 0,
                                                    frame: CGRect(x: gutter.x, y: y, width: gutter.width, height: height))
             }
-            // Wrapped text keeps within the text area.
-            let content = wrapped ? pane.text.bounds.width : contentWidth(pane, tile: index, rows: rows)
+            // Wrapped text keeps within the text area; folded, a tile's visual rows are some of the lines it reaches.
+            let content: CGFloat
+            if wrapsLines {
+                content = pane.text.bounds.width
+            } else if let layout {
+                let lines = layout.row(pane.side, atUnit: rows.lowerBound)..<(layout.row(pane.side, atUnit: rows.upperBound - 1) + 1)
+                content = contentWidth(pane, tile: index, rows: lines)
+            } else {
+                content = contentWidth(pane, tile: index, rows: rows)
+            }
             for column in firstColumn...lastColumn {
                 let key = TileKey(index: index, column: column)
                 guard pane.textTiles[key] == nil else { continue }
@@ -1776,9 +1900,18 @@ final class CodeCanvasView: NSView {
         for key in Array(lineCacheNew.keys) where key & 1 == Side.right.rawValue && stale(key >> 1) { lineCacheNew.removeValue(forKey: key) }
         for key in Array(lineCacheOld.keys) where key & 1 == Side.right.rawValue && stale(key >> 1) { lineCacheOld.removeValue(forKey: key) }
 
+        if foldsUnchanged {
+            // What was unfolded by hand moves with the lines around it.
+            for outcome in outcomes { foldExpansions = foldExpansions.map { Self.shift($0, by: outcome.raw) } }
+        }
         if wrapsLines {
             updateWrap(after: outcomes)
             // Rows below the edit move, and side by side the lines paired with the edited ones may change height.
+            panes.forEach { $0.dropTiles() }
+        } else if foldsUnchanged {
+            // The folds follow the changes as they grow and shrink.
+            wrapStore.needsLayout = true
+            wrapStale = true
             panes.forEach { $0.dropTiles() }
         } else if mode == .unified || gutterDigits != gutterDigitsBefore {
             // Rows of the unified view interleave both sides and move with every hunk; a wider gutter moves everything.
@@ -1822,6 +1955,39 @@ final class CodeCanvasView: NSView {
         container?.updateDocumentSize()
     }
 
+    /// A range of lines of the right side, after an edit of them.
+    static func shift(_ range: Range<Int>, by edit: LineEdit) -> Range<Int> {
+        let end = edit.start + edit.removed
+        func map(_ line: Int, upper: Bool) -> Int {
+            if line <= edit.start { return line }
+            if line >= end { return line + edit.delta }
+            return upper ? edit.start + edit.inserted : edit.start
+        }
+        let lower = map(range.lowerBound, upper: false)
+        return lower..<max(lower, map(range.upperBound, upper: true))
+    }
+
+    /// The line of the right side `delta` lines up or down from `line`, passing over folded lines; like
+    /// `line + delta` (it may be past either end) when nothing is folded. A fold that runs to either end of the
+    /// file stops it at the last line before.
+    func lineStepping(from line: Int, by delta: Int) -> Int {
+        guard let wrap, !wrap.folds.isEmpty, let doc = document else { return line + delta }
+        var line = line, steps = delta
+        let last = doc.right.lines.count - 1
+        while steps != 0 {
+            let step = steps > 0 ? 1 : -1
+            var next = line + step
+            if let index = wrap.fold(rightLine: next) {
+                next = step > 0 ? wrap.folds[index].lines.upperBound : wrap.folds[index].lines.lowerBound - 1
+                if next < 0 || next > last { return line }
+            }
+            line = next
+            steps -= step
+            if line < 0 || line > last { return line + steps }
+        }
+        return line
+    }
+
     /// Finds again where the lines that edits rewrote break; the rest keep theirs.
     private func updateWrap(after outcomes: [EditorSession.Outcome]) {
         guard let doc = document else { return }
@@ -1859,7 +2025,7 @@ final class CodeCanvasView: NSView {
         if let focused = focusedHunk, focused >= doc.hunks.count { focusedHunk = nil }
         rebuildHunkRows()
         if mode == .unified { panes[1].dropTiles() }
-        if wrapsLines {
+        if wrapsLines || foldsUnchanged {
             // Lines pair up differently around the new changes, and the rows move with them.
             wrapStore.needsLayout = true
             wrapStale = true
@@ -2035,11 +2201,23 @@ final class CodeCanvasView: NSView {
             break
         }
 
+        let layout = wrap
+        var foldBars: [CGRect] = [], hoveredBar: [CGRect] = []
+        if let layout, mode != .single {
+            for (index, fold) in layout.folds.enumerated() {
+                let row = fold.rows[pane.side.rawValue].lowerBound
+                guard row >= rows.lowerBound else { continue }
+                guard row < rows.upperBound else { break }
+                let rect = CGRect(x: 0, y: rowY(pane.side, row), width: bandWidth, height: lh)
+                if index == hoveredFold { hoveredBar.append(rect) } else { foldBars.append(rect) }
+            }
+        }
+
         var hits: [CGRect] = [], current: [CGRect] = []
         if !matchesByLine[0].isEmpty || !matchesByLine[1].isEmpty {
             let active = currentMatch >= 0 && currentMatch < matches.count ? matches[currentMatch] : nil
             for row in rows where hits.count < 2000 {
-                guard let src = source(pane: pane.side, row: row),
+                guard layout?.isFolded(pane.side, row: row) != true, let src = source(pane: pane.side, row: row),
                       let ranges = matchesByLine[src.side.rawValue][src.line] else { continue }
                 appendRects(ranges, side: src.side, line: src.line, row: row, pane: pane.side, to: &hits)
                 if let active, active.side == src.side, active.line == src.line {
@@ -2056,7 +2234,7 @@ final class CodeCanvasView: NSView {
             case .single: if focus.side == .right { focusRow = focus.line }
             }
         }
-        if let focusRow {
+        if let focusRow, layout?.isFolded(pane.side, row: focusRow) != true {
             let text = textRect(pane.side)
             pane.focus.isHidden = false
             pane.focus.backgroundColor = theme.focusLine
@@ -2076,6 +2254,8 @@ final class CodeCanvasView: NSView {
         pane.excluded.set(excluded, color: theme.background.copy(alpha: 0.62) ?? theme.background)
         pane.hits.set(hits, color: theme.searchMatch, radius: 2.5)
         pane.currentHit.set(current, color: theme.searchCurrent, radius: 2.5)
+        pane.foldBars.set(foldBars, color: theme.text.copy(alpha: theme.isDark ? 0.07 : 0.05) ?? theme.separator)
+        pane.hoveredFoldBar.set(hoveredBar, color: theme.text.copy(alpha: theme.isDark ? 0.14 : 0.1) ?? theme.separator)
     }
 
     /// Rectangles over the lines of `lines` (shown from `row` on) that stay out of the commit, one per run of them.
@@ -2107,8 +2287,9 @@ final class CodeCanvasView: NSView {
             let lh = codeFont.lineHeight
             let first = max(rows.lowerBound, lower.row), last = min(rows.upperBound - 1, upper.row)
             if first <= last {
+                let wrap = self.wrap
                 for row in first...last {
-                    guard let src = source(pane: pane.side, row: row) else { continue }
+                    guard wrap?.isFolded(pane.side, row: row) != true, let src = source(pane: pane.side, row: row) else { continue }
                     let layout = ctLine(src.side, src.line)
                     if let wrap, wrap.rows(src.side, src.line) > 1 {
                         appendWrappedSelection(wrap, src, row: row, pane: pane.side, from: row == lower.row ? lower.column : 0,
@@ -2567,10 +2748,14 @@ final class CodeCanvasView: NSView {
         if tick != hoveredTick { hoveredTick = tick }
         let conflict = point.flatMap(conflictHit(at:))
         if conflict?.block != hoveredConflict?.block || conflict?.choice != hoveredConflict?.choice { hoveredConflict = conflict }
+        let fold = hit == nil && tick == nil && conflict == nil ? point.flatMap(foldHit(at:)) : nil
+        if fold != hoveredFold { hoveredFold = fold }
         // The canvas is one big text cursor rectangle; over a button or a commit it should look clickable.
         guard let point else { return }
         if hit != nil || tick != nil || conflict != nil {
             NSCursor.arrow.set()
+        } else if fold != nil {
+            NSCursor.pointingHand.set()
         } else if let divider = dividerRect, divider.contains(point) {
             ResizeAxis.columns.cursor.set()
         } else if line != nil {
@@ -2622,6 +2807,25 @@ final class CodeCanvasView: NSView {
 
     // MARK: Hit testing and selection
 
+    /// The fold whose bar is under a point, if one is.
+    func foldHit(at point: CGPoint) -> Int? {
+        guard let wrap, !wrap.folds.isEmpty, point.x >= 0, point.x < bounds.width - rulerWidth,
+              dividerRect?.contains(point) != true else { return nil }
+        let side = pane(at: point)
+        let scroll = resolveScroll()
+        return wrap.foldBar(side, row: rowAt(side, y: point.y + (side == .left ? scroll.left : scroll.right)))
+    }
+
+    /// Where a fold's bar is, in the canvas's coordinates, if it is in view (for the debug hooks).
+    func foldBarRect(_ index: Int, side: Side = .right) -> CGRect? {
+        guard let wrap, wrap.folds.indices.contains(index) else { return nil }
+        let pane: Side = mode == .sideBySide ? side : .right
+        let y = rowY(pane, wrap.folds[index].rows[pane.rawValue].lowerBound) - (pane == .left ? resolveScroll().left : resolveScroll().right)
+        let band = bandRect(pane)
+        let rect = CGRect(x: band.minX, y: y, width: band.width, height: codeFont.lineHeight)
+        return rect.intersects(bounds) ? rect : nil
+    }
+
     private func pane(at point: CGPoint) -> Side {
         guard mode == .sideBySide else { return .right }
         return point.x < paneWidth + connectorWidth / 2 ? .left : .right
@@ -2636,6 +2840,14 @@ final class CodeCanvasView: NSView {
         let rawRow = rowAt(pane, y: y)
         if rawRow < 0 { return TextPosition(row: 0, column: 0) }
         let row = min(rawRow, count - 1)
+        if let wrap, let index = wrap.foldBar(pane, row: row) {
+            // On a fold's bar (a selection dragged across it): the start of the line after the fold, or the end of the
+            // one before it, so that the selection takes in what is folded without unfolding it.
+            let folded = wrap.folds[index].rows[pane.rawValue]
+            if folded.upperBound < count { return TextPosition(row: folded.upperBound, column: 0) }
+            guard folded.lowerBound > 0 else { return nil }
+            return TextPosition(row: folded.lowerBound - 1, column: rowText(pane: pane, row: folded.lowerBound - 1).length)
+        }
         guard let src = source(pane: pane, row: row) else { return nil }
         let line = ctLine(src.side, src.line)
         if rawRow >= count {
@@ -2700,6 +2912,11 @@ final class CodeCanvasView: NSView {
                 draggingDivider = point.x - divider.minX
                 ResizeAxis.columns.cursor.set()
             }
+            return
+        }
+        if let fold = foldHit(at: point) {
+            // A fold's bar unfolds it.
+            unfold(fold)
             return
         }
         if annotationWidth > 0, point.x >= annotationX, point.x < annotationX + annotationWidth {
@@ -3130,7 +3347,7 @@ final class CodeScrollContainer: NSView {
     func show(_ doc: DiffDocument?, mode: CodeCanvasView.Mode, preserveScroll: Bool) {
         animationTimer?.invalidate()
         let origin = scrollView.contentView.bounds.origin
-        canvas.setDocument(doc, mode: mode)
+        canvas.setDocument(doc, mode: mode, keepFolds: preserveScroll)
         updateDocumentSize()
         if preserveScroll {
             setOrigin(CGPoint(x: min(origin.x, maxScrollX), y: min(origin.y, maxScrollY)))

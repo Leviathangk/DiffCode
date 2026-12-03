@@ -10,6 +10,8 @@ use crate::core::lang::l;
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
 pub const CODE_FONT_RANGE: (f32, f32) = (9.0, 24.0);
 pub const TERMINAL_FONT_RANGE: (f32, f32) = (9.0, 24.0);
+/// Unchanged lines kept on each side of a change when unchanged code is folded.
+pub const FOLD_CONTEXT_RANGE: (usize, usize) = (0, 20);
 /// The sidebar holds the project list and the file tree, so it may grow wider than a plain list.
 pub const SIDEBAR_RANGE: (f32, f32) = (200.0, 480.0);
 /// The commit message box with its button row; dragged by the line above it.
@@ -98,6 +100,9 @@ pub struct Settings {
     pub unified: bool,
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     pub wrap_lines: bool,
+    /// Fold unchanged code away, keeping `fold_context` lines on each side of every change (#22).
+    pub fold_unchanged: bool,
+    pub fold_context: usize,
     pub ignore_whitespace: bool,
     pub flat_list: bool,
     pub sidebar_width: f32,
@@ -193,6 +198,8 @@ impl Default for Settings {
             terminal_font: None,
             unified: false,
             wrap_lines: false,
+            fold_unchanged: false,
+            fold_context: 3,
             ignore_whitespace: false,
             flat_list: false,
             sidebar_width: 240.0,
@@ -268,6 +275,10 @@ impl Settings {
         s.terminal_font = name("terminalFont");
         s.unified = b("unified").unwrap_or(false);
         s.wrap_lines = b("wrapLines").unwrap_or(false);
+        s.fold_unchanged = b("foldUnchanged").unwrap_or(false);
+        if let Some(v) = map.get("foldContext").and_then(|v| v.parse::<usize>().ok()) {
+            s.fold_context = v.clamp(FOLD_CONTEXT_RANGE.0, FOLD_CONTEXT_RANGE.1);
+        }
         s.ignore_whitespace = b("ignoreWhitespace").unwrap_or(false);
         s.flat_list = b("flatList").unwrap_or(false);
         if let Some(v) = f("sidebarWidth") {
@@ -332,6 +343,8 @@ impl Settings {
         }
         put("unified", self.unified.to_string());
         put("wrapLines", self.wrap_lines.to_string());
+        put("foldUnchanged", self.fold_unchanged.to_string());
+        put("foldContext", self.fold_context.to_string());
         put("ignoreWhitespace", self.ignore_whitespace.to_string());
         put("flatList", self.flat_list.to_string());
         put("sidebarWidth", self.sidebar_width.to_string());
@@ -457,6 +470,8 @@ mod tests {
         s.scheme = "custom:My Theme".into();
         s.unified = true;
         s.wrap_lines = true;
+        s.fold_unchanged = true;
+        s.fold_context = 5;
         s.ui_font_size = 15.0;
         s.projects = vec![PathBuf::from("C:\\work\\a"), PathBuf::from("D:\\b c")];
         s.selected_project = Some(PathBuf::from("D:\\b c"));

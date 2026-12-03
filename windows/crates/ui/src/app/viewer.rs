@@ -617,8 +617,10 @@ impl Viewer {
     }
 
     fn reveal_match(&mut self, m: &SearchMatch) {
+        // A hit in folded code unfolds it; where it lands waits for the rows to be laid out again.
+        let unfolded = self.canvas.unfold_line(m.line, m.side);
         let row = self.canvas.row_for_line(m.line, m.side);
-        if !self.canvas.shows_row(row, 2, 4) {
+        if unfolded || !self.canvas.shows_row(row, 2, 4) {
             self.canvas.scroll_to_row(row, 0.4, true);
         }
         self.detached_from_focus = true;

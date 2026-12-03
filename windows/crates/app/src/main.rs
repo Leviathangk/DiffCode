@@ -101,7 +101,7 @@ fn main() {
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
-    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
+    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
 /// `--solarized` draws the gallery and the diff renders in Solarized; the app takes its scheme from its settings.
@@ -153,6 +153,10 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         None => canvas.position_when_laid_out(InitialPosition::Change { last: false }),
     }
     canvas.set_wraps_lines(has("--wrap"));
+    if let Some(context) = flag("--fold").and_then(|n| n.parse().ok()) {
+        canvas.set_fold_context(context);
+        canvas.set_folds_unchanged(true);
+    }
     if has("--blame") {
         let blame = diffcode_ui::core::history::blame(&path, flag("--commit").as_deref(), &root).expect("blame");
         let lines = canvas.document().map_or(0, |d| d.right.len());
@@ -211,6 +215,15 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
             events.push(Some(Event::MouseMove(diffcode_ui::geom::Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))));
         }
         events.push(Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }));
+    }
+    if let Some(at) = flag("--click").as_deref().and_then(point) {
+        use diffcode_ui::input::{Modifiers, MouseButton};
+        events.push(Some(Event::MouseMove(at)));
+        events.push(Some(Event::MouseDown { pos: at, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        events.push(Some(Event::MouseUp { pos: at, button: MouseButton::Left, mods: Modifiers::NONE }));
+    }
+    if let Some(at) = flag("--mouse").as_deref().and_then(point) {
+        events.push(Some(Event::MouseMove(at)));
     }
     events.push(None);
     events.push(None);

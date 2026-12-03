@@ -727,6 +727,13 @@ struct SettingsView: View {
                     stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
                 }
             }
+            row(L("Lines kept around changes when collapsed", "折叠时变更前后保留的行数")) {
+                HStack(spacing: 8) {
+                    IconButton(symbol: "minus", help: L("Fewer", "减少")) { store.viewer.changeFoldContext(by: -1) }
+                    Text("\(settings.foldContext)").font(.ui(size: 12.5, design: .rounded)).frame(width: UI.s(44))
+                    IconButton(symbol: "plus", help: L("More", "增加")) { store.viewer.changeFoldContext(by: 1) }
+                }
+            }
             row(L("Default view", "默认视图")) {
                 Picker("", selection: $settings.unified) {
                     Text(L("Side-by-side", "并排")).tag(false)

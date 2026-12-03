@@ -303,6 +303,8 @@ impl App {
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
+        viewer.canvas.set_fold_context(settings.fold_context);
+        viewer.canvas.set_folds_unchanged(settings.fold_unchanged);
         viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
         let themes = themes::Themes::load(&settings.scheme, settings.themes_dir().as_deref());
         App {
@@ -1662,6 +1664,24 @@ impl App {
         self.settings.wrap_lines = !self.settings.wrap_lines;
         self.settings.save();
         self.viewer.canvas.set_wraps_lines(self.settings.wrap_lines);
+    }
+
+    /// Folds unchanged code away, or shows it all again (#22); the line being looked at stays in view.
+    pub fn toggle_folding(&mut self) {
+        self.settings.fold_unchanged = !self.settings.fold_unchanged;
+        self.settings.save();
+        self.viewer.canvas.set_folds_unchanged(self.settings.fold_unchanged);
+    }
+
+    /// Keeps more or fewer unchanged lines around each change when folding.
+    pub fn change_fold_context(&mut self, delta: isize) {
+        let (lo, hi) = settings::FOLD_CONTEXT_RANGE;
+        let context = self.settings.fold_context.saturating_add_signed(delta).clamp(lo, hi);
+        if context != self.settings.fold_context {
+            self.settings.fold_context = context;
+            self.settings.save();
+            self.viewer.canvas.set_fold_context(context);
+        }
     }
 
     pub fn toggle_whitespace(&mut self) {

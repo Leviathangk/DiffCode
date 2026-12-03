@@ -230,6 +230,12 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 app.toggle_wrap();
             }
         }
+        if is_diff && fits(right, 1.0) {
+            let folds = app.settings.fold_unchanged;
+            if icon_button(ui, Id::new("viewer-fold"), next(&mut right), Icon::ArrowMinimizeVertical, &l("Collapse Unchanged Lines", "折叠未变更的行"), true, folds).clicked {
+                app.toggle_folding();
+            }
+        }
         if is_diff && fits(right, 3.0) {
             divider(ui, &mut right);
             let ws = app.settings.ignore_whitespace;

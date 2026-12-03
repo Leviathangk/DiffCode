@@ -1,8 +1,10 @@
-//! Soft wrapping for the code canvas: where long lines break into visual rows, and where every row of each pane
-//! starts once rows can be more than one line tall.
+//! Soft wrapping and folding for the code canvas: where long lines break into visual rows, which unchanged rows are
+//! folded away, and where every row of each pane starts once rows can be other than one line tall.
 //!
-//! Positions are counted in visual rows ("units"); a unit is one line height. Without wrapping a row is one unit,
-//! and the canvas does not use this at all.
+//! Positions are counted in visual rows ("units"); a unit is one line height. Without wrapping or folding a row is
+//! one unit, and the canvas does not use this at all.
+//!
+//! A fold's first row is one unit tall, for the bar that stands in for it; its other rows take none.
 //!
 //! Side by side, a pair of lines in an unchanged run is as tall as the taller of the two, so unchanged code stays
 //! level across the divider. A change keeps each side's own heights and spans the taller side, the way it spans
@@ -12,6 +14,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::fold::Fold;
 use super::Mode;
 use crate::core::diff::{DiffDocument, RowKind, Side};
 use crate::core::text_editing::LineEdit;
@@ -81,6 +84,8 @@ pub(super) struct WrapLayout {
     hunk_segments: Vec<usize>,
     /// Units in the whole scroll space.
     pub total: usize,
+    /// The runs of unchanged rows folded away, in order.
+    folds: Vec<Fold>,
 }
 
 impl Default for WrapLayout {
@@ -97,6 +102,7 @@ impl Default for WrapLayout {
             segment_starts: vec![0],
             hunk_segments: Vec::new(),
             total: 0,
+            folds: Vec::new(),
         }
     }
 }
@@ -194,10 +200,11 @@ impl WrapLayout {
 
     // MARK: Building
 
-    pub fn build(&mut self, doc: &DiffDocument, mode: Mode) {
+    pub fn build(&mut self, doc: &DiffDocument, mode: Mode, folds: Vec<Fold>) {
         self.needs_layout = false;
         self.built = true;
         self.side_by_side = mode == Mode::SideBySide;
+        self.folds = folds;
         fn prefix(heights: impl Iterator<Item = usize>) -> Vec<usize> {
             let mut result = vec![0];
             let mut sum = 0;
@@ -207,19 +214,30 @@ impl WrapLayout {
             }
             result
         }
+        let folds = &self.folds;
+        let folded = |mut heights: Vec<usize>, pane: usize| {
+            for fold in folds {
+                let rows = fold.rows[pane].start.min(heights.len())..fold.rows[pane].end.min(heights.len());
+                for row in rows.clone() {
+                    heights[row] = usize::from(row == rows.start);
+                }
+            }
+            heights
+        };
         match mode {
             Mode::Single => {
-                let right = prefix((0..doc.right.len()).map(|l| self.rows(Side::Right, l)));
+                let right = prefix(folded((0..doc.right.len()).map(|l| self.rows(Side::Right, l)).collect(), 1).into_iter());
                 self.total = right.last().copied().unwrap_or(0);
                 self.tops = [vec![0], right];
                 self.segment_starts = vec![0];
                 self.hunk_segments.clear();
             }
             Mode::Unified => {
-                let rows = prefix(doc.unified_rows().iter().map(|r| match r.kind {
+                let heights = doc.unified_rows().iter().map(|r| match r.kind {
                     RowKind::Removed => self.rows(Side::Left, r.left.unwrap_or(0) as usize),
                     _ => self.rows(Side::Right, r.right.unwrap_or(0) as usize),
-                }));
+                });
+                let rows = prefix(folded(heights.collect(), 1).into_iter());
                 self.total = rows.last().copied().unwrap_or(0);
                 self.tops = [vec![0], rows];
                 self.segment_starts = vec![0];
@@ -239,7 +257,7 @@ impl WrapLayout {
                         right[r] = height;
                     }
                 }
-                self.tops = [prefix(left.into_iter()), prefix(right.into_iter())];
+                self.tops = [prefix(folded(left, 0).into_iter()), prefix(folded(right, 1).into_iter())];
                 let mut hunk_segments = vec![0; doc.hunks().len()];
                 let mut starts = Vec::with_capacity(doc.segments().len() + 1);
                 let mut v = 0;
@@ -258,6 +276,40 @@ impl WrapLayout {
                 self.total = v;
             }
         }
+    }
+
+    // MARK: Folds
+
+    pub fn folds(&self) -> &[Fold] {
+        &self.folds
+    }
+
+    /// The fold a row of a pane is in, if it is in one.
+    pub fn fold(&self, pane: Side, row: usize) -> Option<usize> {
+        let p = self.pane_index(pane);
+        let i = self.folds.partition_point(|f| f.rows[p].end <= row);
+        self.folds.get(i).filter(|f| f.rows[p].contains(&row)).map(|_| i)
+    }
+
+    /// Whether a row of a pane is folded away: its text is not drawn (its fold's bar is, on the fold's first row).
+    pub fn is_folded(&self, pane: Side, row: usize) -> bool {
+        self.fold(pane, row).is_some()
+    }
+
+    /// The fold whose bar is on a row of a pane, if one is.
+    pub fn fold_bar(&self, pane: Side, row: usize) -> Option<usize> {
+        self.fold(pane, row).filter(|&i| self.folds[i].rows[self.pane_index(pane)].start == row)
+    }
+
+    /// The rows of a pane a fold takes.
+    pub fn fold_rows(&self, index: usize, pane: Side) -> Range<usize> {
+        self.folds[index].rows[self.pane_index(pane)].clone()
+    }
+
+    /// The fold that holds a line of the right side, if one does.
+    pub fn fold_of_right_line(&self, line: usize) -> Option<usize> {
+        let i = self.folds.partition_point(|f| f.lines.end <= line);
+        self.folds.get(i).filter(|f| f.lines.contains(&line)).map(|_| i)
     }
 
     // MARK: Side-by-side scroll mapping
@@ -603,7 +655,7 @@ mod tests {
                 .collect()
         };
         w.breaks = [breaks(left, doc.left.len()), breaks(right, doc.right.len())];
-        w.build(doc, mode);
+        w.build(doc, mode, Vec::new());
         w
     }
 
@@ -664,7 +716,7 @@ mod tests {
         let d = doc(0, 1, Vec::new()).plain_file();
         let mut w = WrapLayout::default();
         w.breaks[1] = vec![Some(vec![4, 9].into_boxed_slice())];
-        w.build(&d, Mode::Single);
+        w.build(&d, Mode::Single, Vec::new());
         assert_eq!(w.rows(Side::Right, 0), 3);
         assert_eq!(w.span(Side::Right, 0, 0), 0..4);
         assert_eq!(w.span(Side::Right, 0, 1), 4..9);
@@ -673,5 +725,22 @@ mod tests {
         assert_eq!(w.sub(Side::Right, 0, 4), 1);
         assert_eq!(w.sub(Side::Right, 0, 12), 2);
         assert_eq!(w.span(Side::Right, 5, 0), 0..usize::MAX);
+    }
+
+    #[test]
+    fn a_fold_takes_one_row() {
+        let doc = doc(100, 101, vec![Hunk::lines(40, 1, 40, 2)]);
+        let mut w = WrapLayout::default();
+        let folds = super::super::fold::folds(&doc, Mode::SideBySide, 3, &[]);
+        w.build(&doc, Mode::SideBySide, folds);
+        // Left: a bar, 3 + 1 + 3 lines, a bar. Right: a bar, 3 + 2 + 3 lines, a bar.
+        assert_eq!((w.pane_total(Side::Left), w.pane_total(Side::Right), w.total), (9, 10, 10));
+        assert_eq!((w.top(Side::Right, 0), w.top(Side::Right, 36), w.top(Side::Right, 37), w.top(Side::Right, 45)), (0, 1, 1, 9));
+        assert_eq!((w.row_at_unit(Side::Right, 0), w.row_at_unit(Side::Right, 1), w.row_at_unit(Side::Right, 9)), (0, 37, 45));
+        assert_eq!((w.fold_bar(Side::Right, 0), w.fold_bar(Side::Right, 5), w.fold(Side::Right, 5), w.fold(Side::Right, 37)), (Some(0), None, Some(0), None));
+        assert_eq!(w.fold_bar(Side::Left, 44), Some(1));
+        assert_eq!((w.fold_of_right_line(100), w.fold_of_right_line(44)), (Some(1), None));
+        // Unchanged code stays level across the divider: both sides' second bars are at the same height.
+        assert_eq!(w.pane_positions(&doc, 9.0), (8.0, 9.0));
     }
 }

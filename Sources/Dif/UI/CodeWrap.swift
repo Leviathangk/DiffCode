@@ -1,10 +1,12 @@
 import Foundation
 
-/// Soft wrapping for the code canvas: where long lines break into visual rows, and where every row of each pane
-/// starts once rows can be more than one line tall.
+/// Soft wrapping and folding for the code canvas: where long lines break into visual rows, which unchanged rows
+/// are folded away, and where every row of each pane starts once rows can be other than one line tall.
 ///
-/// Positions are counted in visual rows ("units"); a unit is one line height. Without wrapping a row is one unit,
-/// and the canvas does not use this at all.
+/// Positions are counted in visual rows ("units"); a unit is one line height. Without wrapping or folding a row is
+/// one unit, and the canvas does not use this at all.
+///
+/// A fold's first row is one unit tall, for the bar that stands in for it; its other rows take none.
 ///
 /// Side by side, a pair of lines in an unchanged run is as tall as the taller of the two, so unchanged code stays
 /// level across the divider. A change keeps each side's own heights and spans the taller side, the way it spans
@@ -26,6 +28,8 @@ final class WrapLayout {
     private var hunkSegments: [Int] = []
     /// Units in the whole scroll space.
     private(set) var total = 0
+    /// The runs of unchanged rows folded away, in order (see `Fold`).
+    private(set) var folds: [Fold] = []
 
     /// Lines laid out to find their breaks: where each of their UTF-16 offsets lands, by text (see
     /// `CodeCanvasView.laidOutOffsets`), and how many offsets that is.
@@ -95,22 +99,32 @@ final class WrapLayout {
 
     // MARK: Building
 
-    func build(_ doc: DiffDocument, mode: CodeCanvasView.Mode) {
+    func build(_ doc: DiffDocument, mode: CodeCanvasView.Mode, folds: [Fold] = []) {
         needsLayout = false
         sideBySide = mode == .sideBySide
+        self.folds = folds
         func prefix(_ heights: [Int]) -> [Int] {
             var result = [Int](repeating: 0, count: heights.count + 1)
             for (i, h) in heights.enumerated() { result[i + 1] = result[i] + h }
             return result
         }
+        func folded(_ heights: [Int], pane: Int) -> [Int] {
+            guard !folds.isEmpty else { return heights }
+            var heights = heights
+            for fold in folds {
+                let rows = fold.rows[pane].clamped(to: 0..<heights.count)
+                for row in rows { heights[row] = row == rows.lowerBound ? 1 : 0 }
+            }
+            return heights
+        }
         switch mode {
         case .single:
-            tops = [[0], prefix((0..<doc.right.lines.count).map { rows(.right, $0) })]
+            tops = [[0], prefix(folded((0..<doc.right.lines.count).map { rows(.right, $0) }, pane: 1))]
             total = tops[1].last ?? 0
             segmentStarts = [0]
             hunkSegments = []
         case .unified:
-            tops = [[0], prefix(doc.unifiedRows.map { $0.kind == .removed ? rows(.left, Int($0.left)) : rows(.right, Int($0.right)) })]
+            tops = [[0], prefix(folded(doc.unifiedRows.map { $0.kind == .removed ? rows(.left, Int($0.left)) : rows(.right, Int($0.right)) }, pane: 1))]
             total = tops[1].last ?? 0
             segmentStarts = [0]
             hunkSegments = []
@@ -126,7 +140,7 @@ final class WrapLayout {
                     right[r] = height
                 }
             }
-            tops = [prefix(left), prefix(right)]
+            tops = [prefix(folded(left, pane: 0)), prefix(folded(right, pane: 1))]
             var starts: [Int] = []
             starts.reserveCapacity(doc.segments.count + 1)
             hunkSegments = [Int](repeating: 0, count: doc.hunks.count)
@@ -141,6 +155,38 @@ final class WrapLayout {
             segmentStarts = starts
             total = v
         }
+    }
+
+    // MARK: Folds
+
+    /// The fold a row of a pane is in, if it is in one.
+    func fold(_ pane: Side, row: Int) -> Int? {
+        let p = paneIndex(pane)
+        var lo = 0, hi = folds.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if folds[mid].rows[p].upperBound <= row { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < folds.count && folds[lo].rows[p].contains(row) ? lo : nil
+    }
+
+    /// Whether a row of a pane is folded away: its text is not drawn (its fold's bar is, on the fold's first row).
+    func isFolded(_ pane: Side, row: Int) -> Bool { fold(pane, row: row) != nil }
+
+    /// The fold whose bar is on a row of a pane, if one is.
+    func foldBar(_ pane: Side, row: Int) -> Int? {
+        guard let index = fold(pane, row: row), folds[index].rows[paneIndex(pane)].lowerBound == row else { return nil }
+        return index
+    }
+
+    /// The fold that holds a line of the right side, if one does.
+    func fold(rightLine line: Int) -> Int? {
+        var lo = 0, hi = folds.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if folds[mid].lines.upperBound <= line { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < folds.count && folds[lo].lines.contains(line) ? lo : nil
     }
 
     // MARK: Side-by-side scroll mapping
@@ -291,5 +337,61 @@ final class WrapLayout {
             i += 1
         }
         return result.isEmpty ? nil : result
+    }
+}
+
+/// A run of unchanged lines folded away, so that only the changes and a few lines around them show.
+struct Fold: Equatable {
+    /// The rows it takes in each pane (left, right): the lines of that side side by side, and the same rows of the
+    /// unified view in both otherwise.
+    var rows: [Range<Int>]
+    /// The lines of the right side it holds.
+    var lines: Range<Int>
+
+    /// Fewer lines than this are left unfolded: the bar would take nearly the room they do.
+    static let least = 2
+
+    /// The folds for a document: unchanged runs, less `context` lines next to each change, that hold no line of
+    /// `expanded` (lines of the right side unfolded by hand). A file without changes folds whole.
+    static func folds(_ doc: DiffDocument, mode: CodeCanvasView.Mode, context: Int, expanded: [Range<Int>]) -> [Fold] {
+        guard case .text = doc.content, !doc.isPlainFile else { return [] }
+        let context = max(0, context)
+        var folds: [Fold] = []
+        func add(_ rows: [Range<Int>], lines: Range<Int>) {
+            guard lines.count >= least, !expanded.contains(where: { $0.overlaps(lines) }) else { return }
+            folds.append(Fold(rows: rows, lines: lines))
+        }
+        switch mode {
+        case .single:
+            return []
+        case .sideBySide:
+            let segments = doc.segments
+            for (index, s) in segments.enumerated() where s.hunk < 0 {
+                let count = min(s.leftCount, s.rightCount)
+                let lead = index > 0 ? context : 0
+                let trail = index < segments.count - 1 ? context : 0
+                guard count - lead - trail >= least else { continue }
+                let left = (s.leftStart + lead)..<(s.leftStart + count - trail)
+                let right = (s.rightStart + lead)..<(s.rightStart + count - trail)
+                add([left, right], lines: right)
+            }
+        case .unified:
+            let rows = doc.unifiedRows
+            var start = 0
+            while start < rows.count {
+                guard rows[start].kind == .context else { start += 1; continue }
+                var end = start
+                while end < rows.count, rows[end].kind == .context { end += 1 }
+                let lead = start > 0 ? context : 0
+                let trail = end < rows.count ? context : 0
+                if end - start - lead - trail >= least {
+                    let range = (start + lead)..<(end - trail)
+                    let first = Int(rows[range.lowerBound].right), last = Int(rows[range.upperBound - 1].right)
+                    add([range, range], lines: first..<(last + 1))
+                }
+                start = end
+            }
+        }
+        return folds
     }
 }

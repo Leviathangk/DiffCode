@@ -219,6 +219,12 @@ private struct ViewerHeader: View {
                     Divider().frame(height: 14)
                 }
                 if viewer.isTextDocument, shed < .buttons {
+                    if viewer.isDiff {
+                        IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up",
+                                   help: L("Collapse Unchanged Lines", "折叠未变更的行"), isActive: store.settings.foldUnchanged, size: 12.5) {
+                            viewer.toggleFolding()
+                        }
+                    }
                     IconButton(symbol: "arrow.turn.down.left", help: L("Soft-Wrap Lines", "自动换行"), isActive: store.settings.wrapLines, size: 12.5) {
                         viewer.toggleWrap()
                     }

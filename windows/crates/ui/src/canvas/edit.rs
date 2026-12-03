@@ -320,6 +320,8 @@ impl CodeCanvas {
         if let Some(e) = self.editor.as_mut() {
             e.close_group();
         }
+        // A line jumped to never stays folded away; where it is waits for the rows to be laid out again.
+        self.unfold_line(line, Side::Right);
         self.set_caret(TextPosition::new(line, column));
         self.goal_x = None;
     }
@@ -368,7 +370,7 @@ impl CodeCanvas {
             return;
         }
         let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, Side::Right, head.row, head.column));
-        let row = head.row as isize + delta;
+        let row = self.line_stepping(head.row, delta);
         let target = if row < 0 {
             TextPosition::new(0, 0)
         } else if row as usize > self.last_row() {
@@ -396,10 +398,14 @@ impl CodeCanvas {
         let mut sub = w.sub(Side::Right, line, head.column);
         let mut steps = delta;
         while steps > 0 {
+            // Folded lines are passed over; a fold that runs to the end stops the caret before it.
+            let next = self.line_stepping(line, 1);
             if sub + 1 < w.rows(Side::Right, line) {
                 sub += 1;
-            } else if line < last {
-                line += 1;
+            } else if next == line as isize {
+                break;
+            } else if next <= last as isize {
+                line = next as usize;
                 sub = 0;
             } else {
                 return TextPosition::new(last, lines[last].len());
@@ -407,10 +413,13 @@ impl CodeCanvas {
             steps -= 1;
         }
         while steps < 0 {
+            let next = self.line_stepping(line, -1);
             if sub > 0 {
                 sub -= 1;
-            } else if line > 0 {
-                line -= 1;
+            } else if next == line as isize {
+                break;
+            } else if next >= 0 {
+                line = next as usize;
                 sub = w.rows(Side::Right, line) - 1;
             } else {
                 return TextPosition::new(0, 0);
@@ -473,8 +482,8 @@ impl CodeCanvas {
         if self.mode() != Mode::SideBySide || anchor_line >= self.lines().len() {
             return;
         }
-        if self.wraps_lines {
-            // Where the line went depends on how the edited lines break: once that is found again.
+        if self.wraps_lines || self.folds_unchanged {
+            // Where the line went depends on how the edited lines break and fold: once that is found again.
             self.wrap_anchor = Some((anchor_line, before));
             return;
         }
@@ -500,6 +509,15 @@ impl CodeCanvas {
         if self.wraps_lines {
             let edits: Vec<_> = outcomes.iter().map(|o| o.raw).collect();
             self.wrap.note_edits(&edits);
+        }
+        if self.folds_unchanged {
+            // What was unfolded by hand moves with the lines around it, and the folds follow the changes.
+            for outcome in outcomes {
+                for range in self.fold_expansions.iter_mut() {
+                    *range = super::fold::shift(range, &outcome.raw);
+                }
+            }
+            self.wrap.needs_layout = true;
         }
         self.edit_count += 1;
         self.rebuild_hunk_rows();
@@ -530,7 +548,7 @@ impl CodeCanvas {
             self.selection = Some(TextSel { pane: Side::Right, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
         }
         self.clamp_scroll();
-        if self.wraps_lines {
+        if self.wraps_lines || self.folds_unchanged {
             self.wrap_anchor = Some((anchor_line, before));
             return;
         }

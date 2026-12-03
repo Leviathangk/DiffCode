@@ -800,7 +800,7 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    let rows = if app.has_terminal() { 10.0 } else { 8.0 } + if updates { 1.0 } else { 0.0 };
+    let rows = if app.has_terminal() { 11.0 } else { 9.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
@@ -878,11 +878,11 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         app.open_choice_menu(at, items);
     }
     let r = row(ui, &mut y, &l("Code font size", "代码字号"));
-    if let Some(d) = stepper(ui, Id::new("set-code"), r, app.settings.font_size, "Ctrl+Shift+,", "Ctrl+Shift+.") {
+    if let Some(d) = stepper(ui, Id::new("set-code"), r, &points(app.settings.font_size), "Ctrl+Shift+,", "Ctrl+Shift+.") {
         app.change_code_font_size(d);
     }
     let r = row(ui, &mut y, &l("Interface font size", "界面字号"));
-    if let Some(d) = stepper(ui, Id::new("set-ui"), r, app.settings.ui_font_size, &l("Smaller", "减小"), &l("Larger", "增大")) {
+    if let Some(d) = stepper(ui, Id::new("set-ui"), r, &points(app.settings.ui_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
         app.change_interface_font_size(d);
     }
     if app.has_terminal() {
@@ -893,9 +893,15 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
             app.open_choice_menu(at, items);
         }
         let r = row(ui, &mut y, &l("Terminal font size", "终端字号"));
-        if let Some(d) = stepper(ui, Id::new("set-terminal"), r, app.settings.terminal_font_size, &l("Smaller", "减小"), &l("Larger", "增大")) {
+        if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
             app.change_terminal_font_size(d);
         }
+    }
+    // The title is longer than most: it takes the room the stepper leaves.
+    let r = row(ui, &mut y, "");
+    ui.label(Rect::new(r.x, r.y, r.w - t.s(124.0), r.h), &l("Lines kept around changes when collapsed", "折叠时变更前后保留的行数"), t.font(13.0), t.text2);
+    if let Some(d) = stepper(ui, Id::new("set-fold"), r, &app.settings.fold_context.to_string(), &l("Fewer", "减少"), &l("More", "增加")) {
+        app.change_fold_context(d as isize);
     }
     let r = row(ui, &mut y, &l("Default view", "默认视图"));
     let titles = vec![l("Side-by-side", "并排"), l("Unified", "合并")];
@@ -1063,7 +1069,11 @@ fn segmented(ui: &mut Ui, id: Id, rect: Rect, titles: &[String], current: usize)
 }
 
 /// − value + . Returns the step clicked.
-fn stepper(ui: &mut Ui, id: Id, row: Rect, value: f32, down: &str, up: &str) -> Option<f32> {
+fn points(size: f32) -> String {
+    format!("{} pt", size.round() as i32)
+}
+
+fn stepper(ui: &mut Ui, id: Id, row: Rect, value: &str, down: &str, up: &str) -> Option<f32> {
     let t = ui.theme;
     let size = Size::new(t.s(26.0), t.s(24.0));
     let cy = row.center().y;
@@ -1074,7 +1084,7 @@ fn stepper(ui: &mut Ui, id: Id, row: Rect, value: f32, down: &str, up: &str) -> 
     if icon_button(ui, id.with("minus"), minus, Icon::Subtract, down, true, false).clicked {
         out = Some(-1.0);
     }
-    ui.label_with(text, &format!("{} pt", value.round() as i32), t.font(12.5), t.text, Align::Center, Overflow::Clip);
+    ui.label_with(text, value, t.font(12.5), t.text, Align::Center, Overflow::Clip);
     if icon_button(ui, id.with("plus"), plus, Icon::Add, up, true, false).clicked {
         out = Some(1.0);
     }

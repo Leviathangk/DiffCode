@@ -87,6 +87,9 @@ final class ViewerModel: CodeCanvasDelegate {
         return false
     }
 
+    /// A text document with two sides to compare (not a file shown on its own), where unchanged code can fold.
+    var isDiff: Bool { isTextDocument && document?.isPlainFile == false }
+
     /// True when single changes of the document can be put back: a local change with both sides present.
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     var canRevertHunks: Bool {
@@ -102,6 +105,8 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.delegate = self
         container.canvas.codeFont = CodeFont.current(settings)
         container.canvas.wrapsLines = settings.wrapLines
+        container.canvas.foldContext = settings.foldContext
+        container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
         container.onDividerPlaced = { [weak self] x in
@@ -392,6 +397,28 @@ final class ViewerModel: CodeCanvasDelegate {
         container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
     }
 
+    /// Folds unchanged code away, or shows it all again (#22).
+    func toggleFolding() {
+        settings.foldUnchanged.toggle()
+        settings.save()
+        guard let container else { return }
+        // The line at the top of the view stays there while the code around it folds or unfolds.
+        let line = container.canvas.currentLineNumber() - 1
+        container.canvas.foldsUnchanged = settings.foldUnchanged
+        container.updateDocumentSize()
+        container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+    }
+
+    /// Changes how many unchanged lines stay around each change when folding.
+    func changeFoldContext(by delta: Int) {
+        let range = Settings.foldContextRange
+        let context = min(range.upperBound, max(range.lowerBound, settings.foldContext + delta))
+        guard context != settings.foldContext else { return }
+        settings.foldContext = context
+        settings.save()
+        container?.canvas.foldContext = context
+    }
+
     func changeFontSize(by delta: Double) {
         let size = min(28, max(9, settings.fontSize + delta))
         guard size != settings.fontSize else { return }
@@ -497,6 +524,7 @@ final class ViewerModel: CodeCanvasDelegate {
 
     private func revealMatch(_ match: SearchMatch) {
         guard let container else { return }
+        container.canvas.unfold(line: match.line, side: match.side)
         let row = container.canvas.row(forLine: match.line, side: match.side)
         if !container.shows(row: row, above: 2, below: 4) {
             container.scroll(toRow: row, fraction: 0.4, animated: true)

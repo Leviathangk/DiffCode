@@ -225,7 +225,7 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         guard let editor, let sel = editSelection else { return }
         editor.closeGroup()
         let head = sel.head
-        let row = head.row + delta
+        let row = lineStepping(from: head.row, by: delta)
         let target: TextPosition
         if wrapsLines {
             // Wrapped lines are stepped through a visual row at a time, keeping to the place along the row.

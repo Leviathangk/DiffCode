@@ -530,6 +530,29 @@ enum DebugHooks {
             RunLoop.main.add(timer, forMode: .common)
         case "hidelist": store.toggleMaximizeViewer()
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
+        case "foldlines": if store.settings.foldUnchanged != (argument != "off") { store.viewer.toggleFolding() } // "foldlines:on|off" (#22)
+        case "foldcontext":
+            // "foldcontext:5": the lines kept around changes.
+            store.viewer.changeFoldContext(by: (Int(argument) ?? 3) - store.settings.foldContext)
+        case "foldstate":
+            let canvas = store.viewer.container?.canvas
+            let folds = canvas?.folds.map { "\($0.lines.lowerBound + 1)-\($0.lines.upperBound)" }.joined(separator: " ") ?? "-"
+            let bars = (0..<(canvas?.folds.count ?? 0)).compactMap { i in canvas?.foldBarRect(i).map { "\(i)@\(Int($0.minY))" } }
+            FileHandle.standardError.write(Data("folds: on=\(store.settings.foldUnchanged) context=\(store.settings.foldContext) [\(folds)] bars=\(bars) height=\(Int(canvas?.documentSize(viewport: .zero).height ?? -1)) caret=\(canvas?.editSelection.map { "\($0.head.row + 1)" } ?? "-")\n".utf8))
+        case "foldclick":
+            // "foldclick:1": clicks the bar of fold 1 (counting from 0), as the canvas's mouse handling gets it.
+            guard let window = store.window, let canvas = store.viewer.container?.canvas,
+                  let rect = canvas.foldBarRect(Int(argument) ?? 0, side: .right) else {
+                FileHandle.standardError.write(Data("foldclick: no bar in view\n".utf8))
+                break
+            }
+            let location = canvas.convert(NSPoint(x: rect.minX + 60, y: rect.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    type == .leftMouseDown ? canvas.handleMouseDown(event) : canvas.handleMouseUp(event)
+                }
+            }
         // Git graph
         case "graph": store.toggleGitGraph()
         case "graphshow": if store.popup != .gitGraph { store.toggleGitGraph() } // opens it unless it is open already

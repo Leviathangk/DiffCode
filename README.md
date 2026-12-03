@@ -36,6 +36,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 **A diff that is easy to read**
 - Side-by-side diff with clear colours (blue changed, green added, grey deleted), curved connectors between the sides, word-level highlights and a change overview bar. Drag the strip between the sides to give either one more room; double-click it to put it back in the middle. `⌥⌘V` switches to a unified view.
 - `F7` / `⇧F7` jump between changes and carry on into the next file.
+- *Collapse Unchanged Lines* in the diff's top bar folds the code between changes into one row ("⋯ 128 unchanged lines") and keeps three lines on each side of every change; click the row to unfold it. Settings has the number of lines to keep.
 - Edit the working-tree side directly. Changes save after a second of idle, keep the file's encoding and line endings byte for byte, and never silently overwrite an agent that is editing the same file.
 - Syntax highlighting for Kotlin, Java, Swift, JavaScript/TypeScript, Python, Go, Rust, C/C++, C#, Dart, Groovy, XML, JSON, YAML, Markdown and more. Image diffs, ignore whitespace, find in file.
 

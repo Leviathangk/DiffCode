@@ -13,6 +13,7 @@ final class Settings {
     static let sidebarRange: ClosedRange<Double> = 200...480
     /// The commit message box, including its button row; dragged by the line above it.
     static let commitBoxRange: ClosedRange<Double> = 96...640
+    static let foldContextRange: ClosedRange<Int> = 0...20
 
     enum Appearance: String, CaseIterable {
         case system, light, dark
@@ -111,6 +112,9 @@ final class Settings {
     var ignoreWhitespace: Bool
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     var wrapLines: Bool
+    /// Fold unchanged code in the viewer, leaving `foldContext` lines around each change (#22).
+    var foldUnchanged: Bool
+    var foldContext: Int
     var flatList: Bool
     var sidebarWidth: Double
     var listWidth: Double
@@ -151,6 +155,9 @@ final class Settings {
         unified = defaults.bool(forKey: "unified")
         ignoreWhitespace = defaults.bool(forKey: "ignoreWhitespace")
         wrapLines = defaults.bool(forKey: "wrapLines")
+        foldUnchanged = defaults.bool(forKey: "foldUnchanged")
+        foldContext = min(Self.foldContextRange.upperBound,
+                          max(Self.foldContextRange.lowerBound, defaults.object(forKey: "foldContext") as? Int ?? 3))
         flatList = defaults.bool(forKey: "flatList")
         let sidebar = defaults.object(forKey: "sidebarWidth") as? Double ?? 240
         sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, sidebar))
@@ -181,6 +188,8 @@ final class Settings {
         defaults.set(unified, forKey: "unified")
         defaults.set(ignoreWhitespace, forKey: "ignoreWhitespace")
         defaults.set(wrapLines, forKey: "wrapLines")
+        defaults.set(foldUnchanged, forKey: "foldUnchanged")
+        defaults.set(foldContext, forKey: "foldContext")
         defaults.set(flatList, forKey: "flatList")
         defaults.set(sidebarWidth, forKey: "sidebarWidth")
         defaults.set(listWidth, forKey: "listWidth")
