@@ -1,5 +1,5 @@
 ﻿; The Windows installer, built with Inno Setup 6 by .github/workflows/windows.yml:
-;   ISCC /DAppVersion=0.7.5 /DAppBuild=25 windows\installer\DiffCode.iss
+;   ISCC /DAppVersion=0.7.6 /DAppBuild=26 windows\installer\DiffCode.iss
 ; after, in windows\, `cargo build -p diffcode --release` and `python installer\notices.py target\THIRD-PARTY-NOTICES.txt`.
 ;
 ; It installs for the current user (no administrator prompt) into %LOCALAPPDATA%\Programs\DiffCode, with a Start
@@ -40,7 +40,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 ; The locks DiffCode holds while it runs: every window's (Local\DiffCode.Running), and the main window's, all
-; that versions before 0.8 held (Local\DiffCode.Instance).
+; that versions before 0.7.6 held (Local\DiffCode.Instance).
 AppMutex=DiffCode.Instance,DiffCode.Running
 ; PATH changed: Explorer, and the terminals started from now on, see it.
 ChangesEnvironment=yes
