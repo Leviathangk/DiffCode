@@ -258,6 +258,15 @@ final class CodeCanvasView: NSView {
     private var requestedMode: Mode = .sideBySide
     weak var delegate: CodeCanvasDelegate?
     weak var container: CodeScrollContainer?
+    /// A popup (the Git Graph, a dialog, Settings…) lies over the canvas: the pointer is the popup's, not a text cursor
+    /// (#36). AppKit keeps a view's cursor rectangles active under views drawn over it, so they go while it is covered.
+    var isCovered = false {
+        didSet {
+            guard isCovered != oldValue else { return }
+            container?.invalidateCanvasCursorRects()
+            handleMouseMoved(nil)
+        }
+    }
 
     var codeFont = CodeFont(size: 12) {
         didSet {
@@ -2739,7 +2748,7 @@ final class CodeCanvasView: NSView {
     }
 
     func handleMouseMoved(_ event: NSEvent?) {
-        let point = event.map { convert($0.locationInWindow, from: nil) }
+        let point = isCovered ? nil : event.map { convert($0.locationInWindow, from: nil) }
         let line = point.flatMap(annotatedLine(at:))
         if line != hoveredAnnotationLine { setHoveredAnnotation(line) }
         let hit = point.flatMap(revertHit(at:))
@@ -2751,7 +2760,12 @@ final class CodeCanvasView: NSView {
         let fold = hit == nil && tick == nil && conflict == nil ? point.flatMap(foldHit(at:)) : nil
         if fold != hoveredFold { hoveredFold = fold }
         // The canvas is one big text cursor rectangle; over a button or a commit it should look clickable.
-        guard let point else { return }
+        guard let point, visibleRect.contains(point) else {
+            // Left or covered: the pointers only the canvas sets go with it. Kept, the I-beam stayed on over the
+            // buttons above the viewer, which set none of their own.
+            if NSCursor.current === NSCursor.iBeam || NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
+            return
+        }
         if hit != nil || tick != nil || conflict != nil {
             NSCursor.arrow.set()
         } else if fold != nil {
@@ -3221,6 +3235,7 @@ private final class ForwardingDocumentView: NSView {
         canvas.delegate?.canvasDidMagnify(canvas, by: event.magnification)
     }
     override func resetCursorRects() {
+        if canvas?.isCovered == true { return }
         // Stops short of the edges: the dividers around the viewer reach a few points over it,
         // and there the resize pointer has to win over the I-beam.
         let text = visibleRect.insetBy(dx: DividerGrip.grabWidth / 2 + 1, dy: DividerGrip.grabWidth / 2 + 1)
@@ -3242,6 +3257,8 @@ final class CodeScrollContainer: NSView {
     let canvas = CodeCanvasView()
     let scrollView = NSScrollView()
     private let spacer = ForwardingDocumentView()
+
+    func invalidateCanvasCursorRects() { window?.invalidateCursorRects(for: spacer) }
     private var animationTimer: Timer?
     /// Called when the user scrolls by hand, so keyboard navigation can re-anchor to the viewport.
     var onUserScroll: (() -> Void)?

@@ -90,7 +90,7 @@ private struct NoticeView<Buttons: View>: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WindowDragArea())
+        .background(WindowDragArea(setsArrow: false))
     }
 }
 

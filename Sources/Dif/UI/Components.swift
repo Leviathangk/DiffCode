@@ -21,7 +21,29 @@ struct VisualEffect: NSViewRepresentable {
 
 /// Lets a custom header act like a title bar: drag to move, double-click to zoom.
 struct WindowDragArea: NSViewRepresentable {
+    /// Gives what lies on it the arrow: the buttons of a title row set no pointer of their own, so one a view beside
+    /// them had set (the viewer's I-beam) stayed on over them. Off behind text that can be selected.
+    var setsArrow = true
+
     final class DragView: NSView {
+        var setsArrow = true {
+            didSet { if setsArrow != oldValue { window?.invalidateCursorRects(for: self) } }
+        }
+
+        override func resetCursorRects() {
+            if setsArrow { addCursorRect(bounds, cursor: .arrow) }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            guard trackingAreas.isEmpty else { return }
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInActiveApp, .inVisibleRect], owner: self))
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            if setsArrow { NSCursor.arrow.set() } else { super.cursorUpdate(with: event) }
+        }
+
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
                 window?.performZoom(nil)
@@ -32,7 +54,7 @@ struct WindowDragArea: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DragView { DragView() }
-    func updateNSView(_ view: DragView, context: Context) {}
+    func updateNSView(_ view: DragView, context: Context) { view.setsArrow = setsArrow }
 }
 
 /// A single-line text field that reports arrow keys, Return and Escape, so a result list

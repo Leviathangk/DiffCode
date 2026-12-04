@@ -62,7 +62,9 @@ final class AppStore {
     /// The message under each group's list, by its folder.
     var groupMessages: [String: String] = [:]
     var isGroupCommitting = false
-    var popup: Popup?
+    var popup: Popup? {
+        didSet { viewer.container?.canvas.isCovered = popup != nil }
+    }
     var sidebarVisible = true
     var listVisible = true
     var toast: String?
