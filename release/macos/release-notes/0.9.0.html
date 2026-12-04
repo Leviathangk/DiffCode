@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.9.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.9.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>让你自己的 AI 工具写提交说明。</b>点「提交」旁边的 ✨，把这次要提交的内容（勾选的文件和行）交给你选的命令，它的回答填进说明框，语言和写法照着仓库最近的提交说明来；替换了你写的内容时可以撤销。</li>
+  <li><b>让它审查提交。</b>提交的右键菜单「用 … 审查」会打开一个终端，让同一个命令审查这次提交。</li>
+  <li>命令在「设置 → AI 命令」里选：<code>claude -p</code>、<code>codex exec -</code>、<code>gemini</code>、<code>llm</code>，或任何从标准输入读提示词、输出回答的命令。DiffCode 不保存密钥，自己也不连接任何 AI 服务。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Let an AI tool of your own write the commit message.</b> The ✨ button by Commit hands what you are about to commit (the ticked files and lines) to a command of your choice and puts its answer in the message box, in the style of the repository's recent messages; Undo brings back what it replaced.</li>
+  <li><b>Have it review a commit.</b> <i>Review with …</i> in a commit's menu opens a terminal where the same command reviews the commit.</li>
+  <li>Pick the command in Settings → AI command: <code>claude -p</code>, <code>codex exec -</code>, <code>gemini</code>, <code>llm</code>, or any command that reads a prompt and prints the answer. DiffCode stores no keys and talks to no AI service itself.</li>
+</ul>
+</body>
+</html>
