@@ -163,12 +163,20 @@ mod tests {
     fn a_wildcard_in_a_name_ignores_only_that_file_and_undo_gives_the_old_file_back() {
         let root = repo();
         std::fs::write(root.join(".gitignore"), "*.log").unwrap();
-        for name in ["a*b.txt", "aXb.txt", "[x].md", "x.md"] {
+        // Windows allows no `*` in a file name; brackets it does.
+        let mut names = vec!["[x].md", "x.md"];
+        let mut patterns = vec![pattern("[x].md", false)];
+        if cfg!(not(windows)) {
+            names.extend(["a*b.txt", "aXb.txt"]);
+            patterns.push(pattern("a*b.txt", false));
+        }
+        for name in &names {
             write(&root, name);
         }
         let file = root.join(".gitignore");
-        let record = add_patterns(&[pattern("a*b.txt", false), pattern("[x].md", false)], &file).unwrap().unwrap();
-        assert_eq!(untracked(&root), [".gitignore", "aXb.txt", "x.md"]);
+        let record = add_patterns(&patterns, &file).unwrap().unwrap();
+        let expected: &[&str] = if cfg!(windows) { &[".gitignore", "x.md"] } else { &[".gitignore", "aXb.txt", "x.md"] };
+        assert_eq!(untracked(&root), expected);
         let _ = undo(&record);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "*.log");
         record.discard();
