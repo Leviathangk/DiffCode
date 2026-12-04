@@ -179,6 +179,21 @@ impl FileTreeIndex {
         self.ignored_listing == ignored && self.paths.borrow()[..self.ignored_from] == *paths
     }
 
+    /// Whether `folder` holds files git lists, and every one of them is in `untracked`: a folder "Add to .gitignore"
+    /// may leave out as a whole.
+    pub fn holds_only(&self, folder: &str, untracked: &std::collections::HashSet<&str>) -> bool {
+        let prefix = format!("{folder}/");
+        let paths = self.paths.borrow();
+        let mut any = false;
+        for p in paths[..self.ignored_from].iter().filter(|p| p.starts_with(&prefix)) {
+            if !untracked.contains(p.as_str()) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
     /// The tracked and untracked files, without the ignored ones.
     pub fn listed_paths(&self) -> Vec<String> {
         self.paths.borrow()[..self.ignored_from].to_vec()

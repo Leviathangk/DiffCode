@@ -163,6 +163,22 @@ struct FileTreePanel: View {
         }
     }
 
+    /// What "Add to .gitignore" would leave out for a row: an untracked file, or a folder that holds nothing but
+    /// untracked files; nothing for anything git tracks or already ignores.
+    private func ignoreTargets(_ row: TreeRow) -> [(path: String, isDirectory: Bool)] {
+        guard !row.isIgnored else { return [] }
+        guard row.isDirectory else { return row.change?.kind == .untracked ? [(row.path, false)] : [] }
+        guard row.changedBelow > 0, let index = project.treeIndex else { return [] }
+        let prefix = row.path + "/"
+        let untracked = Set(project.changes.lazy.filter { $0.kind == .untracked }.map(\.path))
+        var any = false
+        for path in index.listedPaths where path.hasPrefix(prefix) {
+            guard untracked.contains(path) else { return [] }
+            any = true
+        }
+        return any ? [(row.path, true)] : []
+    }
+
     /// Built on the right-click, by the list's one AppKit view: a SwiftUI `.contextMenu` on every row kept some
     /// 20 KB alive for each row ever shown, and a big tree shows thousands.
     private func menu(_ row: TreeRow) -> NSMenu {
@@ -194,6 +210,11 @@ struct FileTreePanel: View {
                     add(L("Delete…", "删除…")) { store.delete([change], in: project) }
                 }
             }
+        }
+        let ignore = ignoreTargets(row)
+        if !ignore.isEmpty {
+            menu.addItem(.separator())
+            store.addIgnoreItems(ignore, in: project, to: menu)
         }
         menu.addItem(.separator())
         add(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }

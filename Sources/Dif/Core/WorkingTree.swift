@@ -307,6 +307,36 @@ enum WorkingTree {
         return (record, failed)
     }
 
+    // MARK: Ignoring
+
+    /// Where `git` keeps this clone's own ignore list, `.git/info/exclude` (in the main repository's folder for a
+    /// linked work tree).
+    static func excludeFile(in root: URL) async throws -> URL {
+        let output = try await Git.run(["rev-parse", "--git-path", "info/exclude"], in: root)
+        let path = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Relative to the work tree, or absolute from a linked one.
+        return (path.hasPrefix("/") ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)).standardizedFileURL
+    }
+
+    /// Adds `patterns` to the ignore file at `url`, made if missing, keeping a copy of what it held so that undoing
+    /// gives it back. nil when it already has all of them. Written in place, so a linked file stays linked.
+    static func addIgnorePatterns(_ patterns: [String], to url: URL) throws -> Record? {
+        let fm = FileManager.default
+        let old = fm.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        guard let new = GitIgnore.appending(patterns, to: old ?? Data()) else { return nil }
+        let directory = try makeBackupDirectory()
+        var backup: URL?
+        if let old {
+            let copy = directory.appendingPathComponent(url.lastPathComponent)
+            try old.write(to: copy)
+            backup = copy
+        }
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try new.write(to: url)
+        let parent = url.deletingLastPathComponent()
+        return Record(root: parent, entries: [Entry(path: url.lastPathComponent, backup: backup, after: stamp(url))], directory: directory)
+    }
+
     // MARK: Undo
 
     /// Takes an operation back. A file that has changed since the operation is left as it is and counted as skipped.

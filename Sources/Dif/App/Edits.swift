@@ -356,6 +356,78 @@ extension AppStore {
         }
     }
 
+    // MARK: Ignoring files git does not track
+
+    enum IgnoreFile {
+        /// The repository's `.gitignore`, shared with everyone who clones it.
+        case gitignore
+        /// `.git/info/exclude`: this clone only, never committed.
+        case exclude
+
+        var name: String { self == .gitignore ? ".gitignore" : ".git/info/exclude" }
+    }
+
+    /// Adds files and folders git does not track to the repository's `.gitignore` or to `.git/info/exclude`, each as a
+    /// line that leaves out exactly it; ⌘Z or the toast's Undo gives the file back as it was.
+    func addToIgnore(_ items: [(path: String, isDirectory: Bool)], file: IgnoreFile, in project: Project) {
+        let patterns = items.map { GitIgnore.pattern(for: $0.path, isDirectory: $0.isDirectory) }
+        guard !patterns.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
+        isApplyingEdit = true
+        let root = project.url
+        let summary = patterns.count == 1 ? L("Added \(patterns[0]) to \(file.name)", "已把 \(patterns[0]) 添加到 \(file.name)")
+                                          : L("Added \(patterns.count) paths to \(file.name)", "已把 \(patterns.count) 个路径添加到 \(file.name)")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isApplyingEdit = false }
+            do {
+                let url = file == .gitignore ? root.appendingPathComponent(".gitignore") : try await WorkingTree.excludeFile(in: root)
+                let record = try await Task.detached(priority: .userInitiated) { try WorkingTree.addIgnorePatterns(patterns, to: url) }.value
+                guard let record else {
+                    self.showToast(L("Already in \(file.name)", "已经在 \(file.name) 里了"))
+                    return
+                }
+                self.pushUndo(UndoItem(record: record, projectID: project.id, summary: summary))
+                project.invalidateFiles()
+                project.refresh()
+                self.viewer.reload()
+                self.showUndoToast()
+            } catch {
+                self.showFailure(L("Could not add to \(file.name)", "无法添加到 \(file.name)"), error)
+            }
+        }
+    }
+
+    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
+    func addIgnoreItems(_ items: [(path: String, isDirectory: Bool)], in project: Project, to menu: NSMenu) {
+        guard !items.isEmpty else { return }
+        let what = items.count == 1 ? "" : L(" (\(items.count))", "（\(items.count) 项）")
+        menu.addItem(ClosureMenuItem(L("Add to .gitignore", "添加到 .gitignore") + what) { [weak self] in
+            self?.addToIgnore(items, file: .gitignore, in: project)
+        })
+        menu.addItem(ClosureMenuItem(L("Add to .git/info/exclude (This Clone Only)", "添加到 .git/info/exclude（仅本机）") + what) { [weak self] in
+            self?.addToIgnore(items, file: .exclude, in: project)
+        })
+    }
+
+    /// What a right-click in the Changes list would ignore: untracked files, and folders under Unversioned Files — the
+    /// selection if the row is in it, else the row. A file inside a folder that is ignored too is left to the folder.
+    func ignoreTargets(for row: ChangeRow, in project: Project) -> [(path: String, isDirectory: Bool)] {
+        let ids = project.selectedChangeIDs.count > 1 && project.selectedChangeIDs.contains(row.id) ? project.selectedChangeIDs : [row.id]
+        var folders: [String] = []
+        var files: [String] = []
+        let untracked = Set(project.changes.filter { $0.kind == .untracked }.map { ChangeRow.fileID($0) })
+        for id in ids {
+            if untracked.contains(id) {
+                files.append(ChangeRow.path(ofFileID: id))
+            } else if id.hasPrefix("d:unversioned:") {
+                folders.append(String(id.dropFirst("d:unversioned:".count)))
+            }
+        }
+        folders = folders.filter { folder in !folders.contains { $0 != folder && folder.hasPrefix($0 + "/") } }
+        files = files.filter { file in !folders.contains { file.hasPrefix($0 + "/") } }
+        return folders.sorted().map { ($0, true) } + files.sorted().map { ($0, false) }
+    }
+
     func pushUndo(_ item: UndoItem) {
         undoStack.append(item)
         while undoStack.count > Self.undoLimit { undoStack.removeFirst().discard() }

@@ -580,3 +580,113 @@ impl App {
         }
     }
 }
+
+// MARK: Ignoring files git does not track
+
+/// Where "Add to …" writes: the repository's `.gitignore`, shared with everyone who clones it, or `.git/info/exclude`,
+/// this clone only and never committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoreFile {
+    Gitignore,
+    Exclude,
+}
+
+impl IgnoreFile {
+    pub fn name(self) -> &'static str {
+        match self {
+            IgnoreFile::Gitignore => ".gitignore",
+            IgnoreFile::Exclude => ".git/info/exclude",
+        }
+    }
+}
+
+impl App {
+    /// Adds files and folders git does not track (`(path, is_directory)`) to the repository's `.gitignore` or to
+    /// `.git/info/exclude`, each as a line that leaves out exactly it; Ctrl+Z or the toast's Undo gives the file back
+    /// as it was.
+    pub fn add_to_ignore(&mut self, items: Vec<(String, bool)>, file: IgnoreFile, id: ProjectId) {
+        let patterns: Vec<String> = items.iter().map(|(path, dir)| crate::core::gitignore::pattern(path, *dir)).collect();
+        let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
+        if patterns.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let name = file.name();
+        let summary = if patterns.len() == 1 {
+            let p = &patterns[0];
+            lf!("Added {p} to {name}", "已把 {p} 添加到 {name}")
+        } else {
+            let n = patterns.len();
+            lf!("Added {n} paths to {name}", "已把 {n} 个路径添加到 {name}")
+        };
+        self.is_applying_edit = true;
+        self.jobs.spawn(
+            move || {
+                let target = match file {
+                    IgnoreFile::Gitignore => root.join(".gitignore"),
+                    IgnoreFile::Exclude => crate::core::gitignore::exclude_file(&root)?,
+                };
+                crate::core::gitignore::add_patterns(&patterns, &target)
+            },
+            move |app: &mut App, result: Result<Option<Record>, Failure>| {
+                app.is_applying_edit = false;
+                match result {
+                    Ok(Some(record)) => {
+                        app.push_undo(UndoItem { parts: vec![UndoPart { record, project: id }], summary });
+                        if let Some(p) = app.project_mut(id) {
+                            p.invalidate_files();
+                            p.refresh();
+                        }
+                        app.viewer.reload();
+                        app.show_undo_toast();
+                    }
+                    Ok(None) => app.show_toast(lf!("Already in {name}", "已经在 {name} 里了")),
+                    Err(e) => app.show_failure(lf!("Could not add to {name}", "无法添加到 {name}"), &e, None),
+                }
+            },
+        );
+    }
+
+    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
+    pub fn ignore_menu_items(&self, items: Vec<(String, bool)>, id: ProjectId) -> Vec<super::MenuItem> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let n = items.len();
+        let what = if n == 1 { String::new() } else { lf!(" ({n})", "（{n} 项）") };
+        let again = items.clone();
+        vec![
+            super::MenuItem::new(l("Add to .gitignore", "添加到 .gitignore") + &what, move |app| app.add_to_ignore(items, IgnoreFile::Gitignore, id)),
+            super::MenuItem::new(l("Add to .git/info/exclude (This Clone Only)", "添加到 .git/info/exclude（仅本机）") + &what, move |app| {
+                app.add_to_ignore(again, IgnoreFile::Exclude, id)
+            }),
+        ]
+    }
+
+    /// What a right-click in the Changes list would ignore: untracked files, and folders under Unversioned Files — the
+    /// selection if the row is in it, else the row. A file inside a folder that is ignored too is left to the folder.
+    pub fn ignore_targets(&self, row_id: &str, id: ProjectId) -> Vec<(String, bool)> {
+        let Some(p) = self.project(id) else { return Vec::new() };
+        let ids: Vec<&str> = if p.selected_change_ids.len() > 1 && p.selected_change_ids.contains(row_id) {
+            p.selected_change_ids.iter().map(String::as_str).collect()
+        } else {
+            vec![row_id]
+        };
+        let untracked: HashSet<String> = p.changes().iter().filter(|c| c.kind == ChangeKind::Untracked).map(ChangeRow::change_id).collect();
+        let mut folders: Vec<String> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
+        for row in ids {
+            if untracked.contains(row) {
+                files.push(ChangeRow::path_of(row).to_string());
+            } else if let Some(folder) = row.strip_prefix("d:unversioned:") {
+                folders.push(folder.to_string());
+            }
+        }
+        let inside = |path: &str, folder: &str| path.len() > folder.len() + 1 && path.starts_with(folder) && path.as_bytes()[folder.len()] == b'/';
+        let kept: Vec<String> = folders.iter().filter(|f| !folders.iter().any(|o| inside(f, o))).cloned().collect();
+        files.retain(|file| !kept.iter().any(|f| inside(file, f)));
+        let (mut kept, mut files) = (kept, files);
+        kept.sort();
+        files.sort();
+        kept.into_iter().map(|f| (f, true)).chain(files.into_iter().map(|f| (f, false))).collect()
+    }
+}

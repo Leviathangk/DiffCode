@@ -227,6 +227,14 @@ struct ChangesList: View {
         }
     }
 
+    /// "Add to .gitignore" and "Add to .git/info/exclude" for the untracked files and folders the menu applies to.
+    private func addIgnoreItems(_ row: ChangeRow, to menu: NSMenu) {
+        let targets = store.ignoreTargets(for: row, in: project)
+        guard !targets.isEmpty else { return }
+        store.addIgnoreItems(targets, in: project, to: menu)
+        menu.addItem(.separator())
+    }
+
     /// "Rollback…" and "Delete…" for whatever the menu applies to: the selection if the row is in it, else the row.
     private func addEditItems(_ row: ChangeRow, to menu: NSMenu) {
         let targets = store.editTargets(for: row, in: project)
@@ -277,6 +285,7 @@ struct ChangesList: View {
             }
             menu.addItem(.separator())
             addEditItems(row, to: menu)
+            addIgnoreItems(row, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
             menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
                 NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
@@ -284,6 +293,7 @@ struct ChangesList: View {
             menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
         } else {
             addEditItems(row, to: menu)
+            addIgnoreItems(row, to: menu)
             menu.addItem(ClosureMenuItem(row.isExpanded ? L("Collapse", "折叠") : L("Expand", "展开")) { toggle(row) })
             menu.addItem(ClosureMenuItem(L("Expand All", "全部展开")) { project.collapsed.removeAll() })
         }

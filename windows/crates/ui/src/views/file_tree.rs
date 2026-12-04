@@ -254,6 +254,27 @@ fn handle_key(app: &mut App, id: ProjectId, key: Key, row: Option<&TreeRow>, row
     }
 }
 
+/// What "Add to .gitignore" would leave out for a row: an untracked file, or a folder that holds nothing but untracked
+/// files; nothing for anything git tracks or already ignores.
+fn ignore_targets(app: &App, id: ProjectId, row: &TreeRow) -> Vec<(String, bool)> {
+    let Some(p) = app.project(id) else { return Vec::new() };
+    if row.ignored {
+        return Vec::new();
+    }
+    if !row.is_directory {
+        let untracked = row.change.as_ref().is_some_and(|c| c.kind == ChangeKind::Untracked);
+        return if untracked { vec![(row.path.clone(), false)] } else { Vec::new() };
+    }
+    if row.changed_below == 0 {
+        return Vec::new();
+    }
+    let untracked: std::collections::HashSet<&str> = p.changes().iter().filter(|c| c.kind == ChangeKind::Untracked).map(|c| c.path.as_str()).collect();
+    match p.tree_index() {
+        Some(index) if index.holds_only(&row.path, &untracked) => vec![(row.path.clone(), true)],
+        _ => Vec::new(),
+    }
+}
+
 fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
     let full = crate::core::diff::join_repo_path(&p.url, &row.path);
@@ -297,6 +318,11 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
                 items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete(vec![c], id, true)));
             }
         }
+    }
+    let ignore = app.ignore_menu_items(ignore_targets(app, id, row), id);
+    if !ignore.is_empty() {
+        items.push(MenuItem::separator());
+        items.extend(ignore);
     }
     items.push(MenuItem::separator());
     items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));

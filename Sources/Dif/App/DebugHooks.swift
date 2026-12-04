@@ -953,6 +953,23 @@ enum DebugHooks {
             } else {
                 FileHandle.standardError.write(Data("toastaction: none\n".utf8))
             }
+        case "ignoremenu", "ignoremenuitem":
+            // "ignoremenu:d:unversioned:.wiscode" prints what a Changes row's right-click offers to ignore, from the
+            // same targets and items as the menu; "ignoremenuitem:<row id>|<title prefix>" runs one of them.
+            let bits = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let project = store.currentProject, let rowID = bits.first else { break }
+            let row = ChangeRow(id: rowID, depth: 0, kind: .directory(name: "", count: 0))
+            let menu = NSMenu()
+            store.addIgnoreItems(store.ignoreTargets(for: row, in: project), in: project, to: menu)
+            if bits.count == 2 {
+                if let item = menu.items.first(where: { $0.title.hasPrefix(bits[1]) }), let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                } else {
+                    FileHandle.standardError.write(Data("ignoremenu: no item \(bits[1])\n".utf8))
+                }
+            } else {
+                FileHandle.standardError.write(Data("ignoremenu: \(menu.items.map(\.title))\n".utf8))
+            }
         case "branchmenu", "branchmenuitem":
             // "branchmenu:refs/heads/x" prints a branch's right-click menu in the Git graph;
             // "branchmenuitem:refs/heads/x|<title prefix>" runs one of its items.

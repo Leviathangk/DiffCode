@@ -553,6 +553,15 @@ fn add_edit_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<Men
     }
 }
 
+/// "Add to .gitignore" and "Add to .git/info/exclude" for the untracked files and folders the menu applies to.
+fn add_ignore_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<MenuItem>) {
+    let ignore = app.ignore_menu_items(app.ignore_targets(&row.id, id), id);
+    if !ignore.is_empty() {
+        items.extend(ignore);
+        items.push(MenuItem::separator());
+    }
+}
+
 pub(super) fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
     let Some(p) = app.project(id) else { return };
     let full = crate::core::diff::join_repo_path(&p.url, path);
@@ -605,9 +614,11 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
         let mut edits = Vec::new();
         add_edit_items(app, id, row, &mut edits);
         items.extend(edits);
+        add_ignore_items(app, id, row, &mut items);
         reveal_items(app, id, &file.path, &mut items);
     } else {
         add_edit_items(app, id, row, &mut items);
+        add_ignore_items(app, id, row, &mut items);
         let r = row.clone();
         items.push(MenuItem::new(if row.expanded { l("Collapse", "折叠") } else { l("Expand", "展开") }, move |app| {
             if let Some(p) = app.project_mut(id) {
