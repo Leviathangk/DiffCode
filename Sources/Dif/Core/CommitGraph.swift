@@ -113,6 +113,67 @@ enum CommitGraph {
     }
 }
 
+// MARK: - Labels on commits
+
+/// A label on a commit: a branch or tag that points at it, from `git log --decorate=full --format=%D`.
+struct RefLabel: Hashable {
+    enum Kind: Hashable { case head, local, remote, tag, other }
+
+    /// The full ref it stands for (refs/heads/x, refs/remotes/origin/x, refs/tags/v1), or "HEAD" when detached.
+    var ref: String
+    /// What it shows: x, origin/x, v1.
+    var name: String
+    var kind: Kind
+    /// Remotes whose branch of the same name is at the same commit: shown with the local one, "main │ origin" (#36).
+    var remotes: [String] = []
+
+    /// The labels for a commit's decorations: local branches first, then tags, then remote branches, so that when not all
+    /// fit a branch shows rather than its copy on the remote. A remote branch at the same commit as the local one of the
+    /// same name joins its label, and a remote's HEAD (which only says which branch is the remote's default) is left out.
+    static func labels(_ decorations: [String]) -> [RefLabel] {
+        let parsed: [RefLabel] = decorations.compactMap { decoration in
+            if decoration == "HEAD" { return RefLabel(ref: "HEAD", name: "HEAD", kind: .head) }
+            if decoration.hasPrefix("HEAD -> ") {
+                let ref = String(decoration.dropFirst("HEAD -> ".count))
+                return RefLabel(ref: ref, name: shortName(ref), kind: .head)
+            }
+            if decoration.hasPrefix("tag: ") {
+                let ref = String(decoration.dropFirst("tag: ".count))
+                return RefLabel(ref: ref, name: shortName(ref), kind: .tag)
+            }
+            if decoration.hasPrefix("refs/remotes/") {
+                if decoration.hasSuffix("/HEAD") { return nil }
+                return RefLabel(ref: decoration, name: shortName(decoration), kind: .remote)
+            }
+            return RefLabel(ref: decoration, name: shortName(decoration), kind: decoration.hasPrefix("refs/heads/") ? .local : .other)
+        }
+        var labels = parsed.filter { $0.kind != .remote }
+        for label in parsed where label.kind == .remote {
+            if let slash = label.name.firstIndex(of: "/"),
+               let local = labels.firstIndex(where: { ($0.kind == .local || $0.kind == .head) && $0.name == label.name[label.name.index(after: slash)...] }) {
+                labels[local].remotes.append(String(label.name[..<slash]))
+            } else {
+                labels.append(label)
+            }
+        }
+        func rank(_ label: RefLabel) -> Int {
+            switch label.kind {
+            case .head, .local, .other: return 0
+            case .tag: return 1
+            case .remote: return 2
+            }
+        }
+        return labels.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
+    private static func shortName(_ ref: String) -> String {
+        for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] where ref.hasPrefix(prefix) {
+            return String(ref.dropFirst(prefix.count))
+        }
+        return ref
+    }
+}
+
 // MARK: - Branches and tags
 
 /// A branch or tag, as `git for-each-ref` reports it.

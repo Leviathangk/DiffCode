@@ -201,6 +201,7 @@ private struct BranchList: View {
                              }
                          },
                          onClick: { row in if !row.isSelectable { model.pick(row) } },
+                         onDoubleClick: { row in if case .ref(let ref) = row.kind { model.checkout(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
                 BranchRowView(row: row)
@@ -311,7 +312,14 @@ private struct CommitGraphList: View {
                                  return false
                              }
                          },
-                         onDoubleClick: { row in store.showCommitInLog(row.id) },
+                         // On a label, the branch is checked out (#36); elsewhere the commit shows in the Log.
+                         onDoubleClick: { row in
+                             if let label = GraphLanes.label(under: NSApp.currentEvent) {
+                                 model.checkout(label)
+                             } else {
+                                 store.showCommitInLog(row.id)
+                             }
+                         },
                          onLastRowAppear: { if model.hasMore { model.load(reset: false) } }) { row, _, _ in
                 GraphRowView(row: row, lanes: lanes, model: model)
             }
@@ -359,7 +367,17 @@ private struct GraphRowView: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 14)
-        .overlay(GraphLanes(row: row, lanes: lanes, inset: 8, model: model))
+        .overlayPreferenceValue(RefChipFrames.self) { chips in
+            // Only a row with labels measures where they are.
+            if chips.isEmpty {
+                GraphLanes(row: row, lanes: lanes, inset: 8, model: model)
+            } else {
+                GeometryReader { proxy in
+                    GraphLanes(row: row, lanes: lanes, inset: 8, model: model,
+                               chips: chips.map { .init(labels: $0.labels, frame: proxy[$0.bounds]) })
+                }
+            }
+        }
         .help("\(commit.subject)\n\(commit.author) · \(commit.date.formatted(date: .abbreviated, time: .shortened)) · \(commit.shortHash)")
     }
 }
@@ -378,8 +396,28 @@ struct GraphLanes: NSViewRepresentable {
     /// Where the first lane starts.
     var inset: CGFloat = 0
     weak var model: GitGraphModel?
+    /// The row's labels and where they are in it.
+    var chips: [Chip] = []
+
+    struct Chip: Equatable {
+        var labels: [RefLabel]
+        var frame: CGRect
+    }
 
     static var laneWidth: CGFloat { UI.s(14) }
+
+    /// The label `event` happened on, if any. The rows take their clicks in SwiftUI, which a view lying over them cannot
+    /// take from it, so a double-click on a label reaches the row's handler, which asks here (#36).
+    @MainActor static func label(under event: NSEvent?) -> RefLabel? {
+        guard let event, let content = event.window?.contentView else { return nil }
+        LanesView.probing = true
+        defer { LanesView.probing = false }
+        // `hitTest` takes a point in the coordinates of the view's superview.
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        guard let lanes = content.hitTest(point) as? LanesView,
+              let chip = lanes.chip(at: lanes.convert(event.locationInWindow, from: nil)), chip.labels.count == 1 else { return nil }
+        return chip.labels.first
+    }
     static func width(lanes: Int) -> CGFloat { CGFloat(lanes) * laneWidth + 6 }
 
     /// Of the `needed` lanes, how many the graph column shows beside commits `width` wide: all of them that fit
@@ -405,6 +443,7 @@ struct GraphLanes: NSViewRepresentable {
             didSet { if lanes != oldValue { needsDisplay = true } }
         }
         weak var model: GitGraphModel?
+        var chips: [Chip] = []
         private var drawnSize: CGSize = .zero
 
         override init(frame: NSRect) {
@@ -418,16 +457,28 @@ struct GraphLanes: NSViewRepresentable {
         override var isFlipped: Bool { true }
         override var wantsUpdateLayer: Bool { true }
 
-        /// Only a right-click (or ⌃-click) stops here; every other click goes through to the row underneath.
+        /// Only a right-click (or ⌃-click) stops here; every other click goes through to the row underneath. While
+        /// `label(under:)` asks, a point on a label stops here too.
         override func hitTest(_ point: NSPoint) -> NSView? {
+            if Self.probing { return chip(at: convert(point, from: superview)) != nil ? super.hitTest(point) : nil }
             guard let event = NSApp.currentEvent else { return nil }
             let wantsMenu = event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
             return wantsMenu ? super.hitTest(point) : nil
         }
 
+        /// A label's menu is the branch's or tag's own (#36); elsewhere the row's is the commit's.
         override func menu(for event: NSEvent) -> NSMenu? {
             guard let row, let model else { return nil }
+            if let chip = chip(at: convert(event.locationInWindow, from: nil)), let menu = model.labelMenu(chip.labels) {
+                return menu
+            }
             return model.contextMenu(for: row)
+        }
+
+        fileprivate static var probing = false
+
+        fileprivate func chip(at point: NSPoint) -> Chip? {
+            chips.first { $0.frame.insetBy(dx: -2, dy: -3).contains(point) }
         }
 
         override func viewDidChangeEffectiveAppearance() {
@@ -546,5 +597,6 @@ struct GraphLanes: NSViewRepresentable {
         view.inset = inset
         view.lanes = lanes
         view.model = model
+        view.chips = chips
     }
 }

@@ -222,6 +222,9 @@ extension AppStore {
             AppCommand(id: "git.newBranch", title: L("New Branch…", "新建分支…"), symbol: "arrow.triangle.branch", group: .git) { [weak self] in
                 self?.newBranch()
             },
+            AppCommand(id: "git.renameBranch", title: L("Rename Current Branch…", "重命名当前分支…"), symbol: "pencil", group: .git) { [weak self] in
+                self?.renameCurrentBranch()
+            },
             AppCommand(id: "git.stash", title: L("Stash Changes…", "Stash 改动…"), symbol: "tray.and.arrow.down", group: .git,
                        separatorBefore: true) { [weak self] in self?.stashChanges() },
             AppCommand(id: "git.stashes", title: L("Stashes…", "Stash 列表…"), symbol: "tray.full", group: .git) { [weak self] in

@@ -647,6 +647,19 @@ impl App {
         );
     }
 
+    /// Git ▸ Rename Current Branch… (#36): the branch checked out in the current project.
+    pub fn rename_current_branch(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
+        self.jobs.spawn(
+            move || history::refs(&url).unwrap_or_default().into_iter().find(|r| r.kind == RefKind::Local && r.is_head),
+            move |app: &mut App, head: Option<GitRef>| match head {
+                Some(r) => app.rename_branch(r, id),
+                None => app.show_toast(l("No branch is checked out", "当前没有检出的分支")),
+            },
+        );
+    }
+
     pub fn rename_branch(&mut self, r: GitRef, id: ProjectId) {
         if r.kind != RefKind::Local {
             return;

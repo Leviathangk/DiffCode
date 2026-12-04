@@ -249,13 +249,48 @@ final class GitGraphModel {
         return menu
     }
 
-    /// A branch's or tag's right-click menu: what changed since it, compared with the working tree.
     func branchMenu(for row: BranchRow) -> NSMenu? {
         guard case .ref(let ref) = row.kind else { return nil }
+        return refMenu(ref)
+    }
+
+    /// The right-click menu of labels on a commit (#36): the branch's or tag's own for one, and for the labels a "+N"
+    /// stands for, each one's in a submenu. Nil when none of them is a branch or tag the dropdown knows.
+    func labelMenu(_ labels: [RefLabel]) -> NSMenu? {
+        let found = labels.compactMap(ref(for:))
+        if labels.count == 1 { return found.first.map(refMenu) }
+        guard !found.isEmpty else { return nil }
+        let menu = NSMenu()
+        for ref in found {
+            let item = NSMenuItem(title: ref.shortName, action: nil, keyEquivalent: "")
+            item.submenu = refMenu(ref)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    /// A double-click on a branch, in the list or on a commit, checks it out; on a tag, it asks first, as Checkout Tag…
+    /// does.
+    func checkout(_ label: RefLabel) {
+        guard let ref = ref(for: label) else { return }
+        checkout(ref)
+    }
+
+    func checkout(_ ref: GitRef) {
+        guard let store else { return }
+        store.checkout(ref, in: projectID.flatMap { store.project($0) })
+    }
+
+    private func ref(for label: RefLabel) -> GitRef? {
+        refs.first { $0.name == label.ref }
+    }
+
+    /// A branch's or tag's right-click menu: what changed since it, compared with the working tree.
+    func refMenu(_ ref: GitRef) -> NSMenu {
         let menu = NSMenu()
         if !(ref.kind == .local && ref.isHead) {
             let title = ref.kind == .tag ? L("Checkout Tag…", "检出标签…") : L("Checkout", "检出")
-            menu.addItem(ClosureMenuItem(title) { [weak self] in self?.store?.checkout(ref) })
+            menu.addItem(ClosureMenuItem(title) { [weak self] in self?.checkout(ref) })
         }
         if let upstream = Self.updatableUpstream(ref, checkedOut: checkedOut) {
             menu.addItem(ClosureMenuItem(L("Update from \(upstream)", "从 \(upstream) 更新")) { [weak self] in

@@ -478,6 +478,80 @@ pub fn graph_layout(commits: Vec<Commit>) -> Vec<GraphRow> {
     rows
 }
 
+// MARK: - Labels on commits
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefLabelKind {
+    Head,
+    Local,
+    Remote,
+    Tag,
+    Other,
+}
+
+/// A label on a commit: a branch or tag that points at it, from `git log --decorate=full --format=%D`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RefLabel {
+    /// The full ref it stands for (refs/heads/x, refs/remotes/origin/x, refs/tags/v1), or "HEAD" when detached.
+    pub r#ref: String,
+    /// What it shows: x, origin/x, v1.
+    pub name: String,
+    pub kind: RefLabelKind,
+    /// Remotes whose branch of the same name is at the same commit: shown with the local one, "main │ origin" (#36).
+    pub remotes: Vec<String>,
+}
+
+impl RefLabel {
+    fn new(r: &str, kind: RefLabelKind) -> Self {
+        let name = ["refs/heads/", "refs/remotes/", "refs/tags/"].iter().find_map(|p| r.strip_prefix(p)).unwrap_or(r);
+        RefLabel { r#ref: r.to_string(), name: name.to_string(), kind, remotes: Vec::new() }
+    }
+
+    /// The labels for a commit's decorations: local branches first, then tags, then remote branches, so that when not
+    /// all fit a branch shows rather than its copy on the remote. A remote branch at the same commit as the local one of
+    /// the same name joins its label, and a remote's HEAD (which only says which branch is the remote's default) is left
+    /// out.
+    pub fn labels(decorations: &[String]) -> Vec<RefLabel> {
+        let parsed: Vec<RefLabel> = decorations
+            .iter()
+            .filter_map(|d| {
+                Some(if d == "HEAD" {
+                    RefLabel::new("HEAD", RefLabelKind::Head)
+                } else if let Some(r) = d.strip_prefix("HEAD -> ") {
+                    RefLabel::new(r, RefLabelKind::Head)
+                } else if let Some(r) = d.strip_prefix("tag: ") {
+                    RefLabel::new(r, RefLabelKind::Tag)
+                } else if d.starts_with("refs/remotes/") {
+                    if d.ends_with("/HEAD") {
+                        return None;
+                    }
+                    RefLabel::new(d, RefLabelKind::Remote)
+                } else {
+                    RefLabel::new(d, if d.starts_with("refs/heads/") { RefLabelKind::Local } else { RefLabelKind::Other })
+                })
+            })
+            .collect();
+        let mut labels: Vec<RefLabel> = parsed.iter().filter(|l| l.kind != RefLabelKind::Remote).cloned().collect();
+        for label in parsed.into_iter().filter(|l| l.kind == RefLabelKind::Remote) {
+            let local = label.name.split_once('/').and_then(|(remote, branch)| {
+                let i = labels.iter().position(|l| matches!(l.kind, RefLabelKind::Local | RefLabelKind::Head) && l.name == branch)?;
+                Some((i, remote.to_string()))
+            });
+            match local {
+                Some((i, remote)) => labels[i].remotes.push(remote),
+                None => labels.push(label),
+            }
+        }
+        // A stable sort keeps the order within each rank.
+        labels.sort_by_key(|l| match l.kind {
+            RefLabelKind::Head | RefLabelKind::Local | RefLabelKind::Other => 0,
+            RefLabelKind::Tag => 1,
+            RefLabelKind::Remote => 2,
+        });
+        labels
+    }
+}
+
 // MARK: - Branches and tags
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -651,5 +725,41 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         let (commits, paths) = parse_file_history(data.as_bytes());
         assert_eq!(commits.len(), 1);
         assert_eq!(paths.get(&h).map(String::as_str), Some("new/name.kt"));
+    }
+
+    fn describe(labels: &[RefLabel]) -> Vec<String> {
+        labels
+            .iter()
+            .map(|l| format!("{} ({:?})", std::iter::once(l.name.as_str()).chain(l.remotes.iter().map(String::as_str)).collect::<Vec<_>>().join(" | "), l.kind))
+            .collect()
+    }
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_local_branch_and_its_copy_on_the_remote_make_one_label() {
+        let labels = RefLabel::labels(&strings(&[
+            "HEAD -> refs/heads/main",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/HEAD",
+            "tag: refs/tags/v1.0",
+            "refs/remotes/origin/feature/cart",
+            "refs/heads/feature/cart",
+            "refs/remotes/upstream/main",
+        ]));
+        assert_eq!(describe(&labels), ["main | origin | upstream (Head)", "feature/cart | origin (Local)", "v1.0 (Tag)"]);
+        assert_eq!(labels[0].r#ref, "refs/heads/main");
+        assert_eq!(labels[2].r#ref, "refs/tags/v1.0");
+    }
+
+    #[test]
+    fn a_remote_branch_without_its_local_one_keeps_its_own_label() {
+        let labels = RefLabel::labels(&strings(&["refs/remotes/origin/fix", "refs/heads/other", "HEAD"]));
+        assert_eq!(describe(&labels), ["other (Local)", "HEAD (Head)", "origin/fix (Remote)"]);
+        assert_eq!(labels[2].r#ref, "refs/remotes/origin/fix");
+        // A tag of the same name is not a branch: the remote branch stays apart.
+        assert_eq!(describe(&RefLabel::labels(&strings(&["tag: refs/tags/fix", "refs/remotes/origin/fix"]))), ["fix (Tag)", "origin/fix (Remote)"]);
     }
 }

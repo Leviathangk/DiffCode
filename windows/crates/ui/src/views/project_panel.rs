@@ -11,6 +11,7 @@ use crate::app::project::{Comparison, ProjectId, ProjectTab};
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
 use crate::core::git::{ChangeKind, Commit, FileChange};
+use crate::core::history::{RefLabel, RefLabelKind};
 use crate::core::history_edits::StashEntry;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -1240,46 +1241,37 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect) {
 
 /// A commit's branch and tag labels, then its subject, in `line`. The labels never crowd the subject out: it keeps
 /// half the line, or all it needs when that is less. Of the labels, up to three show, as many as fit whole in the
-/// rest, and "+N" counts the others; when not even the first fits whole, it is shortened.
-pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rect, gap: f32) {
+/// rest, and "+N" counts the others; when not even the first fits whole, it is shortened. Returns where the labels
+/// are and what each stands for (the "+N", the labels it counts), for the Git Graph's menus and double-clicks (#36).
+pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rect, gap: f32) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let font = t.font(12.5);
     let mut x = line.x;
+    let mut chips = Vec::new();
     if !refs.is_empty() {
         let kept = ui.text_width(subject, font).ceil().min(line.w / 2.0);
-        x = ref_chips(ui, refs, x, line.center().y, line.right() - kept - gap, gap);
+        x = ref_chips(ui, &RefLabel::labels(refs), x, line.center().y, line.right() - kept - gap, gap, &mut chips);
     }
     if line.right() - x > t.s(8.0) {
         ui.label(Rect::new(x, line.y, line.right() - x, line.h), subject, font, t.text);
     }
+    chips
 }
 
-/// Draws the labels from `x`, ending by `end`. Returns where the subject starts: past what was drawn and a `gap`, or
-/// `x` when nothing was.
-fn ref_chips(ui: &mut Ui, refs: &[String], x: f32, cy: f32, end: f32, gap: f32) -> f32 {
+/// Draws the labels from `x`, ending by `end`, noting each in `chips`. Returns where the subject starts: past what was
+/// drawn and a `gap`, or `x` when nothing was.
+fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, end: f32, gap: f32, chips: &mut Vec<(Rect, Vec<RefLabel>)>) -> f32 {
     let t = ui.theme;
-    // Local branches first, then tags, then remote branches: when not all fit, a branch shows rather than its copy on
-    // the remote.
-    let mut refs: Vec<&str> = refs.iter().map(String::as_str).collect();
-    refs.sort_by_key(|r| {
-        if r.starts_with("HEAD") || r.starts_with("refs/heads/") {
-            0
-        } else if r.starts_with("tag: ") {
-            1
-        } else {
-            2
-        }
-    });
     let more_font = t.font_w(10.0, Weight::Semibold);
     // The "+N" after the first `shown`, with the gap before it.
     let more_width = |ui: &mut Ui, shown: usize| {
-        if shown == refs.len() {
+        if shown == labels.len() {
             0.0
         } else {
-            gap + ui.text_width(&format!("+{}", refs.len() - shown), more_font).ceil()
+            gap + ui.text_width(&format!("+{}", labels.len() - shown), more_font).ceil()
         }
     };
-    let widths: Vec<f32> = refs.iter().take(3).map(|r| ref_chip_width(ui, r)).collect();
+    let widths: Vec<f32> = labels.iter().take(3).map(|l| ref_chip_width(ui, l)).collect();
     // As many as fit whole, with the "+N" after them.
     let mut shown = 0;
     let mut used = 0.0;
@@ -1291,70 +1283,82 @@ fn ref_chips(ui: &mut Ui, refs: &[String], x: f32, cy: f32, end: f32, gap: f32) 
         used = next;
         shown = i + 1;
     }
+    let h = t.s(16.0);
     let mut cx = x;
     if shown == 0 {
         // Not even the first fits whole: it is shortened, when there is room for a few letters.
         let room = end - x - more_width(ui, 1);
         if room >= t.s(30.0) {
-            ref_chip(ui, cx, cy, refs[0], room);
+            ref_chip(ui, cx, cy, &labels[0], room);
+            chips.push((Rect::new(cx, cy - h / 2.0, room, h), vec![labels[0].clone()]));
             cx += room + gap;
             shown = 1;
         }
     } else {
-        for (r, w) in refs.iter().zip(&widths).take(shown) {
-            ref_chip(ui, cx, cy, r, *w);
+        for (label, w) in labels.iter().zip(&widths).take(shown) {
+            ref_chip(ui, cx, cy, label, *w);
+            chips.push((Rect::new(cx, cy - h / 2.0, *w, h), vec![label.clone()]));
             cx += w + gap;
         }
     }
-    if shown < refs.len() {
-        let more = format!("+{}", refs.len() - shown);
+    if shown < labels.len() {
+        let more = format!("+{}", labels.len() - shown);
         let w = ui.text_width(&more, more_font).ceil();
         if cx + w <= end {
-            let h = t.s(16.0);
-            ui.label_with(Rect::new(cx, cy - h / 2.0, w + 1.0, h), &more, more_font, t.text3, Align::Left, Overflow::Clip);
+            let rect = Rect::new(cx, cy - h / 2.0, w + 1.0, h);
+            ui.label_with(rect, &more, more_font, t.text3, Align::Left, Overflow::Clip);
+            chips.push((rect, labels[shown..].to_vec()));
             cx += w + gap;
         }
     }
     cx
 }
 
-fn ref_chip_width(ui: &mut Ui, r: &str) -> f32 {
+/// How wide a label is: its name and, after a line each, the remotes that have the branch at the same commit.
+fn ref_chip_width(ui: &mut Ui, label: &RefLabel) -> f32 {
     let t = ui.theme;
-    ui.text_width(&ref_label(r), t.font_w(10.0, Weight::Semibold)).ceil() + t.s(10.0)
+    let font = t.font_w(10.0, Weight::Semibold);
+    let remotes: f32 = label.remotes.iter().map(|r| t.s(9.0) + 1.0 + ui.text_width(r, font).ceil()).sum();
+    ui.text_width(&label.name, font).ceil() + remotes + t.s(10.0)
 }
 
-/// A branch or tag on a commit, as `git log --decorate=full --format=%D` names them, `w` wide.
-fn ref_chip(ui: &mut Ui, x: f32, cy: f32, r: &str, w: f32) {
+/// Remote branches in a quieter colour than local ones; the checked-out one in green.
+fn ref_tint(ui: &Ui, kind: RefLabelKind) -> Color {
+    match kind {
+        RefLabelKind::Tag => Color::hex(0xD9A520),
+        RefLabelKind::Head => ui.theme.added,
+        RefLabelKind::Remote => Color::hex(0x9A7FE0),
+        RefLabelKind::Local | RefLabelKind::Other => ui.theme.accent,
+    }
+}
+
+/// A branch or tag on a commit, `w` wide: "main", or with its copies on remotes at the same commit, "main │ origin".
+fn ref_chip(ui: &mut Ui, x: f32, cy: f32, label: &RefLabel, w: f32) {
     let t = ui.theme;
-    let is_head = r.starts_with("HEAD");
-    let is_tag = r.starts_with("tag: ");
-    let is_remote = r.starts_with("refs/remotes/");
-    let label = ref_label(r);
-    // Remote branches in a quieter colour than local ones; the checked-out one in green.
-    let tint = if is_tag {
-        Color::hex(0xD9A520)
-    } else if is_head {
-        t.added
-    } else if is_remote {
-        Color::hex(0x9A7FE0)
-    } else {
-        t.accent
-    };
+    let tint = ref_tint(ui, label.kind);
     let font = t.font_w(10.0, Weight::Semibold);
     let h = t.s(16.0);
     let rect = Rect::new(x, cy - h / 2.0, w, h);
     ui.round(rect, t.s(4.0), tint.alpha(0.16));
-    ui.label_with(rect.inset_xy(t.s(5.0), 0.0), &label, font, tint, Align::Left, Overflow::Ellipsis);
-}
-
-pub fn ref_label(r: &str) -> String {
-    let name = r.replace("HEAD -> ", "").replace("tag: ", "");
-    for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            return rest.to_string();
-        }
+    let inner = rect.inset_xy(t.s(5.0), 0.0);
+    // Shortened, the name keeps the room and the remotes go.
+    let name_w = ui.text_width(&label.name, font).ceil();
+    let whole = w >= ref_chip_width(ui, label);
+    if !whole || label.remotes.is_empty() {
+        ui.label_with(inner, &label.name, font, tint, Align::Left, Overflow::Ellipsis);
+        return;
     }
-    name
+    ui.label_with(Rect::new(inner.x, inner.y, name_w + 1.0, inner.h), &label.name, font, tint, Align::Left, Overflow::Clip);
+    let remote_tint = ref_tint(ui, RefLabelKind::Remote);
+    let mut cx = inner.x + name_w + t.s(4.0);
+    for remote in &label.remotes {
+        let line_h = t.s(10.0);
+        ui.fill(Rect::new(cx, cy - line_h / 2.0, 1.0, line_h), tint.alpha(0.35));
+        cx += 1.0 + t.s(4.0);
+        let rw = ui.text_width(remote, font).ceil();
+        ui.label_with(Rect::new(cx, inner.y, rw + 1.0, inner.h), remote, font, remote_tint, Align::Left, Overflow::Clip);
+        cx += rw + t.s(4.0);
+    }
 }
 
 /// The selected commit's message and changed files.

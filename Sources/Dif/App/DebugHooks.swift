@@ -64,6 +64,19 @@ enum DebugHooks {
         }
     }
 
+    /// The middle of the Git graph's label `name`, in window points from the top-left.
+    private static func chipPoint(_ name: String, in content: NSView) -> CGPoint? {
+        func find(_ view: NSView) -> CGPoint? {
+            if let lanes = view as? GraphLanes.LanesView,
+               let chip = lanes.chips.first(where: { $0.labels.count == 1 && $0.labels[0].name == name }) {
+                let point = lanes.convert(CGPoint(x: chip.frame.midX, y: chip.frame.midY), to: content)
+                return CGPoint(x: point.x, y: content.isFlipped ? point.y : content.bounds.height - point.y)
+            }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return find(content)
+    }
+
     private static func perform(_ action: String, store: AppStore) {
         let parts = action.split(separator: ":", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
@@ -652,6 +665,19 @@ enum DebugHooks {
                 let titles = menu.items.map { $0.isSeparatorItem ? "—" : ($0.isEnabled ? $0.title : "(\($0.title))") }
                 FileHandle.standardError.write(Data("graphmenuitem: no enabled item \(argument) in \(titles)\n".utf8))
             }
+        case "chipclick", "chiprightclick":
+            // "chipclick:feature/cart" double-clicks that label in the Git graph; "chiprightclick:feature/cart" right-clicks it.
+            guard let content = store.window?.contentView, let point = chipPoint(argument, in: content) else {
+                FileHandle.standardError.write(Data("\(parts[0]): no label \(argument)\n".utf8))
+                break
+            }
+            perform("\(parts[0] == "chipclick" ? "doubleclick" : "rightclick"):\(point.x),\(point.y)", store: store)
+        case "cursorstate":
+            let cursor = NSCursor.current
+            let name = cursor === NSCursor.arrow ? "arrow" : cursor === NSCursor.iBeam ? "iBeam" : cursor === NSCursor.pointingHand ? "hand" : "other"
+            FileHandle.standardError.write(Data("cursor: \(name)\n".utf8))
+        case "coveredstate":
+            FileHandle.standardError.write(Data("covered: \(store.viewer.container.map { "\($0.canvas.isCovered)" } ?? "no viewer")\n".utf8))
         case "graphstate":
             let model = store.gitGraph
             let lanes = model.rows.prefix(12).map { "\($0.commit.shortHash)@\($0.column)" }.joined(separator: " ")

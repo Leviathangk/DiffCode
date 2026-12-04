@@ -8,7 +8,7 @@ use super::components::{self, ListView, ViewState};
 use super::project_panel::labels_and_subject;
 use crate::app::git_graph::{BranchRow, BranchRowKind};
 use crate::app::{ids, App};
-use crate::core::history::{GraphRow, RefKind, Span, GitRef};
+use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::util::{date_time_text, relative_text};
@@ -157,6 +157,12 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
             app.pick_branch_row(&rows[i].clone());
         }
     }
+    // A double-click on a branch checks it out (#36).
+    if let Some(i) = result.double_clicked {
+        if let BranchRowKind::Ref(r) = &rows[i].kind {
+            app.graph_checkout(r.clone());
+        }
+    }
     if let Some((i, at)) = result.menu {
         let items = app.graph_branch_menu(&rows[i].clone());
         if !items.is_empty() {
@@ -293,10 +299,13 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi);
     let rows = &app.git_graph.rows;
     let mut dates = HashMap::new();
+    // The labels drawn this frame, where they are and what they stand for (#36).
+    let mut chips: Vec<(Rect, Vec<RefLabel>)> = Vec::new();
     let result = components::list(ui, mem, view, |ui, i, r, _, _| {
         let date = dates.entry(rows[i].commit.date).or_insert_with(|| relative_text(rows[i].commit.date)).clone();
-        graph_row(ui, &rows[i], lanes, r, &date);
+        chips.extend(graph_row(ui, &rows[i], lanes, r, &date));
     });
+    let chip_at = |at: Point| chips.iter().find(|(r, _)| r.inset_xy(-2.0, -3.0).contains(at)).map(|(_, labels)| labels.clone());
     let mem = vs.list(memory);
     app.git_graph.graph_scroll = mem.scroll;
     if let Some((i, rect)) = hovered_row(ui, vs, area, memory, rows.len(), row_h) {
@@ -321,12 +330,22 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         app.load_git_graph(false);
     }
     if let Some(i) = result.double_clicked {
-        let hash = app.git_graph.rows[i].commit.hash.clone();
-        app.show_commit_in_log(hash);
+        // On a label, the branch is checked out; elsewhere the commit shows in the Log.
+        match chip_at(ui.mouse()) {
+            Some(labels) if labels.len() == 1 => app.graph_checkout_label(&labels[0]),
+            _ => {
+                let hash = app.git_graph.rows[i].commit.hash.clone();
+                app.show_commit_in_log(hash);
+            }
+        }
         return;
     }
     if let Some((i, at)) = result.menu {
-        let items = app.graph_commit_menu(i);
+        // A label's menu is the branch's or tag's own; elsewhere the commit's.
+        let items = match chip_at(at).map(|labels| app.graph_label_menu(&labels, at)) {
+            Some(items) if !items.is_empty() => items,
+            _ => app.graph_commit_menu(i),
+        };
         if !items.is_empty() {
             app.open_menu(at, items);
         }
@@ -356,7 +375,8 @@ fn shown_lanes(needed: usize, width: f32, lane: f32) -> usize {
     needed.min(fit.max(12)).max(1)
 }
 
-fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) {
+/// Draws a commit's row. Returns where its labels are.
+fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let commit = &row.commit;
     let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes), rect.h);
@@ -376,9 +396,10 @@ fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str) 
 
     // From the left: the labels and the subject.
     let x = lanes_rect.right() + t.s(8.0);
-    labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0));
+    let chips = labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0));
 
     ui.clipped(lanes_rect, |ui| draw_lanes(ui, row, lanes_rect.x, rect));
+    chips
 }
 
 /// One row's slice of the graph. Rows are drawn independently; their lines meet at the row edges.

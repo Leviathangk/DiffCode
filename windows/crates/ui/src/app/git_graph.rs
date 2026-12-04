@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use super::project::{ProjectId, ProjectTab};
 use super::{App, MenuItem, Popup};
 use crate::core::git::{self, Commit};
-use crate::core::history::{self, GitRef, GraphRow, RefKind};
+use crate::core::history::{self, GitRef, GraphRow, RefKind, RefLabel};
 use crate::core::ref_edits;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -364,9 +364,50 @@ impl App {
         items
     }
 
-    /// A branch's or tag's right-click menu: what changed since it, compared with the working tree.
     pub fn graph_branch_menu(&mut self, row: &BranchRow) -> Vec<MenuItem> {
         let BranchRowKind::Ref(r) = &row.kind else { return Vec::new() };
+        self.graph_ref_menu(&r.clone())
+    }
+
+    /// The right-click menu of labels on a commit (#36): the branch's or tag's own for one; for the labels a "+N"
+    /// stands for, one item each that opens that one's menu in the same place. Empty when none of them is a branch or
+    /// tag the dropdown knows.
+    pub fn graph_label_menu(&mut self, labels: &[RefLabel], at: Point) -> Vec<MenuItem> {
+        let found: Vec<GitRef> = labels.iter().filter_map(|l| self.graph_ref(l)).collect();
+        if labels.len() == 1 {
+            return found.first().map(|r| self.graph_ref_menu(r)).unwrap_or_default();
+        }
+        found
+            .into_iter()
+            .map(|r| {
+                MenuItem::new(format!("{} ›", r.short_name), move |app| {
+                    let items = app.graph_ref_menu(&r);
+                    app.open_menu(at, items);
+                })
+            })
+            .collect()
+    }
+
+    /// A double-click on a branch, in the list or on a commit, checks it out; on a tag, it asks first, as Checkout Tag…
+    /// does.
+    pub fn graph_checkout_label(&mut self, label: &RefLabel) {
+        if let Some(r) = self.graph_ref(label) {
+            self.graph_checkout(r);
+        }
+    }
+
+    pub fn graph_checkout(&mut self, r: GitRef) {
+        if let Some(id) = self.git_graph.project {
+            self.checkout(r, id);
+        }
+    }
+
+    fn graph_ref(&self, label: &RefLabel) -> Option<GitRef> {
+        self.git_graph.refs.iter().find(|r| r.name == label.r#ref).cloned()
+    }
+
+    /// A branch's or tag's right-click menu: what changed since it, compared with the working tree.
+    pub fn graph_ref_menu(&mut self, r: &GitRef) -> Vec<MenuItem> {
         let Some(id) = self.git_graph.project else { return Vec::new() };
         let mut items = Vec::new();
         let short = r.short_name.clone();

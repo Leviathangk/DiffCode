@@ -928,73 +928,80 @@ private struct CommitRowView: View {
 /// A branch or tag on a commit, as `git log --decorate=full --format=%D` names them:
 /// "HEAD -> refs/heads/main", "refs/remotes/origin/main", "tag: refs/tags/v1", "HEAD".
 struct RefChip: View {
-    var ref: String
+    var label: RefLabel
 
     var body: some View {
-        let isHead = ref.hasPrefix("HEAD")
-        let isTag = ref.hasPrefix("tag: ")
-        let isRemote = ref.hasPrefix("refs/remotes/")
-        let label = Self.label(ref)
-        // Remote branches in a quieter colour than local ones; the checked-out one in green.
-        let tint: Color = isTag ? Color(NSColor(hex: 0xD9A520))
-            : isHead ? Color.difAdded
-            : isRemote ? Color(NSColor(hex: 0x9A7FE0))
-            : Color.difAccent
-        Text(label)
-            .font(.ui(size: 10, weight: .semibold))
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(0.16)))
+        let tint = Self.tint(label.kind)
+        HStack(spacing: 4) {
+            Text(label.name)
+                .foregroundStyle(tint)
+                .layoutPriority(1)
+            // A local branch with its copies on remotes at the same commit: "main │ origin".
+            ForEach(label.remotes, id: \.self) { remote in
+                Rectangle().fill(tint.opacity(0.35)).frame(width: 1, height: UI.s(10))
+                Text(remote).foregroundStyle(Self.tint(.remote))
+            }
+        }
+        .font(.ui(size: 10, weight: .semibold))
+        .lineLimit(1)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(0.16)))
+        .anchorPreference(key: RefChipFrames.self, value: .bounds) { [.init(labels: [label], bounds: $0)] }
     }
 
-    /// Local branches first, then tags, then remote branches: when not all fit, a branch shows rather than its copy on
-    /// the remote.
-    static func ordered(_ refs: [String]) -> [String] {
-        func rank(_ ref: String) -> Int {
-            ref.hasPrefix("HEAD") || ref.hasPrefix("refs/heads/") ? 0 : ref.hasPrefix("tag: ") ? 1 : 2
+    /// Remote branches in a quieter colour than local ones; the checked-out one in green.
+    static func tint(_ kind: RefLabel.Kind) -> Color {
+        switch kind {
+        case .tag: return Color(NSColor(hex: 0xD9A520))
+        case .head: return Color.difAdded
+        case .remote: return Color(NSColor(hex: 0x9A7FE0))
+        case .local, .other: return Color.difAccent
         }
-        return refs.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+}
+
+/// Where a row's labels are, for the Git Graph to give each its own right-click menu and double-click (#36). The "+N"
+/// after them stands for the labels it counts.
+struct RefChipFrames: PreferenceKey {
+    struct Item {
+        var labels: [RefLabel]
+        var bounds: Anchor<CGRect>
     }
 
-    static func label(_ ref: String) -> String {
-        let name = ref.replacingOccurrences(of: "HEAD -> ", with: "").replacingOccurrences(of: "tag: ", with: "")
-        for prefix in ["refs/heads/", "refs/remotes/", "refs/tags/"] where name.hasPrefix(prefix) {
-            return String(name.dropFirst(prefix.count))
-        }
-        return name
-    }
+    static let defaultValue: [Item] = []
+    static func reduce(value: inout [Item], nextValue: () -> [Item]) { value += nextValue() }
 }
 
 /// Up to three of a commit's branch and tag labels, as many as fit whole, and "+N" for the others. When not even the
 /// first fits whole, it is shortened.
 struct RefLabels: View {
-    var refs: [String]
+    var labels: [RefLabel]
     var spacing: CGFloat
 
     init(refs: [String], spacing: CGFloat) {
-        self.refs = RefChip.ordered(refs)
+        self.labels = RefLabel.labels(refs)
         self.spacing = spacing
     }
 
     var body: some View {
         // The first that fits whole; when none does, the last, made to fit.
         ViewThatFits(in: .horizontal) {
-            if refs.count >= 3 { labels(3) }
-            if refs.count >= 2 { labels(2) }
-            labels(1)
+            if labels.count >= 3 { chips(3) }
+            if labels.count >= 2 { chips(2) }
+            chips(1)
         }
     }
 
-    private func labels(_ count: Int) -> some View {
+    private func chips(_ count: Int) -> some View {
         HStack(spacing: spacing) {
-            ForEach(refs.prefix(count), id: \.self) { ref in RefChip(ref: ref) }
-            if refs.count > count {
-                Text("+\(refs.count - count)")
+            ForEach(labels.prefix(count), id: \.self) { label in RefChip(label: label) }
+            if labels.count > count {
+                Text("+\(labels.count - count)")
                     .font(.ui(size: 10, weight: .semibold))
                     .foregroundStyle(Color.difText3)
                     .fixedSize()
+                    .anchorPreference(key: RefChipFrames.self, value: .bounds) { [.init(labels: Array(labels.dropFirst(count)), bounds: $0)] }
             }
         }
     }

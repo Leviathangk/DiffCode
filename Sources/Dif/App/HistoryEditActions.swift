@@ -409,6 +409,20 @@ extension AppStore {
         }
     }
 
+    /// Git ▸ Rename Current Branch… (#36): the branch checked out in the current project.
+    func renameCurrentBranch() {
+        guard let project = currentProject else { return }
+        Task { @MainActor [weak self] in
+            let refs = (try? await Git.refs(in: project.url)) ?? []
+            guard let self else { return }
+            guard let ref = refs.first(where: { $0.kind == .local && $0.isHead }) else {
+                self.showToast(L("No branch is checked out", "当前没有检出的分支"))
+                return
+            }
+            self.renameBranch(ref, in: project)
+        }
+    }
+
     func renameBranch(_ ref: GitRef, in project: Project) {
         guard ref.kind == .local else { return }
         Task { @MainActor [weak self] in
