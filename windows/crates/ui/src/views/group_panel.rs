@@ -370,6 +370,7 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     let w = t.s(11.0) + spin + tw + t.s(6.0) + hw + t.s(11.0);
     let cy = buttons.center().y;
     let cb = Rect::new(buttons.right() - w, buttons.y, w, buttons.h);
+    super::commit_panel::generate_button(ui, app, crate::app::ai_actions::MessageTarget::Group(folder.to_path_buf()), buttons, cb.x - t.s(4.0));
     let r = ui.interact(Id::new("group-commit-button"), cb);
     let fill = t.accent.alpha(if can_commit { if r.hovered { 0.88 } else { 1.0 } } else { 0.38 });
     ui.round(cb, t.s(6.0), fill);

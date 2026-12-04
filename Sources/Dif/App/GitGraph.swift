@@ -242,6 +242,7 @@ final class GitGraphModel {
             menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak store] in
                 store?.exportArchive(row.commit.hash, title: row.commit.shortHash, in: project)
             })
+            store.addReviewItem(to: menu, hash: row.commit.hash, shortHash: row.commit.shortHash, in: project)
             menu.addItem(.separator())
         }
         menu.addItem(ClosureMenuItem(L("Copy Hash", "复制哈希")) { [weak self] in self?.copy(row.commit.hash) })

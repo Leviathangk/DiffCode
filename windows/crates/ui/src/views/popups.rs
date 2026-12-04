@@ -800,8 +800,10 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    let rows = if app.has_terminal() { 11.0 } else { 9.0 } + if updates { 1.0 } else { 0.0 };
+    // The AI command's row (#35) has a line under it saying what it is for.
+    let rows = if app.has_terminal() { 12.0 } else { 10.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
+        + t.s(28.0)
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
     let rect = Rect::new(room.x, room.y, room.w, h.min(room.h)).snapped(ui.painter.scale());
@@ -924,6 +926,32 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
         });
     }
 
+    let r = row(ui, &mut y, &l("AI command", "AI 命令"));
+    let title = app.settings.ai_command.clone().unwrap_or_else(|| l("Not set", "未设置"));
+    if let Some(at) = dropdown_button(ui, Id::new("set-ai"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+        // The tools on the PATH are looked for only now, on a thread of their own: on Linux that reads the login
+        // shell's PATH, once.
+        app.jobs.spawn(installed_ai_tools, move |app: &mut App, tools| {
+            if app.popup == Some(Popup::Settings) {
+                let items = ai_menu(app, tools);
+                app.open_choice_menu(at, items);
+            }
+        });
+    }
+    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+    ui.label_with(
+        line,
+        &l(
+            "Writes commit messages and reviews commits; DiffCode stores no keys",
+            "生成提交说明、审查提交；DiffCode 不保存任何密钥",
+        ),
+        t.font(11.5),
+        t.text3,
+        Align::Right,
+        Overflow::Ellipsis,
+    );
+    y += t.s(28.0);
+
     if updates {
         let r = row(ui, &mut y, &l("Check for updates", "检查更新"));
         let titles = vec![l("Automatically", "自动"), l("Manually", "手动")];
@@ -1012,6 +1040,34 @@ fn editor_menu(app: &App, editors: Vec<crate::core::external_editor::ExternalEdi
         items.pop();
     }
     items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_editor_command(None)));
+    items
+}
+
+/// The AI tools found on the PATH: the app's own on Windows, the login shell's on Linux.
+fn installed_ai_tools() -> Vec<String> {
+    let own = std::env::var("PATH").unwrap_or_default();
+    let path = match crate::core::ai::login_path(None) {
+        Some(login) => crate::core::ai::merge_paths(&[&login, &own]),
+        None => own,
+    };
+    crate::core::ai::installed(std::ffi::OsStr::new(&path))
+}
+
+/// "Not set", the tools found and the command in use, ticked, and a command of the user's own.
+fn ai_menu(app: &App, tools: Vec<String>) -> Vec<MenuItem> {
+    let current = app.settings.ai_command.clone();
+    let mut items = vec![MenuItem::new(l("Not set", "未设置"), |app| app.set_ai_command(None)).checked(current.is_none()), MenuItem::separator()];
+    let typed = current.clone().filter(|c| !tools.contains(c));
+    for tool in tools.into_iter().chain(typed) {
+        let checked = current.as_deref() == Some(tool.as_str());
+        items.push(MenuItem::new(tool.clone(), move |app| app.set_ai_command(Some(tool))).checked(checked));
+    }
+    if items.len() > 2 {
+        items.push(MenuItem::separator());
+    } else {
+        items.pop();
+    }
+    items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_ai_command(None)));
     items
 }
 

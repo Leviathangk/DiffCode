@@ -262,6 +262,21 @@ enum DebugHooks {
             store.terminals.sessions.forEach { $0.pollForeground() }
             let lines = store.terminals.sessions.map { "\($0.processName)|\($0.title.suffix(30)) busy=\($0.isBusy) attention=\($0.needsAttention) started=\($0.isStarted) cols=\($0.view.getTerminal().cols) rows=\($0.view.getTerminal().rows)" }
             FileHandle.standardError.write(Data("terminals: visible=\(store.terminals.isVisible) focused=\(store.terminals.focusedID != nil) \(lines)\n".utf8))
+        case "termtext":
+            // The visible text of the newest terminal, without trailing blank lines.
+            if let session = store.terminals.sessions.last {
+                let terminal = session.view.getTerminal()
+                let rows = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }
+                let text = rows.reversed().drop(while: \.isEmpty).reversed().joined(separator: "\n")
+                FileHandle.standardError.write(Data("termtext:\n\(text)\n--\n".utf8))
+            }
+        // AI command (#35)
+        case "aicommand": store.setAICommand(argument)
+        case "aigenerate": store.generateCommitMessage()
+        case "aireview": store.reviewLastCommit()
+        case "aistate":
+            let target = store.messageGeneration.map { "\($0.target)" } ?? "-"
+            FileHandle.standardError.write(Data("ai: command=\(store.settings.aiCommand ?? "-") generating=\(target) message=\((store.groupInView.map { store.groupMessage($0) } ?? store.currentProject?.commitMessage ?? "").debugDescription) toast=\(store.toast ?? "-") dialog=\(store.dialog?.title ?? "-") output=\((store.dialog?.output ?? "").prefix(200).debugDescription) terminals=\(store.terminals.sessions.count)\n".utf8))
         case "termpixels":
             // "termpixels[:/abs/out.png]": the focused terminal's layer scale and where each view up the chain lands
             // on the screen's pixel grid; with a path, the layer's own pixels as Core Animation shows them.

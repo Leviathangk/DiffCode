@@ -237,6 +237,9 @@ struct GroupCommitPanel: View {
                         .frame(maxHeight: .infinity)
                     HStack(spacing: 8) {
                         Spacer(minLength: 4)
+                        if AppEnvironment.canRunAI {
+                            GenerateMessageButton(target: .group(folder))
+                        }
                         Button { store.commitGroup() } label: {
                             HStack(spacing: 6) {
                                 if store.isGroupCommitting {

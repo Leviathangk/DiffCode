@@ -249,6 +249,10 @@ pub fn commands(app: &App) -> Vec<Command> {
             .key(Char('k'), CTRL_ALT),
         Command::new("git.amend", l("Amend Last Commit", "修改上次提交 (Amend)"), Icon::Edit, Git, |a| a.toggle_amend()),
         Command::new("git.undoCommit", l("Undo Last Commit", "撤销上次提交"), Icon::ArrowUndo, Git, |a| a.undo_last_commit()),
+        Command::new("git.generateMessage", l("Generate Commit Message with AI", "用 AI 生成提交说明"), Icon::TextGrammarWand, Git, |a| {
+            a.generate_commit_message()
+        }),
+        Command::new("git.reviewHead", l("Review Last Commit with AI", "用 AI 审查上次提交"), Icon::Search, Git, |a| a.review_last_commit()),
         Command::new("git.push", l("Push…", "推送…"), Icon::ArrowUp, Git, |a| a.push()).key(Char('k'), CTRL_SHIFT).sep(),
         Command::new("git.pull", l("Update Project (Pull)", "更新项目 (拉取)"), Icon::ArrowDown, Git, |a| a.pull()),
         Command::new("git.fetch", l("Fetch", "获取远程更新"), Icon::ArrowSync, Git, |a| a.fetch()),

@@ -300,6 +300,14 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
 
 // MARK: - Session
 
+/// A command a terminal runs first, before the user's shell takes over in the same pane (an AI review, #35).
+struct TerminalStart {
+    /// Run by `/bin/sh -c`; it ends by starting the user's shell in its place.
+    var line: String
+    /// Shown dimmed at the top, saying what is going on.
+    var banner: String
+}
+
 /// One terminal: a shell running in a project directory, and the view that shows it.
 /// The view lives here, not in SwiftUI, so switching projects or hiding the panel never restarts a shell.
 @MainActor
@@ -329,10 +337,12 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var exitSource: DispatchSourceProcess?
     @ObservationIgnored private var pty: PTYProcess?
     @ObservationIgnored private var startedAt = Date.distantPast
+    @ObservationIgnored private let start: TerminalStart?
 
-    init(projectID: UUID, directory: URL, fontSize: Double, fontFamily: String?) {
+    init(projectID: UUID, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil) {
         self.projectID = projectID
         self.directory = directory
+        self.start = start
         view = DifTerminalView(frame: NSRect(x: 0, y: 0, width: 720, height: 260))
         view.font = Self.font(size: fontSize, family: fontFamily)
         view.enableFileDrops()
@@ -371,10 +381,23 @@ final class TerminalSession: Identifiable {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue
         let start = exists ? directory.path : NSHomeDirectory()
-        // A leading dash in argv[0] is how a shell is told it is a login shell, which is what loads the user's PATH.
-        guard let pty = PTYProcess.spawn(executable: Shell.path, arguments: ["-" + Shell.name],
-                                         environment: Shell.environment(directory: start),
-                                         directory: start, size: view.windowSize) else {
+        let spawned: PTYProcess?
+        if let first = self.start {
+            view.feed(text: "\u{1B}[2m" + first.banner + "\u{1B}[0m\r\n\r\n")
+            // The command finds its tools on the login shell's PATH, as git hooks do; the shell after it sets up its own.
+            var environment = Shell.environment(directory: start)
+            if let path = AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] {
+                environment = environment.filter { !$0.hasPrefix("PATH=") } + ["PATH=" + path]
+            }
+            spawned = PTYProcess.spawn(executable: "/bin/sh", arguments: ["sh", "-c", first.line],
+                                       environment: environment, directory: start, size: view.windowSize)
+        } else {
+            // A leading dash in argv[0] is how a shell is told it is a login shell, which is what loads the user's PATH.
+            spawned = PTYProcess.spawn(executable: Shell.path, arguments: ["-" + Shell.name],
+                                       environment: Shell.environment(directory: start),
+                                       directory: start, size: view.windowSize)
+        }
+        guard let pty = spawned else {
             couldNotStart()
             return
         }
@@ -578,11 +601,11 @@ final class TerminalManager {
 
     /// Opens a new terminal beside the others and gives it the keyboard.
     @discardableResult
-    func open(in project: Project, directory: URL? = nil) -> TerminalSession? {
+    func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
         let session = TerminalSession(projectID: project.id, directory: directory ?? project.url,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
-                                      fontFamily: store?.settings.terminalFontFamily)
+                                      fontFamily: store?.settings.terminalFontFamily, start: start)
         session.manager = self
         sessions.append(session)
         isVisible = true

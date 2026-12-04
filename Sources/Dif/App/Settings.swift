@@ -140,6 +140,9 @@ final class Settings {
     var showIgnoredFiles: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
     var editor: ExternalEditor?
+    /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
+    /// until one is chosen.
+    var aiCommand: String?
 
     @ObservationIgnored private let defaults = UserDefaults.standard
 
@@ -178,6 +181,7 @@ final class Settings {
         if let command = defaults.string(forKey: "editorCommand"), !command.isEmpty {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
+        aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
     }
 
     func save() {
@@ -208,6 +212,7 @@ final class Settings {
         defaults.set(diffSplit, forKey: "diffSplit")  // nil removes the key
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
+        defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

@@ -643,6 +643,8 @@ struct SettingsView: View {
     @State private var families: [String] = []
     /// Editors found on this Mac for the editor picker, also read when Settings opens.
     @State private var editors: [ExternalEditor] = []
+    /// AI tools found on the login shell's PATH, for the AI command picker (#35).
+    @State private var aiTools: [String] = []
     /// The `diffcode` command leads to this app (#27).
     @State private var commandInstalled = CommandLineTool.isInstalled
 
@@ -669,6 +671,12 @@ struct SettingsView: View {
         }
         .task {
             editors = await Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
+        }
+        .task {
+            guard AppEnvironment.canRunAI else { return }
+            aiTools = await Task.detached(priority: .userInitiated) {
+                AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "")
+            }.value
         }
         .onChange(of: store.settings.appearance) { _, _ in
             store.settings.save()
@@ -745,6 +753,17 @@ struct SettingsView: View {
             }
             if AppEnvironment.canOpenEditors {
                 row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
+            }
+            if AppEnvironment.canRunAI {
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("AI command", "AI 命令")) { aiPicker(settings.aiCommand) }
+                    Text(L("Writes commit messages (✨ by Commit) and reviews commits (a commit's menu). It runs on this Mac; DiffCode stores no keys",
+                           "生成提交说明（提交按钮旁的 ✨）并审查提交（提交的右键菜单）。命令在本机运行，DiffCode 不保存任何密钥"))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {
@@ -846,6 +865,29 @@ struct SettingsView: View {
             if !editors.isEmpty || typed != nil { Divider() }
             ForEach(editors, id: \.command) { Text($0.name).tag(String?.some($0.command)) }
             if let typed { Text(typed.name).tag(String?.some(typed.command)) }
+            Divider()
+            Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// The AI tools found here, the command in use when it is none of them, and a way to type a command.
+    private func aiPicker(_ current: String?) -> some View {
+        let custom = "\u{0}custom"
+        let typed = current.flatMap { aiTools.contains($0) ? nil : $0 }
+        return Picker("", selection: Binding(get: { current }, set: { command in
+            if command == custom {
+                store.editAICommand()
+            } else {
+                store.setAICommand(command)
+            }
+        })) {
+            Text(L("Not set", "未设置")).tag(String?.none)
+            if !aiTools.isEmpty || typed != nil { Divider() }
+            ForEach(aiTools, id: \.self) { Text($0).tag(String?.some($0)) }
+            if let typed { Text(typed).tag(String?.some(typed)) }
             Divider()
             Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
         }

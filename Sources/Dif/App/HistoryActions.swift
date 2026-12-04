@@ -317,6 +317,7 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak self] in
             self?.exportArchive(commit.hash, title: commit.shortHash, in: project)
         })
+        addReviewItem(to: menu, hash: commit.hash, shortHash: commit.shortHash, in: project)
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("Copy Hash", "复制哈希")) { [weak self] in self?.copyText(commit.hash) })
         menu.addItem(ClosureMenuItem(L("Copy Message", "复制提交信息")) { [weak self] in self?.copyText(commit.subject) })

@@ -149,11 +149,7 @@ extension AppStore {
     /// Returns the commit and how many files went in part.
     func commitTicked(in project: Project, message: String, amend: Bool) async throws -> (WorkingTree.CommitResult, Int) {
         let targets = project.includedChanges
-        // Files with lines left out go in part; the rest as they are.
-        let partial = targets.compactMap { change in
-            project.excludedLines[change.path].flatMap { $0.isEmpty ? nil : WorkingTree.PartialFile(change: change, excluded: $0) }
-        }
-        let whole = targets.filter { project.excludedLines[$0.path]?.isEmpty != false }
+        let (whole, partial) = tickedParts(of: project)
         let result = partial.isEmpty
             ? try await WorkingTree.commit(message: message, changes: targets, amend: amend, in: project.url)
             : try await WorkingTree.commit(message: message, whole: whole, partial: partial, amend: amend, in: project.url)
@@ -165,6 +161,16 @@ extension AppStore {
         }
         afterHistoryChanged(project)
         return (result, partial.count)
+    }
+
+    /// The ticked files of `project`: those with lines left out go in part, the rest as they are.
+    func tickedParts(of project: Project) -> (whole: [FileChange], partial: [WorkingTree.PartialFile]) {
+        let targets = project.includedChanges
+        let partial = targets.compactMap { change in
+            project.excludedLines[change.path].flatMap { $0.isEmpty ? nil : WorkingTree.PartialFile(change: change, excluded: $0) }
+        }
+        let whole = targets.filter { project.excludedLines[$0.path]?.isEmpty != false }
+        return (whole, partial)
     }
 
     /// The commit that finishes a merge: the merge's staged result plus the ticked files, with the message in the box

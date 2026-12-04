@@ -144,6 +144,9 @@ pub struct Settings {
     pub skipped_update: Option<String>,
     /// The editor F4 opens files in; None until the user picks one.
     pub editor: Option<ExternalEditor>,
+    /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; None
+    /// until one is chosen.
+    pub ai_command: Option<String>,
     /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
     /// projects and the window's place to the main window.
     pub single_repository: bool,
@@ -225,6 +228,7 @@ impl Default for Settings {
             check_updates: true,
             skipped_update: None,
             editor: None,
+            ai_command: None,
             single_repository: false,
             file: None,
             written: Written::default(),
@@ -310,6 +314,7 @@ impl Settings {
             let name = name("editorName").unwrap_or_else(|| external_editor::name_of(&command));
             s.editor = Some(ExternalEditor { name, command });
         }
+        s.ai_command = name("aiCommand");
         s.selected_project = map.get("selectedProject").map(PathBuf::from);
         if let Some(v) = map.get("window") {
             let parts: Vec<&str> = v.split(',').collect();
@@ -380,6 +385,9 @@ impl Settings {
         if let Some(e) = &self.editor {
             put("editorName", e.name.clone());
             put("editorCommand", e.command.clone());
+        }
+        if let Some(c) = &self.ai_command {
+            put("aiCommand", c.clone());
         }
         if let Some(p) = &self.selected_project {
             put("selectedProject", p.display().to_string());
@@ -495,6 +503,7 @@ mod tests {
             name: "GoLand".into(),
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
         });
+        s.ai_command = Some("codex exec -".into());
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);

@@ -84,6 +84,59 @@ extension WorkingTree {
             throw Failure(message: L("Write a commit message first.", "先写提交说明。"))
         }
         let amended = amend ? try await amendTarget(in: root) : nil
+        let directory = try makeBackupDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let staged = try await stage(whole: whole, partial: partial, in: root, directory: directory)
+        let messageFile = directory.appendingPathComponent("message")
+        try Data((text + "\n").utf8).write(to: messageFile)
+        _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []),
+                              in: root, environment: staged.environment)
+
+        // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
+        try? await git(["reset", "--quiet"], paths: staged.paths, in: root)
+        let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
+        var isRoot = staged.unborn
+        if !isRoot {
+            // An amended first commit is still the first.
+            let line = try await Git.runString(["rev-list", "--parents", "-n", "1", hash], in: root)
+            isRoot = line.split(separator: " ").count <= 1
+        }
+        return CommitResult(hash: hash, isRoot: isRoot, fileCount: whole.count + partial.count, message: text, amended: amended)
+    }
+
+    /// What a commit of `whole` and `partial` would bring, as `git diff --stat --patch` prints it: exactly what Commit
+    /// would put in (#35), staged nowhere but in an index of DiffCode's own. With `amend`, the whole amended commit.
+    static func pendingDiff(whole: [FileChange], partial: [PartialFile], amend: Bool, in root: URL) async throws -> String {
+        let directory = try makeBackupDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let staged = try await stage(whole: whole, partial: partial, in: root, directory: directory)
+        var base = "HEAD"
+        if staged.unborn {
+            base = Git.emptyTree
+        } else if amend {
+            // The commit an amend replaces brings its own changes along; a first commit has none before it.
+            let parent = (try? await Git.runString(["rev-parse", "--verify", "--quiet", "HEAD^"], in: root)) ?? ""
+            let hash = parent.trimmingCharacters(in: .whitespacesAndNewlines)
+            base = hash.isEmpty ? Git.emptyTree : hash
+        }
+        return try await Git.runString(["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M", base],
+                                       in: root, environment: staged.environment)
+    }
+
+    /// An index of DiffCode's own, in `directory`, holding what a commit of `whole` and `partial` would have.
+    struct StagedIndex {
+        /// Points git at the index.
+        var environment: [String: String]
+        /// The branch has no commit yet: the index was started empty.
+        var unborn: Bool
+        /// Every path put in, the old path of a rename too.
+        var paths: [String]
+    }
+
+    /// Puts together, in an index under `directory` started from HEAD, `whole` as they are on disk and `partial`
+    /// without the lines left out of them. Fails, changing nothing, if a partial file's picked lines cannot be found
+    /// in it again, or it is a kind of file that can only be committed whole.
+    static func stage(whole: [FileChange], partial: [PartialFile], in root: URL, directory: URL) async throws -> StagedIndex {
         // Every partial file's content first: if one cannot be worked out, nothing is done.
         var contents: [(path: String, data: Data)] = []
         for file in partial {
@@ -105,10 +158,6 @@ extension WorkingTree {
         }
         let partialPaths = contents.map(\.path)
 
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let messageFile = directory.appendingPathComponent("message")
-        try Data((text + "\n").utf8).write(to: messageFile)
         let index = directory.appendingPathComponent("index")
         let environment = ["GIT_INDEX_FILE": index.path]
 
@@ -151,19 +200,7 @@ extension WorkingTree {
             _ = try await Git.run(["update-index", "--add", "--cacheinfo", "\(mode),\(hash),\(item.path)"],
                                   in: root, environment: environment)
         }
-        _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []),
-                              in: root, environment: environment)
-
-        // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
-        try? await git(["reset", "--quiet"], paths: paths, in: root)
-        let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
-        var isRoot = unborn
-        if !isRoot {
-            // An amended first commit is still the first.
-            let line = try await Git.runString(["rev-list", "--parents", "-n", "1", hash], in: root)
-            isRoot = line.split(separator: " ").count <= 1
-        }
-        return CommitResult(hash: hash, isRoot: isRoot, fileCount: whole.count + partial.count, message: text, amended: amended)
+        return StagedIndex(environment: environment, unborn: unborn, paths: paths)
     }
 
     /// `path → mode` of the entries the index has for `paths`.

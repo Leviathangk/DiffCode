@@ -1,0 +1,595 @@
+//! An AI tool the user runs on their own machine (#35): `claude -p`, `codex exec -`, `gemini`, `llm`… DiffCode keeps no
+//! keys and talks to no service; it hands the command a prompt on standard input, in the repository, and reads what it
+//! prints. The same command writes commit messages and, in a terminal, reviews commits.
+//!
+//! On Windows the command runs through `cmd.exe`, which finds what npm and the installers put on the PATH. On Linux,
+//! and inside WSL for a repository there, it runs through `sh` with the PATH of the user's login shell, read once
+//! (#25 on the Mac): tools put there by nvm and the like are on it, where a desktop session's own PATH misses them.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::git::{self, CancelToken};
+use crate::lf;
+use crate::wsl;
+
+/// Tools people are likely to have, and the command line that runs each on a prompt read from standard input.
+pub const KNOWN: &[(&str, &str)] = &[("claude", "claude -p"), ("codex", "codex exec -"), ("gemini", "gemini"), ("llm", "llm")];
+
+/// The most of a diff a prompt carries; past it the diff is cut, on a line, with a note.
+pub const DIFF_LIMIT: usize = 120_000;
+
+/// Where a commit to review is written for the terminal to hand to the command, under the repository's git directory.
+pub const REVIEW_FILE: &str = "DIFFCODE_REVIEW.md";
+
+/// The command lines of the `KNOWN` tools found in the folders of `path`, in the order they are listed.
+pub fn installed(path: &std::ffi::OsStr) -> Vec<String> {
+    let folders: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    let names = |program: &str| -> Vec<String> {
+        if cfg!(windows) {
+            ["exe", "cmd", "bat"].iter().map(|ext| format!("{program}.{ext}")).collect()
+        } else {
+            vec![program.to_string()]
+        }
+    };
+    KNOWN
+        .iter()
+        .filter(|(program, _)| folders.iter().any(|folder| names(program).iter().any(|name| is_executable(&folder.join(name)))))
+        .map(|(_, command)| command.to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// The program a command line starts, for the menus: `claude -p` → "claude", `C:\…\codex.cmd exec -` → "codex".
+pub fn name_of(command: &str) -> String {
+    let first = command.split_whitespace().next().unwrap_or(command).trim_matches('"');
+    let file = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    let lower = file.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat"] {
+        if lower.ends_with(ext) {
+            return file[..file.len() - ext.len()].to_string();
+        }
+    }
+    file.to_string()
+}
+
+/// The prompt for a commit message for `diff`. It follows the language and style of `recent` (the repository's last
+/// commit subjects); with none, it is written in the app's language.
+pub fn message_prompt(diff: &str, recent: &[String], chinese: bool) -> String {
+    let mut lines = vec![
+        "Write a git commit message for the changes below.".to_string(),
+        "Reply with the commit message only: no introduction, no explanation, no code fences.".to_string(),
+        "Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body."
+            .to_string(),
+    ];
+    let subjects: Vec<&str> = recent.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if subjects.is_empty() {
+        lines.push(format!("Write it in {}.", if chinese { "Chinese" } else { "English" }));
+    } else {
+        lines.push("Write it in the language and style of the repository's recent commit messages:".to_string());
+        lines.extend(subjects.iter().map(|s| format!("- {s}")));
+    }
+    format!("{}\n\nThe changes:\n\n{}", lines.join("\n"), truncated(diff, DIFF_LIMIT))
+}
+
+/// The prompt for a review of a commit, whose `git show --stat --patch` is `commit`.
+pub fn review_prompt(commit: &str, chinese: bool) -> String {
+    format!(
+        "Review this commit of the repository in the current directory. Point out bugs, risky or unclear changes and \
+         anything missing, such as tests, most important first. Be specific: name the file and the line. Reply in {}.\n\n{}",
+        if chinese { "Chinese" } else { "English" },
+        truncated(commit, DIFF_LIMIT)
+    )
+}
+
+/// `text`, cut on a line once it is past `limit` bytes, saying how much was left out.
+pub fn truncated(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let end = match text.as_bytes()[..limit].iter().rposition(|&b| b == b'\n') {
+        Some(at) => at + 1,
+        // No line break before the limit: cut inside the line, at the start of a character.
+        None => (0..=limit).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0),
+    };
+    let left = text[end..].split('\n').count();
+    format!("{}\n[… {left} more lines left out]\n", &text[..end])
+}
+
+/// What the command printed, as a commit message: without terminal colours, a code fence around it, or a
+/// "Commit message:" heading; None when nothing is left.
+pub fn message_from(output: &str) -> Option<String> {
+    let mut plain = String::with_capacity(output.len());
+    let mut chars = output.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            // Parameters, then one final letter.
+            while let Some(&p) = chars.peek() {
+                chars.next();
+                if p.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        plain.push(c);
+    }
+    let mut text = plain.replace("\r\n", "\n").trim().to_string();
+    if text.starts_with("```") {
+        let mut lines: Vec<&str> = text.split('\n').skip(1).collect();
+        if lines.last().is_some_and(|l| l.trim() == "```") {
+            lines.pop();
+        }
+        text = lines.join("\n").trim().to_string();
+    }
+    for heading in ["Commit message:", "commit message:", "提交说明：", "提交信息："] {
+        if let Some(rest) = text.strip_prefix(heading) {
+            text = rest.trim().to_string();
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// Why the command gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    Cancelled,
+    Failed {
+        message: String,
+        /// What the command wrote to standard error, for the dialog.
+        output: String,
+    },
+}
+
+impl RunError {
+    fn failed(message: String) -> RunError {
+        RunError::Failed { message, output: String::new() }
+    }
+}
+
+/// Runs `command` in `dir` with `input` on its standard input and returns what it printed. Cancelling `cancel` stops
+/// it, and everything it started, and returns at once.
+pub fn run(command: &str, input: &[u8], dir: &Path, cancel: &CancelToken) -> Result<String, RunError> {
+    let mut c = runner(command, dir);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| {
+        if wsl::location(dir).is_some() {
+            RunError::failed(wsl::not_started(&e.to_string()))
+        } else {
+            RunError::failed(lf!("Could not run “{command}”: {e}", "无法运行“{command}”：{e}"))
+        }
+    })?;
+    let pid = child.id();
+    // Written and read on threads of their own: a command that prints before it has read all of a long prompt must
+    // not wait on us, nor we on it.
+    let data = input.to_vec();
+    let mut stdin = child.stdin.take();
+    std::thread::spawn(move || {
+        if let Some(pipe) = stdin.as_mut() {
+            let _ = pipe.write_all(&data);
+        }
+    });
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = reader(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let status = loop {
+        if cancel.is_cancelled() {
+            stop_tree(pid);
+            let _ = child.kill();
+            // Not waiting for the readers: something it started could keep its output open for a while.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Err(RunError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(e) => return Err(RunError::failed(e.to_string())),
+        }
+    };
+    let printed = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+    let said = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
+    if status.success() {
+        return Ok(printed);
+    }
+    let tool = name_of(command);
+    let code = status.code().unwrap_or(-1);
+    // 127 from sh, 9009 from cmd: no such program.
+    let message = if code == 127 || code == 9009 {
+        lf!("“{tool}” was not found.", "找不到“{tool}”。")
+    } else {
+        lf!("“{tool}” exited with status {code}.", "“{tool}”退出，状态码 {code}。")
+    };
+    Err(RunError::Failed { message, output: if said.is_empty() { printed } else { said } })
+}
+
+/// The process that runs `command` in `dir`, as described at the top.
+fn runner(command: &str, dir: &Path) -> Command {
+    let mut c;
+    if let Some(at) = wsl::location(dir) {
+        c = Command::new("wsl.exe");
+        c.args(["-d", &at.distro, "--cd", &at.linux, "--exec", "env", "NO_COLOR=1", "TERM=dumb"]);
+        if let Some(path) = login_path(Some(&at.distro)) {
+            c.arg(format!("PATH={path}"));
+        }
+        c.args(["sh", "-c", &shell_line(command)]);
+    } else if cfg!(windows) {
+        c = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
+        raw_command_line(&mut c, command);
+        c.current_dir(dir);
+    } else {
+        c = Command::new("/bin/sh");
+        c.args(["-c", &shell_line(command)]).current_dir(dir);
+        if let Some(path) = login_path(None) {
+            let own = std::env::var("PATH").unwrap_or_default();
+            c.env("PATH", merge_paths(&[&path, &own]));
+        }
+    }
+    c.env("NO_COLOR", "1").env("TERM", "dumb");
+    own_group(&mut c);
+    git::hide_console(&mut c);
+    c
+}
+
+/// `cmd.exe /d /s /c "<command>"`, put on the command line as it is: cmd reads its own quotes, not the C runtime's.
+#[cfg(windows)]
+fn raw_command_line(c: &mut Command, command: &str) {
+    use std::os::windows::process::CommandExt;
+    c.raw_arg(format!("/d /s /c \"{command}\""));
+}
+
+#[cfg(not(windows))]
+fn raw_command_line(c: &mut Command, command: &str) {
+    c.args(["/d", "/s", "/c", command]);
+}
+
+/// A session of its own: a process group, so that stopping the command stops what it started too, and no controlling
+/// terminal. Started from a terminal, DiffCode has one, and an interactive shell (the login shell asked for its PATH)
+/// or a tool that sets the terminal up would be stopped by SIGTTOU in a background group, and wait there.
+#[cfg(unix)]
+fn own_group(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe, and nothing else runs between fork and exec.
+    unsafe {
+        c.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+}
+
+#[cfg(not(unix))]
+fn own_group(_c: &mut Command) {}
+
+#[cfg(unix)]
+fn stop_tree(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+    }
+}
+
+#[cfg(windows)]
+fn stop_tree(pid: u32) {
+    let mut c = Command::new("taskkill");
+    c.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+    git::hide_console(&mut c);
+    let _ = c.status();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stop_tree(_pid: u32) {}
+
+/// The line `sh` runs: a single program takes the shell's place (`exec`), so that stopping it stops the tool itself.
+/// A line with pipes, lists or substitutions runs as it is.
+pub fn shell_line(command: &str) -> String {
+    let trimmed = command.trim();
+    if trimmed.contains(['|', ';', '&', '<', '>', '(', ')', '$', '`', '\n']) {
+        trimmed.to_string()
+    } else {
+        format!("exec {trimmed}")
+    }
+}
+
+/// Quotes `text` so a POSIX shell reads it back as one word.
+pub fn sh_quote(text: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_./-+@:,%=".contains(c);
+    if !text.is_empty() && text.chars().all(safe) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// What `sh` runs in a terminal for a review, on Linux and inside WSL: `banner` dimmed, then `command` on the prompt in
+/// `file`, with the login shell's PATH when it is known, then the user's own shell in its place, so the answer stays on
+/// screen with a prompt under it. ⌃C stops the command, not what comes after.
+///
+/// The line prints the banner itself: on Windows, the pseudo console clears the screen as it starts, and text put on
+/// the terminal before it would be gone.
+pub fn review_line_sh(command: &str, file: &str, path: Option<&str>, banner: &str) -> String {
+    let mut line = format!("printf '\\033[2m%s\\033[0m\\n\\n' {}; ", sh_quote(banner));
+    if let Some(path) = path {
+        line.push_str(&format!("PATH={}; export PATH; ", sh_quote(path)));
+    }
+    // A trap rather than ignoring the signal: a program inherits an ignored signal, but not a handler. `eval` gives
+    // the whole command the input, a pipeline's first program included.
+    line.push_str(&format!(
+        "trap : INT; eval {} < {}; trap - INT; {LOGIN_SHELL}; exec \"$s\" -l",
+        sh_quote(command.trim()),
+        sh_quote(file)
+    ));
+    line
+}
+
+/// Sets `s` to the user's login shell, as the account database has it; `$SHELL`, or `sh`, where there is no `getent`.
+const LOGIN_SHELL: &str = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); s=${s:-${SHELL:-/bin/sh}}";
+
+/// What `cmd.exe /d /s /k` runs in a terminal for a review on Windows: `banner` dimmed, `command` on the prompt in
+/// `file`, then the usual shell (`then`, already quoted) when it is not cmd itself, so the answer stays with a prompt
+/// under it; ⌃C leaves cmd's own prompt.
+pub fn review_line_cmd(command: &str, file: &str, then: Option<&str>, banner: &str) -> String {
+    let then = then.map(|t| format!(" & {t}")).unwrap_or_default();
+    // cmd's own characters escaped, so the banner is only ever echoed; a quote would end the escaping, so none.
+    let mut echoed = String::new();
+    for c in banner.chars().filter(|&c| c != '"') {
+        if "^&|<>()".contains(c) {
+            echoed.push('^');
+        }
+        echoed.push(c);
+    }
+    format!("\"echo \x1b[2m{echoed}\x1b[0m& echo.& {} < \"{file}\"{then}\"", command.trim())
+}
+
+// MARK: - The login shell's PATH
+
+/// The PATH the user's login shell sets up, on Linux (`None`) or in a WSL distro; read once each, then remembered.
+/// None when it cannot be read in time.
+pub fn login_path(distro: Option<&str>) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let key = distro.unwrap_or("").to_string();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().unwrap().get(&key) {
+        return known.clone();
+    }
+    let found = read_login_path(distro);
+    cache.lock().unwrap().insert(key, found.clone());
+    found
+}
+
+const PATH_BEGIN: &str = "__DIFFCODE_PATH_BEGIN__";
+const PATH_END: &str = "__DIFFCODE_PATH_END__";
+
+fn read_login_path(distro: Option<&str>) -> Option<String> {
+    if cfg!(windows) && distro.is_none() {
+        return None;
+    }
+    // Into a file rather than a pipe: a program a startup file leaves running in the background would hold a pipe
+    // open, and reading it would never end.
+    let file = std::env::temp_dir().join(format!("diffcode-shell-path-{}-{}", std::process::id(), distro.unwrap_or("local")));
+    let output = std::fs::File::create(&file).ok()?;
+    let probe = format!("echo {PATH_BEGIN}; printenv PATH; echo {PATH_END}");
+    let mut c = match distro {
+        Some(distro) => {
+            let mut c = Command::new("wsl.exe");
+            let script = format!("{LOGIN_SHELL}; exec \"$s\" -l -i -c {}", sh_quote(&probe));
+            c.args(["-d", distro, "--cd", "~", "--exec", "sh", "-c", &script]);
+            c
+        }
+        None => {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+            let mut c = Command::new(shell);
+            c.args(["-l", "-i", "-c", &probe]);
+            c
+        }
+    };
+    // A startup file that asks something (an update prompt) reads end of file instead of waiting for an answer.
+    c.env("DIFFCODE_RESOLVING_ENVIRONMENT", "1").stdin(Stdio::null()).stdout(output).stderr(Stdio::null());
+    own_group(&mut c);
+    git::hide_console(&mut c);
+    let mut child = c.spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < Duration::from_secs(8) => std::thread::sleep(Duration::from_millis(30)),
+            _ => {
+                stop_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let text = std::fs::read(&file).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+    let _ = std::fs::remove_file(&file);
+    parse_path(&text)
+}
+
+/// The PATH between the last pair of markers in `output`, if it is there in full.
+pub fn parse_path(output: &str) -> Option<String> {
+    let start = output.rfind(PATH_BEGIN)? + PATH_BEGIN.len();
+    let stop = output[start..].find(PATH_END)? + start;
+    let path = output[start..stop].trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The folders of all `paths` in order, each once, empty entries dropped.
+pub fn merge_paths(paths: &[&str]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut folders = Vec::new();
+    for path in paths {
+        for folder in path.split(':').filter(|f| !f.is_empty()) {
+            if seen.insert(folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    folders.join(":")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_message_prompt_follows_the_repositorys_subjects_or_the_apps_language() {
+        let styled = message_prompt("diff --git a/x b/x\n", &["修复登录".into(), " ".into(), "Add search".into()], false);
+        assert!(styled.contains("- 修复登录\n- Add search"));
+        assert!(!styled.contains("Write it in English"));
+        assert!(styled.ends_with("The changes:\n\ndiff --git a/x b/x\n"));
+        assert!(message_prompt("d", &[String::new()], true).contains("Write it in Chinese."));
+        assert!(review_prompt("commit 1", false).ends_with("Reply in English.\n\ncommit 1"));
+    }
+
+    #[test]
+    fn a_long_diff_is_cut_on_a_line_saying_how_much_is_left_out() {
+        let text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+        assert_eq!(truncated(&text, 1000), text);
+        assert_eq!(truncated(&text, 20), "line 1\nline 2\n\n[… 9 more lines left out]\n");
+        assert!(truncated(&"x".repeat(50), 10).starts_with("xxxxxxxxxx\n[…"));
+        // Never inside a character.
+        assert!(truncated(&"提交".repeat(20), 10).starts_with("提交提\n[…"));
+    }
+
+    #[test]
+    fn the_answer_loses_fences_colours_and_a_heading() {
+        assert_eq!(
+            message_from("\n```\nFix the parser\n\nIt dropped the last line.\n```\n").as_deref(),
+            Some("Fix the parser\n\nIt dropped the last line.")
+        );
+        assert_eq!(message_from("```text\r\nAdd search\r\n```").as_deref(), Some("Add search"));
+        assert_eq!(message_from("\u{1b}[1mCommit message:\u{1b}[0m Add search").as_deref(), Some("Add search"));
+        assert_eq!(message_from("提交说明：修复登录").as_deref(), Some("修复登录"));
+        assert_eq!(message_from(" \n ```\n```\n"), None);
+    }
+
+    #[test]
+    fn command_lines_for_each_shell() {
+        assert_eq!(shell_line(" claude -p "), "exec claude -p");
+        assert_eq!(shell_line("cat - | llm -m x"), "cat - | llm -m x");
+        assert_eq!(name_of("/opt/bin/codex exec -"), "codex");
+        assert_eq!(name_of(r#""C:\Users\me\AppData\Roaming\npm\claude.CMD" -p"#), "claude");
+        assert_eq!(
+            review_line_sh("llm # note", "/home/me/app/.git/DIFFCODE_REVIEW.md", Some("/usr/bin:/home/me/.nvm/bin"), "Reviewing 1a2b3c4 with llm…"),
+            "printf '\\033[2m%s\\033[0m\\n\\n' 'Reviewing 1a2b3c4 with llm…'; PATH=/usr/bin:/home/me/.nvm/bin; export PATH; trap : INT; eval 'llm # note' < /home/me/app/.git/DIFFCODE_REVIEW.md; \
+             trap - INT; s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); s=${s:-${SHELL:-/bin/sh}}; exec \"$s\" -l"
+        );
+        assert_eq!(
+            review_line_cmd("claude -p ", r"C:\r\.git\DIFFCODE_REVIEW.md", Some(r#""C:\pwsh.exe" -NoLogo"#), "Reviewing 1a2b3c4 with claude…"),
+            "\"echo \x1b[2mReviewing 1a2b3c4 with claude…\x1b[0m& echo.& claude -p < \"C:\\r\\.git\\DIFFCODE_REVIEW.md\" & \"C:\\pwsh.exe\" -NoLogo\""
+        );
+        assert!(review_line_cmd("x", "f", None, "a & \"b\" (c)").starts_with("\"echo \x1b[2ma ^& b ^(c^)\x1b[0m&"));
+    }
+
+    #[test]
+    fn the_login_paths_markers_and_merging() {
+        let out = format!("Welcome!\n{PATH_BEGIN}\n/a:/b\n{PATH_END}\n");
+        assert_eq!(parse_path(&out).as_deref(), Some("/a:/b"));
+        assert_eq!(parse_path(&format!("{PATH_BEGIN}\n/a")), None);
+        assert_eq!(merge_paths(&["/a:/b", "/b::/c"]), "/a:/b:/c");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn known_tools_are_found_on_the_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644)] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let path = format!("/nonexistent:{}", dir.path().display());
+        assert_eq!(installed(std::ffi::OsStr::new(&path)), ["claude -p", "llm"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_reads_the_prompt_and_its_failure_is_told() {
+        let dir = std::env::temp_dir();
+        let token = CancelToken::new();
+        assert_eq!(run("cat", b"Add search\n", &dir, &token).unwrap(), "Add search\n");
+        let long = "x".repeat(300_000);
+        let counted = run("echo start; wc -c", long.as_bytes(), &dir, &token).unwrap();
+        assert_eq!(counted.lines().last().map(str::trim), Some("300000"));
+        match run("echo bad key >&2; exit 3", b"", &dir, &token) {
+            Err(RunError::Failed { message, output }) => {
+                assert!(message.contains('3'));
+                assert_eq!(output, "bad key");
+            }
+            other => panic!("{other:?}"),
+        }
+        match run("dif-no-such-tool-xyz -p", b"", &dir, &token) {
+            Err(RunError::Failed { message, .. }) => assert!(message.contains("dif-no-such-tool-xyz")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_command_returns_at_once() {
+        let token = CancelToken::new();
+        let stopper = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stopper.cancel();
+        });
+        let started = Instant::now();
+        // A pipeline: the shell stays, and the sleep under it must go too.
+        assert_eq!(run("sleep 20 | cat", b"", &std::env::temp_dir(), &token), Err(RunError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Without the terminal DiffCode may have been started from: a background group there would be stopped.
+        let alone = run("(exec 3</dev/tty) 2>/dev/null && echo terminal || echo none", b"", &std::env::temp_dir(), &CancelToken::new());
+        assert_eq!(alone.as_deref(), Ok("none\n"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_runs_the_command_with_the_prompt_on_its_input() {
+        let dir = std::env::temp_dir();
+        let token = CancelToken::new();
+        // findstr with a pattern every line matches: cmd's own cat.
+        let echoed = run("findstr \"^\"", "Add search 提交\r\n".as_bytes(), &dir, &token).unwrap();
+        assert_eq!(echoed.trim(), "Add search 提交");
+        match run("echo bad key 1>&2 & exit /b 3", b"", &dir, &token) {
+            Err(RunError::Failed { message, output }) => {
+                assert!(message.contains('3'), "{message}");
+                assert_eq!(output, "bad key");
+            }
+            other => panic!("{other:?}"),
+        }
+        match run("dif-no-such-tool-xyz -p", b"", &dir, &token) {
+            Err(RunError::Failed { message, .. }) => assert!(message.contains("dif-no-such-tool-xyz"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        let stopper = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            stopper.cancel();
+        });
+        let started = Instant::now();
+        assert_eq!(run("ping -n 30 127.0.0.1", b"", &dir, &token), Err(RunError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}

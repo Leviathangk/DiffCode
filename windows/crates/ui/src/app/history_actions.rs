@@ -438,6 +438,7 @@ impl App {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(hash, short, id)));
         }
+        items.push(self.review_item(&hash, &short, id));
         items.push(MenuItem::separator());
         let subject = commit.subject.clone();
         items.push(MenuItem::new(l("Copy Hash", "复制哈希"), move |app| app.copy_text(hash)));

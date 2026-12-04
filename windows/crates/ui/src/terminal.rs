@@ -183,6 +183,8 @@ pub struct Session {
     pub scrollbar_grab: Option<f32>,
     /// The cell last reported to a program following the mouse.
     pub mouse_cell: Option<(usize, usize)>,
+    /// The arguments go on the command line as they are, for `cmd.exe /s /k "…"`, which reads its own quotes.
+    pub raw_args: bool,
     notifier: Option<Notifier>,
     listener: Listener,
     started_at: Instant,
@@ -215,6 +217,7 @@ impl Session {
             wheel_rest: 0.0,
             scrollbar_grab: None,
             mouse_cell: None,
+            raw_args: false,
             notifier: None,
             listener,
             started_at: Instant::now(),
@@ -268,7 +271,7 @@ impl Session {
             drain_on_exit: false,
             env,
             #[cfg(windows)]
-            escape_args: true,
+            escape_args: !self.raw_args,
         };
         let size = window_size(columns, lines, cell);
         let pty = match tty::new(&options, size, self.id) {

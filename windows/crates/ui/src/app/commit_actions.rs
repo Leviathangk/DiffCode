@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use super::project::{ProjectId, ProjectTab};
 use super::{ids, App};
 use crate::canvas::Inclusion;
-use crate::core::commit::{self, CommitResult, PartialFile};
-use crate::core::git::{self, FileChange};
+use crate::core::commit::{self, CommitResult};
+use crate::core::git;
 use crate::core::history_edits;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -151,16 +151,9 @@ impl App {
         if !self.viewer.save_edits() {
             return;
         }
-        let p = self.project(id).expect("project");
         // Files with lines left out go in part; the rest as they are.
-        let partial: Vec<PartialFile> = targets
-            .iter()
-            .filter_map(|c| {
-                p.excluded_lines.get(&c.path).filter(|e| !e.is_empty()).map(|e| PartialFile { change: c.clone(), excluded: e.clone() })
-            })
-            .collect();
-        let whole: Vec<FileChange> = targets.iter().filter(|c| p.excluded_lines.get(&c.path).is_none_or(|e| e.is_empty())).cloned().collect();
-        let url = p.url.clone();
+        let (whole, partial) = self.ticked_parts(id);
+        let url = self.project(id).expect("project").url.clone();
         self.project_mut(id).expect("project").is_committing = true;
         let partial_count = partial.len();
         let committed: HashSet<String> = targets.iter().map(|c| c.path.clone()).collect();

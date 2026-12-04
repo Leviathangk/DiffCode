@@ -2,6 +2,7 @@
 //! line above it is a divider: drag it to give the message more room or less.
 
 use super::components::{self, ViewState};
+use crate::app::ai_actions::MessageTarget;
 use crate::app::project::ProjectId;
 use crate::app::settings::COMMIT_BOX_RANGE;
 use crate::app::{ids, App};
@@ -215,6 +216,9 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let hw = ui.text_width(hint, hint_font).ceil();
     let w = t.s(11.0) + spin + tw + t.s(6.0) + hw + t.s(11.0);
     let cb = Rect::new(buttons.right() - w, buttons.y, w, buttons.h);
+    if s.operation.is_none() {
+        generate_button(ui, app, MessageTarget::Project(id), buttons, cb.x - t.s(4.0));
+    }
     let r = ui.interact(Id::new("commit-button"), cb);
     let fill = t.accent.alpha(if s.can_commit { if r.hovered { 0.88 } else { 1.0 } } else { 0.38 });
     ui.round(cb, t.s(6.0), fill);
@@ -258,4 +262,37 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         app.settings.save();
     }
     app.settings.commit_box_height = h;
+}
+
+/// The wand beside Commit: the AI command writes the message for what would be committed (#35). While it runs, a
+/// spinner, which stops it when clicked. Drawn with its right edge at `right`.
+pub fn generate_button(ui: &mut Ui, app: &mut App, target: MessageTarget, buttons: Rect, right: f32) {
+    let t = ui.theme;
+    let w = t.s(26.0);
+    let area = Rect::new(right - w, buttons.y, w, buttons.h);
+    let r = ui.interact(Id::new("ai-generate"), area);
+    let running = app.is_generating_message(&target);
+    if r.hovered {
+        ui.round(area, t.s(6.0), t.hover);
+    }
+    let c = area.center();
+    if running && !r.hovered {
+        components::spinner(ui, c, t.s(6.0), t.text2);
+    } else {
+        let icon = t.s(if running { 11.0 } else { 14.0 });
+        let (glyph, color) = if running { (Icon::Dismiss, t.text2) } else { (Icon::TextGrammarWand, t.accent) };
+        ui.icon(glyph, Rect::new(c.x - icon / 2.0, c.y - icon / 2.0, icon, icon), color);
+    }
+    let name = app.ai_name();
+    let tip = if running {
+        lf!("Stop {name}", "停止 {name}")
+    } else if app.settings.ai_command.is_none() {
+        l("Generate the commit message with AI: set up the command first", "用 AI 生成提交说明：先设置命令")
+    } else {
+        lf!("Generate the commit message with {name}", "用 {name} 生成提交说明")
+    };
+    ui.tooltip(&r, &tip);
+    if r.clicked {
+        app.generate_commit_message();
+    }
 }

@@ -147,6 +147,9 @@ struct CommitPanel: View {
                                           : L("Undo the commit just made; its changes come back to the list", "撤销刚才的提交，改动会回到列表里"))
             }
             Spacer(minLength: 4)
+            if AppEnvironment.canRunAI, project.status.operation == nil {
+                GenerateMessageButton(target: .project(project.id))
+            }
             Button { store.commitCurrent() } label: {
                 HStack(spacing: 6) {
                     if project.isCommitting {
@@ -182,6 +185,38 @@ struct CommitPanel: View {
 }
 
 /// A plain multi-line text view: ⌘↩ submits, Esc goes back to the list, ⇥ moves on rather than typing a tab.
+/// ✨ beside Commit: the AI command writes the message for what would be committed (#35). While it runs, the button
+/// shows that it does, and stops it.
+struct GenerateMessageButton: View {
+    var target: MessageGeneration.Target
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        let running = store.isGeneratingMessage(for: target)
+        let name = store.aiName
+        Button { store.generateCommitMessage() } label: {
+            ZStack {
+                if running && !hovering {
+                    ProgressView().controlSize(.small).scaleEffect(0.55)
+                } else {
+                    Image(systemName: running ? "stop.fill" : "sparkles")
+                        .font(.ui(size: running ? 10 : 12.5, weight: .medium))
+                        .foregroundStyle(running ? Color.difText2 : Color.difAccent)
+                }
+            }
+            .frame(width: UI.s(26), height: UI.s(24))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(running ? L("Stop \(name)", "停止 \(name)")
+                      : store.settings.aiCommand == nil ? L("Generate the commit message with AI: set up the command first", "用 AI 生成提交说明：先设置命令")
+                      : L("Generate the commit message with \(name)", "用 \(name) 生成提交说明"))
+    }
+}
+
 struct CommitMessageEditor: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String

@@ -209,6 +209,10 @@ extension AppStore {
                        key: "k", modifiers: [.command, .option]) { [weak self] in self?.commitCurrent(thenPush: true) },
             AppCommand(id: "git.amend", title: L("Amend Last Commit", "修改上次提交 (Amend)"), symbol: "pencil.circle",
                        group: .git) { [weak self] in self?.toggleAmend() },
+            AppCommand(id: "git.generateMessage", title: L("Generate Commit Message with AI", "用 AI 生成提交说明"), symbol: "sparkles",
+                       group: .git) { [weak self] in self?.generateCommitMessage() },
+            AppCommand(id: "git.reviewHead", title: L("Review Last Commit with AI", "用 AI 审查上次提交"), symbol: "text.magnifyingglass",
+                       group: .git) { [weak self] in self?.reviewLastCommit() },
             AppCommand(id: "git.undoCommit", title: L("Undo Last Commit", "撤销上次提交"), symbol: "arrow.uturn.backward.circle",
                        group: .git) { [weak self] in self?.undoLastCommit() },
             AppCommand(id: "git.push", title: L("Push…", "推送…"), symbol: "arrow.up", group: .git,
@@ -276,6 +280,7 @@ extension AppStore {
         ]
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
+        .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
         + editionCommands
     }
 

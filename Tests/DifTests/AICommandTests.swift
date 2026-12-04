@@ -1,0 +1,180 @@
+import XCTest
+@testable import DifKit
+
+/// The AI command (#35): its prompts, what is kept of its answer, and how it is run.
+final class AICommandTests: XCTestCase {
+    func testTheMessagePromptFollowsTheRepositorysSubjectsOrTheAppsLanguage() {
+        let styled = AICommand.messagePrompt(diff: "diff --git a/x b/x\n", recent: ["修复登录", " ", "Add search"], chinese: false)
+        XCTAssertTrue(styled.contains("- 修复登录\n- Add search"))
+        XCTAssertFalse(styled.contains("Write it in English"))
+        XCTAssertTrue(styled.hasSuffix("The changes:\n\ndiff --git a/x b/x\n"))
+        XCTAssertTrue(AICommand.messagePrompt(diff: "d", recent: [""], chinese: true).contains("Write it in Chinese."))
+        XCTAssertTrue(AICommand.reviewPrompt(commit: "commit 1", chinese: false).hasSuffix("Reply in English.\n\ncommit 1"))
+    }
+
+    func testALongDiffIsCutOnALineSayingHowMuchIsLeftOut() {
+        let text = (1...10).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        XCTAssertEqual(AICommand.truncated(text, limit: 1000), text)
+        let cut = AICommand.truncated(text, limit: 20)  // "line 1\nline 2\nline 3" is 20 bytes: back to the second break
+        XCTAssertEqual(cut, "line 1\nline 2\n\n[… 9 more lines left out]\n")
+        // A first line longer than the limit is cut inside it rather than dropped.
+        XCTAssertTrue(AICommand.truncated(String(repeating: "x", count: 50), limit: 10).hasPrefix("xxxxxxxxxx\n[…"))
+        // Never inside a character.
+        let wide = AICommand.truncated(String(repeating: "提交", count: 20), limit: 10)
+        XCTAssertFalse(wide.contains("\u{FFFD}"))
+    }
+
+    func testTheAnswerLosesFencesColoursAndAHeading() {
+        XCTAssertEqual(AICommand.message(from: "\n```\nFix the parser\n\nIt dropped the last line.\n```\n"),
+                       "Fix the parser\n\nIt dropped the last line.")
+        XCTAssertEqual(AICommand.message(from: "```text\r\nAdd search\r\n```"), "Add search")
+        XCTAssertEqual(AICommand.message(from: "\u{1B}[1mCommit message:\u{1B}[0m Add search"), "Add search")
+        XCTAssertEqual(AICommand.message(from: "提交说明：修复登录"), "修复登录")
+        XCTAssertNil(AICommand.message(from: " \n ```\n```\n"))
+    }
+
+    func testASingleProgramTakesTheShellsPlaceAndALineWithOperatorsRunsAsItIs() {
+        XCTAssertEqual(AICommand.shellLine(" claude -p "), "exec claude -p")
+        XCTAssertEqual(AICommand.shellLine("cat - | llm -m x"), "cat - | llm -m x")
+        XCTAssertEqual(AICommand.shellLine("FOO=$HOME llm"), "FOO=$HOME llm")
+        XCTAssertEqual(AICommand.reviewLine("llm # note", file: "/r/.git/DIFFCODE_REVIEW.md", shell: "/bin/zsh"),
+                       "trap : INT; {\nllm # note\n} < /r/.git/DIFFCODE_REVIEW.md; trap - INT; exec /bin/zsh -l")
+        XCTAssertTrue(AICommand.reviewLine("llm", file: "/a b/x", shell: "/bin/zsh").contains("} < '/a b/x';"))
+        XCTAssertEqual(AICommand.name(of: "/opt/homebrew/bin/codex exec -"), "codex")
+    }
+
+    func testKnownToolsAreFoundOnThePath() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("dif-ai-path-\(UUID().uuidString)")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        for (name, mode) in [("llm", 0o755), ("claude", 0o755), ("codex", 0o644)] {
+            let file = folder.appendingPathComponent(name)
+            try Data("#!/bin/sh\n".utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        }
+        // In the order they are listed; a file that cannot run is not a tool.
+        XCTAssertEqual(AICommand.installed(searching: "/nonexistent:" + folder.path), ["claude -p", "llm"])
+    }
+
+    func testTheCommandReadsThePromptAndItsFailureIsTold() async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let echoed = try await AICommand.run("cat", input: Data("Add search\n".utf8), in: directory)
+        XCTAssertEqual(echoed, "Add search\n")
+        // A long prompt, read only after the command has printed something, does not deadlock.
+        let long = String(repeating: "x", count: 300_000)
+        let counted = try await AICommand.run("echo start; wc -c", input: Data(long.utf8), in: directory)
+        XCTAssertEqual(counted.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) }, "300000")
+        do {
+            _ = try await AICommand.run("echo bad key >&2; exit 3", input: Data(), in: directory)
+            XCTFail("should fail")
+        } catch let failure as AICommand.Failure {
+            XCTAssertTrue(failure.message.contains("3"))
+            XCTAssertEqual(failure.output, "bad key")
+        }
+        do {
+            _ = try await AICommand.run("dif-no-such-tool-xyz -p", input: Data(), in: directory)
+            XCTFail("should fail")
+        } catch let failure as AICommand.Failure {
+            XCTAssertTrue(failure.message.contains("dif-no-such-tool-xyz"))
+        }
+    }
+
+    func testStoppingTheCommandReturnsAtOnce() async throws {
+        let started = Date()
+        let task = Task { try await AICommand.run("sleep 20", input: Data(), in: FileManager.default.temporaryDirectory) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("should be cancelled")
+        } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+}
+
+/// What "Generate commit message" describes: exactly what Commit would put in.
+final class PendingDiffTests: XCTestCase {
+    private var root: URL!
+    private let fm = FileManager.default
+
+    override func setUp() async throws {
+        root = fm.temporaryDirectory.appendingPathComponent("dif-pending-tests-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try git("init", "-q", "-b", "main")
+        try git("config", "user.name", "Test Author")
+        try git("config", "user.email", "test@example.com")
+        try git("config", "commit.gpgsign", "false")
+    }
+
+    override func tearDown() async throws {
+        try? fm.removeItem(at: root)
+    }
+
+    private func write(_ path: String, _ text: String) throws {
+        try Data(text.utf8).write(to: root.appendingPathComponent(path))
+    }
+
+    private func git(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Git.executable)
+        process.arguments = arguments
+        process.currentDirectoryURL = root
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
+    }
+
+    private func changes() async throws -> [String: FileChange] {
+        Dictionary(uniqueKeysWithValues: try await Git.status(in: root).changes.map { ($0.path, $0) })
+    }
+
+    func testOnlyTheTickedFilesAndPickedLinesAreDescribedAndNothingIsStaged() async throws {
+        try write("a.txt", "one\ntwo\nthree\n")
+        try write("b.txt", "b\n")
+        try git("add", "-A")
+        try git("commit", "-q", "-m", "Initial import")
+        try write("a.txt", "ONE\ntwo\nTHREE\n")
+        try write("b.txt", "b changed\n")
+        try write("new.txt", "brand new\n")
+        let now = try await changes()
+        let a = try XCTUnwrap(now["a.txt"]), new = try XCTUnwrap(now["new.txt"])
+
+        let diff = try await WorkingTree.pendingDiff(
+            whole: [new],
+            partial: [WorkingTree.PartialFile(change: a, excluded: [ChangeLine(removed: true, line: 2, text: "three"),
+                                                                    ChangeLine(removed: false, line: 2, text: "THREE")])],
+            amend: false, in: root)
+        XCTAssertTrue(diff.contains("+brand new"))
+        XCTAssertTrue(diff.contains("+ONE"))
+        XCTAssertFalse(diff.contains("THREE"), "a line left out")
+        XCTAssertFalse(diff.contains("b changed"), "a file not ticked")
+        XCTAssertTrue(diff.contains("2 files changed"), "the summary comes first")
+        // Nothing was staged on the way.
+        let staged = try await Git.runString(["diff", "--cached", "--name-only"], in: root)
+        XCTAssertEqual(staged, "")
+    }
+
+    func testAnAmendDescribesTheWholeCommitAndAFirstCommitEverything() async throws {
+        try write("a.txt", "a\n")
+        let first = try await changes()
+        let unborn = try await WorkingTree.pendingDiff(whole: Array(first.values), partial: [], amend: false, in: root)
+        XCTAssertTrue(unborn.contains("+a"))
+        try git("add", "-A")
+        try git("commit", "-q", "-m", "Add a")
+        try write("b.txt", "b\n")
+        try git("add", "-A")
+        try git("commit", "-q", "-m", "Add b")
+        try write("c.txt", "c\n")
+        let now = try await changes()
+        let amended = try await WorkingTree.pendingDiff(whole: Array(now.values), partial: [], amend: true, in: root)
+        XCTAssertTrue(amended.contains("+b") && amended.contains("+c"))
+        XCTAssertFalse(amended.contains("+a"), "only what the amended commit brings")
+        // Amending with nothing ticked: the last commit's own changes.
+        let message = try await WorkingTree.pendingDiff(whole: [], partial: [], amend: true, in: root)
+        XCTAssertTrue(message.contains("+b"))
+        XCTAssertFalse(message.contains("+c"))
+    }
+}

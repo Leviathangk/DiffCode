@@ -4,6 +4,7 @@
 //! background (the viewer, each project) own their jobs and report back through events, which the app drains every
 //! frame; views are functions that draw the state and change it directly.
 
+pub mod ai_actions;
 pub mod branch_actions;
 pub mod change_tree;
 pub mod commands;
@@ -236,6 +237,8 @@ pub struct App {
     /// The message under each group's list, by its folder's key.
     pub group_messages: HashMap<String, crate::text_field::TextField>,
     pub is_group_committing: bool,
+    /// The AI command writing a commit message (#35), while it runs.
+    pub message_generation: Option<ai_actions::MessageGeneration>,
     next_project_id: ProjectId,
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     awaited_selection: Option<PathBuf>,
@@ -337,6 +340,7 @@ impl App {
             group_filter: Default::default(),
             group_messages: HashMap::new(),
             is_group_committing: false,
+            message_generation: None,
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),

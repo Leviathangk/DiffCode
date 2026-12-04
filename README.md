@@ -44,6 +44,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Tick files, write a message, `⌘↩`. Untick single hunks — or select lines and choose *Exclude Selected Lines from Commit* — to commit only part of a file. The rest stays in your working tree.
 - Amend the last commit, undo a commit you just made, *Commit and Push* with `⌥⌘K`. Git hooks run as usual, and their output is shown when they fail.
 - Roll back a file or a single hunk, delete new files to the Trash — everything can be undone with `⌘Z`.
+- Let an AI tool of your own write the message: the ✨ button by *Commit* hands it exactly what you are about to commit and puts its answer in the box. *Review with …* in a commit's menu opens a terminal where the same tool reviews the commit. Any command that reads a prompt and prints an answer works — `claude -p`, `codex exec -`, `gemini`, `llm`; pick it in Settings. DiffCode stores no keys and talks to no service itself.
 
 **All your repositories in one window**
 - A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together. Click the group to see the changes of all of them in one list, each repository under its own header: view the diffs, roll back, and commit them with one message (a commit in each repository). Its arrow folds them away.

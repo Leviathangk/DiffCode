@@ -159,6 +159,16 @@ impl App {
         Some(id)
     }
 
+    /// A terminal that runs `shell`: a command, then the usual shell in its place (#35).
+    pub fn open_terminal_running(&mut self, project: ProjectId, shell: crate::terminal::Shell, raw_args: bool) -> Option<SessionId> {
+        let id = self.open_terminal(project, None)?;
+        let session = self.terminals.session_mut(id)?;
+        session.process_name = shell.name();
+        session.shell = shell;
+        session.raw_args = raw_args;
+        Some(id)
+    }
+
     pub fn open_terminal_in_current_project(&mut self) {
         if let Some(project) = self.selected {
             self.open_terminal(project, None);

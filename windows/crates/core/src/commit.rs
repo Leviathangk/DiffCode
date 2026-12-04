@@ -169,6 +169,67 @@ pub fn commit_partial(
 ) -> Result<CommitResult> {
     let text = trimmed_message(message)?;
     let amended = if amend { Some(amend_target(root)?) } else { None };
+    let staged = stage(whole, partial, root)?;
+    let message_file = staged.directory.0.join("message");
+    std::fs::write(&message_file, format!("{text}\n"))?;
+    let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={}", path_arg(&message_file))];
+    if amend {
+        args.push("--amend".into());
+    }
+    staged.cmd(root, args).run()?;
+
+    // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
+    let _ = git_paths(&["reset", "--quiet"], &staged.paths, root, &[]);
+    let hash = head(root)?;
+    // An amended first commit is still the first.
+    let is_root = staged.unborn || is_root_commit(&hash, root)?;
+    Ok(CommitResult { hash, is_root, file_count: whole.len() + partial.len(), message: text, amended })
+}
+
+/// What a commit of `whole` and `partial` would bring, as `git diff --stat --patch` prints it: exactly what Commit
+/// would put in (#35), staged nowhere but in an index of DiffCode's own. With `amend`, the whole amended commit.
+pub fn pending_diff(whole: &[FileChange], partial: &[PartialFile], amend: bool, root: &Path) -> Result<String> {
+    let staged = stage(whole, partial, root)?;
+    let base = if staged.unborn {
+        git::EMPTY_TREE.to_string()
+    } else if amend {
+        // The commit an amend replaces brings its own changes along; a first commit has none before it.
+        let parent = git::run_string(root, ["rev-parse", "--verify", "--quiet", "HEAD^"]).unwrap_or_default();
+        let parent = parent.trim();
+        if parent.is_empty() { git::EMPTY_TREE.to_string() } else { parent.to_string() }
+    } else {
+        "HEAD".to_string()
+    };
+    let args = ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M", &base];
+    let out = staged.cmd(root, args.iter().map(|s| s.to_string()).collect()).run()?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// An index of DiffCode's own, in a folder that goes when this does, holding what a commit would have.
+struct StagedIndex {
+    directory: TempDir,
+    index_arg: String,
+    /// The branch has no commit yet: the index was started empty.
+    unborn: bool,
+    /// Every path put in, the old path of a rename too.
+    paths: Vec<String>,
+}
+
+impl StagedIndex {
+    fn env(&self) -> [(&str, &str); 1] {
+        [("GIT_INDEX_FILE", self.index_arg.as_str())]
+    }
+
+    /// Git, pointed at this index.
+    fn cmd(&self, root: &Path, args: Vec<String>) -> git::Cmd {
+        git::cmd(root, args).env("GIT_INDEX_FILE", self.index_arg.clone())
+    }
+}
+
+/// Puts together, in an index started from HEAD, `whole` as they are on disk and `partial` without the lines left out
+/// of them. Fails, changing nothing, if a partial file's picked lines cannot be found in it again, or it is a kind of
+/// file that can only be committed whole.
+fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<StagedIndex> {
     // Every partial file's content first: if one cannot be worked out, nothing is done.
     let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for file in partial {
@@ -190,23 +251,13 @@ pub fn commit_partial(
     let partial_paths: Vec<String> = contents.iter().map(|(p, _)| p.clone()).collect();
 
     let directory = TempDir(make_backup_directory()?);
-    let message_file = directory.0.join("message");
-    std::fs::write(&message_file, format!("{text}\n"))?;
     let index = directory.0.join("index");
-    let index_arg = path_arg(&index);
-    let env = [("GIT_INDEX_FILE", index_arg.as_str())];
-    let with_index = |args: Vec<String>| {
-        let mut c = git::cmd(root, args);
-        for (k, v) in env {
-            c = c.env(k, v);
-        }
-        c
-    };
+    let mut staged = StagedIndex { index_arg: path_arg(&index), directory, unborn: false, paths };
     let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-    let unborn = git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
-    if unborn {
-        with_index(strings(&["read-tree", "--empty"])).run()?;
+    staged.unborn = git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
+    if staged.unborn {
+        staged.cmd(root, strings(&["read-tree", "--empty"])).run()?;
     } else {
         // Started from a copy of the real index, whose file stamps carry over to the files HEAD has as they are:
         // the commit (and its hooks) then need not read every file of the working tree again.
@@ -215,21 +266,20 @@ pub fn commit_partial(
             let name = real.trim_end_matches(['\r', '\n']);
             let p = git::path_from_git(root, name);
             let real_index = if p.is_absolute() { p } else { root.join(p) };
-            if std::fs::copy(&real_index, &index).is_ok()
-                && with_index(strings(&["read-tree", "-m", "HEAD"])).run().is_ok()
-            {
+            if std::fs::copy(&real_index, &index).is_ok() && staged.cmd(root, strings(&["read-tree", "-m", "HEAD"])).run().is_ok() {
                 started = true;
             }
         }
         if !started {
             let _ = std::fs::remove_file(&index);
-            with_index(strings(&["read-tree", "HEAD"])).run()?;
+            staged.cmd(root, strings(&["read-tree", "HEAD"])).run()?;
         }
     }
 
+    let env = staged.env();
     // The modes HEAD has, for a partial file the working tree no longer has (deleted, in part).
     let head_modes = staged_modes(&partial_paths, root, &env)?;
-    git_paths(&["add", "-A"], &paths, root, &env)?;
+    git_paths(&["add", "-A"], &staged.paths, root, &env)?;
     let modes = staged_modes(&partial_paths, root, &env)?;
     for (number, (path, data)) in contents.iter().enumerate() {
         let mode = modes.get(path).or_else(|| head_modes.get(path)).map(String::as_str).unwrap_or("100644");
@@ -237,33 +287,16 @@ pub fn commit_partial(
             let name = crate::util::file_name(path);
             return Err(Failure::new(lf!("“{name}” can only be committed whole.", "“{name}”只能整个提交。")));
         }
-        let file = directory.0.join(format!("part{number}"));
+        let file = staged.directory.0.join(format!("part{number}"));
         std::fs::write(&file, data)?;
         // `--path`: the content goes through the file's filters (line endings) the way `git add` would take it.
         let hash =
             git::run_string(root, ["hash-object".to_string(), "-w".into(), format!("--path={path}"), path_arg(&file)])?
                 .trim()
                 .to_string();
-        with_index(vec![
-            "update-index".into(),
-            "--add".into(),
-            "--cacheinfo".into(),
-            format!("{mode},{hash},{path}"),
-        ])
-        .run()?;
+        staged.cmd(root, vec!["update-index".into(), "--add".into(), "--cacheinfo".into(), format!("{mode},{hash},{path}")]).run()?;
     }
-    let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={}", path_arg(&message_file))];
-    if amend {
-        args.push("--amend".into());
-    }
-    with_index(args).run()?;
-
-    // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
-    let _ = git_paths(&["reset", "--quiet"], &paths, root, &[]);
-    let hash = head(root)?;
-    // An amended first commit is still the first.
-    let is_root = unborn || is_root_commit(&hash, root)?;
-    Ok(CommitResult { hash, is_root, file_count: whole.len() + partial.len(), message: text, amended })
+    Ok(staged)
 }
 
 /// `path → mode` of the entries the index has for `paths`.
@@ -615,5 +648,38 @@ mod tests {
         assert!(sh(root, &["diff", "--cached", "--name-only"]).contains("b.txt"));
         undo_commit(&result, root).unwrap();
         assert!(git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err());
+    }
+
+    #[test]
+    fn the_pending_diff_is_what_commit_would_put_in() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        let first = git::status(root, None).unwrap().changes;
+        assert!(pending_diff(&first, &[], false, root).unwrap().contains("+a"), "a first commit: everything");
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("f.txt"), "one\ntwo\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "Add f"]);
+        std::fs::write(root.join("f.txt"), "ONE\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("new.txt"), "brand new\n").unwrap();
+        std::fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        let status = git::status(root, None).unwrap();
+        let find = |p: &str| status.changes.iter().find(|c| c.path == p).unwrap().clone();
+        let partial = PartialFile { change: find("f.txt"), excluded: [added(2, "three")].into_iter().collect() };
+        let diff = pending_diff(&[find("new.txt")], std::slice::from_ref(&partial), false, root).unwrap();
+        assert!(diff.contains("+brand new") && diff.contains("+ONE"));
+        assert!(!diff.contains("three"), "a line left out");
+        assert!(!diff.contains("a changed"), "a file not ticked");
+        assert!(diff.contains("2 files changed"), "the summary comes first");
+        assert_eq!(sh(root, &["diff", "--cached", "--name-only"]), "", "nothing staged on the way");
+        // Amending: the last commit's own changes come along.
+        let amended = pending_diff(&[find("new.txt")], &[], true, root).unwrap();
+        assert!(amended.contains("+one") && amended.contains("+brand new"));
+        assert!(!amended.contains("+a"));
     }
 }
