@@ -65,6 +65,7 @@ DiffCode 画的每一种颜色都来自主题。内置三套：DiffCode 自己�
 | `ui.warning` | 确认对话框里的警示图标 |
 | `git.added`、`git.removed` | 新增的文件，以及 +/− 行数 |
 | `git.modified`、`git.deleted`、`git.renamed`、`git.untracked`、`git.conflicted` | 按改动类型显示的文件名 |
+| `git.ignored` | 文件树里被 Git 忽略的文件 |
 | `graph.lane1` … `graph.lane8` | 提交图的各条线 |
 | `editor.text` | 代码 |
 | `editor.lineNumber` | 行号 |

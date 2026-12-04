@@ -34,6 +34,7 @@ enum ThemeSlot: String, CaseIterable, Sendable {
     case gitRenamed = "git.renamed"
     case gitUntracked = "git.untracked"
     case gitConflicted = "git.conflicted"
+    case gitIgnored = "git.ignored"
     case lane1 = "graph.lane1"
     case lane2 = "graph.lane2"
     case lane3 = "graph.lane3"

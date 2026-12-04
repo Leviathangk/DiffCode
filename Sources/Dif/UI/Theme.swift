@@ -69,6 +69,8 @@ struct ChromeColors {
     let renamed: NSColor
     let untracked: NSColor
     let conflicted: NSColor
+    /// Files Git ignores, in the file tree.
+    let ignored: NSColor
     /// The commit graph's lanes.
     let lanes: [NSColor]
 
@@ -99,6 +101,7 @@ struct ChromeColors {
         renamed = color(.gitRenamed)
         untracked = color(.gitUntracked)
         conflicted = color(.gitConflicted)
+        ignored = color(.gitIgnored)
         lanes = ThemeSlot.lanes.map(color)
     }
 
@@ -137,6 +140,7 @@ enum Palette {
     @MainActor static var warning: NSColor { current.warning }
     @MainActor static var added: NSColor { current.added }
     @MainActor static var removed: NSColor { current.removed }
+    @MainActor static var ignored: NSColor { current.ignored }
     @MainActor static func status(_ kind: FileChange.Kind?) -> NSColor { current.status(kind) }
 }
 
@@ -161,6 +165,7 @@ extension Color {
     @MainActor static var difWarning: Color { Color(Palette.warning) }
     @MainActor static var difAdded: Color { Color(Palette.added) }
     @MainActor static var difRemoved: Color { Color(Palette.removed) }
+    @MainActor static var difIgnored: Color { Color(Palette.ignored) }
     @MainActor static func status(_ kind: FileChange.Kind?) -> Color { Color(Palette.status(kind)) }
 }
 

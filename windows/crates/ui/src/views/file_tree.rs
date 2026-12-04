@@ -364,7 +364,8 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
             ui.label_with(b, &text, font, color, Align::Center, Overflow::Clip);
             end = b.x - t.s(4.0);
         }
-        // "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder recedes whole.
+        // "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder takes the
+        // scheme's colour for ignored files.
         let name_x = x + slot + t.s(5.0);
         let lead = row.name.rfind('/').map_or(0, |i| i + 1);
         let mut style = TextStyle::new(t.font_w(12.5, Weight::Medium));
@@ -372,7 +373,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
         style.overflow = Overflow::EllipsisMiddle;
         let runs = if lead > 0 { vec![ColorRun { range: 0..lead as u32, color: t.text3 }] } else { Vec::new() };
         let layout = ui.layout(TextRequest { text: std::sync::Arc::from(row.name.as_str()), style, runs, bold_ranges: Vec::new() });
-        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), if row.ignored { t.text3 } else { t.text }, Align::Left);
+        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), if row.ignored { t.ignored } else { t.text }, Align::Left);
         return;
     }
     components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
@@ -384,7 +385,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
     }
     let name_x = x + slot + t.s(5.0);
     let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });
-    let base = if row.ignored { t.text3 } else { t.status(row.change.as_ref().map(|c| c.kind)) };
+    let base = if row.ignored { t.ignored } else { t.status(row.change.as_ref().map(|c| c.kind)) };
     let offset = row.path.len() - row.name.len();
     let name_w = ui.text_width(&row.name, font).ceil().min((end - name_x).max(0.0));
     let layout = components::fuzzy_label(ui, Rect::new(name_x, rect.y, name_w + 1.0, rect.h), &row.name, &row.positions, offset, base, font, Overflow::EllipsisMiddle);

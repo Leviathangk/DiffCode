@@ -65,6 +65,7 @@ If a file has a mistake, the import says what and where (`"dark" › "ui.accent"
 | `ui.warning` | The caution icon of a question |
 | `git.added`, `git.removed` | Added files, and the +/− line counts |
 | `git.modified`, `git.deleted`, `git.renamed`, `git.untracked`, `git.conflicted` | File names by their change |
+| `git.ignored` | Files Git ignores, in the file tree |
 | `graph.lane1` … `graph.lane8` | The commit graph's lanes |
 | `editor.text` | Code |
 | `editor.lineNumber` | Line numbers |

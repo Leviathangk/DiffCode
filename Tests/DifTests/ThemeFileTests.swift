@@ -62,7 +62,7 @@ final class ThemeFileTests: XCTestCase {
             return String(line[line.index(after: open)..<close])
         }
         XCTAssertEqual(keys, ThemeSlot.allCases.map(\.rawValue))
-        XCTAssertEqual(Set(keys).count, 81)
+        XCTAssertEqual(Set(keys).count, 82)
     }
 
     func testAFileMayGiveOnlySomeColors() throws {

@@ -270,7 +270,7 @@ private struct TreeRowView: View {
                 FileIcon(path: row.path, size: 11.5)
                     .frame(width: UI.s(12))
                 Text(FuzzyHighlight.text(row.name, positions: row.positions, offset: row.path.utf8.count - row.name.utf8.count,
-                                              base: row.isIgnored ? Color.difText3 : Color.status(row.change?.kind), size: 12.5))
+                                              base: row.isIgnored ? Color.difIgnored : Color.status(row.change?.kind), size: 12.5))
                     .font(.ui(size: 12.5, weight: isOnScreen ? .semibold : .regular))
                     .strikethrough(row.change?.kind == .deleted, color: Color.status(.deleted).opacity(0.7))
                     .lineLimit(1)
@@ -312,12 +312,13 @@ private struct TreeRowView: View {
         .help(row.isIgnored ? row.path + " — " + L("ignored by Git", "已被 Git 忽略") : row.path)
     }
 
-    /// "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder recedes whole.
+    /// "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder takes the
+    /// scheme's colour for ignored files.
     private var directoryLabel: some View {
         let parts = row.name.split(separator: "/", omittingEmptySubsequences: false)
         let lead = parts.count > 1 ? parts.dropLast().joined(separator: "/") + "/" : ""
         return (Text(lead).foregroundStyle(Color.difText3)
-                + Text(String(parts.last ?? "")).foregroundStyle(row.isIgnored ? Color.difText3 : Color.difText))
+                + Text(String(parts.last ?? "")).foregroundStyle(row.isIgnored ? Color.difIgnored : Color.difText))
             .font(.ui(size: 12.5, weight: .medium))
             .lineLimit(1)
             .truncationMode(.head)

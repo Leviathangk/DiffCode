@@ -55,6 +55,7 @@ slots! {
     GitRenamed = "git.renamed",
     GitUntracked = "git.untracked",
     GitConflicted = "git.conflicted",
+    GitIgnored = "git.ignored",
     Lane1 = "graph.lane1",
     Lane2 = "graph.lane2",
     Lane3 = "graph.lane3",
@@ -682,6 +683,6 @@ mod tests {
         for slot in Slot::ALL {
             assert_eq!(Slot::from_key(slot.key()), Some(*slot));
         }
-        assert_eq!(SLOT_COUNT, 81);
+        assert_eq!(SLOT_COUNT, 82);
     }
 }

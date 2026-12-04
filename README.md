@@ -48,7 +48,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 **All your repositories in one window**
 - A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together and folded away with a click.
 - Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
-- A file tree designed for a narrow sidebar (it can list git-ignored files such as `.env` too, dimmed and editable), a built-in terminal per project, and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
+- A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them), a built-in terminal per project, and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 
 **Branches and history, when you need them**
 - Click the branch name to open the Git graph: branches, tags and remotes on the left, a commit graph on the right. Check out, create, merge, rebase, rename, push or delete branches, and open the page that starts a pull request on GitHub, GitLab or Bitbucket; create, push and delete tags; fetch, pull and push. Force-push uses `--force-with-lease` and is never offered for `main` or `master`.

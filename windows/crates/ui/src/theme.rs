@@ -155,6 +155,8 @@ pub struct Theme {
     pub renamed: Color,
     pub untracked: Color,
     pub conflicted: Color,
+    /// Files Git ignores, in the file tree.
+    pub ignored: Color,
     /// The commit graph's lanes.
     pub lanes: [Color; 8],
     pub canvas: CanvasColors,
@@ -198,6 +200,7 @@ impl Theme {
             renamed: c(Slot::GitRenamed),
             untracked: c(Slot::GitUntracked),
             conflicted: c(Slot::GitConflicted),
+            ignored: c(Slot::GitIgnored),
             lanes: [
                 c(Slot::Lane1),
                 c(Slot::Lane2),
