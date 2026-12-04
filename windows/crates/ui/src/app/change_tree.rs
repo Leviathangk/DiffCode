@@ -35,6 +35,35 @@ impl ChangeRow {
     pub fn file_id(path: &str) -> String {
         format!("f:{path}")
     }
+
+    /// A file's row: in the staging-area mode a file can be both staged and not (#35), a row in each list, so the
+    /// staged one is told apart by a mark no path starts with.
+    pub fn change_id(change: &FileChange) -> String {
+        if change.is_staged() {
+            format!("f:{STAGED_MARK}{}", change.path)
+        } else {
+            Self::file_id(&change.path)
+        }
+    }
+
+    /// The path of a file row's id.
+    pub fn path_of(id: &str) -> &str {
+        let rest = id.strip_prefix("f:").unwrap_or(id);
+        rest.strip_prefix(STAGED_MARK).unwrap_or(rest)
+    }
+}
+
+const STAGED_MARK: char = '\u{1}';
+
+/// Which group of the list a change is under: "staged" (#35), "unversioned" or "changes".
+pub fn group_of(change: &FileChange) -> &'static str {
+    if change.is_staged() {
+        "staged"
+    } else if change.kind == ChangeKind::Untracked {
+        "unversioned"
+    } else {
+        "changes"
+    }
 }
 
 #[derive(Default)]
@@ -52,10 +81,15 @@ pub fn rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, fil
     if !split_unversioned {
         return build(&visible, "c", 0, flat, collapsed);
     }
-    let tracked: Vec<&FileChange> = visible.iter().copied().filter(|c| c.kind != ChangeKind::Untracked).collect();
-    let untracked: Vec<&FileChange> = visible.iter().copied().filter(|c| c.kind == ChangeKind::Untracked).collect();
+    // The staging-area mode (#35) lists what is staged first, then what is not.
+    let groups = if changes.iter().any(|c| c.stage.is_some()) {
+        vec![("staged", l("Staged", "已暂存")), ("changes", l("Unstaged", "未暂存")), ("unversioned", l("Unversioned Files", "未跟踪文件"))]
+    } else {
+        vec![("changes", l("Changes", "变更")), ("unversioned", l("Unversioned Files", "未跟踪文件"))]
+    };
     let mut out = Vec::new();
-    for (key, title, list) in [("changes", l("Changes", "变更"), tracked), ("unversioned", l("Unversioned Files", "未跟踪文件"), untracked)] {
+    for (key, title) in groups {
+        let list: Vec<&FileChange> = visible.iter().copied().filter(|c| group_of(c) == key).collect();
         if list.is_empty() {
             continue;
         }
@@ -79,7 +113,7 @@ fn build(changes: &[&FileChange], group: &str, depth: usize, flat: bool, collaps
         sorted.sort_by(|a, b| by_name(a, b));
         return sorted
             .into_iter()
-            .map(|c| ChangeRow { id: ChangeRow::file_id(&c.path), depth, kind: RowKind::File(c.clone()), expanded: true })
+            .map(|c| ChangeRow { id: ChangeRow::change_id(c), depth, kind: RowKind::File(c.clone()), expanded: true })
             .collect();
     }
     let mut root = Node::default();
@@ -122,7 +156,7 @@ fn emit(node: &Node, path: &str, group: &str, depth: usize, collapsed: &HashSet<
     let mut files: Vec<&FileChange> = node.files.iter().collect();
     files.sort_by(|a, b| by_name(a, b));
     for f in files {
-        out.push(ChangeRow { id: ChangeRow::file_id(&f.path), depth, kind: RowKind::File(f.clone()), expanded: true });
+        out.push(ChangeRow { id: ChangeRow::change_id(f), depth, kind: RowKind::File(f.clone()), expanded: true });
     }
 }
 
@@ -134,12 +168,12 @@ pub fn ordered_files(changes: &[FileChange], flat: bool, filter: &str, split_unv
 /// The files a set of rows stands for (file rows, and everything under folder and group rows), in the order of
 /// `changes`, each once.
 pub fn files_for(ids: &HashSet<String>, changes: &[FileChange]) -> Vec<FileChange> {
-    let mut paths = HashSet::new();
+    let mut files = HashSet::new();
     let mut groups = HashSet::new();
     let mut folders: Vec<(String, String)> = Vec::new();
     for id in ids {
-        if let Some(p) = id.strip_prefix("f:") {
-            paths.insert(p.to_string());
+        if id.starts_with("f:") {
+            files.insert(id.clone());
         } else if let Some(g) = id.strip_prefix("g:") {
             groups.insert(g.to_string());
         } else if let Some((group, dir)) = directory_id(id) {
@@ -149,11 +183,11 @@ pub fn files_for(ids: &HashSet<String>, changes: &[FileChange]) -> Vec<FileChang
     changes
         .iter()
         .filter(|c| {
-            if paths.contains(&c.path) {
+            if files.contains(&ChangeRow::change_id(c)) {
                 return true;
             }
             // "c" is the single group of a commit's file list.
-            let group = if c.kind == ChangeKind::Untracked { "unversioned" } else { "changes" };
+            let group = group_of(c);
             groups.contains(group) || folders.iter().any(|(g, prefix)| (g == group || g == "c") && c.path.starts_with(prefix.as_str()))
         })
         .cloned()
@@ -211,4 +245,28 @@ mod tests {
         let hidden = ancestors("app/src/main/A.kt", &["d:changes:app/src/main".to_string()].into_iter().collect());
         assert_eq!(hidden.len(), 1);
     }
+
+    #[test]
+    fn staging_mode_lists_staged_then_unstaged_with_rows_of_their_own() {
+        use crate::core::git::Stage;
+        let half = |path: &str, kind: ChangeKind, stage: Stage| {
+            let mut c = fc(path, kind);
+            c.stage = Some(stage);
+            c
+        };
+        let changes = vec![
+            half("a.txt", ChangeKind::Modified, Stage::Staged),
+            half("a.txt", ChangeKind::Modified, Stage::Unstaged),
+            half("new.txt", ChangeKind::Untracked, Stage::Unstaged),
+        ];
+        let ids: Vec<String> = rows(&changes, true, &HashSet::new(), "", true).into_iter().map(|r| r.id).collect();
+        let staged_id = ChangeRow::change_id(&changes[0]);
+        assert_eq!(ids, ["g:staged", staged_id.as_str(), "g:changes", "f:a.txt", "g:unversioned", "f:new.txt"]);
+        assert_ne!(staged_id, "f:a.txt");
+        assert_eq!(ChangeRow::path_of(&staged_id), "a.txt");
+        let only = |id: &str| files_for(&HashSet::from([id.to_string()]), &changes).into_iter().map(|c| c.stage).collect::<Vec<_>>();
+        assert_eq!(only("g:staged"), [Some(Stage::Staged)]);
+        assert_eq!(only("f:a.txt"), [Some(Stage::Unstaged)]);
+    }
+
 }

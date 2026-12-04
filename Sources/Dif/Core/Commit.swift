@@ -63,7 +63,7 @@ extension WorkingTree {
     }
 
     /// The commit an amend replaces: HEAD, which must exist.
-    private static func amendTarget(in root: URL) async throws -> String {
+    static func amendTarget(in root: URL) async throws -> String {
         guard let head = try? await Git.head(in: root) else {
             throw Failure(message: L("There is no commit to amend yet.", "还没有可以修改的提交。"))
         }

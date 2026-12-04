@@ -751,6 +751,26 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Commit takes", "提交的内容")) {
+                    Picker("", selection: Binding(get: { settings.useStagingArea }, set: { store.setStagingArea($0) })) {
+                        Text(L("Ticked files", "勾选的文件")).tag(false)
+                        Text(L("Staging area", "暂存区")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(settings.useStagingArea
+                     ? L("Staged and unstaged changes are listed apart; a tick stages, as git add does",
+                         "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
+                     : L("Ticks pick what to commit; git's staging area is left alone",
+                         "勾选决定提交哪些内容，不动 git 的暂存区"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if AppEnvironment.canOpenEditors {
                 row(L("External editor (F4)", "外部编辑器（F4）")) { editorPicker(settings.editor) }
             }

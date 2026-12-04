@@ -102,8 +102,9 @@ extension AppStore {
     func countsInHead(_ request: DiffRequest, side: Side) -> Bool {
         switch request.source {
         case .file: return true
-        case .worktree: return side == .right && !request.isAgainstHead
-        case .commit: return false
+        // The working tree beside the index (#35) is still the working tree.
+        case .worktree(let base): return side == .right && (!request.isAgainstHead || base == Git.indexRev)
+        case .commit, .staged: return false
         }
     }
 
@@ -143,13 +144,19 @@ extension AppStore {
                 // The whole file: its history up to HEAD, under the name HEAD knows it by.
                 return HistoryFilter(path: headPath)
             }
-            guard case .worktree(let base) = request.source, base != Git.emptyTree else { return nil }
+            // The index's lines (#35) are in no commit to start a history from.
+            guard case .worktree(let base) = request.source, base != Git.emptyTree, base != Git.indexRev else { return nil }
             if lines.side == .left {
                 // Lines of the version compared with, where their history starts.
                 return HistoryFilter(path: request.oldPath ?? request.path, lines: oneBased(lines.range), rev: base)
             }
             guard request.isAgainstHead, let doc = viewer.document, let mapped = doc.leftLines(forRight: lines.range) else { return nil }
             return HistoryFilter(path: headPath, lines: oneBased(mapped), rev: "HEAD")
+        case .staged(let base):
+            if request.kind == .added { return nil }
+            guard let lines else { return HistoryFilter(path: request.oldPath ?? request.path) }
+            guard lines.side == .left, base != Git.emptyTree else { return nil }
+            return HistoryFilter(path: request.oldPath ?? request.path, lines: oneBased(lines.range), rev: base)
         case .commit(let hash, let parent):
             guard let lines else {
                 if request.kind == .deleted {
@@ -245,7 +252,7 @@ extension AppStore {
     func compareSelectionChanged(_ project: Project) {
         guard project.id == selectedProjectID, project.tab == .changes, let comparison = project.comparison,
               let id = project.compareSelectedID,
-              let change = project.compareChanges.first(where: { ChangeRow.fileID($0.path) == id }) else { return }
+              let change = project.compareChanges.first(where: { ChangeRow.fileID($0) == id }) else { return }
         if project.browsedPath != change.path { project.browsedPath = nil }
         showCompared(change, with: comparison, in: project)
         noteRecent(project, change.path)
@@ -265,7 +272,7 @@ extension AppStore {
     func syncComparison(_ project: Project, _ comparison: Comparison) {
         if let id = project.compareSelectedID {
             if !id.hasPrefix("f:") { return } // a folder or group row; leave the viewer alone
-            if let change = project.compareChanges.first(where: { ChangeRow.fileID($0.path) == id }) {
+            if let change = project.compareChanges.first(where: { ChangeRow.fileID($0) == id }) {
                 showCompared(change, with: comparison, in: project)
                 return
             }
@@ -277,7 +284,7 @@ extension AppStore {
         let ordered = ChangeTree.orderedFiles(changes: project.compareChanges, flat: settings.flatList,
                                               filter: project.filter, splitUnversioned: true)
         if let first = ordered.first {
-            project.compareSelectedID = ChangeRow.fileID(first.path)
+            project.compareSelectedID = ChangeRow.fileID(first)
             showCompared(first, with: comparison, in: project)
         } else if !project.isLoadingCompare {
             project.compareSelectedID = nil

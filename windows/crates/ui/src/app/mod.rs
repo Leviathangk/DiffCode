@@ -26,6 +26,7 @@ pub mod ref_actions;
 pub mod search;
 pub mod settings;
 pub mod stash_actions;
+pub mod staging_actions;
 pub mod terminal;
 pub mod themes;
 pub mod update;
@@ -534,6 +535,7 @@ impl App {
             project.jobs.set_waker(waker);
         }
         project.shows_ignored = self.settings.show_ignored_files;
+        project.uses_staging_area = self.settings.use_staging_area;
         project.start_watching();
         self.projects.push(project);
         id
@@ -952,6 +954,7 @@ impl App {
             project.jobs.set_waker(waker);
         }
         project.shows_ignored = self.settings.show_ignored_files;
+        project.uses_staging_area = self.settings.use_staging_area;
         project.worktree_of = Some(owner);
         project.is_derived = true;
         // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
@@ -1234,7 +1237,7 @@ impl App {
             return 0;
         }
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return 0 };
-        project_tree::descendants(index, &self.project_parents()).into_iter().map(|i| self.projects[i].changes().len()).sum()
+        project_tree::descendants(index, &self.project_parents()).into_iter().map(|i| self.projects[i].changed_files().len()).sum()
     }
 
     pub fn toggle_collapsed(&mut self, id: ProjectId) {
@@ -1360,20 +1363,32 @@ impl App {
                     if !sel.starts_with("f:") {
                         return; // a folder or group row; leave the viewer alone
                     }
-                    if let Some(change) = p.changes().iter().find(|c| ChangeRow::file_id(&c.path) == sel).cloned() {
+                    if let Some(change) = p.changes().iter().find(|c| ChangeRow::change_id(c) == sel).cloned() {
                         self.show_change(&change, id);
                         return;
                     }
+                    // Staged whole, or unstaged (#35): the file's other half takes the highlight.
+                    let path = ChangeRow::path_of(&sel);
+                    if p.staging() {
+                        if let Some(other) = p.changes().iter().find(|c| c.path == path).cloned() {
+                            let other_id = ChangeRow::change_id(&other);
+                            let p = self.project_mut(id).expect("project");
+                            p.selected_change_id = Some(other_id.clone());
+                            p.selected_change_ids = [other_id].into_iter().collect();
+                            self.show_change(&other, id);
+                            return;
+                        }
+                    }
                     // The file being edited left the list (typed back to what HEAD has): it stays on screen, and comes
                     // back into the list with the next keystroke that changes it.
-                    if self.viewer.is_editing(&p.url, &sel[2..]) {
+                    if self.viewer.is_editing(&p.url, path) {
                         self.viewer.reload_if_stale(head);
                         return;
                     }
                 }
                 let ordered = change_tree::ordered_files(p.changes(), self.settings.flat_list, &p.filter.text, true);
                 if let Some(first) = ordered.first().cloned() {
-                    self.project_mut(id).expect("project").selected_change_id = Some(ChangeRow::file_id(&first.path));
+                    self.project_mut(id).expect("project").selected_change_id = Some(ChangeRow::change_id(&first));
                     self.show_change(&first, id);
                 } else {
                     let (loaded, url) = (p.has_loaded, p.url.clone());
@@ -1390,7 +1405,7 @@ impl App {
                 let p = self.project(id).expect("project");
                 let shown = p.selected_commit().and_then(|commit| {
                     let file_id = p.selected_commit_file_id.as_ref()?;
-                    let change = p.commit_files.iter().find(|c| ChangeRow::file_id(&c.path) == *file_id)?;
+                    let change = p.commit_files.iter().find(|c| ChangeRow::change_id(c) == *file_id)?;
                     Some(p.request_in_commit(change, commit, ignore_ws))
                 });
                 match shown {
@@ -1429,7 +1444,7 @@ impl App {
             return;
         }
         let Some(sel) = p.selected_change_id.clone() else { return };
-        let Some(change) = p.changes().iter().find(|c| ChangeRow::file_id(&c.path) == sel).cloned() else { return };
+        let Some(change) = p.changes().iter().find(|c| ChangeRow::change_id(c) == sel).cloned() else { return };
         // Picking another change ends browsing; the highlight following the browsed file does not.
         if p.browsed_path.as_deref() != Some(change.path.as_str()) {
             self.project_mut(id).expect("project").browsed_path = None;
@@ -1493,11 +1508,15 @@ impl App {
             }
             return;
         }
-        if p.changes().iter().any(|c| c.path == path) {
+        // In the staging-area mode (#35), the row of the half the viewer shows.
+        let staged = self.viewer.request.as_ref().is_some_and(|r| r.is_staged());
+        let Some(p) = self.project_mut(id) else { return };
+        let found = p.changes().iter().find(|c| c.path == path && c.is_staged() == staged).or_else(|| p.changes().iter().find(|c| c.path == path));
+        if let Some(row) = found.map(ChangeRow::change_id) {
             for a in change_tree::ancestors(path, &p.collapsed) {
                 p.collapsed.remove(&a);
             }
-            p.selected_change_id = Some(file_id);
+            p.selected_change_id = Some(row);
         } else {
             p.selected_change_id = None;
         }
@@ -1630,7 +1649,7 @@ impl App {
                 for a in change_tree::ancestors(&target.path, &p.compare_collapsed) {
                     p.compare_collapsed.remove(&a);
                 }
-                p.compare_selected_id = Some(ChangeRow::file_id(&target.path));
+                p.compare_selected_id = Some(ChangeRow::change_id(&target));
                 self.compare_selection_changed(id);
             }
             ProjectTab::Changes => {
@@ -1640,8 +1659,8 @@ impl App {
                 for a in change_tree::ancestors(&target.path, &p.collapsed) {
                     p.collapsed.remove(&a);
                 }
-                p.selected_change_id = Some(ChangeRow::file_id(&target.path));
-                p.selected_change_ids = [ChangeRow::file_id(&target.path)].into_iter().collect();
+                p.selected_change_id = Some(ChangeRow::change_id(&target));
+                p.selected_change_ids = [ChangeRow::change_id(&target)].into_iter().collect();
                 self.change_selection_changed(id);
             }
             ProjectTab::Log => {
@@ -1651,7 +1670,7 @@ impl App {
                 for a in change_tree::ancestors(&target.path, &p.commit_collapsed) {
                     p.commit_collapsed.remove(&a);
                 }
-                p.selected_commit_file_id = Some(ChangeRow::file_id(&target.path));
+                p.selected_commit_file_id = Some(ChangeRow::change_id(&target));
                 self.commit_file_selection_changed(id);
             }
         }
@@ -1940,10 +1959,11 @@ impl App {
     pub fn viewer_change(&self, id: ProjectId) -> Option<FileChange> {
         let p = self.project(id)?;
         let request = self.viewer.request.as_ref()?;
-        if request.root != p.url || !request.is_against_head() {
+        if request.root != p.url || !(request.is_against_head() || request.is_staged()) {
             return None;
         }
-        p.changes().iter().find(|c| c.path == request.path).cloned()
+        // In the staging-area mode (#35), the half on screen.
+        p.changes().iter().find(|c| c.path == request.path && c.is_staged() == request.is_staged()).cloned()
     }
 
     pub fn viewer_context_menu(&mut self) -> Vec<MenuItem> {
@@ -2039,7 +2059,7 @@ fn neighbour(files: &[FileChange], selected: Option<&str>, delta: i32) -> Option
     if files.is_empty() {
         return None;
     }
-    let index = match files.iter().position(|f| Some(ChangeRow::file_id(&f.path).as_str()) == selected) {
+    let index = match files.iter().position(|f| Some(ChangeRow::change_id(f).as_str()) == selected) {
         Some(current) => current as i64 + delta as i64,
         None if delta > 0 => 0,
         None => files.len() as i64 - 1,

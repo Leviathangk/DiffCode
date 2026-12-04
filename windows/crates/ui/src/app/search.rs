@@ -176,7 +176,7 @@ impl App {
             return;
         };
         let project = self.project(id).expect("project");
-        let kinds: HashMap<String, ChangeKind> = project.changes().iter().map(|c| (c.path.clone(), c.kind)).collect();
+        let kinds: HashMap<String, ChangeKind> = project.changed_files().iter().map(|c| (c.path.clone(), c.kind)).collect();
         if text.is_empty() {
             // No query: recently viewed files first, then everything with local changes.
             let mut seen = HashSet::new();
@@ -187,11 +187,11 @@ impl App {
                     continue;
                 }
                 if seen.insert((owner.id, entry.path.clone())) {
-                    let kind = owner.changes().iter().find(|c| c.path == entry.path).map(|c| c.kind);
+                    let kind = owner.changed_files().iter().find(|c| c.path == entry.path).map(|c| c.kind);
                     list.push(QuickItem::File { project: owner.id, path: entry.path.clone(), positions: Vec::new(), kind });
                 }
             }
-            for change in project.changes() {
+            for change in project.changed_files() {
                 if seen.insert((id, change.path.clone())) {
                     list.push(QuickItem::File { project: id, path: change.path.clone(), positions: Vec::new(), kind: Some(change.kind) });
                 }
@@ -294,7 +294,7 @@ impl App {
 
     /// The stash list, newest first, under Stash Changes… while there is something to stash.
     fn update_stashes(&mut self, text: &str) {
-        let Some((url, change_count)) = self.current_project().map(|p| (p.url.clone(), p.changes().len())) else {
+        let Some((url, change_count)) = self.current_project().map(|p| (p.url.clone(), p.changed_files().len())) else {
             self.set_quick_items(Vec::new(), 0);
             return;
         };
@@ -677,7 +677,7 @@ impl App {
         }
         f.preview_generation += 1;
         let generation = f.preview_generation;
-        let request = DiffRequest { root: url, path: hit.path, old_path: None, kind: None, source: Source::File, ignore_whitespace: false };
+        let request = DiffRequest { root: url, path: hit.path, old_path: None, kind: None, source: Source::File, ignore_whitespace: false, index_version: None };
         self.jobs.spawn(
             move || diff::load(&request),
             move |app: &mut App, doc: diff::DiffDocument| {

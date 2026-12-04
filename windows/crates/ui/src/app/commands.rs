@@ -248,6 +248,10 @@ pub fn commands(app: &App) -> Vec<Command> {
         Command::new("git.commitPush", l("Commit and Push…", "提交并推送…"), Icon::ArrowUpload, Git, |a| a.commit_current(true))
             .key(Char('k'), CTRL_ALT),
         Command::new("git.amend", l("Amend Last Commit", "修改上次提交 (Amend)"), Icon::Edit, Git, |a| a.toggle_amend()),
+        Command::new("git.stagingArea", l("Use the Staging Area (On/Off)", "使用暂存区（开 / 关）"), Icon::Archive, Git, |a| {
+            let on = !a.settings.use_staging_area;
+            a.set_staging_area(on)
+        }),
         Command::new("git.undoCommit", l("Undo Last Commit", "撤销上次提交"), Icon::ArrowUndo, Git, |a| a.undo_last_commit()),
         Command::new("git.generateMessage", l("Generate Commit Message with AI", "用 AI 生成提交说明"), Icon::TextGrammarWand, Git, |a| {
             a.generate_commit_message()

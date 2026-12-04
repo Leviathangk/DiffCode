@@ -543,8 +543,10 @@ enum Myers {
 
 struct DiffRequest: Equatable {
     enum Source: Equatable {
-        /// `base` (normally HEAD) against the working tree.
+        /// `base` (normally HEAD; the index for an unstaged change, #35) against the working tree.
         case worktree(base: String)
+        /// `base` (HEAD) against what the index has: a staged change (#35). Neither side is the working tree.
+        case staged(base: String)
         /// A commit against its first parent (nil parent means a root commit).
         case commit(hash: String, parent: String?)
         /// A plain file from the working tree, no comparison.
@@ -557,10 +559,20 @@ struct DiffRequest: Equatable {
     var kind: FileChange.Kind?
     var source: Source
     var ignoreWhitespace = false
+    /// The index's blob of the file when a side is the index (#35): a request for the same file asks again when only
+    /// the index changed.
+    var indexVersion: String?
 
-    /// A local change as the Changes list has it: the working tree against HEAD, not against another commit.
+    /// A local change as the Changes list has it: the working tree against HEAD, or against the index in the
+    /// staging-area mode; not against another commit.
     var isAgainstHead: Bool {
-        if case .worktree(let base) = source { return base == "HEAD" || base == Git.emptyTree }
+        if case .worktree(let base) = source { return base == "HEAD" || base == Git.emptyTree || base == Git.indexRev }
+        return false
+    }
+
+    /// A staged change (#35): HEAD against the index.
+    var isStaged: Bool {
+        if case .staged = source { return true }
         return false
     }
 }
@@ -635,11 +647,22 @@ enum DiffLoader {
             // A commit compared with is named by its short hash, as in a commit's own diff.
             switch base {
             case Git.emptyTree: leftTitle = L("Empty", "空")
+            case Git.indexRev: leftTitle = L("Staged", "暂存区")
             case ConflictBase.base.rev: leftTitle = L("Base (common ancestor)", "共同祖先")
             case ConflictBase.incoming.rev: leftTitle = L("Incoming", "传入的版本")
             default: leftTitle = base.count == 40 && base.allSatisfy(\.isHexDigit) ? String(base.prefix(7)) : base
             }
             rightTitle = request.kind == .conflicted ? L("Result (Working Tree)", "合并结果（工作区）") : L("Working Tree", "工作区")
+
+        case .staged(let base):
+            let hasOld = request.kind != .added && base != Git.emptyTree
+            let hasNew = request.kind != .deleted
+            async let old: Data? = hasOld ? Git.blob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
+            async let new: Data? = hasNew ? Git.blob(rev: Git.indexRev, path: request.path, in: root) : nil
+            oldData = await old
+            newData = await new
+            leftTitle = base == Git.emptyTree ? L("Empty", "空") : base
+            rightTitle = L("Staged", "暂存区")
 
         case .commit(let hash, let parent):
             let hasOld = request.kind != .added && parent != nil

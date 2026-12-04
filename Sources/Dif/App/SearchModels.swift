@@ -93,7 +93,7 @@ final class QuickOpenModel {
             updateStashes(query.trimmingCharacters(in: .whitespaces), in: project)
             return
         }
-        let changeKinds = Dictionary(uniqueKeysWithValues: (project?.changes ?? []).map { ($0.path, $0.kind) })
+        let changeKinds = Dictionary(uniqueKeysWithValues: (project?.changedFiles ?? []).map { ($0.path, $0.kind) })
 
         var actions: [Item] = []
         if scope == .actions || scope == .all {
@@ -121,11 +121,11 @@ final class QuickOpenModel {
             for entry in store.recent {
                 guard let owner = store.project(entry.projectID), scope == .recent || owner.id == project.id else { continue }
                 if seen.insert(owner.id.uuidString + entry.path).inserted {
-                    let kind = owner.changes.first { $0.path == entry.path }?.kind
+                    let kind = owner.changedFiles.first { $0.path == entry.path }?.kind
                     list.append(.file(projectID: owner.id, path: entry.path, positions: [], kind: kind))
                 }
             }
-            for change in project.changes where seen.insert(project.id.uuidString + change.path).inserted {
+            for change in project.changedFiles where seen.insert(project.id.uuidString + change.path).inserted {
                 list.append(.file(projectID: project.id, path: change.path, positions: [], kind: change.kind))
             }
             items = Array(list.prefix(60))
@@ -211,7 +211,7 @@ final class QuickOpenModel {
         }
         var list: [Item] = []
         if text.isEmpty {
-            if !project.changes.isEmpty { list.append(.stashChanges(count: project.changes.count)) }
+            if !project.changedFiles.isEmpty { list.append(.stashChanges(count: project.changedFiles.count)) }
             list += stashList.map { .stash($0, positions: []) }
         } else {
             // Matched against the title, then where it was made ("main"), as typed.

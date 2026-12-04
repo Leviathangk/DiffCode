@@ -14,6 +14,8 @@ enum Git {
 
     /// SHA of git's well-known empty tree; used as the base of a repo with no commits.
     static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    /// What the index has (stage 0), as a revision before a path: `:0:path`.
+    static let indexRev = ":0"
 
     /// The system's shim, which picks the developer tools' git through xcrun.
     private static let shim = "/usr/bin/git"
@@ -420,6 +422,18 @@ struct FileChange: Identifiable, Hashable {
     var isSubmodule = false
     var additions: Int?
     var deletions: Int?
+    /// In the staging-area mode (#35), which half of the change this is: what the index has against HEAD (staged), or
+    /// the working tree against the index (unstaged). Nil in the usual list, where it is the working tree against HEAD.
+    var stage: Stage?
+    /// `git status`'s two columns: the index against HEAD (X) and the working tree against the index (Y).
+    var indexState: Character = " "
+    var worktreeState: Character = " "
+    /// The blob the index has for the file: it changes when only the index does.
+    var indexHash: String?
+
+    enum Stage: Hashable {
+        case staged, unstaged
+    }
 
     var id: String { path }
     var name: String { (path as NSString).lastPathComponent }
@@ -434,6 +448,12 @@ struct RepoStatus: Equatable {
     var behind = 0
     var isInitial = false
     var changes: [FileChange] = []
+    /// The staging-area mode's two lists (#35), when they were asked for: `changes` split into what is staged and what
+    /// is not, a file with both in each.
+    var staged: [FileChange] = []
+    var unstaged: [FileChange] = []
+    /// Whether `staged` and `unstaged` were asked for: until a status read with them arrives, the lists are not split.
+    var isSplit = false
     /// A merge, rebase, cherry-pick or revert that stopped for the user.
     var operation: RepoOperation?
 
@@ -443,14 +463,77 @@ struct RepoStatus: Equatable {
 }
 
 extension Git {
-    static func status(in dir: URL, gitDirectory: URL? = nil) async throws -> RepoStatus {
+    /// - Parameter staging: also split the changes into staged and unstaged ones, for the staging-area mode (#35).
+    static func status(in dir: URL, gitDirectory: URL? = nil, staging: Bool = false) async throws -> RepoStatus {
         let data = try await run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], in: dir)
         var status = parseStatus(data)
+        status.isSplit = staging
         if let gitDirectory { status.operation = operation(in: gitDirectory) }
         if !status.changes.isEmpty {
             await applyNumstat(to: &status, in: dir)
+            if staging {
+                (status.staged, status.unstaged) = stagingEntries(status.changes)
+                await applyStagingNumstat(to: &status, in: dir)
+            }
         }
         return status
+    }
+
+    /// The staging-area mode's lists (#35): a change whose index differs from HEAD is staged, one whose working tree
+    /// differs from the index is not, and a file with both is in each. Each takes the kind of its own column.
+    /// New and conflicted files are unstaged.
+    static func stagingEntries(_ changes: [FileChange]) -> (staged: [FileChange], unstaged: [FileChange]) {
+        var staged: [FileChange] = [], unstaged: [FileChange] = []
+        for change in changes {
+            var entry = change
+            entry.additions = nil
+            entry.deletions = nil
+            if change.kind == .untracked || change.kind == .conflicted {
+                entry.additions = change.additions
+                entry.deletions = change.deletions
+                entry.stage = .unstaged
+                unstaged.append(entry)
+                continue
+            }
+            if change.indexState != " " {
+                var item = entry
+                item.stage = .staged
+                switch change.indexState {
+                case "A": item.kind = .added
+                case "D": item.kind = .deleted
+                case "R": item.kind = .renamed
+                case "C": item.kind = .added
+                default: item.kind = .modified
+                }
+                if item.kind != .renamed { item.oldPath = nil }
+                staged.append(item)
+            }
+            if change.worktreeState != " " {
+                var item = entry
+                item.stage = .unstaged
+                item.oldPath = nil
+                switch change.worktreeState {
+                case "D": item.kind = .deleted
+                // Added with `git add -N`: the index has the path, empty.
+                case "A": item.kind = .added
+                default: item.kind = .modified
+                }
+                unstaged.append(item)
+            }
+        }
+        return (staged, unstaged)
+    }
+
+    private static func applyStagingNumstat(to status: inout RepoStatus, in dir: URL) async {
+        // Without HEAD, `--cached` compares with nothing, as the first commit will.
+        let staged = (try? await run(["diff", "--cached", "--numstat", "-z", "-M"], in: dir)).map(parseNumstat) ?? [:]
+        let unstaged = (try? await run(["diff", "--numstat", "-z"], in: dir)).map(parseNumstat) ?? [:]
+        for index in status.staged.indices {
+            if let s = staged[status.staged[index].path] { (status.staged[index].additions, status.staged[index].deletions) = s }
+        }
+        for index in status.unstaged.indices where status.unstaged[index].kind != .untracked {
+            if let s = unstaged[status.unstaged[index].path] { (status.unstaged[index].additions, status.unstaged[index].deletions) = s }
+        }
     }
 
     /// Parses `git status --porcelain=v2 --branch -z`.
@@ -484,7 +567,9 @@ extension Git {
                 // 1 XY sub mH mI mW hH hI path
                 let f = token.split(separator: " ", maxSplits: 8, omittingEmptySubsequences: false).map(String.init)
                 guard f.count == 9 else { continue }
-                status.changes.append(FileChange(path: f[8], oldPath: nil, kind: kind(xy: f[1]), isSubmodule: f[2].hasPrefix("S")))
+                var change = FileChange(path: f[8], oldPath: nil, kind: kind(xy: f[1]), isSubmodule: f[2].hasPrefix("S"))
+                columns(f[1], hash: f[7], into: &change)
+                status.changes.append(change)
             case "2":
                 // 2 XY sub mH mI mW hH hI Xscore path <NUL> origPath
                 let f = token.split(separator: " ", maxSplits: 9, omittingEmptySubsequences: false).map(String.init)
@@ -495,20 +580,32 @@ extension Git {
                 var old = orig
                 // A copy leaves the source in place, so present it as a plain addition.
                 if f[8].hasPrefix("C") { k = .added; old = nil } else if k == .modified { k = .renamed }
-                status.changes.append(FileChange(path: f[9], oldPath: old, kind: k, isSubmodule: f[2].hasPrefix("S")))
+                var change = FileChange(path: f[9], oldPath: old, kind: k, isSubmodule: f[2].hasPrefix("S"))
+                columns(f[1], hash: f[7], into: &change)
+                status.changes.append(change)
             case "u":
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
                 let f = token.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false).map(String.init)
                 guard f.count == 11 else { continue }
-                status.changes.append(FileChange(path: f[10], oldPath: nil, kind: .conflicted))
+                status.changes.append(FileChange(path: f[10], oldPath: nil, kind: .conflicted, indexState: "U", worktreeState: "U"))
             case "?":
-                status.changes.append(FileChange(path: String(token.dropFirst(2)), oldPath: nil, kind: .untracked))
+                status.changes.append(FileChange(path: String(token.dropFirst(2)), oldPath: nil, kind: .untracked,
+                                                 indexState: "?", worktreeState: "?"))
             default:
                 break
             }
         }
         status.changes.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         return status
+    }
+
+    /// The two columns of an entry, "." standing for no change, and the index's blob of it.
+    private static func columns(_ xy: String, hash: String, into change: inout FileChange) {
+        let chars = Array(xy)
+        guard chars.count == 2 else { return }
+        change.indexState = chars[0] == "." ? " " : chars[0]
+        change.worktreeState = chars[1] == "." ? " " : chars[1]
+        change.indexHash = hash
     }
 
     /// Collapses the index (X) and worktree (Y) columns into one HEAD-vs-worktree verdict,
@@ -714,12 +811,14 @@ extension Git {
         try? await run(["cat-file", "blob", "\(rev):\(path)"], in: dir)
     }
 
-    /// Every tracked and untracked-but-not-ignored file, relative to the repository root.
+    /// Every tracked and untracked-but-not-ignored file, relative to the repository root. A file whose deletion is
+    /// staged is no longer in the index but is still a change: it is listed too, as one deleted only on disk is.
     static func listFiles(in dir: URL) async -> [String] {
         guard let data = try? await run(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], in: dir) else { return [] }
+        let deleted = (try? await run(["diff", "--cached", "--name-only", "--diff-filter=D", "-M", "-z"], in: dir)) ?? Data()
         var seen = Set<String>()
         var files: [String] = []
-        for token in data.split(separator: 0, omittingEmptySubsequences: true) {
+        for token in data.split(separator: 0, omittingEmptySubsequences: true) + deleted.split(separator: 0, omittingEmptySubsequences: true) {
             let path = String(decoding: token, as: UTF8.self)
             if seen.insert(path).inserted { files.append(path) }
         }

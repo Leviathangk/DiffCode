@@ -21,6 +21,20 @@ struct ChangeRow: Identifiable, Equatable {
     }
 
     static func fileID(_ path: String) -> String { "f:" + path }
+
+    /// A file's row: in the staging-area mode a file can be both staged and not (#35), a row in each list, so the
+    /// staged one is told apart by a mark no path starts with.
+    static func fileID(_ change: FileChange) -> String {
+        change.stage == .staged ? "f:" + stagedMark + change.path : "f:" + change.path
+    }
+
+    private static let stagedMark = "\u{1}"
+
+    /// The path of a file row's id.
+    static func path(ofFileID id: String) -> String {
+        let rest = id.dropFirst(2)
+        return String(rest.hasPrefix(stagedMark) ? rest.dropFirst(stagedMark.count) : rest)
+    }
 }
 
 /// Builds the flattened, collapsible tree shown in the Changes and commit-files lists.
@@ -41,11 +55,15 @@ enum ChangeTree {
         guard splitUnversioned else {
             return build(visible, group: "c", depth: 0, flat: flat, collapsed: collapsed)
         }
-        let tracked = visible.filter { $0.kind != .untracked }
-        let untracked = visible.filter { $0.kind == .untracked }
+        // The staging-area mode (#35) lists what is staged first, then what is not.
+        let staging = changes.contains { $0.stage != nil }
+        let groups: [(String, String)] = staging
+            ? [("staged", L("Staged", "已暂存")), ("changes", L("Unstaged", "未暂存")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
+            : [("changes", L("Changes", "变更")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
         var rows: [ChangeRow] = []
-        for (key, title, list) in [("changes", L("Changes", "变更"), tracked),
-                                   ("unversioned", L("Unversioned Files", "未跟踪文件"), untracked)] where !list.isEmpty {
+        for (key, title) in groups {
+            let list = visible.filter { group(of: $0) == key }
+            guard !list.isEmpty else { continue }
             let id = "g:" + key
             let expanded = !collapsed.contains(id)
             rows.append(ChangeRow(id: id, depth: 0, kind: .group(title: title, count: list.count), isExpanded: expanded))
@@ -60,7 +78,7 @@ enum ChangeTree {
         if flat {
             return changes
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-                .map { ChangeRow(id: ChangeRow.fileID($0.path), depth: depth, kind: .file($0)) }
+                .map { ChangeRow(id: ChangeRow.fileID($0), depth: depth, kind: .file($0)) }
         }
         let root = Node()
         for change in changes {
@@ -101,7 +119,7 @@ enum ChangeTree {
             }
         }
         for file in node.files.sorted(by: { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) {
-            rows.append(ChangeRow(id: ChangeRow.fileID(file.path), depth: depth, kind: .file(file)))
+            rows.append(ChangeRow(id: ChangeRow.fileID(file), depth: depth, kind: .file(file)))
         }
     }
 
@@ -110,15 +128,21 @@ enum ChangeTree {
         rows(changes: changes, flat: flat, collapsed: [], filter: filter, splitUnversioned: splitUnversioned).compactMap(\.file)
     }
 
+    /// Which group of the list a change is under: "staged" (#35), "unversioned" or "changes".
+    static func group(of change: FileChange) -> String {
+        if change.stage == .staged { return "staged" }
+        return change.kind == .untracked ? "unversioned" : "changes"
+    }
+
     /// The files a set of rows stands for: file rows themselves, and everything under folder and group rows.
     /// Returned in the order of `changes`, each file once.
     static func files(for ids: Set<String>, in changes: [FileChange]) -> [FileChange] {
-        var paths = Set<String>()
+        var files = Set<String>()
         var groups = Set<String>()
         var folders: [(group: String, prefix: String)] = []
         for id in ids {
             if id.hasPrefix("f:") {
-                paths.insert(String(id.dropFirst(2)))
+                files.insert(id)
             } else if id.hasPrefix("g:") {
                 groups.insert(String(id.dropFirst(2)))
             } else {
@@ -128,9 +152,9 @@ enum ChangeTree {
             }
         }
         return changes.filter { change in
-            if paths.contains(change.path) { return true }
+            if files.contains(ChangeRow.fileID(change)) { return true }
             // "c" is the single, unsplit group of a commit's file list.
-            let group = change.kind == .untracked ? "unversioned" : "changes"
+            let group = group(of: change)
             if groups.contains(group) { return true }
             return folders.contains { ($0.group == group || $0.group == "c") && change.path.hasPrefix($0.prefix) }
         }

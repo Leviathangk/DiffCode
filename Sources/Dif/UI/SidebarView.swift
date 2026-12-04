@@ -315,7 +315,7 @@ private struct GroupRow: View {
     var body: some View {
         let collapsed = canFold && store.collapsedProjects.contains(folder)
         let inside = store.projects(inGroup: members)
-        let changes = inside.reduce(0) { $0 + $1.changes.count }
+        let changes = inside.reduce(0) { $0 + $1.changedFiles.count }
         let repositories = inside.filter { $0.worktreeOf == nil }.count
         let isSelected = store.groupInView == folder
         HStack(spacing: 9) {
@@ -410,7 +410,7 @@ private struct ProjectRow: View {
 
     var body: some View {
         let collapsed = store.collapsedProjects.contains(project.url.path)
-        let changes = project.changes.count + store.hiddenChanges(under: project)
+        let changes = project.changedFiles.count + store.hiddenChanges(under: project)
         HStack(spacing: 9) {
             if nested {
                 Group {
@@ -481,9 +481,9 @@ private struct ProjectRow: View {
         .contentShape(Rectangle())
         .onTapGesture { store.select(project) }
         .onHover { hovering = $0 }
-        .help(collapsed && changes > project.changes.count
-              ? project.url.path + "\n" + L("\(changes - project.changes.count) changes folded away under it",
-                                             "折叠起来的项目里有 \(changes - project.changes.count) 处改动")
+        .help(collapsed && changes > project.changedFiles.count
+              ? project.url.path + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
+                                             "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
               : (project.worktreeOf != nil ? L("Work tree", "工作树") + " · " + project.url.path : project.url.path))
         .contextMenu {
             if AppEnvironment.canOpenEditors {

@@ -59,7 +59,8 @@ pub fn visible(changes: &[FileChange], filter: &str) -> Vec<FileChange> {
 pub fn rows(members: &[Member], flat: bool, folded: &HashSet<String>, filter: &str) -> Vec<ChangeRow> {
     let mut out = Vec::new();
     for m in members {
-        let count = visible(m.changes, filter).len();
+        // Files, not rows: a file both staged and not (#35) counts once.
+        let count = visible(m.changes, filter).iter().map(|c| c.path.as_str()).collect::<HashSet<_>>().len();
         if count == 0 {
             continue;
         }
@@ -69,17 +70,21 @@ pub fn rows(members: &[Member], flat: bool, folded: &HashSet<String>, filter: &s
         if !open {
             continue;
         }
+        // In the staging-area mode (#35) Staged and Unstaged each keep their header.
+        let staging = m.changes.iter().any(|c| c.stage.is_some());
         let mut collapsed = m.collapsed.clone();
-        collapsed.remove("g:changes");
+        if !staging {
+            collapsed.remove("g:changes");
+        }
         let mut unversioned = false;
         for row in change_tree::rows(m.changes, flat, &collapsed, filter, true) {
-            if row.id == "g:changes" {
+            if row.id == "g:changes" && !staging {
                 continue;
             }
             if row.id == "g:unversioned" {
                 unversioned = true;
             }
-            out.push(ChangeRow { id: row_id(m.id, &row.id), depth: row.depth + usize::from(unversioned), ..row });
+            out.push(ChangeRow { id: row_id(m.id, &row.id), depth: row.depth + usize::from(staging || unversioned), ..row });
         }
     }
     out
@@ -203,7 +208,7 @@ impl App {
                 p.refresh();
             }
         }
-        let row = self.project(active).and_then(|p| p.selected_change_id.clone().filter(|s| p.changes().iter().any(|c| ChangeRow::file_id(&c.path) == *s)));
+        let row = self.project(active).and_then(|p| p.selected_change_id.clone().filter(|s| p.changes().iter().any(|c| ChangeRow::change_id(c) == *s)));
         self.activate(active, row);
     }
 
@@ -335,11 +340,7 @@ impl App {
         }
         // Partly ticked becomes wholly ticked, as a mixed checkbox does.
         let all_on = parts.iter().all(|(id, files)| self.project(*id).is_some_and(|p| files.iter().all(|f| p.inclusion(f) == Inclusion::On)));
-        for (id, files) in parts {
-            if let Some(p) = self.project_mut(id) {
-                p.set_included(!all_on, &files);
-            }
-        }
+        self.set_ticked(parts, !all_on);
     }
 
     /// Folds a repository's header, or a folder of its list.
@@ -386,7 +387,7 @@ impl App {
         if files.is_empty() {
             return false;
         }
-        let current = files.iter().position(|(id, c)| Some(row_id(*id, &ChangeRow::file_id(&c.path))) == self.group_selection);
+        let current = files.iter().position(|(id, c)| Some(row_id(*id, &ChangeRow::change_id(c))) == self.group_selection);
         let index = current.map_or(if delta > 0 { 0 } else { files.len() as i64 - 1 }, |c| c as i64 + delta as i64);
         if index < 0 || index >= files.len() as i64 {
             return false;
@@ -400,7 +401,7 @@ impl App {
                 }
             }
         }
-        let composite = row_id(id, &ChangeRow::file_id(&change.path));
+        let composite = row_id(id, &ChangeRow::change_id(&change));
         self.group_selected_ids = [composite.clone()].into_iter().collect();
         self.pick_in_group(Some(composite));
         true
@@ -537,7 +538,7 @@ impl App {
         }
         let picked: Vec<ProjectId> = self.group_projects(&folder).into_iter().filter(|id| self.project(*id).is_some_and(|p| !p.included_changes().is_empty())).collect();
         if picked.is_empty() {
-            self.show_toast(l("Tick the files to commit", "先勾选要提交的文件"));
+            self.show_toast(super::staging_actions::nothing_to_commit_hint(self.settings.use_staging_area));
             return;
         }
         if let Some((id, operation)) = picked.iter().find_map(|id| self.project(*id).and_then(|p| p.status.operation.map(|o| (*id, o)))) {
@@ -564,15 +565,22 @@ impl App {
                 .collect();
             let whole: Vec<FileChange> = targets.iter().filter(|c| p.excluded_lines.get(&c.path).is_none_or(|e| e.is_empty())).cloned().collect();
             p.is_committing = true;
-            work.push((*id, p.url.clone(), targets, whole, partial));
+            work.push((*id, p.url.clone(), targets, whole, partial, p.staging()));
         }
         self.is_group_committing = true;
         let text = message.clone();
         self.jobs.spawn(
             move || {
                 work.into_iter()
-                    .map(|(id, url, targets, whole, partial)| {
-                        let result = if partial.is_empty() { commit::commit(&text, &targets, false, &url) } else { commit::commit_partial(&text, &whole, &partial, false, &url) };
+                    .map(|(id, url, targets, whole, partial, staging)| {
+                        // In the staging-area mode (#35), what each index has.
+                        let result = if staging {
+                            crate::core::staging::commit_index(&text, false, &url)
+                        } else if partial.is_empty() {
+                            commit::commit(&text, &targets, false, &url)
+                        } else {
+                            commit::commit_partial(&text, &whole, &partial, false, &url)
+                        };
                         Committed { id, paths: targets.into_iter().map(|c| c.path).collect(), result }
                     })
                     .collect::<Vec<_>>()
@@ -591,6 +599,7 @@ impl App {
                             // like any other.
                             p.excluded_lines.retain(|path, _| !c.paths.contains(path));
                             done.push((c.id, result));
+                            app.drop_staging_undo(c.id);
                             app.after_history_changed(c.id);
                         }
                         Err(e) => {

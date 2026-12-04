@@ -1109,6 +1109,8 @@ impl Viewer {
                 }
                 Some((request.path.clone(), Some(hash.clone())))
             }
+            // The index's version is in no commit and in no file to read.
+            Source::Staged { .. } => None,
         }
     }
 

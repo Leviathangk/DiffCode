@@ -15,7 +15,7 @@ use crate::core::history::{RefLabel, RefLabelKind};
 use crate::core::history_edits::StashEntry;
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::remote::RepoOperation;
+use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Rect, Size};
 use crate::icons::Icon;
@@ -52,7 +52,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let Some(p) = app.project(id) else { return };
     let tab = p.tab;
     let comparing = p.comparison.is_some();
-    let count = if comparing { p.compare_changes.len() } else { p.changes().len() };
+    let count = if comparing { p.compare_changes.len() } else { p.changed_files().len() };
     let refreshing = p.is_refreshing;
     let mut x = rect.x + t.s(8.0);
     let cy = rect.center().y;
@@ -150,8 +150,8 @@ pub(super) struct RowClicks {
     pub tick: Option<usize>,
 }
 
-/// One row of a list of changed files: a group, a folder or a file. `inclusion`: the commit tick, where there is
-/// something to commit.
+/// One row of a list of changed files: a group, a folder or a file. `tick`: the commit tick, where there is something
+/// to commit, and whether it stages (the staging-area mode, #35).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_change_row(
     ui: &mut Ui,
@@ -160,7 +160,7 @@ pub(super) fn draw_change_row(
     index: usize,
     rect: Rect,
     show_directory: bool,
-    inclusion: Option<Inclusion>,
+    tick: Option<(Inclusion, bool)>,
     clicks: &mut RowClicks,
 ) {
     let t = ui.theme;
@@ -180,7 +180,7 @@ pub(super) fn draw_change_row(
         *x += slot + gap;
     };
     let tick = |ui: &mut Ui, x: &mut f32, clicks: &mut RowClicks| {
-        if let Some(state) = inclusion {
+        if let Some((state, staging)) = tick {
             let r = Rect::new(*x - t.s(3.0), cy - t.s(9.0), t.s(18.0), t.s(18.0));
             let hit = ui.interact(list.with(("tick", &row.id)), r);
             let check = match state {
@@ -189,7 +189,12 @@ pub(super) fn draw_change_row(
                 Inclusion::Mixed => Check::Mixed,
             };
             crate::widgets::draw_checkbox(ui, r, check, true, hit.hovered);
-            let tip = if state != Inclusion::Off { l("Leave out of the commit (Space)", "不提交 (空格)") } else { l("Include in the commit (Space)", "提交 (空格)") };
+            let tip = match (staging, state != Inclusion::Off) {
+                (true, true) => l("Unstage (Space)", "取消暂存 (空格)"),
+                (true, false) => l("Stage (Space)", "暂存 (空格)"),
+                (false, true) => l("Leave out of the commit (Space)", "不提交 (空格)"),
+                (false, false) => l("Include in the commit (Space)", "提交 (空格)"),
+            };
             ui.tooltip(&hit, &tip);
             if hit.pressed {
                 clicks.tick = Some(index);
@@ -345,6 +350,9 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         let h = t.s(52.0);
         let banner = area.take_top(h);
         operation_banner(app, ui, id, operation, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
+    } else if p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0) {
+        let bar = area.take_top(t.s(42.0));
+        sync_bar(app, ui, id, bar.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     }
     let Some(p) = app.project(id) else { return };
     if p.changes().len() > 8 || !p.filter.text.is_empty() {
@@ -405,12 +413,13 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let selected = p.selected_change_id.clone();
     let multi = p.selected_change_ids.clone();
     let flat = app.settings.flat_list;
+    let staging = p.staging();
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let list_id = ids::list();
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi).draggable();
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some(ticks[i]), &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)));
 
@@ -430,10 +439,10 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     if let Some(i) = clicks.tick {
         // A partly ticked file or folder becomes wholly ticked, as a mixed checkbox does.
         let files = change_tree::files_for(&HashSet::from([rows[i].id.clone()]), &app.visible_changes(id));
-        if let Some(p) = app.project_mut(id) {
+        if let Some(p) = app.project(id) {
             if !files.is_empty() {
                 let all_on = files.iter().all(|f| p.inclusion(f) == Inclusion::On);
-                p.set_included(!all_on, &files);
+                app.set_ticked(vec![(id, files)], !all_on);
             }
         }
     }
@@ -644,6 +653,61 @@ fn banner_width(ui: &mut Ui, title: &str) -> f32 {
 
 /// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
 /// the way out either side (Continue, or Abort back to the start).
+/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull (as
+/// of the last fetch), and the buttons for each. Shown only while there is something to do.
+fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
+    let t = ui.theme;
+    let Some(p) = app.project(id) else { return };
+    let (ahead, behind) = (p.status.ahead, p.status.behind);
+    let upstream = p.status.upstream.clone().unwrap_or_default();
+    let busy = p.activity.is_some();
+    ui.round(rect, t.s(8.0), t.chip);
+    let cy = rect.center().y;
+    let icon = t.s(12.0);
+    let mut x = rect.x + t.s(10.0);
+    ui.icon(Icon::Branch, Rect::new(x, cy - icon / 2.0, icon, icon), t.text3);
+    x += icon + t.s(8.0);
+    // Buttons from the right.
+    let mut right = rect.right() - t.s(10.0);
+    if ahead > 0 {
+        let push = l("Push", "推送");
+        right -= banner_width(ui, &push);
+        if banner_button(ui, Id::new("sync-push"), right, cy, &push, true, !busy, "").0 {
+            app.push_project(id);
+            return;
+        }
+        right -= t.s(6.0);
+    }
+    if behind > 0 {
+        let pull = l("Pull", "拉取");
+        right -= banner_width(ui, &pull);
+        if banner_button(ui, Id::new("sync-pull"), right, cy, &pull, ahead == 0, !busy, "").0 {
+            app.pull_project(id, PullMode::Configured, false);
+            return;
+        }
+        right -= t.s(6.0);
+    }
+    // "↑2 to push  ↓1 to pull", then the upstream as far as there is room.
+    let bold = t.font_w(11.5, Weight::Semibold);
+    let mut counts = Vec::new();
+    if ahead > 0 {
+        counts.push(lf!("↑{ahead} to push", "↑{ahead} 待推送"));
+    }
+    if behind > 0 {
+        counts.push(lf!("↓{behind} to pull", "↓{behind} 待拉取"));
+    }
+    let counts = counts.join("  ");
+    let room = (right - x).max(0.0);
+    let cw = ui.text_width(&counts, bold).ceil().min(room);
+    ui.label_with(Rect::new(x, rect.y, cw + 1.0, rect.h), &counts, bold, t.text, Align::Left, Overflow::Ellipsis);
+    x += cw + t.s(8.0);
+    if right - x > t.s(24.0) {
+        ui.label_with(Rect::new(x, rect.y, right - x, rect.h), &upstream, t.font(11.0), t.text3, Align::Left, Overflow::Ellipsis);
+    }
+    let r = ui.interact(Id::new("sync-bar-text").with(id), Rect::new(rect.x, rect.y, (right - rect.x).max(0.0), rect.h));
+    ui.tooltip(&r, &lf!("Compared with {upstream} as of the last fetch", "与 {upstream} 比较，以上次获取为准"));
+}
+
 fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOperation, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };

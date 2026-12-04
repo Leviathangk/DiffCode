@@ -19,8 +19,9 @@ extension AppStore {
         guard let canvas = viewer.container?.canvas, !viewer.isLoading else { return }
         var ticks: CommitTicks?
         if let project = currentProject, let (change, _) = pickableChange(in: project) {
+            // In the staging-area mode (#35) a diff is all staged or all not: the ticks say which.
             var value = CommitTicks(included: project.isIncluded(change))
-            for line in project.excludedLines[change.path] ?? [] {
+            for line in project.isStaging ? [] : project.excludedLines[change.path] ?? [] {
                 if line.removed { value.removed.insert(line.line) } else { value.added.insert(line.line) }
             }
             ticks = value
@@ -44,6 +45,10 @@ extension AppStore {
         guard let project = currentProject, let (change, document) = pickableChange(in: project),
               document.hunks.indices.contains(index) else { return }
         let lines = Self.changeLines(of: [document.hunks[index]], in: document)
+        if project.isStaging {
+            moveStagingLines(lines, of: change, in: project, whole: true)
+            return
+        }
         var excluded = project.excludedLines[change.path] ?? []
         if !project.isIncluded(change) {
             excluded = Self.changeLines(of: document.hunks, in: document).subtracting(lines)
@@ -83,6 +88,12 @@ extension AppStore {
     func setSelectedLines(included: Bool) {
         guard let project = currentProject, let (change, document) = pickableChange(in: project),
               let lines = selectedChangeLines() else { return }
+        if project.isStaging {
+            // Lines of an unstaged change can only go in, those of a staged one only come out.
+            guard included == (change.stage != .staged) else { return }
+            moveStagingLines(lines, of: change, in: project, whole: false)
+            return
+        }
         var excluded = project.isIncluded(change) ? project.excludedLines[change.path] ?? []
                                                   : Self.changeLines(of: document.hunks, in: document)
         if included { excluded.subtract(lines) } else { excluded.formUnion(lines) }
@@ -93,6 +104,20 @@ extension AppStore {
     /// the pointer.
     func addCommitPickItems(to menu: NSMenu, project: Project) -> Bool {
         guard let (change, document) = pickableChange(in: project) else { return false }
+        if project.isStaging {
+            let staged = change.stage == .staged
+            if selectedChangeLines() != nil {
+                menu.addItem(ClosureMenuItem(staged ? L("Unstage Selected Lines", "取消暂存选中的行") : L("Stage Selected Lines", "暂存选中的行")) { [weak self] in
+                    self?.setSelectedLines(included: !staged)
+                })
+                return true
+            }
+            guard let index = viewer.container?.canvas.contextHunk, document.hunks.indices.contains(index) else { return false }
+            menu.addItem(ClosureMenuItem(staged ? L("Unstage This Change", "取消暂存这一处变更") : L("Stage This Change", "暂存这一处变更")) { [weak self] in
+                self?.toggleCommitHunk(index)
+            })
+            return true
+        }
         let excluded = project.isIncluded(change) ? project.excludedLines[change.path] ?? [] : nil
         func isOut(_ line: ChangeLine) -> Bool { excluded?.contains(line) ?? true }
         if let lines = selectedChangeLines() {

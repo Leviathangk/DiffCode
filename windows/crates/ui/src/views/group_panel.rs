@@ -29,7 +29,7 @@ pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
     ui.fill(rect, t.panel);
     app.follow_active_selection();
     let members = app.group_projects(&folder);
-    let total: usize = members.iter().filter_map(|id| app.project(*id)).map(|p| p.changes().len()).sum();
+    let total: usize = members.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
     let mut area = rect;
     let tabs_rect = area.take_top(t.s(38.0));
     tabs(app, ui, &folder, total, tabs_rect);
@@ -118,13 +118,14 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, rows: Vec
     let selected = app.group_selection.clone();
     let multi = app.group_selected_ids.clone();
     let flat = app.settings.flat_list;
+    let staging = app.settings.use_staging_area;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let list_id = ids::list();
     let memory = list_id.with("group-changes");
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi).draggable();
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some(ticks[i]), &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, &rows, memory);
 
@@ -294,14 +295,15 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     let mut partial = 0;
     let (mut added, mut deleted) = (0usize, 0usize);
     for p in members.iter().filter_map(|id| app.project(*id)) {
-        total += p.changes().len();
+        total += p.changed_files().len();
         let picked = p.included_changes();
         if picked.is_empty() {
             continue;
         }
         repositories += 1;
         included += picked.len();
-        let out: Vec<_> = picked.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect();
+        // In the staging-area mode (#35) lines left out are the index's business: its counts are exact.
+        let out: Vec<_> = if p.staging() { Vec::new() } else { picked.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect() };
         partial += out.iter().filter(|s| !s.is_empty()).count();
         let out_added: usize = out.iter().map(|s| s.iter().filter(|l| !l.removed).count()).sum();
         let out_removed: usize = out.iter().map(|s| s.iter().filter(|l| l.removed).count()).sum();
@@ -315,7 +317,12 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     ui.hline(rect.x, rect.y, rect.w, t.hairline);
     let inner = rect.inset_by(t.s(10.0), t.s(7.0), t.s(10.0), t.s(10.0));
     let mut y = inner.y;
-    let mut text = lf!("{included} of {total} files to commit", "将提交 {included} / {total} 个文件");
+    let staging = app.settings.use_staging_area;
+    let mut text = if staging {
+        lf!("{included} staged files to commit", "已暂存 {included} 个文件，将提交")
+    } else {
+        lf!("{included} of {total} files to commit", "将提交 {included} / {total} 个文件")
+    };
     if repositories > 1 {
         text += &lf!(" · {repositories} repositories", " · {repositories} 个仓库");
     }
@@ -383,9 +390,11 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     bx += tw + t.s(6.0);
     ui.label_with(Rect::new(bx, cb.y, hw + 1.0, cb.h), hint, hint_font, t.on_accent.alpha(0.65), Align::Left, Overflow::Clip);
     let tip = if included == 0 {
-        l("Tick the files to commit", "先勾选要提交的文件")
+        crate::app::staging_actions::nothing_to_commit_hint(staging)
     } else if !has_message {
         l("Write a commit message first", "先写提交说明")
+    } else if staging {
+        l("Commit what is staged, in each repository (Ctrl+Enter)", "在各个仓库里提交暂存区里的内容 (Ctrl+Enter)")
     } else {
         l("Commit the ticked files, in each repository they are in (Ctrl+Enter)", "在各自的仓库里提交勾选的文件 (Ctrl+Enter)")
     };

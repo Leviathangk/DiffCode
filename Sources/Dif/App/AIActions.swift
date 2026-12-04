@@ -59,7 +59,7 @@ extension AppStore {
             projects = project.includedChanges.isEmpty && !amend ? [] : [project]
         }
         guard !projects.isEmpty else {
-            showToast(L("Tick the files to commit", "先勾选要提交的文件"))
+            showToast(nothingToCommitHint(staging: settings.useStagingArea))
             return
         }
         // What was just typed is part of what gets committed, so of what the message describes.
@@ -72,13 +72,18 @@ extension AppStore {
             do {
                 var diffs: [String] = []
                 for (number, item) in parts.enumerated() {
-                    let diff = try await WorkingTree.pendingDiff(whole: item.parts.whole, partial: item.parts.partial, amend: amend,
-                                                                 in: item.project.url)
+                    // In the staging-area mode (#35), what the index has is what goes in.
+                    let diff = item.project.isStaging
+                        ? try await WorkingTree.stagedDiff(amend: amend, in: item.project.url)
+                        : try await WorkingTree.pendingDiff(whole: item.parts.whole, partial: item.parts.partial, amend: amend,
+                                                            in: item.project.url)
                     if diff.isEmpty { continue }
                     diffs.append(names.isEmpty ? diff : "Repository \(names[number]):\n\n" + diff)
                 }
                 guard !diffs.isEmpty else {
-                    throw AICommand.Failure(message: L("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"))
+                    throw AICommand.Failure(message: parts.contains { $0.project.isStaging }
+                        ? L("What is staged has no changes to describe.", "暂存区里没有可描述的改动。")
+                        : L("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"))
                 }
                 let recent = (try? await Git.runString(["log", "--no-merges", "-n", "10", "--format=%s"], in: root)) ?? ""
                 let prompt = AICommand.messagePrompt(diff: diffs.joined(separator: "\n"), recent: recent.components(separatedBy: "\n"),

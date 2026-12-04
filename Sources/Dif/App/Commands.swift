@@ -209,6 +209,11 @@ extension AppStore {
                        key: "k", modifiers: [.command, .option]) { [weak self] in self?.commitCurrent(thenPush: true) },
             AppCommand(id: "git.amend", title: L("Amend Last Commit", "修改上次提交 (Amend)"), symbol: "pencil.circle",
                        group: .git) { [weak self] in self?.toggleAmend() },
+            AppCommand(id: "git.stagingArea", title: L("Use the Staging Area (On/Off)", "使用暂存区（开 / 关）"), symbol: "tray.2",
+                       group: .git) { [weak self] in
+                guard let self else { return }
+                self.setStagingArea(!self.settings.useStagingArea)
+            },
             AppCommand(id: "git.generateMessage", title: L("Generate Commit Message with AI", "用 AI 生成提交说明"), symbol: "sparkles",
                        group: .git) { [weak self] in self?.generateCommitMessage() },
             AppCommand(id: "git.reviewHead", title: L("Review Last Commit with AI", "用 AI 审查上次提交"), symbol: "text.magnifyingglass",

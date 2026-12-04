@@ -241,8 +241,12 @@ final class AppStore {
         project.onInclusionChanged = { [weak self, weak project] in
             if let self, let project, project === self.currentProject { self.updateCommitTicks() }
         }
+        project.onStage = { [weak self, weak project] staged, changes in
+            if let self, let project { self.setStaged(staged, changes, in: project) }
+        }
         project.isVisibleProvider = { [weak self] in self?.isWindowVisible ?? true }
         project.showsIgnored = settings.showIgnoredFiles
+        project.usesStagingArea = settings.useStagingArea
         project.startWatching()
         projects.append(project)
     }
@@ -620,7 +624,7 @@ final class AppStore {
     /// (a work tree's as they were when it was folded: it is not watched meanwhile).
     func hiddenChanges(under project: Project) -> Int {
         guard collapsedProjects.contains(project.url.path), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
-        return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].changes.count }
+        return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].changedFiles.count }
     }
 
     func toggleCollapsed(_ project: Project) {
@@ -793,13 +797,21 @@ final class AppStore {
             }
             if let id = project.selectedChangeID {
                 if !id.hasPrefix("f:") { return } // a folder or group row; leave the viewer alone
-                if let change = project.changes.first(where: { ChangeRow.fileID($0.path) == id }) {
+                if let change = project.changes.first(where: { ChangeRow.fileID($0) == id }) {
                     show(change, in: project)
+                    return
+                }
+                // Staged whole, or unstaged (#35): the file's other half takes the highlight.
+                let path = ChangeRow.path(ofFileID: id)
+                if project.isStaging, let other = project.changes.first(where: { $0.path == path }) {
+                    project.selectedChangeID = ChangeRow.fileID(other)
+                    project.selectedChangeIDs = [ChangeRow.fileID(other)]
+                    show(other, in: project)
                     return
                 }
                 // The file being edited left the list (typed back to what HEAD has): it stays on screen, and
                 // comes back into the list with the next keystroke that changes it.
-                if viewer.isEditing(root: project.url, path: String(id.dropFirst(2))) {
+                if viewer.isEditing(root: project.url, path: ChangeRow.path(ofFileID: id)) {
                     viewer.reloadIfStale(base: project.status.headOID)
                     return
                 }
@@ -807,7 +819,7 @@ final class AppStore {
             let ordered = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
                                                   filter: project.filter, splitUnversioned: true)
             if let first = ordered.first {
-                project.selectedChangeID = ChangeRow.fileID(first.path)
+                project.selectedChangeID = ChangeRow.fileID(first)
                 show(first, in: project)
             } else {
                 project.selectedChangeID = nil
@@ -816,7 +828,7 @@ final class AppStore {
         case .log:
             if project.commits.isEmpty, !project.isLoadingLog { project.loadLog(reset: true) }
             guard let commit = project.selectedCommit, let id = project.selectedCommitFileID,
-                  let change = project.commitFiles.first(where: { ChangeRow.fileID($0.path) == id }) else {
+                  let change = project.commitFiles.first(where: { ChangeRow.fileID($0) == id }) else {
                 // Keep showing the previous commit's diff while the next one loads.
                 var showingCommit = false
                 if let current = viewer.request, current.root == project.url, case .commit = current.source { showingCommit = true }
@@ -841,7 +853,7 @@ final class AppStore {
     func changeSelectionChanged(_ project: Project) {
         guard project.id == selectedProjectID, project.tab == .changes,
               let id = project.selectedChangeID,
-              let change = project.changes.first(where: { ChangeRow.fileID($0.path) == id }) else { return }
+              let change = project.changes.first(where: { ChangeRow.fileID($0) == id }) else { return }
         // Picking another change ends browsing; the highlight following the browsed file does not.
         if project.browsedPath != change.path { project.browsedPath = nil }
         show(change, in: project)
@@ -883,9 +895,12 @@ final class AppStore {
             }
             return
         }
-        if project.changes.contains(where: { $0.path == path }) {
+        // In the staging-area mode (#35), the row of the half the viewer shows.
+        let staged = viewer.request?.isStaged ?? false
+        if let change = project.changes.first(where: { $0.path == path && ($0.stage == .staged) == staged })
+            ?? project.changes.first(where: { $0.path == path }) {
             for id in ChangeTree.ancestors(of: path, in: project.collapsed) { project.collapsed.remove(id) }
-            let id = ChangeRow.fileID(path)
+            let id = ChangeRow.fileID(change)
             if project.selectedChangeID != id { project.selectedChangeID = id }
         } else if project.selectedChangeID != nil {
             project.selectedChangeID = nil
@@ -919,6 +934,21 @@ final class AppStore {
     func treeSelectionChanged(_ project: Project) {
         guard project.id == selectedProjectID, let id = project.treeSelectedID, id.hasPrefix("f:") else { return }
         browse(String(id.dropFirst(2)), in: project, line: nil)
+    }
+
+    /// Turns the staging-area mode on or off (#35): every list reads its changes again, split or not.
+    func setStagingArea(_ on: Bool) {
+        guard settings.useStagingArea != on else { return }
+        settings.useStagingArea = on
+        settings.save()
+        for project in projects {
+            project.usesStagingArea = on
+            project.selectedChangeIDs = []
+            project.refresh()
+        }
+        updateCommitTicks()
+        showToast(on ? L("Using the staging area: a tick stages, Commit takes what is staged", "使用暂存区：勾选即暂存，提交的是暂存区里的内容")
+                     : L("Not using the staging area: ticks pick what to commit", "不使用暂存区：勾选决定提交哪些内容"))
     }
 
     /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).
@@ -983,21 +1013,21 @@ final class AppStore {
                                                 filter: project.filter, splitUnversioned: true)
             guard let target = neighbour(in: files, of: project.compareSelectedID, delta: delta) else { return false }
             for id in ChangeTree.ancestors(of: target.path, in: project.compareCollapsed) { project.compareCollapsed.remove(id) }
-            project.compareSelectedID = ChangeRow.fileID(target.path)
+            project.compareSelectedID = ChangeRow.fileID(target)
             compareSelectionChanged(project)
         case .changes:
             let files = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
             guard let target = neighbour(in: files, of: project.selectedChangeID, delta: delta) else { return false }
             for id in ChangeTree.ancestors(of: target.path, in: project.collapsed) { project.collapsed.remove(id) }
-            project.selectedChangeID = ChangeRow.fileID(target.path)
+            project.selectedChangeID = ChangeRow.fileID(target)
             changeSelectionChanged(project)
         case .log:
             let files = ChangeTree.orderedFiles(changes: project.commitFiles, flat: settings.flatList,
                                                 filter: "", splitUnversioned: false)
             guard let target = neighbour(in: files, of: project.selectedCommitFileID, delta: delta) else { return false }
             for id in ChangeTree.ancestors(of: target.path, in: project.commitCollapsed) { project.commitCollapsed.remove(id) }
-            project.selectedCommitFileID = ChangeRow.fileID(target.path)
+            project.selectedCommitFileID = ChangeRow.fileID(target)
             commitFileSelectionChanged(project)
         }
         return true
@@ -1006,7 +1036,7 @@ final class AppStore {
     private func neighbour(in files: [FileChange], of selected: String?, delta: Int) -> FileChange? {
         guard !files.isEmpty else { return nil }
         let index: Int
-        if let current = files.firstIndex(where: { ChangeRow.fileID($0.path) == selected }) {
+        if let current = files.firstIndex(where: { ChangeRow.fileID($0) == selected }) {
             index = current + delta
         } else {
             index = delta > 0 ? 0 : files.count - 1

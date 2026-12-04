@@ -30,9 +30,13 @@ enum GroupChangeTree {
     static func rows(members: [Member], flat: Bool, folded: Set<String>, filter: String) -> [ChangeRow] {
         var rows: [ChangeRow] = []
         for member in members {
-            let own = ChangeTree.rows(changes: member.changes, flat: flat, collapsed: member.collapsed.subtracting(["g:changes"]),
+            // In the staging-area mode (#35) Staged and Unstaged each keep their header.
+            let staging = member.changes.contains { $0.stage != nil }
+            let own = ChangeTree.rows(changes: member.changes, flat: flat,
+                                      collapsed: staging ? member.collapsed : member.collapsed.subtracting(["g:changes"]),
                                       filter: filter, splitUnversioned: true)
-            let count = visible(member.changes, filter: filter).count
+            // Files, not rows: a file both staged and not (#35) counts once.
+            let count = Set(visible(member.changes, filter: filter).map(\.path)).count
             guard count > 0 else { continue }
             let header = headerID(member.id)
             let open = !folded.contains(header)
@@ -40,9 +44,9 @@ enum GroupChangeTree {
                                   isExpanded: open))
             guard open else { continue }
             var unversioned = false
-            for row in own where row.id != "g:changes" {
+            for row in own where staging || row.id != "g:changes" {
                 if row.id == "g:unversioned" { unversioned = true }
-                rows.append(ChangeRow(id: id(member.id, row.id), depth: row.depth + (unversioned ? 1 : 0), kind: row.kind,
+                rows.append(ChangeRow(id: id(member.id, row.id), depth: row.depth + (staging || unversioned ? 1 : 0), kind: row.kind,
                                       isExpanded: row.isExpanded))
             }
         }
@@ -156,7 +160,7 @@ extension AppStore {
         let active = [current].compactMap { $0 }.first { !$0.changes.isEmpty } ?? members.first { !$0.changes.isEmpty } ?? current ?? members[0]
         for project in members { project.refresh() }
         activate(active, row: active.selectedChangeID.flatMap { id in
-            active.changes.contains { ChangeRow.fileID($0.path) == id } ? id : nil
+            active.changes.contains { ChangeRow.fileID($0) == id } ? id : nil
         })
     }
 
@@ -235,7 +239,10 @@ extension AppStore {
         guard !parts.isEmpty else { return }
         // Partly ticked becomes wholly ticked, as a mixed checkbox does.
         let on = !parts.allSatisfy { part in part.files.allSatisfy { part.project.inclusion($0) == .on } }
-        for part in parts { part.project.setIncluded(on, part.files) }
+        // In the staging-area mode (#35), one step in every repository, so that one ⌘Z takes it back.
+        let staging = parts.filter { $0.project.isStaging }
+        if !staging.isEmpty { setStaged(on, staging) }
+        for part in parts where !part.project.isStaging { part.project.setIncluded(on, part.files) }
     }
 
     /// Folds a repository's header, or a folder of its list.
@@ -263,13 +270,13 @@ extension AppStore {
     func stepFileInGroup(_ folder: String, _ delta: Int) -> Bool {
         let files = GroupChangeTree.orderedFiles(members: groupMembers(folder), flat: settings.flatList, filter: groupFilter)
         guard !files.isEmpty else { return false }
-        let current = files.firstIndex { GroupChangeTree.id($0.project, ChangeRow.fileID($0.change.path)) == groupSelection }
+        let current = files.firstIndex { GroupChangeTree.id($0.project, ChangeRow.fileID($0.change)) == groupSelection }
         let index = current.map { $0 + delta } ?? (delta > 0 ? 0 : files.count - 1)
         guard files.indices.contains(index), let project = project(files[index].project) else { return false }
         let path = files[index].change.path
         groupFolded.remove(GroupChangeTree.headerID(project.id))
         for id in ChangeTree.ancestors(of: path, in: project.collapsed) where id != "g:changes" { project.collapsed.remove(id) }
-        pickInGroup(GroupChangeTree.id(project.id, ChangeRow.fileID(path)))
+        pickInGroup(GroupChangeTree.id(project.id, ChangeRow.fileID(files[index].change)))
         return true
     }
 
@@ -353,7 +360,7 @@ extension AppStore {
         }
         let picked = groupProjects(folder).filter { !$0.includedChanges.isEmpty }
         guard !picked.isEmpty else {
-            showToast(L("Tick the files to commit", "先勾选要提交的文件"))
+            showToast(nothingToCommitHint(staging: settings.useStagingArea))
             return
         }
         if let busy = picked.first(where: { $0.status.operation != nil }), let operation = busy.status.operation {

@@ -62,8 +62,9 @@ extension AppStore {
 
     /// The local change the viewer is showing, if that is what it shows.
     func viewerChange(in project: Project) -> FileChange? {
-        guard let request = viewer.request, request.root == project.url, request.isAgainstHead else { return nil }
-        return project.changes.first { $0.path == request.path }
+        guard let request = viewer.request, request.root == project.url, request.isAgainstHead || request.isStaged else { return nil }
+        // In the staging-area mode (#35), the half on screen.
+        return project.changes.first { $0.path == request.path && ($0.stage == .staged) == request.isStaged }
     }
 
     private var terminalHasFocus: Bool { terminals.focusedID != nil }
@@ -151,6 +152,18 @@ extension AppStore {
         var message = targets.count == 1
             ? L("Its local changes will be discarded. ⌘Z brings them back.", "本地修改会被丢弃，可以用 ⌘Z 撤销。")
             : L("Their local changes will be discarded. ⌘Z brings them back.", "这些文件的本地修改会被丢弃，可以用 ⌘Z 撤销。")
+        if project.isStaging {
+            // #35: an unstaged change goes back to what is staged; a staged one, and all of its file, to HEAD.
+            let staged = targets.contains { $0.stage == .staged }, unstaged = targets.contains { $0.stage != .staged }
+            message = staged && unstaged
+                ? L("Staged files go back to the last commit, the others to what is staged. ⌘Z brings it all back.",
+                    "已暂存的文件回到上次提交的样子，其余的回到暂存区里的样子。可以用 ⌘Z 撤销。")
+                : staged
+                ? L("Staged and unstaged changes are discarded: back to the last commit. ⌘Z brings them back.",
+                    "已暂存和未暂存的修改都会丢弃，回到上次提交的样子。可以用 ⌘Z 撤销。")
+                : L("Unstaged changes are discarded; what is staged stays. ⌘Z brings them back.",
+                    "未暂存的修改会被丢弃，暂存区里的保留。可以用 ⌘Z 撤销。")
+        }
         if targets.contains(where: { $0.kind == .added }) {
             message += " " + L("Newly added files stay on disk, unversioned.", "新增的文件会保留在磁盘上，变为未跟踪。")
         }
@@ -174,8 +187,10 @@ extension AppStore {
             guard !targets.isEmpty else { continue }
             moveSelection(awayFrom: targets.filter { $0.kind != .added }, in: project)
             let root = project.url
+            let staging = project.isStaging
             work.append((project, {
-                let (record, failure) = try await WorkingTree.rollback(targets, in: root)
+                let (record, failure) = staging ? try await WorkingTree.rollbackStaging(targets, in: root)
+                                                : try await WorkingTree.rollback(targets, in: root)
                 let summary = targets.count == 1
                     ? L("Rolled back \(targets[0].name)", "已回滚 \(targets[0].name)")
                     : L("Rolled back \(targets.count) files", "已回滚 \(targets.count) 个文件")
@@ -341,12 +356,12 @@ extension AppStore {
         }
     }
 
-    private func pushUndo(_ item: UndoItem) {
+    func pushUndo(_ item: UndoItem) {
         undoStack.append(item)
         while undoStack.count > Self.undoLimit { undoStack.removeFirst().discard() }
     }
 
-    private func showUndoToast() {
+    func showUndoToast() {
         guard let item = undoStack.last else { return }
         showToast(item.summary, action: ToastAction(title: L("Undo", "撤销")) { [weak self] in self?.undoEdit() })
     }
@@ -400,10 +415,10 @@ extension AppStore {
 
     /// Before files leave the list, move its highlight to the nearest file that stays.
     private func moveSelection(awayFrom leaving: [FileChange], in project: Project) {
-        let gone = Set(leaving.map { ChangeRow.fileID($0.path) })
+        let gone = Set(leaving.map { ChangeRow.fileID($0) })
         guard !gone.isEmpty else { return }
         let ordered = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
-                                              filter: project.filter, splitUnversioned: true).map { ChangeRow.fileID($0.path) }
+                                              filter: project.filter, splitUnversioned: true).map { ChangeRow.fileID($0) }
         defer { project.selectedChangeIDs = project.selectedChangeID.map { [$0] } ?? [] }
         guard let current = project.selectedChangeID, gone.contains(current) || !current.hasPrefix("f:"),
               let last = ordered.lastIndex(where: gone.contains) else { return }

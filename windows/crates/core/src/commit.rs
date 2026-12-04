@@ -28,7 +28,7 @@ impl CommitResult {
 }
 
 /// Removes a directory when dropped.
-struct TempDir(std::path::PathBuf);
+pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -36,11 +36,11 @@ impl Drop for TempDir {
     }
 }
 
-fn path_arg(p: &Path) -> String {
+pub(crate) fn path_arg(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn trimmed_message(message: &str) -> Result<String> {
+pub(crate) fn trimmed_message(message: &str) -> Result<String> {
     let text = message.trim();
     if text.is_empty() {
         return Err(Failure::new(l("Write a commit message first.", "先写提交说明。")));
@@ -68,11 +68,11 @@ pub fn head(root: &Path) -> git::Result<String> {
 }
 
 /// The commit an amend replaces: HEAD, which must exist.
-fn amend_target(root: &Path) -> Result<String> {
+pub(crate) fn amend_target(root: &Path) -> Result<String> {
     head(root).map_err(|_| Failure::new(l("There is no commit to amend yet.", "还没有可以修改的提交。")))
 }
 
-fn is_root_commit(hash: &str, root: &Path) -> Result<bool> {
+pub(crate) fn is_root_commit(hash: &str, root: &Path) -> Result<bool> {
     let line = git::run_string(root, ["rev-list", "--parents", "-n", "1", hash])?;
     Ok(line.split_whitespace().count() <= 1)
 }

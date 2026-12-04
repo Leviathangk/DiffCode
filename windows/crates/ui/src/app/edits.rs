@@ -35,9 +35,13 @@ struct Outcome {
 /// An operation in one project, run away from the window.
 type Work = Box<dyn FnOnce() -> working_tree::Result<Outcome> + Send>;
 
-fn rollback_work(targets: Vec<FileChange>, root: PathBuf) -> Work {
+fn rollback_work(targets: Vec<FileChange>, root: PathBuf, staging: bool) -> Work {
     Box::new(move || {
-        let (record, failure) = working_tree::rollback(&targets, &root)?;
+        let (record, failure) = if staging {
+            crate::core::staging::rollback_staging(&targets, &root)?
+        } else {
+            working_tree::rollback(&targets, &root)?
+        };
         let summary = if targets.len() == 1 {
             let name = targets[0].name();
             lf!("Rolled back {name}", "已回滚 {name}")
@@ -227,6 +231,22 @@ impl App {
             message.push(' ');
             message.push_str(&l("Newly added files stay on disk, unversioned.", "新增的文件会保留在磁盘上，变为未跟踪。"));
         }
+        if self.project(id).is_some_and(|p| p.staging()) {
+            // #35: an unstaged change goes back to what is staged; a staged one, and all of its file, to HEAD.
+            let staged = targets.iter().any(|c| c.is_staged());
+            let unstaged = targets.iter().any(|c| !c.is_staged());
+            message = match (staged, unstaged) {
+                (true, true) => l(
+                    "Staged files go back to the last commit, the others to what is staged. Ctrl+Z brings it all back.",
+                    "已暂存的文件回到上次提交的样子，其余的回到暂存区里的样子。可以用 Ctrl+Z 撤销。",
+                ),
+                (true, false) => l(
+                    "Staged and unstaged changes are discarded: back to the last commit. Ctrl+Z brings them back.",
+                    "已暂存和未暂存的修改都会丢弃，回到上次提交的样子。可以用 Ctrl+Z 撤销。",
+                ),
+                _ => l("Unstaged changes are discarded; what is staged stays. Ctrl+Z brings them back.", "未暂存的修改会被丢弃，暂存区里的保留。可以用 Ctrl+Z 撤销。"),
+            };
+        }
         let title = if targets.len() == 1 {
             let name = targets[0].name();
             lf!("Roll back “{name}”?", "回滚“{name}”？")
@@ -253,10 +273,10 @@ impl App {
         let mut work = Vec::new();
         for (id, targets) in parts {
             let targets: Vec<FileChange> = targets.into_iter().filter(can_rollback).collect();
-            let Some(root) = self.project(id).map(|p| p.url.clone()).filter(|_| !targets.is_empty()) else { continue };
+            let Some((root, staging)) = self.project(id).map(|p| (p.url.clone(), p.staging())).filter(|_| !targets.is_empty()) else { continue };
             let leaving: Vec<FileChange> = targets.iter().filter(|c| c.kind != ChangeKind::Added).cloned().collect();
             self.move_selection(&leaving, id);
-            work.push((id, rollback_work(targets, root)));
+            work.push((id, rollback_work(targets, root, staging)));
         }
         let summary = lf!("Rolled back {total} files in {repos} repositories", "已回滚 {repos} 个仓库里的 {total} 个文件");
         self.perform(l("Rollback failed", "回滚失败"), summary, work);
@@ -457,7 +477,7 @@ impl App {
         self.undo_edit();
     }
 
-    fn push_undo(&mut self, item: UndoItem) {
+    pub(super) fn push_undo(&mut self, item: UndoItem) {
         self.undo_stack.push(item);
         while self.undo_stack.len() > UNDO_LIMIT {
             for part in self.undo_stack.remove(0).parts {
@@ -466,7 +486,7 @@ impl App {
         }
     }
 
-    fn show_undo_toast(&mut self) {
+    pub(super) fn show_undo_toast(&mut self) {
         let Some(item) = self.undo_stack.last() else { return };
         let summary = item.summary.clone();
         self.show_toast_action(summary, l("Undo", "撤销"), |app| app.undo_edit());
@@ -527,14 +547,14 @@ impl App {
 
     /// Before files leave the list, move its highlight to the nearest file that stays.
     fn move_selection(&mut self, leaving: &[FileChange], id: ProjectId) {
-        let gone: HashSet<String> = leaving.iter().map(|c| ChangeRow::file_id(&c.path)).collect();
+        let gone: HashSet<String> = leaving.iter().map(ChangeRow::change_id).collect();
         if gone.is_empty() {
             return;
         }
         let flat = self.settings.flat_list;
         let Some(p) = self.project(id) else { return };
         let ordered: Vec<String> =
-            change_tree::ordered_files(p.changes(), flat, &p.filter.text, true).iter().map(|c| ChangeRow::file_id(&c.path)).collect();
+            change_tree::ordered_files(p.changes(), flat, &p.filter.text, true).iter().map(ChangeRow::change_id).collect();
         let next = (|| {
             let current = p.selected_change_id.as_ref()?;
             if !(gone.contains(current) || !current.starts_with("f:")) {

@@ -12,7 +12,7 @@ use crate::canvas::Inclusion;
 use crate::core::commit::{ChangeLine, CommitResult};
 use crate::core::diff::{DiffRequest, Source};
 use crate::core::fuzzy::{self, Ranked};
-use crate::core::git::{self, ChangeKind, Commit, FileChange, RepoStatus, EMPTY_TREE};
+use crate::core::git::{self, ChangeKind, Commit, FileChange, RepoStatus, Stage, EMPTY_TREE, INDEX_REV};
 use crate::core::history;
 use crate::core::history_edits::{self, StashEntry};
 use crate::core::lang::l;
@@ -128,6 +128,8 @@ pub struct Project {
     // Commit.
     /// Ticks the user changed. Everything else follows the default: tracked changes ticked, unversioned files not.
     pub commit_overrides: HashMap<String, bool>,
+    /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
+    pub uses_staging_area: bool,
     /// Changed lines left out of the next commit, by file: the rest of a ticked file goes in.
     pub excluded_lines: HashMap<String, HashSet<ChangeLine>>,
     pub commit_message: crate::text_field::TextField,
@@ -252,6 +254,7 @@ impl Project {
             collapsed: HashSet::new(),
             filter: Default::default(),
             commit_overrides: HashMap::new(),
+            uses_staging_area: false,
             excluded_lines: HashMap::new(),
             commit_message: crate::text_field::TextField::multiline(),
             is_committing: false,
@@ -324,8 +327,23 @@ impl Project {
         }
     }
 
+    /// The Changes list: each changed file once, or in the staging-area mode what is staged, then what is not.
     pub fn changes(&self) -> &[FileChange] {
+        if self.staging() {
+            &self.status.split
+        } else {
+            &self.status.changes
+        }
+    }
+
+    /// Each changed file once, staged or not: for counting files and marking them, not for the list.
+    pub fn changed_files(&self) -> &[FileChange] {
         &self.status.changes
+    }
+
+    /// The staging-area mode (#35) is on and the list has been read for it: ticks are git's index, and Commit takes it.
+    pub fn staging(&self) -> bool {
+        self.uses_staging_area && self.status.is_split
     }
 
     pub fn git_directory(&self) -> Option<&Path> {
@@ -373,8 +391,11 @@ impl Project {
 
     // MARK: Commit ticks
 
-    /// Whether `change` goes into the next commit.
+    /// Whether `change` goes into the next commit: in the staging-area mode, whether it is staged.
     pub fn is_included(&self, change: &FileChange) -> bool {
+        if self.staging() {
+            return change.is_staged();
+        }
         self.commit_overrides.get(&change.path).copied().unwrap_or(change.kind != ChangeKind::Untracked)
     }
 
@@ -387,7 +408,7 @@ impl Project {
         if !self.is_included(change) {
             return Inclusion::Off;
         }
-        if self.excluded_lines.get(&change.path).is_some_and(|e| !e.is_empty()) {
+        if !self.staging() && self.excluded_lines.get(&change.path).is_some_and(|e| !e.is_empty()) {
             Inclusion::Mixed
         } else {
             Inclusion::On
@@ -490,10 +511,11 @@ impl Project {
         self.needs_refresh_when_visible = false;
         let url = self.url.clone();
         let known = self.git_directory.clone();
+        let staging = self.uses_staging_area;
         self.jobs.spawn(
             move || {
                 let directory = known.or_else(|| remote::git_directory(&url));
-                let status = git::status(&url, directory.as_deref());
+                let status = git::status_with(&url, directory.as_deref(), staging);
                 let prepared = directory.as_deref().and_then(remote::prepared_message);
                 (directory, status, prepared)
             },
@@ -561,21 +583,33 @@ impl Project {
     // MARK: Requests
 
     pub fn request_for(&self, change: &FileChange, ignore_whitespace: bool) -> DiffRequest {
-        let base = if change.kind == ChangeKind::Conflicted {
-            self.conflict_base.rev().to_string()
-        } else if self.status.is_initial {
-            EMPTY_TREE.to_string()
-        } else {
-            "HEAD".to_string()
-        };
-        DiffRequest {
+        let head = if self.status.is_initial { EMPTY_TREE.to_string() } else { "HEAD".to_string() };
+        let mut request = DiffRequest {
             root: self.url.clone(),
             path: change.path.clone(),
             old_path: change.old_path.clone(),
             kind: Some(change.kind),
-            source: Source::Worktree { base },
+            source: Source::Worktree { base: head.clone() },
             ignore_whitespace,
+            index_version: None,
+        };
+        // The staging-area mode's halves (#35): HEAD against the index, and the index against the working tree.
+        match change.stage {
+            Some(Stage::Staged) => {
+                request.source = Source::Staged { base: head };
+                request.index_version = change.index_hash.clone();
+            }
+            Some(Stage::Unstaged) if !matches!(change.kind, ChangeKind::Conflicted | ChangeKind::Untracked) => {
+                request.source = Source::Worktree { base: INDEX_REV.to_string() };
+                request.old_path = None;
+                request.index_version = change.index_hash.clone();
+            }
+            _ if change.kind == ChangeKind::Conflicted => {
+                request.source = Source::Worktree { base: self.conflict_base.rev().to_string() };
+            }
+            _ => {}
         }
+        request
     }
 
     pub fn request_in_commit(&self, change: &FileChange, commit: &Commit, ignore_whitespace: bool) -> DiffRequest {
@@ -586,6 +620,7 @@ impl Project {
             kind: Some(change.kind),
             source: Source::Commit { hash: commit.hash.clone(), parent: commit.parents.first().cloned() },
             ignore_whitespace,
+            index_version: None,
         }
     }
 
@@ -607,11 +642,12 @@ impl Project {
             kind: Some(change.kind),
             source,
             ignore_whitespace,
+            index_version: None,
         }
     }
 
     pub fn file_request(&self, path: &str) -> DiffRequest {
-        DiffRequest { root: self.url.clone(), path: path.to_string(), old_path: None, kind: None, source: Source::File, ignore_whitespace: false }
+        DiffRequest { root: self.url.clone(), path: path.to_string(), old_path: None, kind: None, source: Source::File, ignore_whitespace: false, index_version: None }
     }
 
     pub fn selected_commit(&self) -> Option<&Commit> {
@@ -743,9 +779,9 @@ impl Project {
                 let keep = p
                     .selected_commit_file_id
                     .clone()
-                    .filter(|id| p.commit_files.iter().any(|f| ChangeRow::file_id(&f.path) == *id));
+                    .filter(|id| p.commit_files.iter().any(|f| ChangeRow::change_id(f) == *id));
                 p.selected_commit_file_id = keep.or_else(|| {
-                    change_tree::ordered_files(&p.commit_files, false, "", false).first().map(|f| ChangeRow::file_id(&f.path))
+                    change_tree::ordered_files(&p.commit_files, false, "", false).first().map(ChangeRow::change_id)
                 });
                 p.events.push(ProjectEvent::Callback(completion));
             },
@@ -970,9 +1006,9 @@ impl Project {
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(index) = &self.tree_index else { return Vec::new() };
         if !self.tree_filter.text.trim().is_empty() {
-            return file_tree::match_rows(&self.tree_matches, self.changes(), |path| index.is_ignored_file(path));
+            return file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path));
         }
-        file_tree::rows(index, &self.tree_expanded, self.changes())
+        file_tree::rows(index, &self.tree_expanded, self.changed_files())
     }
 
     pub fn update_tree_filter(&mut self) {

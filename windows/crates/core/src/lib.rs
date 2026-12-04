@@ -13,6 +13,7 @@ pub mod text_editing;
 pub mod diff;
 pub mod working_tree;
 pub mod commit;
+pub mod staging;
 pub mod ai;
 pub mod history;
 pub mod history_edits;

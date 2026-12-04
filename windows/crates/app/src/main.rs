@@ -100,7 +100,7 @@ fn main() {
         return;
     }
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|log|search|goto|terminal|terminals] [--type text] [--key name] [--mouse x,y] [--click x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
 }
 
@@ -132,7 +132,7 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         Some(hash) => Source::Commit { parent: Some(format!("{hash}^")), hash },
         None => Source::Worktree { base: "HEAD".into() },
     };
-    let request = DiffRequest { root: root.clone(), path: path.clone(), old_path: None, kind: None, source, ignore_whitespace: false };
+    let request = DiffRequest { root: root.clone(), path: path.clone(), old_path: None, kind: None, source, ignore_whitespace: false, index_version: None };
     let doc = diff::load(&request);
     let editor = if has("--edit") { EditorSession::new(&doc, root.clone(), path.clone(), false) } else { None };
     let mut canvas = CodeCanvas::new();
@@ -464,7 +464,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
     let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--dclick" | "--rclick" | "--drag" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--dclick" | "--rclick" | "--drag" | "--wheel" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
     for (kind, value) in steps {
@@ -510,6 +510,14 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     run(&mut app, &mut st, Some(Event::MouseMove(Point::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))), false);
                 }
                 run(&mut app, &mut st, Some(Event::MouseUp { pos: b, button: MouseButton::Left, mods: Modifiers::NONE }), false);
+                settle(&mut app, &mut st, &mut run, 300);
+            }
+            // `--wheel x,y:dy`: the wheel turned over x,y, by dy points (positive scrolls down).
+            "--wheel" => {
+                let Some((at, dy)) = value.split_once(':') else { continue };
+                let (Some(at), Ok(dy)) = (point(at.to_string()), dy.parse::<f32>()) else { continue };
+                run(&mut app, &mut st, Some(Event::MouseMove(at)), false);
+                run(&mut app, &mut st, Some(Event::Wheel { pos: at, delta: Point::new(0.0, dy), mods: Modifiers::NONE }), false);
                 settle(&mut app, &mut st, &mut run, 300);
             }
             _ => settle(&mut app, &mut st, &mut run, value.parse().unwrap_or(0)),

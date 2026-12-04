@@ -44,6 +44,9 @@ extension ViewerModel {
         case .commit(let hash, _):
             if request.kind == .deleted { return nil }
             return (request.path, hash)
+        case .staged:
+            // The index's version is in no commit and in no file to read.
+            return nil
         }
     }
 

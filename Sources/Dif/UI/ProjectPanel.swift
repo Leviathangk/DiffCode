@@ -42,7 +42,7 @@ struct ProjectPanel: View {
 
     private func tabRow(buttons: RowButtons) -> some View {
         HStack(spacing: 4) {
-            TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changes.count,
+            TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changedFiles.count,
                       shortcut: "⌘0", isSelected: project.tab == .changes) {
                 store.setTab(.changes)
             }
@@ -131,6 +131,8 @@ struct ChangesList: View {
         VStack(spacing: 0) {
             if let operation = project.status.operation {
                 OperationBanner(project: project, operation: operation)
+            } else if project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
+                SyncBar(project: project)
             }
             if project.changes.count > 8 || !project.filter.isEmpty {
                 FilterField(text: $project.filter, placeholder: L("Filter files", "筛选文件"))
@@ -156,7 +158,7 @@ struct ChangesList: View {
                              menu: { row in rowMenu(row) },
                              dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, _, _ in
                     ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: ticks[row.id],
-                                  onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
+                                  staging: project.isStaging, onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
                 }
             }
             if !project.changes.isEmpty || project.amend {
@@ -291,6 +293,58 @@ struct ChangesList: View {
 
 /// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
 /// the way out either side (Continue, or Abort back to the start).
+/// How far the branch is from its upstream, at the top of the Changes list (#35): commits to push, commits to pull
+/// (as of the last fetch), and the buttons for each. Shown only while there is something to do.
+private struct SyncBar: View {
+    let project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let ahead = project.status.ahead, behind = project.status.behind
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.ui(size: 11, weight: .semibold))
+                .foregroundStyle(Color.difText3)
+            // "↑2 to push  ↓1 to pull", then the upstream as far as there is room.
+            HStack(spacing: 8) {
+                if ahead > 0 {
+                    Text(L("↑\(ahead) to push", "↑\(ahead) 待推送")).font(.ui(size: 11.5, weight: .semibold)).foregroundStyle(Color.difText)
+                        .fixedSize()
+                }
+                if behind > 0 {
+                    Text(L("↓\(behind) to pull", "↓\(behind) 待拉取")).font(.ui(size: 11.5, weight: .semibold)).foregroundStyle(Color.difText)
+                        .fixedSize()
+                }
+                Text(project.status.upstream ?? "")
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            // Ahead of the spacer, so the upstream shows as far as there is room.
+            .layoutPriority(1)
+            .help(L("Compared with \(project.status.upstream ?? "") as of the last fetch", "与 \(project.status.upstream ?? "") 比较，以上次获取为准"))
+            Spacer(minLength: 4)
+            if behind > 0 {
+                BannerButton(title: L("Pull", "拉取"), prominent: ahead == 0) { store.pull(in: project) }
+                    .fixedSize()
+                    .disabled(project.activity != nil)
+            }
+            if ahead > 0 {
+                BannerButton(title: L("Push", "推送"), prominent: true) { store.push(in: project) }
+                    .fixedSize()
+                    .disabled(project.activity != nil)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.difChip))
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+    }
+
+}
+
 private struct OperationBanner: View {
     let project: Project
     let operation: RepoOperation
@@ -644,6 +698,8 @@ struct ChangeRowView: View {
     var showDirectory: Bool
     /// The commit tick; nil where there is nothing to commit (a commit's own file list).
     var inclusion: Inclusion? = nil
+    /// The staging-area mode (#35): the tick stages and unstages.
+    var staging = false
     var onToggleInclusion: () -> Void = {}
     var onToggle: () -> Void
 
@@ -712,7 +768,7 @@ struct ChangeRowView: View {
     @ViewBuilder
     private var tick: some View {
         if let inclusion {
-            CommitCheckbox(state: inclusion, action: onToggleInclusion)
+            CommitCheckbox(state: inclusion, staging: staging, action: onToggleInclusion)
         }
     }
 

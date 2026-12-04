@@ -20,6 +20,8 @@ use crate::widgets::{draw_checkbox, splitter, Check};
 
 struct Summary {
     included: Vec<FileChange>,
+    /// The staging-area mode (#35): what is included is what is staged.
+    staging: bool,
     partial: usize,
     added: usize,
     deleted: usize,
@@ -32,8 +34,9 @@ struct Summary {
 fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     let p = app.project(id)?;
     let included = p.included_changes();
-    // Lines left out of a file do not count.
-    let out: Vec<_> = included.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect();
+    let staging = p.staging();
+    // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
+    let out: Vec<_> = if staging { Vec::new() } else { included.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect() };
     let partial = out.iter().filter(|s| !s.is_empty()).count();
     let out_added: usize = out.iter().map(|s| s.iter().filter(|l| !l.removed).count()).sum();
     let out_removed: usize = out.iter().map(|s| s.iter().filter(|l| l.removed).count()).sum();
@@ -54,7 +57,7 @@ fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     } else {
         None
     };
-    Some(Summary { included, partial, added, deleted, operation, amend, can_commit, warning })
+    Some(Summary { included, staging, partial, added, deleted, operation, amend, can_commit, warning })
 }
 
 fn ceiling(column_h: f32) -> f32 {
@@ -73,7 +76,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let t = ui.theme;
     let Some(s) = summary(app, id) else { return };
     let Some(p) = app.project(id) else { return };
-    let changes = p.changes().len();
+    let changes = p.changed_files().len();
     let head = p.status.short_head();
     let is_initial = p.status.is_initial;
     let raw_amend = p.amend;
@@ -91,12 +94,29 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let partial = s.partial;
     let in_part = if partial == 0 { String::new() } else { lf!(" · {partial} in part", " · {partial} 个部分提交") };
     let text = if s.operation == Some(RepoOperation::Merge) {
-        l("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件")
+        if s.staging {
+            l("Finishing the merge: what is staged", "完成合并：提交暂存区里的内容")
+        } else {
+            l("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件")
+        }
     } else if s.amend {
         if n == 0 {
             lf!("Amending {head}: new message only", "修改 {head}：只改提交说明")
+        } else if s.staging {
+            if n == 1 {
+                lf!("Amending {head}, adding 1 staged file", "修改 {head}，加入 1 个已暂存的文件")
+            } else {
+                lf!("Amending {head}, adding {n} staged files", "修改 {head}，加入 {n} 个已暂存的文件")
+            }
         } else {
             lf!("Amending {head}, adding {n} of {changes} files", "修改 {head}，加入 {n} / {changes} 个文件") + &in_part
+        }
+    } else if s.staging {
+        // "3 files staged": what Commit takes in the staging-area mode (#35).
+        match n {
+            0 => l("Nothing staged · tick files to stage them", "暂存区是空的 · 勾选文件即可暂存"),
+            1 => l("1 file staged to commit", "已暂存 1 个文件，将提交"),
+            _ => lf!("{n} files staged to commit", "已暂存 {n} 个文件，将提交"),
         }
     } else {
         lf!("{n} of {changes} files to commit", "将提交 {n} / {changes} 个文件") + &in_part
@@ -177,30 +197,6 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         }
         x += w + t.s(8.0);
     }
-    if let Some((hash, amended)) = &last {
-        let label = lf!("Undo {hash}", "撤销 {hash}");
-        let font = t.font(11.5);
-        let icon = t.s(11.0);
-        let w = t.s(6.0) + icon + t.s(4.0) + ui.text_width(&label, font).ceil() + t.s(6.0);
-        let area = Rect::new(x, buttons.y, w, buttons.h);
-        let r = ui.interact(Id::new("undo-commit"), area);
-        if r.hovered {
-            ui.round(area, t.s(5.0), t.hover);
-        }
-        ui.icon(Icon::ArrowUndo, Rect::new(x + t.s(6.0), cy - icon / 2.0, icon, icon), t.text2);
-        ui.label_with(Rect::new(x + t.s(6.0) + icon + t.s(4.0), buttons.y, w, buttons.h), &label, font, t.text2, Align::Left, Overflow::Clip);
-        let tip = if *amended {
-            l("Undo the amend; the replaced commit comes back", "撤销这次修改，被替换的提交会恢复")
-        } else {
-            l("Undo the commit just made; its changes come back to the list", "撤销刚才的提交，改动会回到列表里")
-        };
-        ui.tooltip(&r, &tip);
-        if r.clicked {
-            app.undo_last_commit();
-            return;
-        }
-    }
-
     let title = if s.operation == Some(RepoOperation::Merge) {
         l("Commit Merge", "提交合并")
     } else if s.amend {
@@ -216,6 +212,42 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let hw = ui.text_width(hint, hint_font).ceil();
     let w = t.s(11.0) + spin + tw + t.s(6.0) + hw + t.s(11.0);
     let cb = Rect::new(buttons.right() - w, buttons.y, w, buttons.h);
+    // Where the buttons on the right begin (the AI button sits left of Commit): Undo must stop short of them.
+    let free_right = cb.x - t.s(6.0) - if s.operation.is_none() { t.s(4.0) + t.s(26.0) } else { 0.0 };
+    // In a narrow column Undo shrinks to its arrow, and gives way altogether before it would run under the buttons.
+    let undo_label = last.as_ref().map(|(hash, _)| lf!("Undo {hash}", "撤销 {hash}"));
+    let undo_font = t.font(11.5);
+    let undo_icon = t.s(11.0);
+    let undo_text_w = undo_label.as_ref().map_or(0.0, |label| ui.text_width(label, undo_font).ceil());
+    let undo_full = t.s(6.0) + undo_icon + t.s(4.0) + undo_text_w + t.s(6.0);
+    let undo_short = t.s(6.0) + undo_icon + t.s(6.0);
+    let undo_w = if x + undo_full <= free_right { Some(undo_full) } else if x + undo_short <= free_right { Some(undo_short) } else { None };
+    if let (Some((_, amended)), Some(label), Some(w)) = (&last, &undo_label, undo_w) {
+        let font = undo_font;
+        let icon = undo_icon;
+        let area = Rect::new(x, buttons.y, w, buttons.h);
+        let r = ui.interact(Id::new("undo-commit"), area);
+        if r.hovered {
+            ui.round(area, t.s(5.0), t.hover);
+        }
+        ui.icon(Icon::ArrowUndo, Rect::new(x + t.s(6.0), cy - icon / 2.0, icon, icon), t.text2);
+        if w == undo_full {
+            ui.label_with(Rect::new(x + t.s(6.0) + icon + t.s(4.0), buttons.y, undo_text_w + 1.0, buttons.h), label, font, t.text2, Align::Left, Overflow::Clip);
+        }
+        let tip = if *amended {
+            l("Undo the amend; the replaced commit comes back", "撤销这次修改，被替换的提交会恢复")
+        } else {
+            l("Undo the commit just made; its changes come back to the list", "撤销刚才的提交，改动会回到列表里")
+        };
+        // Shrunk to its arrow, the tip says which commit.
+        let tip = if w == undo_full { tip } else { format!("{label} · {tip}") };
+        ui.tooltip(&r, &tip);
+        if r.clicked {
+            app.undo_last_commit();
+            return;
+        }
+    }
+
     if s.operation.is_none() {
         generate_button(ui, app, MessageTarget::Project(id), buttons, cb.x - t.s(4.0));
     }
@@ -242,11 +274,13 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
             l("Commit the merge (Ctrl+Enter)", "提交合并 (Ctrl+Enter)")
         }
     } else if n == 0 && !s.amend {
-        l("Tick the files to commit", "先勾选要提交的文件")
+        crate::app::staging_actions::nothing_to_commit_hint(s.staging)
     } else if !has_message {
         l("Write a commit message first", "先写提交说明")
     } else if s.amend {
         l("Replace the last commit (Ctrl+Enter)", "替换上一次提交 (Ctrl+Enter)")
+    } else if s.staging {
+        l("Commit what is staged (Ctrl+Enter)", "提交暂存区里的内容 (Ctrl+Enter)")
     } else {
         l("Commit the ticked files (Ctrl+Enter)", "提交勾选的文件 (Ctrl+Enter)")
     };

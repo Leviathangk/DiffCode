@@ -137,9 +137,40 @@ enum DebugHooks {
         case "nextfile": store.stepFile(1)
         case "open": if let project = store.currentProject { store.openFile(in: project, path: argument, line: nil) }
         case "select":
+            // "select:+a.txt" picks the staged row of the staging-area mode (#35).
             if let project = store.currentProject {
-                project.selectedChangeID = ChangeRow.fileID(argument)
+                project.selectedChangeID = stagingRowID(argument, in: project)
                 store.changeSelectionChanged(project)
+            }
+        case "staging": store.setStagingArea(argument != "off") // "staging:on|off" (#35)
+        case "tick":
+            // "tick:a.txt" or "tick:+a.txt": clicks a file's tick in the Changes list.
+            if let project = store.currentProject, let change = project.changes.first(where: { ChangeRow.fileID($0) == stagingRowID(argument, in: project) }) {
+                project.setIncluded(project.inclusion(change) != .on, [change])
+            }
+        case "changerows":
+            // The Changes list's rows with their ticks: "[x]", "[ ]", "[-]".
+            if let project = store.currentProject {
+                let rows = ChangeTree.rows(changes: project.changes, flat: store.settings.flatList, collapsed: project.collapsed,
+                                           filter: project.filter, splitUnversioned: true)
+                let text = rows.map { row -> String in
+                    let indent = String(repeating: "  ", count: row.depth)
+                    switch row.kind {
+                    case .group(let title, let count): return "\(indent)# \(title) (\(count))"
+                    case .directory(let name, _): return "\(indent)\(name)/"
+                    case .repository(let title, _, _): return "\(indent)@ \(title)"
+                    case .file(let change):
+                        let tick: String
+                        switch project.inclusion(change) { case .on: tick = "[x]"; case .off: tick = "[ ]"; case .mixed: tick = "[-]" }
+                        return "\(indent)\(tick) \(change.path) \(change.kind) +\(change.additions ?? 0)-\(change.deletions ?? 0)"
+                    }
+                }
+                let status = project.status
+                FileHandle.standardError.write(Data("""
+                    change rows (staging=\(project.isStaging) ahead=\(status.ahead) behind=\(status.behind) upstream=\(status.upstream ?? "-")):
+                    \(text.joined(separator: "\n"))
+
+                    """.utf8))
             }
         case "multi":
             // "multi:a.kt,b.kt" selects several rows of the Changes list; an id with a colon ("g:unversioned") is used as is.
@@ -1185,6 +1216,13 @@ enum DebugHooks {
         }
     }
 
+    /// A row of the Changes list by path, "+path" for the staged one (#35).
+    private static func stagingRowID(_ argument: String, in project: Project) -> String {
+        guard argument.hasPrefix("+") else { return ChangeRow.fileID(argument) }
+        let path = String(argument.dropFirst())
+        return project.changes.first { $0.path == path && $0.stage == .staged }.map { ChangeRow.fileID($0) } ?? ChangeRow.fileID(path)
+    }
+
     /// "\n", "\t" and "\\" written out in an action's argument.
     /// "g.txt worktree(HEAD) HEAD→Working Tree hunks=2" — what the viewer shows.
     private static func describeViewer(_ store: AppStore) -> String {
@@ -1194,6 +1232,7 @@ enum DebugHooks {
         case .file: source = "file"
         case .worktree(let base): source = "worktree(\(base.prefix(7)))"
         case .commit(let hash, let parent): source = "commit(\(hash.prefix(7))<-\(parent?.prefix(7) ?? "root"))"
+        case .staged(let base): source = "staged(\(base.prefix(7)))"
         }
         let doc = store.viewer.document
         return "\(request.path) \(source) \(doc?.leftTitle ?? "")→\(doc?.rightTitle ?? "") hunks=\(store.viewer.hunkCount)"

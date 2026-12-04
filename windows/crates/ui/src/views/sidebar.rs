@@ -208,7 +208,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let t = ui.theme;
     let collapsed = can_fold && app.is_group_collapsed(folder);
     let inside = app.projects_in_group(members);
-    let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changes().len()).sum();
+    let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
     let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
@@ -321,7 +321,7 @@ fn project_row(
         path = format!("{} · {path}", l("Work tree", "工作树"));
     }
     let error = p.error_message.clone();
-    let count = p.changes().len() + hidden;
+    let count = p.changed_files().len() + hidden;
     if hidden > 0 {
         path.push('\n');
         path.push_str(&lf!("{hidden} changes folded away under it", "折叠起来的项目里有 {hidden} 处改动"));

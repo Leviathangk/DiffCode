@@ -107,7 +107,7 @@ extension AppStore {
             return
         }
         guard !targets.isEmpty || amend else {
-            showToast(L("Tick the files to commit", "先勾选要提交的文件"))
+            showToast(nothingToCommitHint(staging: project.isStaging))
             return
         }
         // What was just typed is part of what gets committed.
@@ -148,6 +148,14 @@ extension AppStore {
     /// Commits the ticked files of `project` (lines left out of a file stay out), then brings its lists up to date.
     /// Returns the commit and how many files went in part.
     func commitTicked(in project: Project, message: String, amend: Bool) async throws -> (WorkingTree.CommitResult, Int) {
+        if project.isStaging {
+            // The staging-area mode (#35): what the index has, as `git commit` takes it.
+            let result = try await WorkingTree.commitIndex(message: message, amend: amend, in: project.url)
+            project.lastCommit = result
+            dropStagingUndo(for: project)
+            afterHistoryChanged(project)
+            return (result, 0)
+        }
         let targets = project.includedChanges
         let (whole, partial) = tickedParts(of: project)
         let result = partial.isEmpty
@@ -183,7 +191,8 @@ extension AppStore {
             return
         }
         guard viewer.saveEdits() else { return }
-        let targets = project.includedChanges
+        // In the staging-area mode (#35) the merge takes what is staged, and nothing else.
+        let targets = project.isStaging ? [] : project.includedChanges
         project.isCommitting = true
         Task { @MainActor [weak self, weak project] in
             guard let self, let project else { return }
@@ -192,6 +201,7 @@ extension AppStore {
                 let result = try await WorkingTree.commitMerge(message: message, adding: targets, in: project.url)
                 // Undoing a merge commit would not bring the merge back, only its changes: not offered.
                 project.lastCommit = nil
+                self.dropStagingUndo(for: project)
                 // Lines picked before the merge were picked against the old HEAD.
                 if !project.excludedLines.isEmpty { project.excludedLines = [:] }
                 if project.commitMessage == message { project.commitMessage = "" }

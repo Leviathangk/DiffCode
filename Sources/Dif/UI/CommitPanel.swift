@@ -7,6 +7,8 @@ enum Inclusion: Equatable { case on, mixed, off }
 /// The tick in front of a row of the Changes list.
 struct CommitCheckbox: View {
     var state: Inclusion
+    /// The staging-area mode (#35): the tick stages and unstages.
+    var staging = false
     var action: () -> Void
 
     var body: some View {
@@ -28,7 +30,8 @@ struct CommitCheckbox: View {
             .frame(width: UI.s(18), height: UI.s(18))
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
-            .help(on ? L("Leave out of the commit (Space)", "不提交 (空格)") : L("Include in the commit (Space)", "提交 (空格)"))
+            .help(staging ? (on ? L("Unstage (Space)", "取消暂存 (空格)") : L("Stage (Space)", "暂存 (空格)"))
+                          : (on ? L("Leave out of the commit (Space)", "不提交 (空格)") : L("Include in the commit (Space)", "提交 (空格)")))
     }
 }
 
@@ -44,8 +47,9 @@ struct CommitPanel: View {
     var body: some View {
         @Bindable var settings = store.settings
         let included = project.includedChanges
-        // Lines left out of a file do not count.
-        let out = included.compactMap { project.excludedLines[$0.path] }
+        let staging = project.isStaging
+        // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
+        let out = staging ? [] : included.compactMap { project.excludedLines[$0.path] }
         let partial = out.filter { !$0.isEmpty }.count
         let outAdded = out.reduce(0) { $0 + $1.filter { !$0.removed }.count }, outRemoved = out.reduce(0) { $0 + $1.filter(\.removed).count }
         let added = max(0, included.reduce(0) { $0 + ($1.additions ?? 0) } - outAdded)
@@ -61,8 +65,10 @@ struct CommitPanel: View {
             HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling, onEnd: { settings.save() })
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Text(merging ? L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件")
+                    Text(merging ? (staging ? L("Finishing the merge: what is staged", "完成合并：提交暂存区里的内容")
+                                            : L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件"))
                                  : amend ? amendSummary(included: included.count, partial: partial)
+                                 : staging ? stagedSummary(included.count)
                                  : L("\(included.count) of \(project.changes.count) files to commit", "将提交 \(included.count) / \(project.changes.count) 个文件")
                                    + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交")))
                         .font(.ui(size: 11))
@@ -111,9 +117,22 @@ struct CommitPanel: View {
         }
     }
 
+    /// "3 files staged": what Commit takes in the staging-area mode (#35).
+    private func stagedSummary(_ count: Int) -> String {
+        switch count {
+        case 0: return L("Nothing staged · tick files to stage them", "暂存区是空的 · 勾选文件即可暂存")
+        case 1: return L("1 file staged to commit", "已暂存 1 个文件，将提交")
+        default: return L("\(count) files staged to commit", "已暂存 \(count) 个文件，将提交")
+        }
+    }
+
     private func amendSummary(included: Int, partial: Int) -> String {
         let head = project.status.shortHead
         if included == 0 { return L("Amending \(head): new message only", "修改 \(head)：只改提交说明") }
+        if project.isStaging {
+            return included == 1 ? L("Amending \(head), adding 1 staged file", "修改 \(head)，加入 1 个已暂存的文件")
+                                 : L("Amending \(head), adding \(included) staged files", "修改 \(head)，加入 \(included) 个已暂存的文件")
+        }
         return L("Amending \(head), adding \(included) of \(project.changes.count) files", "修改 \(head)，加入 \(included) / \(project.changes.count) 个文件")
             + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交"))
     }
@@ -127,24 +146,20 @@ struct CommitPanel: View {
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
+                .fixedSize()
                 .padding(.leading, 4)
                 .help(L("Replace the last commit with this one: its changes plus the ticked files, with this message",
                         "用这次提交替换上一次提交：保留它的改动，加上勾选的文件，并使用这里的提交说明"))
             }
             if let last = project.lastCommit {
-                Button { store.undoLastCommit() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.uturn.backward").font(.ui(size: 9.5, weight: .semibold))
-                        Text(L("Undo \(last.shortHash)", "撤销 \(last.shortHash)")).font(.ui(size: 11.5))
-                    }
-                    .foregroundStyle(Color.difText2)
-                    .padding(.horizontal, 6)
-                    .frame(height: UI.s(24))
-                    .contentShape(Rectangle())
+                let label = L("Undo \(last.shortHash)", "撤销 \(last.shortHash)")
+                let tip = last.amended != nil ? L("Undo the amend; the replaced commit comes back", "撤销这次修改，被替换的提交会恢复")
+                                              : L("Undo the commit just made; its changes come back to the list", "撤销刚才的提交，改动会回到列表里")
+                // In a narrow column it shrinks to its arrow rather than squeezing the buttons on the right.
+                ViewThatFits(in: .horizontal) {
+                    undoButton(label: label).help(tip)
+                    undoButton(label: nil).help("\(label) · \(tip)")
                 }
-                .buttonStyle(.plain)
-                .help(last.amended != nil ? L("Undo the amend; the replaced commit comes back", "撤销这次修改，被替换的提交会恢复")
-                                          : L("Undo the commit just made; its changes come back to the list", "撤销刚才的提交，改动会回到列表里"))
             }
             Spacer(minLength: 4)
             if AppEnvironment.canRunAI, project.status.operation == nil {
@@ -166,21 +181,38 @@ struct CommitPanel: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .disabled(!canCommit)
             .help(commitHelp(included: included, amend: amend))
         }
+    }
+
+    private func undoButton(label: String?) -> some View {
+        Button { store.undoLastCommit() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.uturn.backward").font(.ui(size: 9.5, weight: .semibold))
+                if let label { Text(label).font(.ui(size: 11.5)).lineLimit(1) }
+            }
+            .foregroundStyle(Color.difText2)
+            .padding(.horizontal, 6)
+            .frame(height: UI.s(24))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     private func commitHelp(included: Int, amend: Bool) -> String {
         if let operation = project.status.operation {
             if operation != .merge { return L("A \(operation.command) is in progress · Continue it above the list", "正在进行 \(operation.command) · 请用列表上方的“继续”") }
             if project.status.conflictCount > 0 { return L("Resolve the conflicts first", "请先解决冲突") }
-        } else if included == 0, !amend { return L("Tick the files to commit", "先勾选要提交的文件") }
+        } else if included == 0, !amend { return store.nothingToCommitHint(staging: project.isStaging) }
         if amend, !project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("Replace the last commit (⌘↩)", "替换上一次提交 (⌘↩)")
         }
         if project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return L("Write a commit message first", "先写提交说明") }
-        return L("Commit the ticked files (⌘↩)", "提交勾选的文件 (⌘↩)")
+        return project.isStaging ? L("Commit what is staged (⌘↩)", "提交暂存区里的内容 (⌘↩)")
+                                       : L("Commit the ticked files (⌘↩)", "提交勾选的文件 (⌘↩)")
     }
 }
 

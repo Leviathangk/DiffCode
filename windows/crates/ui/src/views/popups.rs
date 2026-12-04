@@ -50,7 +50,7 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                     Popup::FindInPath => find_in_path(app, ui, platform, room),
                     Popup::GoToLine => go_to_line(app, ui, platform, room),
                     Popup::Keymap => keymap(app, vs, ui, platform, room),
-                    Popup::Settings => settings(app, ui, platform, room),
+                    Popup::Settings => settings(app, vs, ui, platform, room),
                     _ => {}
                 }
             });
@@ -793,17 +793,17 @@ fn left_empty(filter: &str, content: f32, pad: f32) -> bool {
 
 // MARK: - Settings
 
-fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
+fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
     let t = ui.theme;
     let restart = app.language_needs_restart();
     let updates = app.updates_supported();
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
-    // The AI command's row (#35) has a line under it saying what it is for.
-    let rows = if app.has_terminal() { 12.0 } else { 10.0 } + if updates { 1.0 } else { 0.0 };
+    // The AI command's row (#35) and the staging area's have a line under them saying what they are for.
+    let rows = if app.has_terminal() { 13.0 } else { 11.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
-        + t.s(28.0)
+        + t.s(28.0) * 2.0
         + if restart { t.s(32.0) } else { 0.0 }
         + if updates { t.s(32.0) } else { 0.0 };
     let rect = Rect::new(room.x, room.y, room.w, h.min(room.h)).snapped(ui.painter.scale());
@@ -818,189 +818,211 @@ fn settings(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect)
     components::key_caps(ui, header.right() - t.s(20.0) - esc_w, header.center().y, "Esc", 11.0);
     ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
 
-    let body = Rect::new(rect.x + t.s(20.0), header.bottom() + 1.0 + t.s(20.0), rect.w - t.s(40.0), rect.h);
-    let row_h = t.s(28.0);
-    let mut y = body.y;
-    let row = |ui: &mut Ui, y: &mut f32, title: &str| -> Rect {
-        let r = Rect::new(body.x, *y, body.w, row_h);
-        ui.label(Rect::new(r.x, r.y, r.w * 0.45, r.h), title, t.font(13.0), t.text2);
-        *y += row_h + t.s(16.0);
-        r
-    };
-    let control_w = t.s(240.0);
+    // The rows scroll when the window is too short for all of them.
+    let view = Rect::new(rect.x, header.bottom() + 1.0, rect.w, (rect.bottom() - header.bottom() - 1.0).max(0.0));
+    let scroll = vs.scroll(Id::new("settings-scroll"));
+    scroll_area(ui, Id::new("settings-scroll"), view, h - header.h - 1.0, scroll);
+    let offset = scroll.offset;
+    ui.clipped(view, |ui| {
+        let body = Rect::new(rect.x + t.s(20.0), header.bottom() + 1.0 + t.s(20.0) - offset, rect.w - t.s(40.0), rect.h);
+        let row_h = t.s(28.0);
+        let mut y = body.y;
+        let row = |ui: &mut Ui, y: &mut f32, title: &str| -> Rect {
+            let r = Rect::new(body.x, *y, body.w, row_h);
+            ui.label(Rect::new(r.x, r.y, r.w * 0.45, r.h), title, t.font(13.0), t.text2);
+            *y += row_h + t.s(16.0);
+            r
+        };
+        let control_w = t.s(240.0);
 
-    let r = row(ui, &mut y, &l("Appearance", "外观"));
-    let titles: Vec<String> = Appearance::ALL.iter().map(|a| a.title()).collect();
-    let current = Appearance::ALL.iter().position(|a| *a == app.settings.appearance).unwrap_or(0);
-    if let Some(i) = segmented(ui, Id::new("set-appearance"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-        app.settings.appearance = Appearance::ALL[i];
-        app.settings.save();
-    }
-
-    // Built in, or a theme file the user imported (#26); the menu also imports, exports and shows the folder.
-    let r = row(ui, &mut y, &l("Color scheme", "配色方案"));
-    let key = app.themes.key();
-    let title = if crate::theme_file::BUILTIN_KEYS.contains(&key) { crate::theme_file::builtin_title(key) } else { app.themes.spec().name.clone() };
-    if let Some(at) = dropdown_button(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
-        let items = app.scheme_menu();
-        app.open_choice_menu(at, items);
-    }
-
-    let r = row(ui, &mut y, &l("Language", "语言"));
-    let titles: Vec<String> = Language::ALL.iter().map(|a| a.title()).collect();
-    let current = Language::ALL.iter().position(|a| *a == app.settings.language).unwrap_or(0);
-    if let Some(i) = segmented(ui, Id::new("set-language"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-        app.settings.language = Language::ALL[i];
-        app.settings.save();
-    }
-    if restart {
-        let line = Rect::new(body.x, y - t.s(10.0), body.w, t.s(24.0));
-        let button = l("Restart Now", "立即重启");
-        let bf = t.font_w(11.0, Weight::Semibold);
-        let bw = ui.text_width(&button, bf).ceil() + t.s(18.0);
-        let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
-        let hit = ui.interact(Id::new("restart"), b);
-        ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
-        ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
-        let note = l("Shows after DiffCode restarts", "重启 DiffCode 后生效");
-        let nw = ui.text_width(&note, t.font(11.5)).ceil();
-        ui.label_with(Rect::new(b.x - t.s(8.0) - nw, line.y, nw + 1.0, line.h), &note, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
-        if hit.clicked {
-            app.restart();
-            return;
+        let r = row(ui, &mut y, &l("Appearance", "外观"));
+        let titles: Vec<String> = Appearance::ALL.iter().map(|a| a.title()).collect();
+        let current = Appearance::ALL.iter().position(|a| *a == app.settings.appearance).unwrap_or(0);
+        if let Some(i) = segmented(ui, Id::new("set-appearance"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.settings.appearance = Appearance::ALL[i];
+            app.settings.save();
         }
-        y += t.s(32.0);
 
-    }
-
-    let r = row(ui, &mut y, &l("Code font", "代码字体"));
-    let picked = app.settings.code_font.clone();
-    if let Some(at) = font_button(ui, Id::new("set-code-font"), Rect::new(r.right() - control_w, r.y, control_w, r.h), app.font_choices.as_ref(), picked.as_deref()) {
-        let items = font_menu(app.font_choices.as_ref(), picked.as_deref(), App::choose_code_font);
-        app.open_choice_menu(at, items);
-    }
-    let r = row(ui, &mut y, &l("Code font size", "代码字号"));
-    if let Some(d) = stepper(ui, Id::new("set-code"), r, &points(app.settings.font_size), "Ctrl+Shift+,", "Ctrl+Shift+.") {
-        app.change_code_font_size(d);
-    }
-    let r = row(ui, &mut y, &l("Interface font size", "界面字号"));
-    if let Some(d) = stepper(ui, Id::new("set-ui"), r, &points(app.settings.ui_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
-        app.change_interface_font_size(d);
-    }
-    if app.has_terminal() {
-        let r = row(ui, &mut y, &l("Terminal font", "终端字体"));
-        let picked = app.settings.terminal_font.clone();
-        if let Some(at) = font_button(ui, Id::new("set-terminal-font"), Rect::new(r.right() - control_w, r.y, control_w, r.h), app.font_choices.as_ref(), picked.as_deref()) {
-            let items = font_menu(app.font_choices.as_ref(), picked.as_deref(), App::choose_terminal_font);
+        // Built in, or a theme file the user imported (#26); the menu also imports, exports and shows the folder.
+        let r = row(ui, &mut y, &l("Color scheme", "配色方案"));
+        let key = app.themes.key();
+        let title = if crate::theme_file::BUILTIN_KEYS.contains(&key) { crate::theme_file::builtin_title(key) } else { app.themes.spec().name.clone() };
+        if let Some(at) = dropdown_button(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+            let items = app.scheme_menu();
             app.open_choice_menu(at, items);
         }
-        let r = row(ui, &mut y, &l("Terminal font size", "终端字号"));
-        if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
-            app.change_terminal_font_size(d);
-        }
-    }
-    // The title is longer than most: it takes the room the stepper leaves.
-    let r = row(ui, &mut y, "");
-    ui.label(Rect::new(r.x, r.y, r.w - t.s(124.0), r.h), &l("Lines kept around changes when collapsed", "折叠时变更前后保留的行数"), t.font(13.0), t.text2);
-    if let Some(d) = stepper(ui, Id::new("set-fold"), r, &app.settings.fold_context.to_string(), &l("Fewer", "减少"), &l("More", "增加")) {
-        app.change_fold_context(d as isize);
-    }
-    let r = row(ui, &mut y, &l("Default view", "默认视图"));
-    let titles = vec![l("Side-by-side", "并排"), l("Unified", "合并")];
-    let current = usize::from(app.settings.unified);
-    if let Some(i) = segmented(ui, Id::new("set-view"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-        if (i == 1) != app.settings.unified {
-            app.toggle_unified();
-        }
-    }
 
-    let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
-    let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
-    if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
-        // The installed editors are looked for only now, on a thread of their own.
-        app.jobs.spawn(crate::core::external_editor::installed, move |app: &mut App, editors| {
-            if app.popup == Some(Popup::Settings) {
-                let items = editor_menu(app, editors);
-                app.open_choice_menu(at, items);
-            }
-        });
-    }
-
-    let r = row(ui, &mut y, &l("AI command", "AI 命令"));
-    let title = app.settings.ai_command.clone().unwrap_or_else(|| l("Not set", "未设置"));
-    if let Some(at) = dropdown_button(ui, Id::new("set-ai"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
-        // The tools on the PATH are looked for only now, on a thread of their own: on Linux that reads the login
-        // shell's PATH, once.
-        app.jobs.spawn(installed_ai_tools, move |app: &mut App, tools| {
-            if app.popup == Some(Popup::Settings) {
-                let items = ai_menu(app, tools);
-                app.open_choice_menu(at, items);
-            }
-        });
-    }
-    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
-    ui.label_with(
-        line,
-        &l(
-            "Writes commit messages and reviews commits; DiffCode stores no keys",
-            "生成提交说明、审查提交；DiffCode 不保存任何密钥",
-        ),
-        t.font(11.5),
-        t.text3,
-        Align::Right,
-        Overflow::Ellipsis,
-    );
-    y += t.s(28.0);
-
-    if updates {
-        let r = row(ui, &mut y, &l("Check for updates", "检查更新"));
-        let titles = vec![l("Automatically", "自动"), l("Manually", "手动")];
-        let current = usize::from(!app.settings.check_updates);
-        if let Some(i) = segmented(ui, Id::new("set-updates"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-            app.settings.check_updates = i == 0;
+        let r = row(ui, &mut y, &l("Language", "语言"));
+        let titles: Vec<String> = Language::ALL.iter().map(|a| a.title()).collect();
+        let current = Language::ALL.iter().position(|a| *a == app.settings.language).unwrap_or(0);
+        if let Some(i) = segmented(ui, Id::new("set-language"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.settings.language = Language::ALL[i];
             app.settings.save();
-            if app.settings.check_updates {
-                app.check_for_updates(false);
-            }
         }
-        // Where things stand, and the one thing to do about it.
-        let current = crate::app::update::CURRENT;
-        let (note, button, enabled) = if app.update.checking {
-            (l("Checking…", "正在检查…"), l("Check Now", "立即检查"), false)
-        } else if let Some(release) = &app.update.available {
-            let v = &release.version;
-            (lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download…", "下载…"), true)
-        } else {
-            let note = match &app.update.last {
-                Some(Err(e)) => lf!("Couldn't check: {e}", "检查失败：{e}"),
-                Some(Ok(())) => lf!("DiffCode {current} is up to date", "DiffCode {current} 已是最新版本"),
-                None => lf!("This is DiffCode {current}", "当前版本 {current}"),
-            };
-            (note, l("Check Now", "立即检查"), true)
-        };
-        let line = Rect::new(body.x, y - t.s(10.0), body.w, t.s(24.0));
-        let bf = t.font_w(11.0, Weight::Semibold);
-        let bw = ui.text_width(&button, bf).ceil() + t.s(18.0);
-        let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
-        let hit = ui.interact(Id::new("check-updates"), b);
-        let offer = app.update.available.is_some() && !app.update.checking;
-        if offer {
+        if restart {
+            let line = Rect::new(body.x, y - t.s(10.0), body.w, t.s(24.0));
+            let button = l("Restart Now", "立即重启");
+            let bf = t.font_w(11.0, Weight::Semibold);
+            let bw = ui.text_width(&button, bf).ceil() + t.s(18.0);
+            let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
+            let hit = ui.interact(Id::new("restart"), b);
             ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
             ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
-        } else {
-            ui.round(b, t.s(6.0), if hit.hovered && enabled { t.hover } else { t.text.alpha(0.06) });
-            ui.label_with(b, &button, bf, if enabled { t.text } else { t.text3 }, Align::Center, Overflow::Clip);
+            let note = l("Shows after DiffCode restarts", "重启 DiffCode 后生效");
+            let nw = ui.text_width(&note, t.font(11.5)).ceil();
+            ui.label_with(Rect::new(b.x - t.s(8.0) - nw, line.y, nw + 1.0, line.h), &note, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
+            if hit.clicked {
+                app.restart();
+                return;
+            }
+            y += t.s(32.0);
+
         }
-        let nw = (b.x - t.s(8.0) - line.x).max(0.0);
-        ui.label_with(Rect::new(line.x, line.y, nw, line.h), &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
-        if hit.clicked && enabled {
-            if offer {
-                app.show_update_dialog();
-            } else {
-                app.check_for_updates(true);
+
+        let r = row(ui, &mut y, &l("Code font", "代码字体"));
+        let picked = app.settings.code_font.clone();
+        if let Some(at) = font_button(ui, Id::new("set-code-font"), Rect::new(r.right() - control_w, r.y, control_w, r.h), app.font_choices.as_ref(), picked.as_deref()) {
+            let items = font_menu(app.font_choices.as_ref(), picked.as_deref(), App::choose_code_font);
+            app.open_choice_menu(at, items);
+        }
+        let r = row(ui, &mut y, &l("Code font size", "代码字号"));
+        if let Some(d) = stepper(ui, Id::new("set-code"), r, &points(app.settings.font_size), "Ctrl+Shift+,", "Ctrl+Shift+.") {
+            app.change_code_font_size(d);
+        }
+        let r = row(ui, &mut y, &l("Interface font size", "界面字号"));
+        if let Some(d) = stepper(ui, Id::new("set-ui"), r, &points(app.settings.ui_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
+            app.change_interface_font_size(d);
+        }
+        if app.has_terminal() {
+            let r = row(ui, &mut y, &l("Terminal font", "终端字体"));
+            let picked = app.settings.terminal_font.clone();
+            if let Some(at) = font_button(ui, Id::new("set-terminal-font"), Rect::new(r.right() - control_w, r.y, control_w, r.h), app.font_choices.as_ref(), picked.as_deref()) {
+                let items = font_menu(app.font_choices.as_ref(), picked.as_deref(), App::choose_terminal_font);
+                app.open_choice_menu(at, items);
+            }
+            let r = row(ui, &mut y, &l("Terminal font size", "终端字号"));
+            if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
+                app.change_terminal_font_size(d);
             }
         }
-    }
+        // The title is longer than most: it takes the room the stepper leaves.
+        let r = row(ui, &mut y, "");
+        ui.label(Rect::new(r.x, r.y, r.w - t.s(124.0), r.h), &l("Lines kept around changes when collapsed", "折叠时变更前后保留的行数"), t.font(13.0), t.text2);
+        if let Some(d) = stepper(ui, Id::new("set-fold"), r, &app.settings.fold_context.to_string(), &l("Fewer", "减少"), &l("More", "增加")) {
+            app.change_fold_context(d as isize);
+        }
+        let r = row(ui, &mut y, &l("Default view", "默认视图"));
+        let titles = vec![l("Side-by-side", "并排"), l("Unified", "合并")];
+        let current = usize::from(app.settings.unified);
+        if let Some(i) = segmented(ui, Id::new("set-view"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            if (i == 1) != app.settings.unified {
+                app.toggle_unified();
+            }
+        }
+
+        let r = row(ui, &mut y, &l("Commit takes", "提交的内容"));
+        let titles = vec![l("Ticked files", "勾选的文件"), l("Staging area", "暂存区")];
+        let current = usize::from(app.settings.use_staging_area);
+        if let Some(i) = segmented(ui, Id::new("set-staging"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+            app.set_staging_area(i == 1);
+        }
+        let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+        let note = if app.settings.use_staging_area {
+            l("Staged and unstaged changes are listed apart; a tick stages, as git add does", "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
+        } else {
+            l("Ticks pick what to commit; git's staging area is left alone", "勾选决定提交哪些内容，不动 git 的暂存区")
+        };
+        ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+        y += t.s(28.0);
+
+        let r = row(ui, &mut y, &l("External editor (F4)", "外部编辑器（F4）"));
+        let title = app.settings.editor.as_ref().map_or_else(|| l("Not set", "未设置"), |e| e.name.clone());
+        if let Some(at) = dropdown_button(ui, Id::new("set-editor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+            // The installed editors are looked for only now, on a thread of their own.
+            app.jobs.spawn(crate::core::external_editor::installed, move |app: &mut App, editors| {
+                if app.popup == Some(Popup::Settings) {
+                    let items = editor_menu(app, editors);
+                    app.open_choice_menu(at, items);
+                }
+            });
+        }
+
+        let r = row(ui, &mut y, &l("AI command", "AI 命令"));
+        let title = app.settings.ai_command.clone().unwrap_or_else(|| l("Not set", "未设置"));
+        if let Some(at) = dropdown_button(ui, Id::new("set-ai"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+            // The tools on the PATH are looked for only now, on a thread of their own: on Linux that reads the login
+            // shell's PATH, once.
+            app.jobs.spawn(installed_ai_tools, move |app: &mut App, tools| {
+                if app.popup == Some(Popup::Settings) {
+                    let items = ai_menu(app, tools);
+                    app.open_choice_menu(at, items);
+                }
+            });
+        }
+        let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+        ui.label_with(
+            line,
+            &l(
+                "Writes commit messages and reviews commits; DiffCode stores no keys",
+                "生成提交说明、审查提交；DiffCode 不保存任何密钥",
+            ),
+            t.font(11.5),
+            t.text3,
+            Align::Right,
+            Overflow::Ellipsis,
+        );
+        y += t.s(28.0);
+
+        if updates {
+            let r = row(ui, &mut y, &l("Check for updates", "检查更新"));
+            let titles = vec![l("Automatically", "自动"), l("Manually", "手动")];
+            let current = usize::from(!app.settings.check_updates);
+            if let Some(i) = segmented(ui, Id::new("set-updates"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                app.settings.check_updates = i == 0;
+                app.settings.save();
+                if app.settings.check_updates {
+                    app.check_for_updates(false);
+                }
+            }
+            // Where things stand, and the one thing to do about it.
+            let current = crate::app::update::CURRENT;
+            let (note, button, enabled) = if app.update.checking {
+                (l("Checking…", "正在检查…"), l("Check Now", "立即检查"), false)
+            } else if let Some(release) = &app.update.available {
+                let v = &release.version;
+                (lf!("DiffCode {v} is available", "DiffCode {v} 已发布"), l("Download…", "下载…"), true)
+            } else {
+                let note = match &app.update.last {
+                    Some(Err(e)) => lf!("Couldn't check: {e}", "检查失败：{e}"),
+                    Some(Ok(())) => lf!("DiffCode {current} is up to date", "DiffCode {current} 已是最新版本"),
+                    None => lf!("This is DiffCode {current}", "当前版本 {current}"),
+                };
+                (note, l("Check Now", "立即检查"), true)
+            };
+            let line = Rect::new(body.x, y - t.s(10.0), body.w, t.s(24.0));
+            let bf = t.font_w(11.0, Weight::Semibold);
+            let bw = ui.text_width(&button, bf).ceil() + t.s(18.0);
+            let b = Rect::new(line.right() - bw, line.center().y - t.s(11.0), bw, t.s(22.0));
+            let hit = ui.interact(Id::new("check-updates"), b);
+            let offer = app.update.available.is_some() && !app.update.checking;
+            if offer {
+                ui.round(b, t.s(6.0), t.accent.alpha(if hit.hovered { 0.85 } else { 1.0 }));
+                ui.label_with(b, &button, bf, t.on_accent, Align::Center, Overflow::Clip);
+            } else {
+                ui.round(b, t.s(6.0), if hit.hovered && enabled { t.hover } else { t.text.alpha(0.06) });
+                ui.label_with(b, &button, bf, if enabled { t.text } else { t.text3 }, Align::Center, Overflow::Clip);
+            }
+            let nw = (b.x - t.s(8.0) - line.x).max(0.0);
+            ui.label_with(Rect::new(line.x, line.y, nw, line.h), &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+            if hit.clicked && enabled {
+                if offer {
+                    app.show_update_dialog();
+                } else {
+                    app.check_for_updates(true);
+                }
+            }
+        }
+    });
 }
 
 /// The default monospace face and the installed ones (`App::font_choices`).

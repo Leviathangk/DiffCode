@@ -94,6 +94,8 @@ final class Project: Identifiable {
     }
     /// Called when what goes into the next commit changes, so the viewer's ticks follow.
     @ObservationIgnored var onInclusionChanged: (() -> Void)?
+    /// A tick in the staging-area mode (#35): stage the files (true) or take them out of the index.
+    @ObservationIgnored var onStage: ((Bool, [FileChange]) -> Void)?
     var commitMessage = ""
     var isCommitting = false
     /// The last commit made here in this session, while it can still be undone.
@@ -187,6 +189,10 @@ final class Project: Identifiable {
     @ObservationIgnored var needsRefreshWhenVisible = false
     /// The tree lists ignored files too (Show Ignored Files).
     @ObservationIgnored var showsIgnored = false
+    /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
+    var usesStagingArea = false
+    /// In the mode, once the status has been read split: until then the list stays as it was rather than empty.
+    var isStaging: Bool { usesStagingArea && status.isSplit }
 
     /// Called on the main thread after each status refresh.
     @ObservationIgnored var onRefreshed: ((Project) -> Void)?
@@ -200,11 +206,16 @@ final class Project: Identifiable {
         self.name = url.lastPathComponent
     }
 
-    var changes: [FileChange] { status.changes }
+    /// The Changes list: each changed file once, or in the staging-area mode what is staged, then what is not.
+    var changes: [FileChange] { isStaging ? status.staged + status.unstaged : status.changes }
 
-    /// Whether `change` goes into the next commit.
+    /// Each changed file once, staged or not: for counting files and marking them, not for the list.
+    var changedFiles: [FileChange] { status.changes }
+
+    /// Whether `change` goes into the next commit: in the staging-area mode, whether it is staged.
     func isIncluded(_ change: FileChange) -> Bool {
-        commitOverrides[change.path] ?? (change.kind != .untracked)
+        if isStaging { return change.stage == .staged }
+        return commitOverrides[change.path] ?? (change.kind != .untracked)
     }
 
     var includedChanges: [FileChange] { changes.filter(isIncluded) }
@@ -212,6 +223,7 @@ final class Project: Identifiable {
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
     func inclusion(_ change: FileChange) -> Inclusion {
         guard isIncluded(change) else { return .off }
+        if isStaging { return .on }
         return excludedLines[change.path]?.isEmpty == false ? .mixed : .on
     }
 
@@ -226,6 +238,11 @@ final class Project: Identifiable {
 
     /// Ticks or unticks whole files: lines picked in them before are forgotten.
     func setIncluded(_ included: Bool, _ changes: [FileChange]) {
+        // In the staging-area mode (#35) a tick is git's index: the store stages or unstages.
+        if isStaging {
+            onStage?(included, changes)
+            return
+        }
         var overrides = commitOverrides, excluded = excludedLines
         for change in changes {
             let standard = change.kind != .untracked
@@ -299,7 +316,7 @@ final class Project: Identifiable {
             guard let self else { return }
             do {
                 if self.gitDirectory == nil { self.gitDirectory = await Git.gitDirectory(in: self.url) }
-                let fresh = try await Git.status(in: self.url, gitDirectory: self.gitDirectory)
+                let fresh = try await Git.status(in: self.url, gitDirectory: self.gitDirectory, staging: self.usesStagingArea)
                 // A merge that stopped for conflicts has its commit message ready; it goes in the box, as in the IDE.
                 if fresh.operation == .merge, self.status.operation != .merge,
                    self.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -345,9 +362,20 @@ final class Project: Identifiable {
     // MARK: Requests
 
     func request(for change: FileChange, ignoreWhitespace: Bool) -> DiffRequest {
-        let base = change.kind == .conflicted ? conflictBase.rev : (status.isInitial ? Git.emptyTree : "HEAD")
-        return DiffRequest(root: url, path: change.path, oldPath: change.oldPath, kind: change.kind,
-                           source: .worktree(base: base), ignoreWhitespace: ignoreWhitespace)
+        let head = status.isInitial ? Git.emptyTree : "HEAD"
+        // The staging-area mode's halves (#35): HEAD against the index, and the index against the working tree.
+        switch change.stage {
+        case .staged:
+            return DiffRequest(root: url, path: change.path, oldPath: change.oldPath, kind: change.kind,
+                               source: .staged(base: head), ignoreWhitespace: ignoreWhitespace, indexVersion: change.indexHash)
+        case .unstaged where change.kind != .conflicted && change.kind != .untracked:
+            return DiffRequest(root: url, path: change.path, oldPath: nil, kind: change.kind,
+                               source: .worktree(base: Git.indexRev), ignoreWhitespace: ignoreWhitespace, indexVersion: change.indexHash)
+        default:
+            let base = change.kind == .conflicted ? conflictBase.rev : head
+            return DiffRequest(root: url, path: change.path, oldPath: change.oldPath, kind: change.kind,
+                               source: .worktree(base: base), ignoreWhitespace: ignoreWhitespace)
+        }
     }
 
     func request(for change: FileChange, in commit: Commit, ignoreWhitespace: Bool) -> DiffRequest {
@@ -436,14 +464,14 @@ final class Project: Identifiable {
             if let history = self.history {
                 let path = self.historyPaths[commit.hash] ?? history.path
                 if let file = files.first(where: { $0.path == path }) ?? files.first(where: { $0.oldPath == path || $0.path == history.path }) {
-                    self.selectedCommitFileID = ChangeRow.fileID(file.path)
+                    self.selectedCommitFileID = ChangeRow.fileID(file)
                     completion()
                     return
                 }
             }
-            let keep = self.selectedCommitFileID.flatMap { id in files.contains { ChangeRow.fileID($0.path) == id } ? id : nil }
+            let keep = self.selectedCommitFileID.flatMap { id in files.contains { ChangeRow.fileID($0) == id } ? id : nil }
             self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(changes: files, flat: false, filter: "", splitUnversioned: false)
-                .first.map { ChangeRow.fileID($0.path) }
+                .first.map { ChangeRow.fileID($0) }
             completion()
         }
     }
@@ -593,9 +621,9 @@ final class Project: Identifiable {
     func treeRows() -> [TreeRow] {
         guard let index = treeIndex else { return [] }
         if !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty {
-            return FileTree.rows(matches: treeMatches, changes: changes, ignored: index.ignoredFiles)
+            return FileTree.rows(matches: treeMatches, changes: changedFiles, ignored: index.ignoredFiles)
         }
-        return FileTree.rows(index: index, expanded: treeExpanded, changes: changes)
+        return FileTree.rows(index: index, expanded: treeExpanded, changes: changedFiles)
     }
 
     func updateTreeFilter() {

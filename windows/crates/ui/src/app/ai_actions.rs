@@ -106,7 +106,7 @@ impl App {
             }
         };
         if projects.is_empty() {
-            self.show_toast(l("Tick the files to commit", "先勾选要提交的文件"));
+            self.show_toast(super::staging_actions::nothing_to_commit_hint(self.settings.use_staging_area));
             return;
         }
         // What was just typed is part of what gets committed, so of what the message describes.
@@ -117,13 +117,14 @@ impl App {
             MessageTarget::Group(folder) if projects.len() > 1 => projects.iter().map(|m| self.group_title(*m, folder)).collect(),
             _ => Vec::new(),
         };
-        let work: Vec<(PathBuf, Vec<FileChange>, Vec<PartialFile>)> = projects
+        let work: Vec<(PathBuf, Vec<FileChange>, Vec<PartialFile>, bool)> = projects
             .iter()
             .filter_map(|m| {
                 let (whole, partial) = self.ticked_parts(*m);
-                self.project(*m).map(|p| (p.url.clone(), whole, partial))
+                self.project(*m).map(|p| (p.url.clone(), whole, partial, p.staging()))
             })
             .collect();
+        let staging = work.iter().any(|w| w.3);
         let Some(root) = work.first().map(|w| w.0.clone()) else { return };
         let cancel = CancelToken::new();
         let token = cancel.clone();
@@ -134,8 +135,10 @@ impl App {
         self.jobs.spawn(
             move || -> Result<String, RunError> {
                 let mut diffs = Vec::new();
-                for (number, (url, whole, partial)) in work.iter().enumerate() {
-                    let diff = commit::pending_diff(whole, partial, amend, url).map_err(|e| RunError::Failed { message: e.to_string(), output: String::new() })?;
+                for (number, (url, whole, partial, staged)) in work.iter().enumerate() {
+                    // In the staging-area mode (#35), what the index has is what goes in.
+                    let diff = if *staged { crate::core::staging::staged_diff(amend, url) } else { commit::pending_diff(whole, partial, amend, url) }
+                        .map_err(|e| RunError::Failed { message: e.to_string(), output: String::new() })?;
                     if diff.is_empty() {
                         continue;
                     }
@@ -146,7 +149,11 @@ impl App {
                 }
                 if diffs.is_empty() {
                     return Err(RunError::Failed {
-                        message: l("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"),
+                        message: if staging {
+                            l("What is staged has no changes to describe.", "暂存区里没有可描述的改动。")
+                        } else {
+                            l("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。")
+                        },
                         output: String::new(),
                     });
                 }

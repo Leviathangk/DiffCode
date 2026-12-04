@@ -143,8 +143,9 @@ impl App {
             self.focus_commit_message();
             return;
         }
+        let staging = p.staging();
         if targets.is_empty() && !amend {
-            self.show_toast(l("Tick the files to commit", "先勾选要提交的文件"));
+            self.show_toast(super::staging_actions::nothing_to_commit_hint(staging));
             return;
         }
         // What was just typed is part of what gets committed.
@@ -152,7 +153,7 @@ impl App {
             return;
         }
         // Files with lines left out go in part; the rest as they are.
-        let (whole, partial) = self.ticked_parts(id);
+        let (whole, partial) = if staging { (Vec::new(), Vec::new()) } else { self.ticked_parts(id) };
         let url = self.project(id).expect("project").url.clone();
         self.project_mut(id).expect("project").is_committing = true;
         let partial_count = partial.len();
@@ -160,7 +161,10 @@ impl App {
         let text = message.clone();
         self.jobs.spawn(
             move || {
-                if partial.is_empty() {
+                if staging {
+                    // The staging-area mode (#35): what the index has, as `git commit` takes it.
+                    crate::core::staging::commit_index(&text, amend, &url)
+                } else if partial.is_empty() {
                     commit::commit(&text, &targets, amend, &url)
                 } else {
                     commit::commit_partial(&text, &whole, &partial, amend, &url)
@@ -193,6 +197,7 @@ impl App {
                     let next = if amend { draft.map(|d| d.0).unwrap_or_default() } else { String::new() };
                     p.commit_message.set_text(&next);
                 }
+                app.drop_staging_undo(id);
                 app.after_history_changed(id);
                 let n = result.file_count;
                 let files = if n == 1 { l("1 file", "1 个文件") } else { lf!("{n} files", "{n} 个文件") };
@@ -234,7 +239,8 @@ impl App {
             return;
         }
         let p = self.project(id).expect("project");
-        let targets = p.included_changes();
+        // In the staging-area mode (#35) the merge takes what is staged, and nothing else.
+        let targets = if p.staging() { Vec::new() } else { p.included_changes() };
         let url = p.url.clone();
         self.project_mut(id).expect("project").is_committing = true;
         let text = message.clone();
@@ -252,6 +258,7 @@ impl App {
                         if p.commit_message.text == message {
                             p.commit_message.set_text("");
                         }
+                        app.drop_staging_undo(id);
                         app.after_history_changed(id);
                         let hash = result.short_hash().to_string();
                         app.show_toast(lf!("Merge committed · {hash}", "合并已提交 · {hash}"));
@@ -325,8 +332,8 @@ impl App {
         if targets.is_empty() {
             return;
         }
-        let Some(p) = self.project_mut(id) else { return };
+        let Some(p) = self.project(id) else { return };
         let all_on = targets.iter().all(|c| p.inclusion(c) == Inclusion::On);
-        p.set_included(!all_on, &targets);
+        self.set_ticked(vec![(id, targets)], !all_on);
     }
 }

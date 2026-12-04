@@ -153,6 +153,10 @@ pub struct Record {
     pub restage_absent: Vec<String>,
     /// Where this record's copies live.
     pub directory: Option<PathBuf>,
+    /// More of them, when one operation was made of two.
+    pub more_directories: Vec<PathBuf>,
+    /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
+    pub index: Option<Box<crate::staging::IndexSnapshot>>,
 }
 
 impl Record {
@@ -161,7 +165,7 @@ impl Record {
     }
 
     pub fn discard(&self) {
-        if let Some(dir) = &self.directory {
+        for dir in self.directory.iter().chain(self.more_directories.iter()) {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -237,7 +241,7 @@ fn copy_into(source: &Path, directory: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Copies a file, or a symbolic link as a link.
-fn copy_file(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_file(source: &Path, target: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(source)?;
     if meta.file_type().is_symlink() {
         #[cfg(unix)]
@@ -472,6 +476,18 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
             _ => skipped += 1,
         }
     }
+    if let Some(index) = &record.index {
+        // The index as it was, where nothing has changed it since.
+        let (given, left) = crate::staging::restore_index(index, &record.root);
+        skipped += left;
+        for path in given {
+            if !restored.iter().any(|(p, _)| *p == path) {
+                let now = stamp(&join_repo_path(&record.root, &path));
+                restored.push((path, now));
+            }
+        }
+        return (restored, skipped);
+    }
     let present: Vec<String> =
         record.restage_present.iter().filter(|p| stamp(&join_repo_path(&record.root, p)).is_some()).cloned().collect();
     let absent: Vec<String> =
@@ -643,6 +659,7 @@ pub(crate) mod tests {
             kind: Some(ChangeKind::Modified),
             source: Source::Worktree { base: "HEAD".into() },
             ignore_whitespace: false,
+            index_version: None,
         };
         let doc = diff::load(&request);
         assert_eq!(doc.hunks().len(), 2);

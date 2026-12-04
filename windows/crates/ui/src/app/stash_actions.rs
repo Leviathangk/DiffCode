@@ -25,14 +25,14 @@ impl App {
             self.show_toast(lf!("Finish or abort the {command} first", "请先完成或中止当前的 {command}"));
             return;
         }
-        if p.changes().is_empty() {
+        if p.changed_files().is_empty() {
             self.show_toast(l("No local changes to stash", "没有可暂存的本地改动"));
             return;
         }
-        let untracked = p.changes().iter().filter(|c| c.kind == ChangeKind::Untracked).count();
-        let total = p.changes().len();
+        let untracked = p.changed_files().iter().filter(|c| c.kind == ChangeKind::Untracked).count();
+        let total = p.changed_files().len();
         let head = p.status.branch.clone().unwrap_or_else(|| p.status.short_head());
-        let changes = p.changes().to_vec();
+        let changes = p.changed_files().to_vec();
         if !self.viewer.save_edits() {
             return;
         }

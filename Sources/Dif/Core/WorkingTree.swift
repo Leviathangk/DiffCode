@@ -88,9 +88,13 @@ enum WorkingTree {
         var restageAbsent: [String] = []
         /// Where this record's copies live.
         var directory: URL?
+        /// More of them, when one operation was made of two.
+        var moreDirectories: [URL] = []
+        /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
+        var index: IndexSnapshot?
 
         func discard() {
-            if let directory { try? FileManager.default.removeItem(at: directory) }
+            for directory in [directory].compactMap({ $0 }) + moreDirectories { try? FileManager.default.removeItem(at: directory) }
         }
     }
 
@@ -338,6 +342,16 @@ enum WorkingTree {
             } catch {
                 skipped += 1
             }
+        }
+        if let index = record.index {
+            // The index as it was, where nothing has changed it since.
+            let now = (try? await indexEntries(Array(index.after.keys), in: record.root)) ?? [:]
+            let untouched = index.before.filter { path, _ in now[path] == index.after[path] }
+            skipped += index.before.count - untouched.count
+            if (try? await setIndexEntries(untouched, in: record.root)) != nil {
+                for path in untouched.keys where restored[path] == nil { restored[path] = .some(stamp(record.root.appendingPathComponent(path))) }
+            }
+            return (restored, skipped)
         }
         let present = record.restagePresent.filter { stamp(record.root.appendingPathComponent($0)) != nil }
         let absent = record.restageAbsent.filter { stamp(record.root.appendingPathComponent($0)) == nil }

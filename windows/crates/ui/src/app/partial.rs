@@ -45,8 +45,10 @@ impl App {
         if let Some(id) = self.selected {
             if let Some(change) = self.pickable_change(id) {
                 let p = self.project(id).expect("project");
+                // In the staging-area mode (#35) a diff is all staged or all not: the ticks say which.
                 let mut value = CommitTicks { included: p.is_included(&change), ..Default::default() };
-                for line in p.excluded_lines.get(&change.path).into_iter().flatten() {
+                let excluded = if p.staging() { None } else { p.excluded_lines.get(&change.path) };
+                for line in excluded.into_iter().flatten() {
                     if line.removed {
                         value.removed.insert(line.line);
                     } else {
@@ -90,6 +92,10 @@ impl App {
         let Some(hunk) = document.hunks().get(index) else { return };
         let lines = change_lines(std::slice::from_ref(hunk), document);
         let p = self.project(id).expect("project");
+        if p.staging() {
+            self.move_staging_lines(id, lines, change, true);
+            return;
+        }
         let mut excluded = p.excluded_lines.get(&change.path).cloned().unwrap_or_default();
         if !p.is_included(&change) {
             let all = change_lines(document.hunks(), document);
@@ -139,6 +145,13 @@ impl App {
         let Some(id) = self.selected else { return };
         let Some(change) = self.pickable_change(id) else { return };
         let Some(lines) = self.selected_change_lines() else { return };
+        if self.project(id).is_some_and(|p| p.staging()) {
+            // Lines of an unstaged change can only go in, those of a staged one only come out.
+            if included != change.is_staged() {
+                self.move_staging_lines(id, lines, change, false);
+            }
+            return;
+        }
         let document = self.viewer.document().expect("document");
         let all = change_lines(document.hunks(), document);
         let p = self.project(id).expect("project");
@@ -157,6 +170,18 @@ impl App {
         let Some(change) = self.pickable_change(id) else { return false };
         let Some(document) = self.viewer.document() else { return false };
         let p = self.project(id).expect("project");
+        if p.staging() {
+            let staged = change.is_staged();
+            if self.selected_change_lines().is_some() {
+                let title = if staged { l("Unstage Selected Lines", "取消暂存选中的行") } else { l("Stage Selected Lines", "暂存选中的行") };
+                items.push(MenuItem::new(title, move |app| app.set_selected_lines(!staged)));
+                return true;
+            }
+            let Some(index) = self.context_hunk.filter(|i| *i < document.hunks().len()) else { return false };
+            let title = if staged { l("Unstage This Change", "取消暂存这一处变更") } else { l("Stage This Change", "暂存这一处变更") };
+            items.push(MenuItem::new(title, move |app| app.toggle_commit_hunk(index)));
+            return true;
+        }
         let excluded = if p.is_included(&change) { Some(p.excluded_lines.get(&change.path).cloned().unwrap_or_default()) } else { None };
         let is_out = |line: &ChangeLine| excluded.as_ref().is_none_or(|e| e.contains(line));
         if let Some(lines) = self.selected_change_lines() {

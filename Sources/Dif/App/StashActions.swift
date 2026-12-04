@@ -10,8 +10,8 @@ extension AppStore {
             showToast(L("Finish or abort the \(operation.command) first", "请先完成或中止当前的 \(operation.command)"))
             return
         }
-        let untracked = project.changes.filter { $0.kind == .untracked }.count
-        guard !project.changes.isEmpty else {
+        let untracked = project.changedFiles.filter { $0.kind == .untracked }.count
+        guard !project.changedFiles.isEmpty else {
             showToast(L("No local changes to stash", "没有可暂存的本地改动"))
             return
         }
@@ -28,7 +28,7 @@ extension AppStore {
             // With nothing else changed, the new files are all there is to stash.
             request.option = .init(title: untracked == 1 ? L("Include 1 new file", "包括 1 个新文件（未跟踪）")
                                                          : L("Include \(untracked) new files", "包括 \(untracked) 个新文件（未跟踪）"),
-                                   isOn: untracked == project.changes.count)
+                                   isOn: untracked == project.changedFiles.count)
         }
         request.onAnswer = { [weak self] answer in
             self?.stash(message: answer.text, includeUntracked: answer.option, in: project)

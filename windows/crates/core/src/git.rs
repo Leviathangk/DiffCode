@@ -18,6 +18,8 @@ use crate::wsl;
 
 /// SHA of git's well-known empty tree; used as the base of a repo with no commits.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/// What the index has (stage 0), as a revision before a path: `:0:path`.
+pub const INDEX_REV: &str = ":0";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -671,11 +673,51 @@ pub struct FileChange {
     pub is_submodule: bool,
     pub additions: Option<usize>,
     pub deletions: Option<usize>,
+    /// In the staging-area mode (#35), which half of the change this is: what the index has against HEAD (staged), or
+    /// the working tree against the index (unstaged). None in the usual list, where it is the working tree against HEAD.
+    pub stage: Option<Stage>,
+    /// `git status`'s two columns: the index against HEAD (X) and the working tree against the index (Y).
+    pub index_state: char,
+    pub worktree_state: char,
+    /// The blob the index has for the file: it changes when only the index does.
+    pub index_hash: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stage {
+    Staged,
+    Unstaged,
 }
 
 impl FileChange {
     pub fn new(path: impl Into<String>, old_path: Option<String>, kind: ChangeKind) -> Self {
-        FileChange { path: path.into(), old_path, kind, is_submodule: false, additions: None, deletions: None }
+        FileChange {
+            path: path.into(),
+            old_path,
+            kind,
+            is_submodule: false,
+            additions: None,
+            deletions: None,
+            stage: None,
+            index_state: ' ',
+            worktree_state: ' ',
+            index_hash: None,
+        }
+    }
+
+    pub fn is_staged(&self) -> bool {
+        self.stage == Some(Stage::Staged)
+    }
+
+    /// The two columns of a status entry, "." standing for no change, and the index's blob of it.
+    fn set_columns(&mut self, xy: &str, hash: &str) {
+        let chars: Vec<char> = xy.chars().collect();
+        if chars.len() != 2 {
+            return;
+        }
+        self.index_state = if chars[0] == '.' { ' ' } else { chars[0] };
+        self.worktree_state = if chars[1] == '.' { ' ' } else { chars[1] };
+        self.index_hash = Some(hash.to_string());
     }
 
     pub fn name(&self) -> &str {
@@ -696,6 +738,13 @@ pub struct RepoStatus {
     pub behind: usize,
     pub is_initial: bool,
     pub changes: Vec<FileChange>,
+    /// The staging-area mode's two lists (#35), when they were asked for: `changes` split into what is staged and what
+    /// is not, a file with both in each.
+    pub staged: Vec<FileChange>,
+    pub unstaged: Vec<FileChange>,
+    /// `staged` then `unstaged`, the list the staging-area mode shows; `is_split` when they were asked for.
+    pub split: Vec<FileChange>,
+    pub is_split: bool,
     /// A merge, rebase, cherry-pick or revert that stopped for the user.
     pub operation: Option<RepoOperation>,
 }
@@ -711,15 +760,92 @@ impl RepoStatus {
 }
 
 pub fn status(dir: &Path, git_directory: Option<&Path>) -> Result<RepoStatus> {
+    status_with(dir, git_directory, false)
+}
+
+/// `staging`: also split the changes into staged and unstaged ones, for the staging-area mode (#35).
+pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> Result<RepoStatus> {
     let data = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
     let mut status = parse_status(&data);
     if let Some(gd) = git_directory {
         status.operation = remote::operation(gd);
     }
+    status.is_split = staging;
     if !status.changes.is_empty() {
         apply_numstat(&mut status, dir);
+        if staging {
+            let (staged, unstaged) = staging_entries(&status.changes);
+            status.staged = staged;
+            status.unstaged = unstaged;
+            apply_staging_numstat(&mut status, dir);
+            status.split = status.staged.iter().chain(status.unstaged.iter()).cloned().collect();
+        }
     }
     Ok(status)
+}
+
+/// The staging-area mode's lists (#35): a change whose index differs from HEAD is staged, one whose working tree
+/// differs from the index is not, and a file with both is in each. Each takes the kind of its own column.
+/// New and conflicted files are unstaged.
+pub fn staging_entries(changes: &[FileChange]) -> (Vec<FileChange>, Vec<FileChange>) {
+    let mut staged = Vec::new();
+    let mut unstaged = Vec::new();
+    for change in changes {
+        if matches!(change.kind, ChangeKind::Untracked | ChangeKind::Conflicted) {
+            let mut item = change.clone();
+            item.stage = Some(Stage::Unstaged);
+            unstaged.push(item);
+            continue;
+        }
+        let mut entry = change.clone();
+        entry.additions = None;
+        entry.deletions = None;
+        if change.index_state != ' ' {
+            let mut item = entry.clone();
+            item.stage = Some(Stage::Staged);
+            item.kind = match change.index_state {
+                'A' | 'C' => ChangeKind::Added,
+                'D' => ChangeKind::Deleted,
+                'R' => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            if item.kind != ChangeKind::Renamed {
+                item.old_path = None;
+            }
+            staged.push(item);
+        }
+        if change.worktree_state != ' ' {
+            let mut item = entry;
+            item.stage = Some(Stage::Unstaged);
+            item.old_path = None;
+            item.kind = match change.worktree_state {
+                'D' => ChangeKind::Deleted,
+                // Added with `git add -N`: the index has the path, empty.
+                'A' => ChangeKind::Added,
+                _ => ChangeKind::Modified,
+            };
+            unstaged.push(item);
+        }
+    }
+    (staged, unstaged)
+}
+
+fn apply_staging_numstat(status: &mut RepoStatus, dir: &Path) {
+    // Without HEAD, `--cached` compares with nothing, as the first commit will.
+    let staged = run(dir, ["diff", "--cached", "--numstat", "-z", "-M"]).map(|d| parse_numstat(&d)).unwrap_or_default();
+    let unstaged = run(dir, ["diff", "--numstat", "-z"]).map(|d| parse_numstat(&d)).unwrap_or_default();
+    for change in status.staged.iter_mut() {
+        if let Some(&(a, d)) = staged.get(&change.path) {
+            change.additions = Some(a);
+            change.deletions = Some(d);
+        }
+    }
+    for change in status.unstaged.iter_mut().filter(|c| c.kind != ChangeKind::Untracked) {
+        if let Some(&(a, d)) = unstaged.get(&change.path) {
+            change.additions = Some(a);
+            change.deletions = Some(d);
+        }
+    }
 }
 
 /// Parses `git status --porcelain=v2 --branch -z`.
@@ -770,6 +896,7 @@ pub fn parse_status(data: &[u8]) -> RepoStatus {
                 }
                 let mut c = FileChange::new(f[8].clone(), None, kind_from_xy(&f[1]));
                 c.is_submodule = f[2].starts_with('S');
+                c.set_columns(&f[1], &f[7]);
                 status.changes.push(c);
             }
             '2' => {
@@ -791,6 +918,7 @@ pub fn parse_status(data: &[u8]) -> RepoStatus {
                 }
                 let mut c = FileChange::new(f[9].clone(), old, k);
                 c.is_submodule = f[2].starts_with('S');
+                c.set_columns(&f[1], &f[7]);
                 status.changes.push(c);
             }
             'u' => {
@@ -799,10 +927,14 @@ pub fn parse_status(data: &[u8]) -> RepoStatus {
                 if f.len() != 11 {
                     continue;
                 }
-                status.changes.push(FileChange::new(f[10].clone(), None, ChangeKind::Conflicted));
+                let mut c = FileChange::new(f[10].clone(), None, ChangeKind::Conflicted);
+                (c.index_state, c.worktree_state) = ('U', 'U');
+                status.changes.push(c);
             }
             '?' => {
-                status.changes.push(FileChange::new(token.get(2..).unwrap_or("").to_string(), None, ChangeKind::Untracked));
+                let mut c = FileChange::new(token.get(2..).unwrap_or("").to_string(), None, ChangeKind::Untracked);
+                (c.index_state, c.worktree_state) = ('?', '?');
+                status.changes.push(c);
             }
             _ => {}
         }
@@ -1087,14 +1219,16 @@ pub fn blob(rev: &str, path: &str, dir: &Path) -> Option<Vec<u8>> {
     run(dir, ["cat-file".to_string(), "blob".to_string(), format!("{rev}:{path}")]).ok()
 }
 
-/// Every tracked and untracked-but-not-ignored file, relative to the repository root.
+/// Every tracked and untracked-but-not-ignored file, relative to the repository root. A file whose deletion is staged is
+/// no longer in the index but is still a change: it is listed too, as one deleted only on disk is.
 pub fn list_files(dir: &Path) -> Vec<String> {
     let Ok(data) = run(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) else {
         return Vec::new();
     };
+    let deleted = run(dir, ["diff", "--cached", "--name-only", "--diff-filter=D", "-M", "-z"]).unwrap_or_default();
     let mut seen = HashSet::new();
     let mut files = Vec::new();
-    for token in data.split(|&b| b == 0).filter(|t| !t.is_empty()) {
+    for token in data.split(|&b| b == 0).chain(deleted.split(|&b| b == 0)).filter(|t| !t.is_empty()) {
         let path = String::from_utf8_lossy(token).into_owned();
         if seen.insert(path.clone()) {
             files.push(path);

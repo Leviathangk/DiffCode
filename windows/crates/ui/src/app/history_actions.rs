@@ -8,7 +8,7 @@ use super::project::{Comparison, ComparisonEnd, HistoryFilter, ProjectId, Projec
 use super::{App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
 use crate::core::diff::{join_repo_path, DiffRequest, Side, Source};
-use crate::core::git::{ChangeKind, Commit, FileChange, EMPTY_TREE};
+use crate::core::git::{ChangeKind, Commit, FileChange, EMPTY_TREE, INDEX_REV};
 use crate::core::history;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -185,7 +185,8 @@ impl App {
                     return Some(HistoryFilter { path: head_path, lines: None, rev: "HEAD".into() });
                 };
                 let Source::Worktree { base } = &request.source else { return None };
-                if base == EMPTY_TREE {
+                // The index's lines (#35) are in no commit to start a history from.
+                if base == EMPTY_TREE || base == INDEX_REV {
                     return None;
                 }
                 if side == Side::Left {
@@ -202,6 +203,19 @@ impl App {
                 let doc = self.viewer.document()?;
                 let mapped = history::old_lines_for_new(range, doc.hunks(), doc.left.len())?;
                 Some(HistoryFilter { path: head_path, lines: one_based(mapped), rev: "HEAD".into() })
+            }
+            Source::Staged { base } => {
+                if request.kind == Some(ChangeKind::Added) {
+                    return None;
+                }
+                let path = request.old_path.clone().unwrap_or(request.path.clone());
+                let Some((side, range)) = lines else {
+                    return Some(HistoryFilter { path, lines: None, rev: "HEAD".into() });
+                };
+                if side != Side::Left || base == EMPTY_TREE {
+                    return None;
+                }
+                Some(HistoryFilter { path, lines: one_based(range), rev: base.clone() })
             }
             Source::Commit { hash, parent } => {
                 let Some((side, range)) = lines else {
@@ -351,7 +365,7 @@ impl App {
         }
         let Some(comparison) = p.comparison.clone() else { return };
         let Some(sel) = p.compare_selected_id.clone() else { return };
-        let Some(change) = p.compare_changes.iter().find(|c| ChangeRow::file_id(&c.path) == sel).cloned() else { return };
+        let Some(change) = p.compare_changes.iter().find(|c| ChangeRow::change_id(c) == sel).cloned() else { return };
         if p.browsed_path.as_deref() != Some(change.path.as_str()) {
             self.project_mut(id).expect("project").browsed_path = None;
         }
@@ -379,7 +393,7 @@ impl App {
             if !sel.starts_with("f:") {
                 return; // a folder or group row; leave the viewer alone
             }
-            if let Some(change) = p.compare_changes.iter().find(|c| ChangeRow::file_id(&c.path) == sel).cloned() {
+            if let Some(change) = p.compare_changes.iter().find(|c| ChangeRow::change_id(c) == sel).cloned() {
                 self.show_compared(&change, &comparison, id);
                 return;
             }
@@ -390,7 +404,7 @@ impl App {
         }
         let ordered = change_tree::ordered_files(&p.compare_changes, self.settings.flat_list, &p.filter.text, true);
         if let Some(first) = ordered.first().cloned() {
-            self.project_mut(id).expect("project").compare_selected_id = Some(ChangeRow::file_id(&first.path));
+            self.project_mut(id).expect("project").compare_selected_id = Some(ChangeRow::change_id(&first));
             self.show_compared(&first, &comparison, id);
         } else if !p.is_loading_compare {
             self.project_mut(id).expect("project").compare_selected_id = None;
@@ -496,9 +510,10 @@ impl App {
 /// compared with another commit. Their history is counted from HEAD all the same, so that it lists the commits after
 /// that one too.
 pub fn counts_in_head(request: &DiffRequest, side: Side) -> bool {
-    match request.source {
+    match &request.source {
         Source::File => true,
-        Source::Worktree { .. } => side == Side::Right && !request.is_against_head(),
-        Source::Commit { .. } => false,
+        // The working tree beside the index (#35) is still the working tree.
+        Source::Worktree { base } => side == Side::Right && (!request.is_against_head() || base == INDEX_REV),
+        Source::Commit { .. } | Source::Staged { .. } => false,
     }
 }

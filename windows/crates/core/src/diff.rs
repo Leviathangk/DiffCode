@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use crate::git::{self, ChangeKind, EMPTY_TREE};
+use crate::git::{self, ChangeKind, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
 use crate::remote::ConflictBase;
 use crate::syntax::{self, LanguageSpec, State, SyntaxSpan};
@@ -821,8 +821,10 @@ pub fn myers_matches<T: PartialEq>(a: &[T], b: &[T], max_edits: usize) -> Option
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// `base` (normally HEAD) against the working tree.
+    /// `base` (normally HEAD; the index for an unstaged change, #35) against the working tree.
     Worktree { base: String },
+    /// `base` (HEAD) against what the index has: a staged change (#35). Neither side is the working tree.
+    Staged { base: String },
     /// A commit against its first parent (None for a root commit).
     Commit { hash: String, parent: Option<String> },
     /// A plain file from the working tree, no comparison.
@@ -837,12 +839,21 @@ pub struct DiffRequest {
     pub kind: Option<ChangeKind>,
     pub source: Source,
     pub ignore_whitespace: bool,
+    /// The index's blob of the file when a side is the index (#35): a request for the same file asks again when only
+    /// the index changed.
+    pub index_version: Option<String>,
 }
 
 impl DiffRequest {
-    /// A local change as the Changes list has it: the working tree against HEAD, not against another commit.
+    /// A local change as the Changes list has it: the working tree against HEAD, or against the index in the
+    /// staging-area mode; not against another commit.
     pub fn is_against_head(&self) -> bool {
-        matches!(&self.source, Source::Worktree { base } if base == "HEAD" || base == EMPTY_TREE)
+        matches!(&self.source, Source::Worktree { base } if base == "HEAD" || base == EMPTY_TREE || base == INDEX_REV)
+    }
+
+    /// A staged change (#35): HEAD against the index.
+    pub fn is_staged(&self) -> bool {
+        matches!(self.source, Source::Staged { .. })
     }
 
     pub fn full_path(&self) -> PathBuf {
@@ -956,6 +967,8 @@ fn build(request: &DiffRequest) -> DiffDocument {
             // A commit compared with is named by its short hash, as in a commit's own diff.
             left_title = if base == EMPTY_TREE {
                 l("Empty", "空")
+            } else if base == INDEX_REV {
+                l("Staged", "暂存区")
             } else if base == ConflictBase::Base.rev() {
                 l("Base (common ancestor)", "共同祖先")
             } else if base == ConflictBase::Incoming.rev() {
@@ -970,6 +983,18 @@ fn build(request: &DiffRequest) -> DiffDocument {
             } else {
                 l("Working Tree", "工作区")
             };
+        }
+        Source::Staged { base } => {
+            let has_old = request.kind != Some(ChangeKind::Added) && base != EMPTY_TREE;
+            let has_new = request.kind != Some(ChangeKind::Deleted);
+            let old_path = request.old_path.as_deref().unwrap_or(&request.path);
+            (old_data, new_data) = std::thread::scope(|s| {
+                let old = s.spawn(|| if has_old { git::blob(base, old_path, root) } else { None });
+                let new = if has_new { git::blob(INDEX_REV, &request.path, root) } else { None };
+                (old.join().unwrap_or(None), new)
+            });
+            left_title = if base == EMPTY_TREE { l("Empty", "空") } else { base.clone() };
+            right_title = l("Staged", "暂存区");
         }
         Source::Commit { hash, parent } => {
             let has_old = request.kind != Some(ChangeKind::Added) && parent.is_some();
@@ -1406,6 +1431,7 @@ mod tests {
             kind: Some(ChangeKind::Modified),
             source: Source::Worktree { base: "HEAD".into() },
             ignore_whitespace: false,
+            index_version: None,
         });
         assert!(matches!(doc.content, Content::Text), "{:?}", doc.content);
         assert_eq!(doc.hunks().len(), 1);

@@ -12,7 +12,7 @@ struct GroupPanel: View {
         let members = store.groupProjects(folder)
         let info = store.groupMembers(folder, projects: members)
         let rows = store.groupRows(info)
-        let total = members.reduce(0) { $0 + $1.changes.count }
+        let total = members.reduce(0) { $0 + $1.changedFiles.count }
         VStack(spacing: 0) {
             tabs(total: total)
             Rectangle().fill(Color.difHairline).frame(height: 1)
@@ -60,7 +60,7 @@ struct GroupPanel: View {
                                 store.groupEditTargets(for: row, in: folder).flatMap { $0.project.existingURLs($0.files) }
                             }) { row, _, _ in
             ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: ticks[row.id],
-                          onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) }) {
+                          staging: store.settings.useStagingArea, onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) }) {
                 store.toggleGroupRow(row)
             }
         }
@@ -199,11 +199,12 @@ struct GroupCommitPanel: View {
         let picked = members.filter { !$0.includedChanges.isEmpty }
         let included = picked.reduce(0) { $0 + $1.includedChanges.count }
         let total = members.reduce(0) { $0 + $1.changes.count }
+        // In the staging-area mode (#35) lines left out are the index's business: its counts are exact.
         let partial = picked.reduce(0) { sum, project in
-            sum + project.includedChanges.filter { project.excludedLines[$0.path]?.isEmpty == false }.count
+            project.isStaging ? sum : sum + project.includedChanges.filter { project.excludedLines[$0.path]?.isEmpty == false }.count
         }
         let (added, deleted) = picked.reduce((0, 0)) { sum, project in
-            let out = project.includedChanges.compactMap { project.excludedLines[$0.path] }
+            let out = project.isStaging ? [] : project.includedChanges.compactMap { project.excludedLines[$0.path] }
             let outAdded = out.reduce(0) { $0 + $1.filter { !$0.removed }.count }, outRemoved = out.reduce(0) { $0 + $1.filter(\.removed).count }
             let add = max(0, project.includedChanges.reduce(0) { $0 + ($1.additions ?? 0) } - outAdded)
             let del = max(0, project.includedChanges.reduce(0) { $0 + ($1.deletions ?? 0) } - outRemoved)
@@ -279,15 +280,19 @@ struct GroupCommitPanel: View {
     }
 
     private func summary(included: Int, total: Int, repositories: Int, partial: Int) -> String {
-        var text = L("\(included) of \(total) files to commit", "将提交 \(included) / \(total) 个文件")
+        var text = store.settings.useStagingArea
+            ? L("\(included) staged files to commit", "已暂存 \(included) 个文件，将提交")
+            : L("\(included) of \(total) files to commit", "将提交 \(included) / \(total) 个文件")
         if repositories > 1 { text += L(" · \(repositories) repositories", " · \(repositories) 个仓库") }
         if partial > 0 { text += L(" · \(partial) in part", " · \(partial) 个部分提交") }
         return text
     }
 
     private func help(included: Int, message: String) -> String {
-        if included == 0 { return L("Tick the files to commit", "先勾选要提交的文件") }
+        let staging = store.settings.useStagingArea
+        if included == 0 { return store.nothingToCommitHint(staging: staging) }
         if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return L("Write a commit message first", "先写提交说明") }
-        return L("Commit the ticked files, in each repository they are in (⌘↩)", "在各自的仓库里提交勾选的文件 (⌘↩)")
+        return staging ? L("Commit what is staged, in each repository (⌘↩)", "在各个仓库里提交暂存区里的内容 (⌘↩)")
+                       : L("Commit the ticked files, in each repository they are in (⌘↩)", "在各自的仓库里提交勾选的文件 (⌘↩)")
     }
 }
