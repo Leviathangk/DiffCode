@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.10.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.10.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>可以用 git 的暂存区提交了。</b>在「设置 → 提交的内容」里选「暂存区」：列表分成「已暂存」和「未暂存」，勾选就是 <code>git add</code>，diff 里可以暂存单处改动或选中的几行，「提交」提交暂存区里的内容。每一步都能 <kbd>⌘Z</kbd> 撤销。默认仍是「勾选的文件」，和以前一样。</li>
+  <li><b>领先 / 落后一目了然。</b>分支领先或落后于上游时，「变更」列表顶部显示「↑2 待推送 ↓1 待拉取」，旁边就是「拉取」和「推送」。</li>
+</ul>
+
+<h3>改进</h3>
+<ul>
+  <li>暂存了删除的文件，文件树里照样显示它。</li>
+  <li>提交框较窄时，「撤销 &lt;提交&gt;」缩成一个箭头，不再挤压「提交」按钮。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Commit from git's staging area if you prefer.</b> Set Settings → Commit takes to <i>Staging area</i>: the list splits into Staged and Unstaged, a tick runs <code>git add</code>, the diff stages single changes or selected lines, and Commit takes what is staged. Every step can be undone with <kbd>⌘Z</kbd>. Ticked files stay the default, as before.</li>
+  <li><b>Ahead and behind at a glance.</b> When your branch is ahead of or behind its upstream, the top of the Changes list says "↑2 to push ↓1 to pull", with Pull and Push beside it.</li>
+</ul>
+
+<h3>Improved</h3>
+<ul>
+  <li>A file whose deletion is staged stays in the file tree.</li>
+  <li>In a narrow commit box, "Undo &lt;commit&gt;" shrinks to its arrow instead of squeezing the Commit button.</li>
+</ul>
+</body>
+</html>
