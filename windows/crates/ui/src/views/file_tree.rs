@@ -31,7 +31,12 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let b = t.s(26.0);
     let collapse = Rect::new(top.right() - t.s(6.0) - b, top.y + t.s(9.0), b, t.s(24.0));
     let locate = collapse.offset(-(b + t.s(1.0)), 0.0);
-    let field_rect = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), locate.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    let ignored = locate.offset(-(b + t.s(1.0)), 0.0);
+    let field_rect = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), ignored.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    let showing = app.settings.show_ignored_files;
+    if icon_button(ui, Id::new("tree-ignored"), ignored, Icon::Eye, &l("Show Ignored Files", "显示被忽略的文件"), true, showing).clicked {
+        app.toggle_ignored_files();
+    }
     let follow = app.settings.follow_file;
     let r = icon_button(ui, Id::new("tree-locate"), locate, Icon::Target, &l("Select Opened File (Alt+F1)", "定位当前文件 (Alt+F1)"), true, follow);
     if r.clicked {
@@ -273,7 +278,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
         let root = p.url.clone();
         items.push(app.open_in_editor_item(&root, &row.path));
-        if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Untracked | ChangeKind::Added)) {
+        if !row.ignored && !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Untracked | ChangeKind::Added)) {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
@@ -359,7 +364,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
             ui.label_with(b, &text, font, color, Align::Center, Overflow::Clip);
             end = b.x - t.s(4.0);
         }
-        // "app/src/main" keeps its last folder at full strength and lets the rest recede.
+        // "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder recedes whole.
         let name_x = x + slot + t.s(5.0);
         let lead = row.name.rfind('/').map_or(0, |i| i + 1);
         let mut style = TextStyle::new(t.font_w(12.5, Weight::Medium));
@@ -367,7 +372,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
         style.overflow = Overflow::EllipsisMiddle;
         let runs = if lead > 0 { vec![ColorRun { range: 0..lead as u32, color: t.text3 }] } else { Vec::new() };
         let layout = ui.layout(TextRequest { text: std::sync::Arc::from(row.name.as_str()), style, runs, bold_ranges: Vec::new() });
-        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), t.text, Align::Left);
+        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), if row.ignored { t.text3 } else { t.text }, Align::Left);
         return;
     }
     components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
@@ -379,7 +384,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
     }
     let name_x = x + slot + t.s(5.0);
     let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });
-    let base = t.status(row.change.as_ref().map(|c| c.kind));
+    let base = if row.ignored { t.text3 } else { t.status(row.change.as_ref().map(|c| c.kind)) };
     let offset = row.path.len() - row.name.len();
     let name_w = ui.text_width(&row.name, font).ceil().min((end - name_x).max(0.0));
     let layout = components::fuzzy_label(ui, Rect::new(name_x, rect.y, name_w + 1.0, rect.h), &row.name, &row.positions, offset, base, font, Overflow::EllipsisMiddle);

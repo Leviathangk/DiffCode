@@ -229,6 +229,8 @@ pub struct Project {
     tree_filter_generation: u64,
     /// Set while the window is hidden; the refresh runs when it comes back.
     pub needs_refresh_when_visible: bool,
+    /// The tree lists ignored files too (Show Ignored Files).
+    pub shows_ignored: bool,
 }
 
 impl Project {
@@ -316,6 +318,7 @@ impl Project {
             tree_reload_queued: false,
             tree_stamp: None,
             tree_force_reload: false,
+            shows_ignored: false,
             tree_filter_generation: 0,
             needs_refresh_when_visible: false,
         }
@@ -884,14 +887,17 @@ impl Project {
             return;
         }
         let stamp = self.listing_stamp();
-        if self.tree_index.is_some() && !self.tree_force_reload && Some(&stamp) == self.tree_stamp.as_ref() {
+        let current = self.tree_index.is_some() && !self.tree_force_reload && Some(&stamp) == self.tree_stamp.as_ref();
+        // An ignored file coming or going changes nothing git reports: while they show, they are listed again (that
+        // listing stops at folders ignored as a whole, so it is cheap).
+        if current && !self.shows_ignored {
             return;
         }
         if self.tree_running {
             self.tree_reload_queued = true;
             return;
         }
-        if self.tree_index.is_some() {
+        if self.tree_index.is_some() && !current {
             self.file_index_stale = true;
         }
         self.tree_force_reload = false;
@@ -899,26 +905,48 @@ impl Project {
         self.is_loading_tree = self.tree_index.is_none();
         self.tree_running = true;
         let first = self.tree_index.is_none();
-        self.with_files(move |p, list| {
-            let same = p.tree_index.as_ref().is_some_and(|i| i.paths == *list);
-            if same {
-                p.tree_loaded(first);
-                return;
-            }
-            let list = (*list).clone();
-            p.jobs.spawn(
-                move || FileTreeIndex::new(list),
-                move |p: &mut Project, index: FileTreeIndex| {
-                    p.tree_paths = std::sync::Arc::new(index.paths.clone());
-                    p.tree_index = Some(index);
-                    p.tree_version += 1;
-                    if !p.tree_filter.text.is_empty() {
-                        p.update_tree_filter();
-                    }
+        if current {
+            let list = std::sync::Arc::new(self.tree_index.as_ref().map(|i| i.listed_paths()).unwrap_or_default());
+            self.build_tree(list, first);
+        } else {
+            self.with_files(move |p, list| p.build_tree(list, first));
+        }
+    }
+
+    /// Lists the ignored files if they show, and builds the tree again unless it already is of these listings.
+    fn build_tree(&mut self, list: std::sync::Arc<Vec<String>>, first: bool) {
+        let shows_ignored = self.shows_ignored;
+        let url = self.url.clone();
+        self.jobs.spawn(
+            move || {
+                let ignored = if shows_ignored { git::list_ignored(&url) } else { Vec::new() };
+                (list, ignored)
+            },
+            move |p: &mut Project, (list, ignored): (std::sync::Arc<Vec<String>>, Vec<String>)| {
+                if p.tree_index.as_ref().is_some_and(|i| i.is_built_from(&list, &ignored) && !i.listed_folders_changed()) {
                     p.tree_loaded(first);
-                },
-            );
-        });
+                    return;
+                }
+                let folder = p.url.clone();
+                p.jobs.spawn(
+                    move || FileTreeIndex::new((*list).clone(), ignored, Some(folder)),
+                    move |p: &mut Project, index: FileTreeIndex| {
+                        p.tree_paths = std::sync::Arc::new(index.all_paths());
+                        p.tree_index = Some(index);
+                        p.tree_version += 1;
+                        if !p.tree_filter.text.is_empty() {
+                            p.update_tree_filter();
+                        }
+                        p.tree_loaded(first);
+                    },
+                );
+            },
+        );
+    }
+
+    /// Makes the tree list the repository again the next time it is shown.
+    pub fn invalidate_tree(&mut self) {
+        self.tree_force_reload = true;
     }
 
     fn tree_loaded(&mut self, first: bool) {
@@ -942,7 +970,7 @@ impl Project {
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(index) = &self.tree_index else { return Vec::new() };
         if !self.tree_filter.text.trim().is_empty() {
-            return file_tree::match_rows(&self.tree_matches, self.changes());
+            return file_tree::match_rows(&self.tree_matches, self.changes(), |path| index.is_ignored_file(path));
         }
         file_tree::rows(index, &self.tree_expanded, self.changes())
     }
@@ -954,6 +982,10 @@ impl Project {
         if query.is_empty() || self.tree_index.is_none() {
             self.tree_matches.clear();
             return;
+        }
+        // Ignored folders opened since the tree was built add files to it.
+        if let Some(index) = self.tree_index.as_ref().filter(|i| i.path_count() != self.tree_paths.len()) {
+            self.tree_paths = std::sync::Arc::new(index.all_paths());
         }
         let paths = self.tree_paths.clone();
         self.jobs.spawn(
@@ -975,7 +1007,7 @@ impl Project {
     /// has no such file.
     pub fn reveal_in_tree(&mut self, path: &str, flash: bool) -> bool {
         if let Some(index) = &self.tree_index {
-            if !index.set.contains(path) {
+            if !index.contains(path) {
                 return false;
             }
         }

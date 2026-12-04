@@ -233,6 +233,7 @@ pub fn commands(app: &App) -> Vec<Command> {
         .key(Key::Left, ALT),
         Command::new("nav.locate", l("Select Opened File in Tree", "在文件树中定位当前文件"), Icon::Target, Navigate, |a| a.locate_in_tree())
             .key(F(1), ALT),
+        Command::new("view.ignoredFiles", l("Show Ignored Files in Tree", "在文件树中显示被忽略的文件"), Icon::Eye, View, |a| a.toggle_ignored_files()),
         Command::new("nav.showDiff", l("Show Diff", "查看差异"), Icon::ArrowSwap, Navigate, |a| a.focus_viewer()).key(Char('d'), CTRL).sep(),
         Command::new("nav.nextProject", l("Next Project", "下一个项目"), Icon::ChevronDown, Navigate, |a| a.select_project_offset(1))
             .key(Char(']'), CTRL_ALT),

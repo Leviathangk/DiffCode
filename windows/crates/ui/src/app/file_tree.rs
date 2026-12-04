@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::core::fuzzy::Ranked;
 use crate::core::git::FileChange;
@@ -22,6 +23,8 @@ pub struct TreeRow {
     pub changed_below: usize,
     /// Bytes of `path` the filter matched.
     pub positions: Vec<usize>,
+    /// Left out by `.gitignore` (shown only with Show Ignored Files on).
+    pub ignored: bool,
 }
 
 impl TreeRow {
@@ -49,14 +52,39 @@ struct Directory {
     directories: Vec<usize>,
     files: Vec<u32>,
     sorted: bool,
+    /// Ignored as a whole (and so is everything in it).
+    ignored: bool,
+    /// An ignored folder whose contents have not been read yet.
+    needs_listing: bool,
+}
+
+impl Directory {
+    fn new(name: &str, path: &str) -> Self {
+        Directory { name: name.to_string(), path: path.to_string(), directories: Vec::new(), files: Vec::new(), sorted: false, ignored: false, needs_listing: false }
+    }
 }
 
 /// Built once per file listing, off the main thread; directories are sorted the first time they are shown.
+///
+/// With ignored files shown (#24, #34), the ignored ones follow the others in `paths`, and a folder ignored as a whole
+/// is one directory whose contents are read from disk the first time it is opened: `node_modules` lists nothing until
+/// then.
 pub struct FileTreeIndex {
-    pub paths: Vec<String>,
-    pub set: HashSet<String>,
+    /// Tracked and untracked files, then the ignored ones (more of them as ignored folders are opened).
+    paths: RefCell<Vec<String>>,
+    set: RefCell<HashSet<String>>,
     dirs: RefCell<Vec<Directory>>,
-    by_path: HashMap<String, usize>,
+    by_path: RefCell<HashMap<String, usize>>,
+    /// The ignored files listed so far.
+    ignored_files: RefCell<HashSet<String>>,
+    /// Where the ignored files start in `paths`.
+    ignored_from: usize,
+    /// The ignored entries the index was built from, to tell when they change.
+    ignored_listing: Vec<String>,
+    /// The repository's folder, where ignored folders are read from.
+    folder: Option<PathBuf>,
+    /// Ignored folders read from disk so far.
+    listed_folders: RefCell<Vec<usize>>,
 }
 
 fn name_of(path: &str) -> &str {
@@ -64,8 +92,11 @@ fn name_of(path: &str) -> &str {
 }
 
 impl FileTreeIndex {
-    pub fn new(paths: Vec<String>) -> Self {
-        let mut dirs = vec![Directory { name: String::new(), path: String::new(), directories: Vec::new(), files: Vec::new(), sorted: false }];
+    /// `paths`: tracked and untracked files, as `git ls-files` lists them; `ignored`: ignored files, and folders ignored
+    /// as a whole with a trailing slash (`git::list_ignored`); `folder`: the repository's, where ignored folders are
+    /// read from when opened.
+    pub fn new(mut paths: Vec<String>, ignored: Vec<String>, folder: Option<PathBuf>) -> Self {
+        let mut dirs = vec![Directory::new("", "")];
         let mut by_path: HashMap<String, usize> = HashMap::new();
         by_path.insert(String::new(), 0);
         fn ensure(path: &str, dirs: &mut Vec<Directory>, by_path: &mut HashMap<String, usize>) -> usize {
@@ -77,10 +108,25 @@ impl FileTreeIndex {
                 None => (0, path),
             };
             let i = dirs.len();
-            dirs.push(Directory { name: name.to_string(), path: path.to_string(), directories: Vec::new(), files: Vec::new(), sorted: false });
+            dirs.push(Directory::new(name, path));
             dirs[parent].directories.push(i);
             by_path.insert(path.to_string(), i);
             i
+        }
+        let ignored_from = paths.len();
+        let mut ignored_files = HashSet::new();
+        for entry in &ignored {
+            match entry.strip_suffix('/') {
+                Some(dir) => {
+                    let i = ensure(dir, &mut dirs, &mut by_path);
+                    dirs[i].ignored = true;
+                    dirs[i].needs_listing = true;
+                }
+                None => {
+                    ignored_files.insert(entry.clone());
+                    paths.push(entry.clone());
+                }
+            }
         }
         // `git ls-files` lists a directory's files together: remembering the last one skips most lookups.
         let mut last_path = String::new();
@@ -94,7 +140,109 @@ impl FileTreeIndex {
             dirs[last].files.push(index as u32);
         }
         let set = paths.iter().cloned().collect();
-        FileTreeIndex { paths, set, dirs: RefCell::new(dirs), by_path }
+        FileTreeIndex {
+            paths: RefCell::new(paths),
+            set: RefCell::new(set),
+            dirs: RefCell::new(dirs),
+            by_path: RefCell::new(by_path),
+            ignored_files: RefCell::new(ignored_files),
+            ignored_from,
+            ignored_listing: ignored,
+            folder,
+            listed_folders: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn contents(&self, path: &str) -> Vec<(String, PathBuf)> {
+        let Some(folder) = &self.folder else { return Vec::new() };
+        // One component at a time: a WSL project's `\\wsl.localhost\…` path is not one to hand a `/` to.
+        let dir = path.split('/').filter(|c| !c.is_empty()).fold(folder.clone(), |dir, c| dir.join(c));
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        entries.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(name, _)| name != ".git").collect()
+    }
+
+    /// Whether an ignored folder read from disk holds something else now: a file made or deleted in `build/` changes
+    /// nothing git lists.
+    pub fn listed_folders_changed(&self) -> bool {
+        let dirs = self.dirs.borrow();
+        let paths = self.paths.borrow();
+        self.listed_folders.borrow().iter().any(|&i| {
+            let mut known: HashSet<&str> = dirs[i].directories.iter().map(|&d| dirs[d].name.as_str()).collect();
+            known.extend(dirs[i].files.iter().map(|&f| name_of(&paths[f as usize])));
+            let now = self.contents(&dirs[i].path);
+            now.len() != known.len() || now.iter().any(|(name, _)| !known.contains(name.as_str()))
+        })
+    }
+
+    /// Whether the index was built from these listings.
+    pub fn is_built_from(&self, paths: &[String], ignored: &[String]) -> bool {
+        self.ignored_listing == ignored && self.paths.borrow()[..self.ignored_from] == *paths
+    }
+
+    /// The tracked and untracked files, without the ignored ones.
+    pub fn listed_paths(&self) -> Vec<String> {
+        self.paths.borrow()[..self.ignored_from].to_vec()
+    }
+
+    /// Every file listed so far, ignored ones included: what the filter searches.
+    pub fn all_paths(&self) -> Vec<String> {
+        self.paths.borrow().clone()
+    }
+
+    /// How many files are listed so far; grows as ignored folders are opened.
+    pub fn path_count(&self) -> usize {
+        self.paths.borrow().len()
+    }
+
+    pub fn contains(&self, path: &str) -> bool {
+        self.set.borrow().contains(path)
+    }
+
+    /// Whether a listed file is an ignored one.
+    pub fn is_ignored_file(&self, path: &str) -> bool {
+        self.ignored_files.borrow().contains(path)
+    }
+
+    fn is_ignored_index(&self, file: u32) -> bool {
+        file as usize >= self.ignored_from
+    }
+
+    /// Reads an ignored folder's contents from disk, the first time it is opened.
+    fn list_if_needed(&self, i: usize) {
+        let path = {
+            let mut dirs = self.dirs.borrow_mut();
+            if !dirs[i].needs_listing {
+                return;
+            }
+            dirs[i].needs_listing = false;
+            dirs[i].sorted = false;
+            dirs[i].path.clone()
+        };
+        self.listed_folders.borrow_mut().push(i);
+        let entries = self.contents(&path);
+        let mut dirs = self.dirs.borrow_mut();
+        let mut paths = self.paths.borrow_mut();
+        let mut set = self.set.borrow_mut();
+        let mut by_path = self.by_path.borrow_mut();
+        let mut ignored_files = self.ignored_files.borrow_mut();
+        for (name, full) in entries {
+            let child = format!("{path}/{name}");
+            // A link to a folder opens like one; a broken link is a file that does not open.
+            if std::fs::metadata(&full).is_ok_and(|m| m.is_dir()) {
+                let d = dirs.len();
+                let mut sub = Directory::new(&name, &child);
+                sub.ignored = true;
+                sub.needs_listing = true;
+                dirs.push(sub);
+                dirs[i].directories.push(d);
+                by_path.insert(child, d);
+            } else {
+                dirs[i].files.push(paths.len() as u32);
+                set.insert(child.clone());
+                ignored_files.insert(child.clone());
+                paths.push(child);
+            }
+        }
     }
 
     fn sort(&self, i: usize) {
@@ -106,12 +254,12 @@ impl FileTreeIndex {
         let mut subs = std::mem::take(&mut dirs[i].directories);
         subs.sort_by(|a, b| natural_cmp(&dirs[*a].name, &dirs[*b].name));
         dirs[i].directories = subs;
-        let paths = &self.paths;
+        let paths = self.paths.borrow();
         dirs[i].files.sort_by(|a, b| natural_cmp(name_of(&paths[*a as usize]), name_of(&paths[*b as usize])));
     }
 
     pub fn has_directory(&self, path: &str) -> bool {
-        self.by_path.contains_key(path)
+        self.by_path.borrow().contains_key(path)
     }
 }
 
@@ -141,22 +289,24 @@ fn emit(
     below: &HashMap<&str, usize>,
     out: &mut Vec<TreeRow>,
 ) {
+    index.list_if_needed(dir);
     index.sort(dir);
     let (subs, files) = {
         let dirs = index.dirs.borrow();
         (dirs[dir].directories.clone(), dirs[dir].files.clone())
     };
     for child in subs {
-        // Fold "a" → "b" → "c" into one row when the middle directories hold nothing else.
-        let (node, label, path) = {
+        // Fold "a" → "b" → "c" into one row when the middle directories hold nothing else. Never through an ignored
+        // folder: what it holds is only known once it is opened, and the row must not change under the click.
+        let (node, label, path, ignored) = {
             let dirs = index.dirs.borrow();
             let mut node = child;
             let mut label = dirs[child].name.clone();
-            while dirs[node].files.is_empty() && dirs[node].directories.len() == 1 {
+            while !dirs[node].ignored && dirs[node].files.is_empty() && dirs[node].directories.len() == 1 {
                 node = dirs[node].directories[0];
                 label = format!("{label}/{}", dirs[node].name);
             }
-            (node, label, dirs[node].path.clone())
+            (node, label, dirs[node].path.clone(), dirs[node].ignored)
         };
         let open = expanded.contains(&path);
         out.push(TreeRow {
@@ -169,13 +319,15 @@ fn emit(
             expanded: open,
             change: None,
             positions: Vec::new(),
+            ignored,
         });
         if open {
             emit(index, node, depth + 1, expanded, changes, below, out);
         }
     }
+    let paths = index.paths.borrow();
     for f in files {
-        let path = &index.paths[f as usize];
+        let path = &paths[f as usize];
         out.push(TreeRow {
             id: TreeRow::file_id(path),
             path: path.clone(),
@@ -186,12 +338,13 @@ fn emit(
             change: changes.get(path.as_str()).map(|c| (*c).clone()),
             changed_below: 0,
             positions: Vec::new(),
+            ignored: index.is_ignored_index(f),
         });
     }
 }
 
-/// The flat list shown while a filter is typed: best matches first.
-pub fn match_rows(matches: &[Ranked], changes: &[FileChange]) -> Vec<TreeRow> {
+/// The flat list shown while a filter is typed: best matches first. `ignored` tells the ignored files.
+pub fn match_rows(matches: &[Ranked], changes: &[FileChange], ignored: impl Fn(&str) -> bool) -> Vec<TreeRow> {
     let by_path: HashMap<&str, &FileChange> = changes.iter().map(|c| (c.path.as_str(), c)).collect();
     matches
         .iter()
@@ -205,6 +358,7 @@ pub fn match_rows(matches: &[Ranked], changes: &[FileChange]) -> Vec<TreeRow> {
             change: by_path.get(m.path.as_str()).map(|c| (*c).clone()),
             changed_below: 0,
             positions: m.positions.clone(),
+            ignored: ignored(&m.path),
         })
         .collect()
 }
@@ -247,7 +401,7 @@ mod tests {
 
     #[test]
     fn folds_single_child_directories() {
-        let index = FileTreeIndex::new(vec!["a/b/c/File.kt".into(), "a/b/c/Other.kt".into(), "README.md".into(), "z/x.txt".into()]);
+        let index = FileTreeIndex::new(vec!["a/b/c/File.kt".into(), "a/b/c/Other.kt".into(), "README.md".into(), "z/x.txt".into()], Vec::new(), None);
         let rows = rows(&index, &HashSet::new(), &[]);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["a/b/c", "z", "README.md"]);
@@ -256,5 +410,83 @@ mod tests {
         assert_eq!(rows2.len(), 5);
         assert_eq!(rows2[1].parent_path(), "a/b/c");
         assert_eq!(ancestors("a/b/File.kt"), ["a", "a/b"]);
+    }
+
+    /// Show Ignored Files (#24, #34): what git leaves out, dimmed in the tree, and ignored folders read when opened.
+    #[test]
+    fn ignored_files_show_and_ignored_folders_list_when_opened() {
+        use crate::core::git;
+        if !git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let write = |path: &str, text: &str| {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let run = |args: &[&str]| {
+            let mut all = vec!["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+            all.extend_from_slice(args);
+            git::cmd(repo, all).run().unwrap();
+        };
+        run(&["init", "-q", "-b", "main"]);
+        write(".gitignore", ".env\nnode_modules/\n*.log\nbuild/\n");
+        write("a.txt", "a\n");
+        write("src/main.kt", "fun main() {}\n");
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "Start"]);
+        write("new.txt", "untracked\n");
+        write(".env", "SECRET=1\n");
+        write("node_modules/pkg/index.js", "module.exports = 1\n");
+        write("node_modules/pkg/lib/util.js", "\n");
+        write("logs/app.log", "log\n");
+        write("src/debug.log", "log\n");
+        write("build/out/Main.class", "\n");
+        write("mixed/a.log", "log\n");
+        write("mixed/b.txt", "untracked\n");
+        std::fs::create_dir_all(repo.join("empty-build/build")).unwrap();
+
+        let listed = git::list_files(repo);
+        let ignored = git::list_ignored(repo);
+        let mut sorted = ignored.clone();
+        sorted.sort();
+        // A folder an ignore pattern matches is one entry however much it holds, an empty one too. A folder that only
+        // holds ignored files (logs) is not ignored itself: its files are listed, as is one in an untracked folder.
+        assert_eq!(sorted, [".env", "build/", "empty-build/build/", "logs/app.log", "mixed/a.log", "node_modules/", "src/debug.log"]);
+
+        // "~" marks an ignored row.
+        let names = |rows: &[TreeRow]| -> Vec<String> {
+            rows.iter().map(|r| format!("{}{}{}", "  ".repeat(r.depth), if r.ignored { "~" } else { "" }, r.name)).collect()
+        };
+        let index = FileTreeIndex::new(listed.clone(), ignored.clone(), Some(repo.to_path_buf()));
+        assert_eq!(names(&rows(&index, &HashSet::new(), &[])), ["~build", "~empty-build/build", "logs", "mixed", "~node_modules", "src", "~.env", ".gitignore", "a.txt", "new.txt"]);
+        assert!(index.is_built_from(&listed, &ignored));
+        assert!(!index.is_built_from(&listed, &[".env".to_string()]));
+        assert_eq!(index.listed_paths(), listed);
+
+        // Opened, an ignored folder is read from disk; it keeps its own row (no "node_modules/pkg" chain), and what it
+        // holds is ignored too. Files ignored next to others are in folders that are not.
+        let open: HashSet<String> = ["node_modules", "node_modules/pkg", "src", "mixed", "logs"].iter().map(|s| s.to_string()).collect();
+        let opened = rows(&index, &open, &[]);
+        assert_eq!(
+            names(&opened),
+            ["~build", "~empty-build/build", "logs", "  ~app.log", "mixed", "  ~a.log", "  b.txt", "~node_modules", "  ~pkg", "    ~lib", "    ~index.js", "src", "  ~debug.log", "  main.kt", "~.env", ".gitignore", "a.txt", "new.txt"]
+        );
+        assert_eq!(opened[10].path, "node_modules/pkg/index.js");
+        assert!(index.contains("node_modules/pkg/index.js"));
+        assert!(index.is_ignored_file("node_modules/pkg/index.js"));
+        assert_eq!(index.path_count(), index.all_paths().len());
+        assert!(index.all_paths().contains(&"node_modules/pkg/index.js".to_string()));
+
+        // A file made in an opened ignored folder changes nothing git lists; the folder is read again to notice.
+        assert!(!index.listed_folders_changed());
+        write("node_modules/pkg/added.js", "\n");
+        assert!(index.listed_folders_changed());
+
+        // Without them the tree is as it was.
+        let plain = FileTreeIndex::new(listed, Vec::new(), None);
+        assert_eq!(names(&rows(&plain, &HashSet::new(), &[])), ["mixed", "src", ".gitignore", "a.txt", "new.txt"]);
     }
 }

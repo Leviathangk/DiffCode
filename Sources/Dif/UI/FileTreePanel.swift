@@ -30,6 +30,8 @@ struct FileTreePanel: View {
                 FilterField(text: $project.treeFilter, placeholder: L("Filter files", "筛选文件"), trailingPadding: 4)
                     .help(L("Filter files — or click in the tree and just type", "筛选文件 — 也可以点一下文件树后直接打字"))
                 Group {
+                    IconButton(symbol: "eye", help: L("Show Ignored Files", "显示被忽略的文件"),
+                               isActive: store.settings.showIgnoredFiles, size: 12) { store.toggleIgnoredFiles() }
                     IconButton(symbol: "scope", help: L("Select Opened File (⌥F1)", "定位当前文件 (⌥F1)"),
                                isActive: store.settings.followFile, size: 12) { store.locateInTree() }
                         .contextMenu {
@@ -177,7 +179,7 @@ struct FileTreePanel: View {
         } else {
             add(L("Open", "打开")) { open(row) }
             store.addOpenInEditorItem(to: menu, root: project.url, path: row.path)
-            if row.change?.kind != .untracked, row.change?.kind != .added {
+            if !row.isIgnored, row.change?.kind != .untracked, row.change?.kind != .added {
                 add(L("Show History", "查看历史")) { store.showHistory(path: row.path, in: project) }
             }
             if AppEnvironment.hasTerminal {
@@ -268,7 +270,7 @@ private struct TreeRowView: View {
                 FileIcon(path: row.path, size: 11.5)
                     .frame(width: UI.s(12))
                 Text(FuzzyHighlight.text(row.name, positions: row.positions, offset: row.path.utf8.count - row.name.utf8.count,
-                                              base: Color.status(row.change?.kind), size: 12.5))
+                                              base: row.isIgnored ? Color.difText3 : Color.status(row.change?.kind), size: 12.5))
                     .font(.ui(size: 12.5, weight: isOnScreen ? .semibold : .regular))
                     .strikethrough(row.change?.kind == .deleted, color: Color.status(.deleted).opacity(0.7))
                     .lineLimit(1)
@@ -307,14 +309,15 @@ private struct TreeRowView: View {
                 .padding(.horizontal, 6)
                 .animation(.easeOut(duration: isFlashing ? 0.12 : 0.6), value: isFlashing)
         )
-        .help(row.path)
+        .help(row.isIgnored ? row.path + " — " + L("ignored by Git", "已被 Git 忽略") : row.path)
     }
 
-    /// "app/src/main" keeps its last folder at full strength and lets the rest recede.
+    /// "app/src/main" keeps its last folder at full strength and lets the rest recede. An ignored folder recedes whole.
     private var directoryLabel: some View {
         let parts = row.name.split(separator: "/", omittingEmptySubsequences: false)
         let lead = parts.count > 1 ? parts.dropLast().joined(separator: "/") + "/" : ""
-        return (Text(lead).foregroundStyle(Color.difText3) + Text(String(parts.last ?? "")).foregroundStyle(Color.difText))
+        return (Text(lead).foregroundStyle(Color.difText3)
+                + Text(String(parts.last ?? "")).foregroundStyle(row.isIgnored ? Color.difText3 : Color.difText))
             .font(.ui(size: 12.5, weight: .medium))
             .lineLimit(1)
             .truncationMode(.head)

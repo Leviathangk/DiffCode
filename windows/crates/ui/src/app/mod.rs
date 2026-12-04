@@ -505,6 +505,7 @@ impl App {
         if let Some(waker) = self.jobs.waker() {
             project.jobs.set_waker(waker);
         }
+        project.shows_ignored = self.settings.show_ignored_files;
         project.start_watching();
         self.projects.push(project);
         id
@@ -922,6 +923,7 @@ impl App {
         if let Some(waker) = self.jobs.waker() {
             project.jobs.set_waker(waker);
         }
+        project.shows_ignored = self.settings.show_ignored_files;
         project.worktree_of = Some(owner);
         project.is_derived = true;
         // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
@@ -1503,6 +1505,21 @@ impl App {
         let Some(sel) = self.project(id).and_then(|p| p.tree_selected_id.clone()) else { return };
         if let Some(path) = sel.strip_prefix("f:") {
             self.browse(path.to_string(), id, None);
+        }
+    }
+
+    /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).
+    pub fn toggle_ignored_files(&mut self) {
+        self.settings.show_ignored_files = !self.settings.show_ignored_files;
+        self.settings.save();
+        let on = self.settings.show_ignored_files;
+        for p in &mut self.projects {
+            p.shows_ignored = on;
+            p.invalidate_tree();
+        }
+        // Only the tree on screen lists again now; the others do when they are shown.
+        if let Some(p) = self.selected.and_then(|id| self.project_mut(id)) {
+            p.load_tree();
         }
     }
 

@@ -191,6 +191,8 @@ extension AppStore {
             },
             AppCommand(id: "nav.locate", title: L("Select Opened File in Tree", "在文件树中定位当前文件"), symbol: "scope", group: .navigate,
                        key: KeyLabel.function(1), modifiers: .option) { [weak self] in self?.locateInTree() },
+            AppCommand(id: "view.ignoredFiles", title: L("Show Ignored Files in Tree", "在文件树中显示被忽略的文件"), symbol: "eye",
+                       group: .view) { [weak self] in self?.toggleIgnoredFiles() },
             AppCommand(id: "nav.showDiff", title: L("Show Diff", "查看差异"), symbol: "arrow.left.arrow.right", group: .navigate,
                        key: "d", modifiers: .command, separatorBefore: true) { [weak self] in self?.focusViewer() },
             AppCommand(id: "nav.nextProject", title: L("Next Project", "下一个项目"), symbol: "chevron.down.square", group: .navigate,

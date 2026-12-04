@@ -1103,6 +1103,15 @@ pub fn list_files(dir: &Path) -> Vec<String> {
     files
 }
 
+/// What `.gitignore` and the other exclude files leave out, relative to the repository root. A folder an ignore pattern
+/// matches is listed once, with a trailing slash, rather than file by file: `node_modules/` costs one line.
+/// (`ls-files --ignored --directory` would miss an ignored file inside an untracked folder; `status` does not.)
+pub fn list_ignored(dir: &Path) -> Vec<String> {
+    let args = ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal", "--no-renames", "--ignore-submodules=all"];
+    let Ok(data) = run(dir, args) else { return Vec::new() };
+    data.split(|&b| b == 0).filter_map(|t| t.strip_prefix(b"!! ")).map(|t| String::from_utf8_lossy(t).into_owned()).collect()
+}
+
 // MARK: - Grep
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

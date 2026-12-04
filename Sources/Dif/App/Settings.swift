@@ -136,6 +136,8 @@ final class Settings {
     var diffSplit: Double?
     /// Keep the file tree's selection on whatever file the viewer is showing.
     var followFile: Bool
+    /// The file tree lists files `.gitignore` leaves out as well (#24, #34).
+    var showIgnoredFiles: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
     var editor: ExternalEditor?
 
@@ -166,6 +168,7 @@ final class Settings {
         commitBoxHeight = min(Self.commitBoxRange.upperBound,
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
+        showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
@@ -196,6 +199,7 @@ final class Settings {
         defaults.set(terminalHeight, forKey: "terminalHeight")
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(followFile, forKey: "followFile")
+        defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key

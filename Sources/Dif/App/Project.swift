@@ -185,6 +185,8 @@ final class Project: Identifiable {
     @ObservationIgnored private var treeForceReload = false
     /// Set while the window is hidden; the refresh runs when it comes back.
     @ObservationIgnored var needsRefreshWhenVisible = false
+    /// The tree lists ignored files too (Show Ignored Files).
+    @ObservationIgnored var showsIgnored = false
 
     /// Called on the main thread after each status refresh.
     @ObservationIgnored var onRefreshed: ((Project) -> Void)?
@@ -529,6 +531,11 @@ final class Project: Identifiable {
         treeForceReload = true
     }
 
+    /// Makes the tree list the repository again the next time it is shown.
+    func invalidateTree() {
+        treeForceReload = true
+    }
+
     // MARK: File tree
 
     /// Changes whenever the set of files in the working tree may have: HEAD moved, or something was added,
@@ -547,21 +554,26 @@ final class Project: Identifiable {
     func loadTree() {
         guard hasLoaded else { return }
         let stamp = listingStamp
-        if treeIndex != nil, !treeForceReload, stamp == treeStamp { return }
+        let current = treeIndex != nil && !treeForceReload && stamp == treeStamp
+        // An ignored file coming or going changes nothing git reports: while they show, they are listed again (that
+        // listing stops at folders ignored as a whole, so it is cheap).
+        if current, !showsIgnored { return }
         if treeTask != nil {
             treeReloadQueued = true
             return
         }
-        if treeIndex != nil { fileIndexStale = true }
+        if treeIndex != nil, !current { fileIndexStale = true }
         treeForceReload = false
         treeStamp = stamp
         isLoadingTree = treeIndex == nil
         treeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let first = self.treeIndex == nil
-            let list = await self.files()
-            if list != self.treeIndex?.paths {
-                let index = await Task.detached(priority: .userInitiated) { FileTreeIndex(paths: list) }.value
+            let list = current ? Array(self.treeIndex?.listedPaths ?? []) : await self.files()
+            let ignored = self.showsIgnored ? await Git.listIgnored(in: self.url) : []
+            if self.treeIndex?.isBuilt(from: list, ignored: ignored) != true || self.treeIndex?.listedFoldersChanged() == true {
+                let folder = self.url
+                let index = await Task.detached(priority: .userInitiated) { FileTreeIndex(paths: list, ignored: ignored, folder: folder) }.value
                 self.treeIndex = index
                 self.treeVersion += 1
                 if !self.treeFilter.isEmpty { self.updateTreeFilter() }
@@ -581,7 +593,7 @@ final class Project: Identifiable {
     func treeRows() -> [TreeRow] {
         guard let index = treeIndex else { return [] }
         if !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty {
-            return FileTree.rows(matches: treeMatches, changes: changes)
+            return FileTree.rows(matches: treeMatches, changes: changes, ignored: index.ignoredFiles)
         }
         return FileTree.rows(index: index, expanded: treeExpanded, changes: changes)
     }

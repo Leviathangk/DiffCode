@@ -125,6 +125,8 @@ pub struct Settings {
     pub diff_split: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
     pub follow_file: bool,
+    /// The file tree lists files `.gitignore` leaves out as well (#24, #34).
+    pub show_ignored_files: bool,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
@@ -213,6 +215,7 @@ impl Default for Settings {
             git_graph_branches_width: None,
             diff_split: None,
             follow_file: false,
+            show_ignored_files: false,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -300,6 +303,7 @@ impl Settings {
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
+        s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -368,6 +372,7 @@ impl Settings {
             put("diffSplit", v.to_string());
         }
         put("followFile", self.follow_file.to_string());
+        put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());

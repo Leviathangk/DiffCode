@@ -220,6 +220,7 @@ final class AppStore {
             if let self, let project, project === self.currentProject { self.updateCommitTicks() }
         }
         project.isVisibleProvider = { [weak self] in self?.isWindowVisible ?? true }
+        project.showsIgnored = settings.showIgnoredFiles
         project.startWatching()
         projects.append(project)
     }
@@ -889,6 +890,18 @@ final class AppStore {
     func treeSelectionChanged(_ project: Project) {
         guard project.id == selectedProjectID, let id = project.treeSelectedID, id.hasPrefix("f:") else { return }
         browse(String(id.dropFirst(2)), in: project, line: nil)
+    }
+
+    /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).
+    func toggleIgnoredFiles() {
+        settings.showIgnoredFiles.toggle()
+        settings.save()
+        for project in projects {
+            project.showsIgnored = settings.showIgnoredFiles
+            project.invalidateTree()
+        }
+        // Only the tree on screen lists again now; the others do when they are shown.
+        currentProject?.loadTree()
     }
 
     /// ⌥F1: select the file on screen in the tree, with its folders opened and scrolled into view.

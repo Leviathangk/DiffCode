@@ -231,6 +231,12 @@ enum DebugHooks {
                 store.treeSelectionChanged(project)
             }
         case "treefilter": store.currentProject?.treeFilter = argument
+        case "ignoredfiles": if store.settings.showIgnoredFiles != (argument != "off") { store.toggleIgnoredFiles() } // "ignoredfiles:on|off"
+        case "treerows":
+            // The tree's visible rows: "~" marks an ignored one, "/" a folder.
+            let rows = store.currentProject?.treeRows() ?? []
+            let text = rows.map { String(repeating: "  ", count: $0.depth) + ($0.isIgnored ? "~" : "") + $0.name + ($0.isDirectory ? "/" : "") }
+            FileHandle.standardError.write(Data("tree rows (ignored shown=\(store.settings.showIgnoredFiles)):\n\(text.joined(separator: "\n"))\n".utf8))
         case "terminal": store.terminals.toggle()
         case "termpanel": store.terminals.isVisible.toggle()
         case "newterm": store.terminals.openInCurrentProject()

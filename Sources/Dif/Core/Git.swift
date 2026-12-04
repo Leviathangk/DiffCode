@@ -725,6 +725,18 @@ extension Git {
         }
         return files
     }
+
+    /// What `.gitignore` and the other exclude files leave out, relative to the repository root. A folder an ignore
+    /// pattern matches is listed once, with a trailing slash, rather than file by file: `node_modules/` costs one line.
+    /// (`ls-files --ignored --directory` would miss an ignored file inside an untracked folder; `status` does not.)
+    static func listIgnored(in dir: URL) async -> [String] {
+        let args = ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal", "--no-renames",
+                    "--ignore-submodules=all"]
+        guard let data = try? await run(args, in: dir) else { return [] }
+        return data.split(separator: 0, omittingEmptySubsequences: true).compactMap { entry in
+            entry.starts(with: "!! ".utf8) ? String(decoding: entry.dropFirst(3), as: UTF8.self) : nil
+        }
+    }
 }
 
 // MARK: - Grep

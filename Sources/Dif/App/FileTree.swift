@@ -15,6 +15,8 @@ struct TreeRow: Identifiable, Equatable {
     var changedBelow = 0
     /// Characters the filter matched, as byte offsets into `path`.
     var positions: [Int] = []
+    /// Left out by `.gitignore` (shown only with Show Ignored Files on).
+    var isIgnored = false
 
     static func fileID(_ path: String) -> String { "f:" + path }
     static func directoryID(_ path: String) -> String { "d:" + path }
@@ -27,6 +29,10 @@ struct TreeRow: Identifiable, Equatable {
 
 /// A repository's files arranged as a tree. Built once per file listing, off the main thread;
 /// directories are sorted lazily, the first time they are shown.
+///
+/// With ignored files shown (#24, #34), the ignored ones follow the others in `paths`, and a folder ignored as a whole
+/// is one directory whose contents are read from disk the first time it is opened: `node_modules` lists nothing
+/// until then.
 final class FileTreeIndex: @unchecked Sendable {
     final class Directory {
         let name: String
@@ -35,6 +41,10 @@ final class FileTreeIndex: @unchecked Sendable {
         /// Indices into the index's `paths`.
         fileprivate(set) var files: [Int32] = []
         fileprivate var isSorted = false
+        /// Ignored as a whole (and so is everything in it).
+        fileprivate(set) var isIgnored = false
+        /// An ignored folder whose contents have not been read yet.
+        fileprivate var needsListing = false
 
         fileprivate init(name: String, path: String) {
             self.name = name
@@ -42,17 +52,34 @@ final class FileTreeIndex: @unchecked Sendable {
         }
     }
 
-    let paths: [String]
+    /// Tracked and untracked files, then the ignored ones (more of them as ignored folders are opened).
+    private(set) var paths: [String]
     let root = Directory(name: "", path: "")
     private var byPath: [String: Directory] = [:]
+    /// Where the ignored files start in `paths`.
+    let ignoredFrom: Int
+    /// The ignored entries the index was built from, to tell when they change.
+    let ignoredListing: [String]
+    private(set) var ignoredFiles: Set<String> = []
+    /// The repository's folder, where ignored folders are read from.
+    private let rootURL: URL?
+    /// Ignored folders read from disk so far.
+    private var listedFolders: [Directory] = []
 
-    init(paths: [String]) {
+    /// - Parameters:
+    ///   - paths: tracked and untracked files, as `git ls-files` lists them.
+    ///   - ignored: ignored files, and folders ignored as a whole with a trailing slash (`Git.listIgnored`).
+    ///   - folder: the repository's folder, where ignored folders are read from when opened.
+    init(paths: [String], ignored: [String] = [], folder: URL? = nil) {
         self.paths = paths
+        ignoredFrom = paths.count
+        ignoredListing = ignored
+        rootURL = folder
         byPath[""] = root
         // `git ls-files` lists a directory's files together, so remembering the last directory skips most lookups.
         var lastPath = ""
         var last = root
-        for (index, path) in paths.enumerated() {
+        func add(_ path: String, at index: Int) {
             let directoryPath = path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
             if directoryPath != lastPath {
                 last = ensure(directoryPath)
@@ -60,7 +87,29 @@ final class FileTreeIndex: @unchecked Sendable {
             }
             last.files.append(Int32(index))
         }
+        for (index, path) in paths.enumerated() { add(path, at: index) }
+        for entry in ignored {
+            if entry.hasSuffix("/") {
+                let folder = ensure(String(entry.dropLast()))
+                folder.isIgnored = true
+                folder.needsListing = true
+            } else {
+                add(entry, at: self.paths.count)
+                self.paths.append(entry)
+                ignoredFiles.insert(entry)
+            }
+        }
     }
+
+    /// Whether the index was built from these listings.
+    func isBuilt(from paths: [String], ignored: [String]) -> Bool {
+        ignored == ignoredListing && self.paths.prefix(ignoredFrom).elementsEqual(paths)
+    }
+
+    /// The tracked and untracked files, without the ignored ones.
+    var listedPaths: ArraySlice<String> { paths.prefix(ignoredFrom) }
+
+    func isIgnored(file index: Int32) -> Bool { Int(index) >= ignoredFrom }
 
     private func ensure(_ path: String) -> Directory {
         if let existing = byPath[path] { return existing }
@@ -80,6 +129,47 @@ final class FileTreeIndex: @unchecked Sendable {
     }
 
     func directory(at path: String) -> Directory? { byPath[path] }
+
+    private func contents(of directory: Directory) -> [String] {
+        guard let rootURL else { return [] }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.appendingPathComponent(directory.path).path)) ?? []
+        return names.filter { $0 != ".git" }
+    }
+
+    /// Whether an ignored folder read from disk holds something else now: a file made or deleted in `build/` changes
+    /// nothing git lists. Main thread only.
+    func listedFoldersChanged() -> Bool {
+        listedFolders.contains { directory in
+            var known = Set(directory.directories.map(\.name))
+            for file in directory.files { known.insert(String(Self.name(of: paths[Int(file)]))) }
+            return Set(contents(of: directory)) != known
+        }
+    }
+
+    /// Reads an ignored folder's contents from disk, the first time it is opened. Main thread only.
+    fileprivate func listIfNeeded(_ directory: Directory) {
+        guard directory.needsListing, let rootURL else { return }
+        directory.needsListing = false
+        listedFolders.append(directory)
+        let folder = rootURL.appendingPathComponent(directory.path)
+        for name in contents(of: directory) {
+            let path = directory.path + "/" + name
+            var isFolder: ObjCBool = false
+            // A link to a folder opens like one; a broken link is a file that does not open.
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path, isDirectory: &isFolder), isFolder.boolValue {
+                let sub = Directory(name: name, path: path)
+                sub.isIgnored = true
+                sub.needsListing = true
+                directory.directories.append(sub)
+                byPath[path] = sub
+            } else {
+                directory.files.append(Int32(paths.count))
+                paths.append(path)
+                ignoredFiles.insert(path)
+            }
+        }
+        directory.isSorted = false
+    }
 
     static func name(of path: String) -> Substring {
         path.lastIndex(of: "/").map { path[path.index(after: $0)...] } ?? path[...]
@@ -118,18 +208,20 @@ enum FileTree {
 
     private static func emit(_ directory: FileTreeIndex.Directory, depth: Int, index: FileTreeIndex, expanded: Set<String>,
                              changes: [String: FileChange], below: [String: Int], into rows: inout [TreeRow]) {
+        index.listIfNeeded(directory)
         index.sort(directory)
         for child in directory.directories {
-            // Fold "a" → "b" → "c" into one row when the middle directories hold nothing else.
+            // Fold "a" → "b" → "c" into one row when the middle directories hold nothing else. Never through an ignored
+            // folder: what it holds is only known once it is opened, and the row must not change under the click.
             var node = child
             var label = child.name
-            while node.files.isEmpty, node.directories.count == 1, let only = node.directories.first {
+            while !node.isIgnored, node.files.isEmpty, node.directories.count == 1, let only = node.directories.first {
                 label += "/" + only.name
                 node = only
             }
             let open = expanded.contains(node.path)
             rows.append(TreeRow(id: TreeRow.directoryID(node.path), path: node.path, name: label, depth: depth, isDirectory: true,
-                                isExpanded: open, changedBelow: below[node.path] ?? 0))
+                                isExpanded: open, changedBelow: below[node.path] ?? 0, isIgnored: node.isIgnored))
             if open {
                 emit(node, depth: depth + 1, index: index, expanded: expanded, changes: changes, below: below, into: &rows)
             }
@@ -137,16 +229,17 @@ enum FileTree {
         for file in directory.files {
             let path = index.paths[Int(file)]
             rows.append(TreeRow(id: TreeRow.fileID(path), path: path, name: String(FileTreeIndex.name(of: path)), depth: depth,
-                                isDirectory: false, change: changes[path]))
+                                isDirectory: false, change: changes[path], isIgnored: index.isIgnored(file: file)))
         }
     }
 
     /// The flat list shown while a filter is typed: best fuzzy matches first.
-    static func rows(matches: [Fuzzy.Ranked], changes: [FileChange]) -> [TreeRow] {
+    static func rows(matches: [Fuzzy.Ranked], changes: [FileChange], ignored: Set<String> = []) -> [TreeRow] {
         let byPath = Dictionary(changes.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         return matches.map { match in
             TreeRow(id: TreeRow.fileID(match.path), path: match.path, name: String(FileTreeIndex.name(of: match.path)), depth: 0,
-                    isDirectory: false, change: byPath[match.path], positions: match.positions)
+                    isDirectory: false, change: byPath[match.path], positions: match.positions,
+                    isIgnored: ignored.contains(match.path))
         }
     }
 
