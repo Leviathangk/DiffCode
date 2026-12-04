@@ -734,6 +734,15 @@ struct SettingsView: View {
                 row(L("Terminal font size", "终端字号")) {
                     stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
                 }
+                row(L("Terminal spans", "终端位置")) {
+                    Picker("", selection: Binding(get: { settings.terminalUnderDiff }, set: { store.setTerminalUnderDiff($0) })) {
+                        Text(L("Full width", "整个窗口宽")).tag(false)
+                        Text(L("Under the diff", "只在 diff 下方")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
             }
             row(L("Lines kept around changes when collapsed", "折叠时变更前后保留的行数")) {
                 HStack(spacing: 8) {

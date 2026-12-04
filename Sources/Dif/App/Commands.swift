@@ -126,6 +126,11 @@ extension AppStore {
                        key: "9", modifiers: .command) { [weak self] in self?.toggleTab(.log) },
             AppCommand(id: "view.terminal", title: L("Terminal", "终端"), symbol: "terminal", group: .view,
                        key: KeyLabel.function(12), modifiers: .option) { [weak self] in self?.terminals.toggle() },
+            AppCommand(id: "view.terminalUnderDiff", title: L("Terminal Under the Diff Only (On/Off)", "终端只在 diff 下方（开 / 关）"),
+                       symbol: "rectangle.bottomhalf.inset.filled", group: .view) { [weak self] in
+                guard let self else { return }
+                self.setTerminalUnderDiff(!self.settings.terminalUnderDiff)
+            },
             AppCommand(id: "view.maximize", title: L("Hide All Tool Windows", "隐藏所有工具栏"), symbol: "arrow.up.left.and.arrow.down.right",
                        group: .view, key: KeyLabel.function(12), modifiers: [.command, .shift]) { [weak self] in self?.toggleMaximizeViewer() },
             AppCommand(id: "view.unified", title: L("Toggle Side-by-Side / Unified", "切换 并排 / 合并 视图"), symbol: "rectangle.split.2x1",
@@ -283,7 +288,7 @@ extension AppStore {
                 _ = self?.terminals.closeFocused()
             },
         ]
-        .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
+        .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal" && $0.id != "view.terminalUnderDiff") }
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
         + editionCommands

@@ -119,6 +119,9 @@ final class Settings {
     var sidebarWidth: Double
     var listWidth: Double
     var terminalHeight: Double
+    /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
+    /// (#38); off, they run the full width of the window.
+    var terminalUnderDiff: Bool
     var commitBoxHeight: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
@@ -171,6 +174,7 @@ final class Settings {
         sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, sidebar))
         listWidth = defaults.object(forKey: "listWidth") as? Double ?? 300
         terminalHeight = defaults.object(forKey: "terminalHeight") as? Double ?? 280
+        terminalUnderDiff = defaults.bool(forKey: "terminalUnderDiff")
         commitBoxHeight = min(Self.commitBoxRange.upperBound,
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
@@ -205,6 +209,7 @@ final class Settings {
         defaults.set(sidebarWidth, forKey: "sidebarWidth")
         defaults.set(listWidth, forKey: "listWidth")
         defaults.set(terminalHeight, forKey: "terminalHeight")
+        defaults.set(terminalUnderDiff, forKey: "terminalUnderDiff")
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")

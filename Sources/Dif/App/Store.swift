@@ -936,6 +936,16 @@ final class AppStore {
         browse(String(id.dropFirst(2)), in: project, line: nil)
     }
 
+    /// Puts the terminals under the diff only, the sidebar and the Changes list running to the bottom (#38), or back
+    /// under the whole window.
+    func setTerminalUnderDiff(_ on: Bool) {
+        guard settings.terminalUnderDiff != on else { return }
+        settings.terminalUnderDiff = on
+        settings.save()
+        showToast(on ? L("The terminal sits under the diff; the lists run to the bottom", "终端只在 diff 下方，左边的列表延伸到底")
+                     : L("The terminal runs the full width of the window", "终端占满整个窗口宽度"))
+    }
+
     /// Turns the staging-area mode on or off (#35): every list reads its changes again, split or not.
     func setStagingArea(_ on: Bool) {
         guard settings.useStagingArea != on else { return }

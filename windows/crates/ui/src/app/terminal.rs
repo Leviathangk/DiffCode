@@ -119,6 +119,21 @@ impl App {
         self.terminals.for_project(project).last().map(|s| s.id)
     }
 
+    /// Puts the terminals under the diff only, the sidebar and the Changes list running to the bottom (#38), or back
+    /// under the whole window.
+    pub fn set_terminal_under_diff(&mut self, on: bool) {
+        if self.settings.terminal_under_diff == on {
+            return;
+        }
+        self.settings.terminal_under_diff = on;
+        self.settings.save();
+        self.show_toast(if on {
+            l("The terminal sits under the diff; the lists run to the bottom", "终端只在 diff 下方，左边的列表延伸到底")
+        } else {
+            l("The terminal runs the full width of the window", "终端占满整个窗口宽度")
+        });
+    }
+
     /// Alt+F12, as in the IDE: shows and focuses the terminal, or hides it when it already has the keyboard.
     pub fn toggle_terminal(&mut self) {
         let Some(project) = self.selected else { return };

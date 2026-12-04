@@ -21,7 +21,7 @@ struct RootView: View {
                             GitMissingView()
                         } else if let project = store.currentProject {
                             if project.needsAccess {
-                                AccessNeededView(project: project)
+                                mainColumn(height: proxy.size.height) { AccessNeededView(project: project) }
                             } else {
                                 if store.listVisible {
                                     Group {
@@ -34,7 +34,7 @@ struct RootView: View {
                                     .frame(width: settings.listWidth)
                                     ResizeHandle(width: $settings.listWidth, range: 236...620, onEnd: { settings.save() })
                                 }
-                                ViewerPanel(project: project)
+                                mainColumn(height: proxy.size.height) { ViewerPanel(project: project) }
                             }
                         } else {
                             WelcomeView()
@@ -45,8 +45,9 @@ struct RootView: View {
                     // window or sideways, and the other columns down from the top.
                     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
                     .clipped()
-                    // The terminals run the full width of the window, under the sidebar too.
-                    if let project = store.currentProject, store.terminals.isVisible {
+                    // The terminals run the full width of the window, under the sidebar too, unless they sit under
+                    // the diff only (see mainColumn).
+                    if !settings.terminalUnderDiff, let project = store.currentProject, store.terminals.isVisible {
                         // They may take most of the window, but always leave the columns above what they cannot do
                         // without: the sidebar's least is the most of them, and the diff gets a strip as wide.
                         let ceiling = max(120, Double(proxy.size.height - SidebarView.minimumHeight(titlebar: store.titlebarHeight)) - 1)
@@ -115,6 +116,24 @@ struct RootView: View {
                 store.addProjects(urls)
             }
             return true
+        }
+    }
+
+    /// The diff's column. With the terminals under the diff only (#38) they sit at its foot, so the sidebar and the
+    /// list beside it run to the bottom of the window. The column is the same view either way, so showing or hiding
+    /// the terminals never builds the diff again.
+    private func mainColumn<Content: View>(height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        @Bindable var settings = store.settings
+        return VStack(spacing: 0) {
+            content()
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            if settings.terminalUnderDiff, let project = store.currentProject, store.terminals.isVisible {
+                // They may take most of the column, but always leave the diff a strip under its header.
+                let ceiling = max(120, Double(height - store.titlebarHeight - UI.s(160)) - 1)
+                HorizontalResizeHandle(height: $settings.terminalHeight, range: 120...ceiling, onEnd: { settings.save() })
+                TerminalPanel(project: project)
+                    .frame(height: min(settings.terminalHeight, ceiling))
+            }
         }
     }
 }

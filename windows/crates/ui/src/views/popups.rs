@@ -801,7 +801,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
         app.font_choices = Some(platform.monospace_families());
     }
     // The AI command's row (#35) and the staging area's have a line under them saying what they are for.
-    let rows = if app.has_terminal() { 13.0 } else { 11.0 } + if updates { 1.0 } else { 0.0 };
+    let rows = if app.has_terminal() { 14.0 } else { 11.0 } + if updates { 1.0 } else { 0.0 };
     let h = t.s(48.0) + 1.0 + t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0)
         + t.s(28.0) * 2.0
         + if restart { t.s(32.0) } else { 0.0 }
@@ -903,6 +903,12 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
             let r = row(ui, &mut y, &l("Terminal font size", "终端字号"));
             if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
                 app.change_terminal_font_size(d);
+            }
+            let r = row(ui, &mut y, &l("Terminal spans", "终端位置"));
+            let titles = vec![l("Full width", "整个窗口宽"), l("Under the diff", "只在 diff 下方")];
+            let current = usize::from(app.settings.terminal_under_diff);
+            if let Some(i) = segmented(ui, Id::new("set-terminal-place"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                app.set_terminal_under_diff(i == 1);
             }
         }
         // The title is longer than most: it takes the room the stepper leaves.

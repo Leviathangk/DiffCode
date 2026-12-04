@@ -130,6 +130,9 @@ pub struct Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
+    /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
+    /// (#38); off, they run the full width of the window.
+    pub terminal_under_diff: bool,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
@@ -223,6 +226,7 @@ impl Default for Settings {
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
+            terminal_under_diff: false,
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -313,6 +317,7 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
+        s.terminal_under_diff = b("terminalUnderDiff").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -384,6 +389,7 @@ impl Settings {
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
+        put("terminalUnderDiff", self.terminal_under_diff.to_string());
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());

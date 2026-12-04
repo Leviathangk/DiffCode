@@ -174,6 +174,10 @@ pub fn commands(app: &App) -> Vec<Command> {
             .key(Char('0'), ALT),
         Command::new("view.log", l("Git Log", "提交历史"), Icon::History, View, |a| a.toggle_tab(ProjectTab::Log)).key(Char('9'), ALT),
         Command::new("view.terminal", l("Terminal", "终端"), Icon::WindowConsole, View, |a| a.toggle_terminal()).key(F(12), ALT),
+        Command::new("view.terminalUnderDiff", l("Terminal Under the Diff Only (On/Off)", "终端只在 diff 下方（开 / 关）"), Icon::WindowConsole, View, |a| {
+            let on = !a.settings.terminal_under_diff;
+            a.set_terminal_under_diff(on)
+        }),
         Command::new("view.maximize", l("Hide All Tool Windows", "隐藏所有工具栏"), Icon::ArrowMaximize, View, |a| a.toggle_maximize_viewer())
             .key(F(12), CTRL_SHIFT),
         Command::new("view.unified", l("Toggle Side-by-Side / Unified", "切换 并排 / 合并 视图"), Icon::SplitHorizontal, View, |a| a.toggle_unified())
@@ -300,7 +304,7 @@ pub fn commands(app: &App) -> Vec<Command> {
             Command::new("term.close", l("Close Terminal", "关闭终端"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
         ]);
     } else {
-        list.retain(|c| c.id != "view.terminal");
+        list.retain(|c| c.id != "view.terminal" && c.id != "view.terminalUnderDiff");
     }
     list
 }

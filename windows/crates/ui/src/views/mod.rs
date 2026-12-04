@@ -19,6 +19,7 @@ mod viewer_panel;
 
 pub use components::ViewState;
 
+use crate::app::project::ProjectId;
 use crate::app::settings::{self, Settings};
 use crate::app::App;
 use crate::geom::{Color, Rect, Size};
@@ -45,19 +46,14 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
 
     let mut area = bounds;
     let mut splitters: Vec<(Id, Rect, Which)> = Vec::new();
-    // The terminals run the full width of the window, under the sidebar too.
+    // The terminals run the full width of the window, under the sidebar too; or under the diff only (#38), so the
+    // sidebar and the list run to the bottom of the window.
     let terminal = app.current_project().map(|p| p.id).filter(|_| app.terminals.visible && !app.git_missing);
-    if let Some(project) = terminal {
-        // They may take most of the window, but always leave the diff a strip to live in.
-        let ceiling = (area.h - 200.0).max(TERMINAL_MIN);
-        let h = app.settings.terminal_height.clamp(TERMINAL_MIN, ceiling);
-        let panel = area.take_bottom(h);
-        ui.hline(area.x, panel.y - 1.0, area.w, t.border);
-        area.h -= 1.0;
-        terminal_panel::terminal_panel(app, ui, platform, panel, project);
-        splitters.push((Id::new("split-terminal"), Rect::new(area.x, panel.y - 4.0, area.w, 7.0), Which::Terminal(ceiling)));
-    } else {
-        app.terminals.pane_rects.clear();
+    let under_diff = app.settings.terminal_under_diff;
+    match terminal {
+        Some(project) if !under_diff => terminal_area(app, ui, platform, &mut area, project, &mut splitters),
+        Some(_) => {}
+        None => app.terminals.pane_rects.clear(),
     }
     if app.sidebar_visible {
         let max = (area.w - 360.0).max(settings::SIDEBAR_RANGE.0);
@@ -82,6 +78,9 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             ui.vline(area.x, area.y, area.h, t.border);
             area.take_left(1.0);
             splitters.push((Id::new("split-list"), Rect::new(area.x - 4.0, area.y, 7.0, area.h), Which::List));
+        }
+        if let Some(project) = terminal.filter(|_| under_diff) {
+            terminal_area(app, ui, platform, &mut area, project, &mut splitters);
         }
         viewer_panel::viewer_panel(app, &mut vs, ui, platform, area);
     } else {
@@ -127,6 +126,20 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     }
     vs.end_frame();
     app.views = vs;
+}
+
+/// Takes the terminals' panel off the bottom of `area`, the whole window or the diff's column, with the line over it
+/// and the splitter that resizes it.
+fn terminal_area(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: &mut Rect, project: ProjectId, splitters: &mut Vec<(Id, Rect, Which)>) {
+    // They may take most of the height, but always leave the diff a strip to live in.
+    let ceiling = (area.h - 200.0).max(TERMINAL_MIN);
+    let h = app.settings.terminal_height.clamp(TERMINAL_MIN, ceiling);
+    let panel = area.take_bottom(h);
+    let border = ui.theme.border;
+    ui.hline(area.x, panel.y - 1.0, area.w, border);
+    area.h -= 1.0;
+    terminal_panel::terminal_panel(app, ui, platform, panel, project);
+    splitters.push((Id::new("split-terminal"), Rect::new(area.x, panel.y - 4.0, area.w, 7.0), Which::Terminal(ceiling)));
 }
 
 enum Which {
