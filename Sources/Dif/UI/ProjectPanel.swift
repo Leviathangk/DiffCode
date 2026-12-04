@@ -82,7 +82,7 @@ struct ProjectPanel: View {
     }
 }
 
-private struct TabButton: View {
+struct TabButton: View {
     var title: String
     var count: Int?
     var shortcut: String
@@ -651,6 +651,18 @@ struct ChangeRowView: View {
         HStack(spacing: 5) {
             Spacer().frame(width: CGFloat(row.depth) * 12 + 6)
             switch row.kind {
+            case .repository(let title, let branch, let count):
+                chevron
+                tick
+                Image(systemName: "shippingbox").font(.ui(size: 11)).foregroundStyle(Color.difText2)
+                Text(title).font(.ui(size: 12, weight: .semibold)).foregroundStyle(Color.difText).lineLimit(1).truncationMode(.head)
+                    .layoutPriority(1)
+                if let branch {
+                    Text(branch).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                Text(count == 1 ? L("1 file", "1 个文件") : L("\(count) files", "\(count) 个文件"))
+                    .font(.ui(size: 11)).foregroundStyle(Color.difText3).fixedSize()
             case .group(let title, let count):
                 chevron
                 tick

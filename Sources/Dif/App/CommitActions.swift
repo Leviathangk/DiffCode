@@ -16,6 +16,15 @@ extension AppStore {
     func focusCommitMessage() {
         guard let project = currentProject else { return }
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
+        if let folder = groupInView {
+            guard groupProjects(folder).contains(where: { !$0.changes.isEmpty }) else {
+                showToast(L("Nothing to commit", "没有可提交的改动"))
+                return
+            }
+            commitFocusRequestedAt = CACurrentMediaTime()
+            commitFocusToken += 1
+            return
+        }
         if project.tab != .changes {
             // Not through setTab: that hands the keyboard to the list, and the message would lose the race.
             project.tab = .changes
@@ -34,6 +43,8 @@ extension AppStore {
     /// (what was typed there comes back when Amend goes off again, if the message was left as it was).
     func setAmend(_ on: Bool, in project: Project? = nil) {
         guard let project = project ?? currentProject, on != project.amend else { return }
+        // A group's list commits several repositories: no last commit to replace.
+        if groupInView != nil, on { return }
         guard on else {
             project.amend = false
             project.amendPushedTo = []
@@ -70,6 +81,10 @@ extension AppStore {
     /// Commits the ticked files with the message typed below the list.
     /// - Parameter thenPush: Commit and Push: the push dialog follows a commit that went through.
     func commitCurrent(thenPush: Bool = false) {
+        if groupInView != nil {
+            commitGroup()
+            return
+        }
         guard let project = currentProject, !project.isCommitting else { return }
         if let operation = project.status.operation {
             guard operation == .merge else {
@@ -97,37 +112,23 @@ extension AppStore {
         }
         // What was just typed is part of what gets committed.
         guard viewer.saveEdits() else { return }
-        // Files with lines left out go in part; the rest as they are.
-        let partial = targets.compactMap { change in
-            project.excludedLines[change.path].flatMap { $0.isEmpty ? nil : WorkingTree.PartialFile(change: change, excluded: $0) }
-        }
-        let whole = targets.filter { project.excludedLines[$0.path]?.isEmpty != false }
         project.isCommitting = true
         Task { @MainActor [weak self, weak project] in
             guard let self, let project else { return }
             defer { project.isCommitting = false }
             do {
-                let result = partial.isEmpty
-                    ? try await WorkingTree.commit(message: message, changes: targets, amend: amend, in: project.url)
-                    : try await WorkingTree.commit(message: message, whole: whole, partial: partial, amend: amend, in: project.url)
-                project.lastCommit = result
                 let draft = project.amendDraft
+                let (result, partial) = try await self.commitTicked(in: project, message: message, amend: amend)
                 if amend {
                     project.amend = false
                     project.amendPushedTo = []
                     project.amendDraft = nil
                 }
-                // What stays out of a file was picked against the old HEAD; what is left of it is a change like any other.
-                let committed = Set(targets.map(\.path))
-                if project.excludedLines.keys.contains(where: committed.contains) {
-                    project.excludedLines = project.excludedLines.filter { !committed.contains($0.key) }
-                }
                 // Only if nobody started a new message while git was at work. After an amend, what was being
                 // written before comes back.
                 if project.commitMessage == message { project.commitMessage = amend ? (draft?.before ?? "") : "" }
-                self.afterHistoryChanged(project)
                 let files = result.fileCount == 1 ? L("1 file", "1 个文件") : L("\(result.fileCount) files", "\(result.fileCount) 个文件")
-                let part = partial.isEmpty ? "" : L(", \(partial.count) in part", "（\(partial.count) 个部分提交）")
+                let part = partial == 0 ? "" : L(", \(partial) in part", "（\(partial) 个部分提交）")
                 if let amended = result.amended {
                     let added = result.fileCount == 0 ? "" : L(" with \(files)\(part)", "，加入 \(files)\(part)")
                     self.showToast(L("Amended \(amended.prefix(7))\(added) · now \(result.shortHash)", "已修改 \(amended.prefix(7))\(added) · 现为 \(result.shortHash)"),
@@ -142,6 +143,28 @@ extension AppStore {
                 self.showFailure(L("Commit failed", "提交失败"), error, note: self.sandboxNote(for: error))
             }
         }
+    }
+
+    /// Commits the ticked files of `project` (lines left out of a file stay out), then brings its lists up to date.
+    /// Returns the commit and how many files went in part.
+    func commitTicked(in project: Project, message: String, amend: Bool) async throws -> (WorkingTree.CommitResult, Int) {
+        let targets = project.includedChanges
+        // Files with lines left out go in part; the rest as they are.
+        let partial = targets.compactMap { change in
+            project.excludedLines[change.path].flatMap { $0.isEmpty ? nil : WorkingTree.PartialFile(change: change, excluded: $0) }
+        }
+        let whole = targets.filter { project.excludedLines[$0.path]?.isEmpty != false }
+        let result = partial.isEmpty
+            ? try await WorkingTree.commit(message: message, changes: targets, amend: amend, in: project.url)
+            : try await WorkingTree.commit(message: message, whole: whole, partial: partial, amend: amend, in: project.url)
+        project.lastCommit = result
+        // What stays out of a file was picked against the old HEAD; what is left of it is a change like any other.
+        let committed = Set(targets.map(\.path))
+        if project.excludedLines.keys.contains(where: committed.contains) {
+            project.excludedLines = project.excludedLines.filter { !committed.contains($0.key) }
+        }
+        afterHistoryChanged(project)
+        return (result, partial.count)
     }
 
     /// The commit that finishes a merge: the merge's staged result plus the ticked files, with the message in the box

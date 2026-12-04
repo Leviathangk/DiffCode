@@ -1,11 +1,12 @@
 //! The few edits DiffCode makes itself: rolling changes back, moving new files to the Recycle Bin, and undoing either.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use super::change_tree::{self, ChangeRow};
 use super::dialog::{DialogRequest, DialogStyle};
 use super::project::{ProjectId, ProjectTab};
-use super::{ids, App, UndoItem};
+use super::{ids, App, UndoItem, UndoPart};
 use crate::core::diff::Source;
 use crate::core::git::{ChangeKind, FileChange};
 use crate::core::lang::l;
@@ -29,6 +30,47 @@ struct Outcome {
     record: Record,
     summary: String,
     failure: Option<Failure>,
+}
+
+/// An operation in one project, run away from the window.
+type Work = Box<dyn FnOnce() -> working_tree::Result<Outcome> + Send>;
+
+fn rollback_work(targets: Vec<FileChange>, root: PathBuf) -> Work {
+    Box::new(move || {
+        let (record, failure) = working_tree::rollback(&targets, &root)?;
+        let summary = if targets.len() == 1 {
+            let name = targets[0].name();
+            lf!("Rolled back {name}", "已回滚 {name}")
+        } else {
+            let n = targets.len();
+            lf!("Rolled back {n} files", "已回滚 {n} 个文件")
+        };
+        Ok(Outcome { record, summary, failure })
+    })
+}
+
+fn delete_work(targets: Vec<FileChange>, root: PathBuf) -> Work {
+    Box::new(move || {
+        let (record, failed) = working_tree::trash(&targets, &root)?;
+        if record.entries.is_empty() {
+            if let Some(first) = failed.first() {
+                let name = file_name(first);
+                return Err(Failure::new(lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")));
+            }
+        }
+        let moved = record.entries.len();
+        let mut summary = if moved == 1 {
+            let name = file_name(&record.entries[0].path);
+            lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站")
+        } else {
+            lf!("Moved {moved} files to the Recycle Bin", "已把 {moved} 个文件移到回收站")
+        };
+        if !failed.is_empty() {
+            let n = failed.len();
+            summary.push_str(&lf!(" · {n} could not be moved", " · {n} 个未能移动"));
+        }
+        Ok(Outcome { record, summary, failure: None })
+    })
 }
 
 impl App {
@@ -97,6 +139,12 @@ impl App {
         }
     }
 
+    /// Whether a keyboard command acts on the group's list: it is on screen and neither the diff nor the tree has the
+    /// keyboard.
+    fn group_list_has_focus(&self) -> bool {
+        self.group_in_view().is_some() && self.focus != Some(ids::canvas()) && self.focus != Some(ids::tree())
+    }
+
     // MARK: Commands
 
     /// Ctrl+Alt+Z, as in the IDE: in the diff it rolls back the change under the highlight, elsewhere the selected files.
@@ -111,6 +159,11 @@ impl App {
                 return;
             }
         }
+        if self.group_list_has_focus() {
+            let parts = self.group_selected_files();
+            self.rollback_in_group(parts);
+            return;
+        }
         let targets: Vec<FileChange> = self.context_changes(id).into_iter().filter(can_rollback).collect();
         if targets.is_empty() {
             self.show_toast(l("Select changed files to roll back", "先选中要回滚的变更文件"));
@@ -123,6 +176,11 @@ impl App {
     pub fn delete_in_context(&mut self) {
         let Some(id) = self.selected else { return };
         if self.terminal_has_focus() {
+            return;
+        }
+        if self.group_list_has_focus() {
+            let parts = self.group_selected_files();
+            self.delete_in_group(parts);
             return;
         }
         let selected = self.context_changes(id);
@@ -154,26 +212,7 @@ impl App {
         }
         let run = {
             let targets = targets.clone();
-            move |app: &mut App| {
-                // Typing not yet written goes to the file first, so the backup Ctrl+Z restores from has it.
-                if !app.viewer.save_edits() {
-                    return;
-                }
-                let leaving: Vec<FileChange> = targets.iter().filter(|c| c.kind != ChangeKind::Added).cloned().collect();
-                app.move_selection(&leaving, id);
-                let Some(root) = app.project(id).map(|p| p.url.clone()) else { return };
-                app.perform(id, l("Rollback failed", "回滚失败"), move || {
-                    let (record, failure) = working_tree::rollback(&targets, &root)?;
-                    let summary = if targets.len() == 1 {
-                        let name = targets[0].name();
-                        lf!("Rolled back {name}", "已回滚 {name}")
-                    } else {
-                        let n = targets.len();
-                        lf!("Rolled back {n} files", "已回滚 {n} 个文件")
-                    };
-                    Ok(Outcome { record, summary, failure })
-                });
-            }
+            move |app: &mut App| app.rollback_now(vec![(id, targets)])
         };
         if !confirm {
             run(self);
@@ -201,6 +240,26 @@ impl App {
                 .with_files(&targets, 8)
                 .confirm(run),
         );
+    }
+
+    /// Rolls back files, of one project or of several (a group's list), without asking: one Ctrl+Z takes all of it
+    /// back.
+    pub fn rollback_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
+        // Typing not yet written goes to the file first, so the backup Ctrl+Z restores from has it.
+        if self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let (total, repos): (usize, usize) = (parts.iter().map(|(_, f)| f.len()).sum(), parts.len());
+        let mut work = Vec::new();
+        for (id, targets) in parts {
+            let targets: Vec<FileChange> = targets.into_iter().filter(can_rollback).collect();
+            let Some(root) = self.project(id).map(|p| p.url.clone()).filter(|_| !targets.is_empty()) else { continue };
+            let leaving: Vec<FileChange> = targets.iter().filter(|c| c.kind != ChangeKind::Added).cloned().collect();
+            self.move_selection(&leaving, id);
+            work.push((id, rollback_work(targets, root)));
+        }
+        let summary = lf!("Rolled back {total} files in {repos} repositories", "已回滚 {repos} 个仓库里的 {total} 个文件");
+        self.perform(l("Rollback failed", "回滚失败"), summary, work);
     }
 
     /// Puts one change of the diff on screen back the way the left side has it. No question asked: Ctrl+Z undoes it.
@@ -252,7 +311,8 @@ impl App {
                 app.is_applying_edit = false;
                 match result {
                     Ok(HunkResult::Reverted(record)) => {
-                        app.push_undo(UndoItem { record, project: id, summary: lf!("Rolled back a change in {name}", "已回滚 {name} 里的一处变更") });
+                        let summary = lf!("Rolled back a change in {name}", "已回滚 {name} 里的一处变更");
+                        app.push_undo(UndoItem { parts: vec![UndoPart { record, project: id }], summary });
                         app.viewer.reload();
                         if let Some(p) = app.project_mut(id) {
                             p.refresh();
@@ -278,34 +338,7 @@ impl App {
         }
         let run = {
             let targets = targets.clone();
-            move |app: &mut App| {
-                if !app.viewer.save_edits() {
-                    return;
-                }
-                app.move_selection(&targets, id);
-                let Some(root) = app.project(id).map(|p| p.url.clone()) else { return };
-                app.perform(id, l("Could not delete", "删除失败"), move || {
-                    let (record, failed) = working_tree::trash(&targets, &root)?;
-                    if record.entries.is_empty() {
-                        if let Some(first) = failed.first() {
-                            let name = file_name(first);
-                            return Err(Failure::new(lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")));
-                        }
-                    }
-                    let moved = record.entries.len();
-                    let mut summary = if moved == 1 {
-                        let name = file_name(&record.entries[0].path);
-                        lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站")
-                    } else {
-                        lf!("Moved {moved} files to the Recycle Bin", "已把 {moved} 个文件移到回收站")
-                    };
-                    if !failed.is_empty() {
-                        let n = failed.len();
-                        summary.push_str(&lf!(" · {n} could not be moved", " · {n} 个未能移动"));
-                    }
-                    Ok(Outcome { record, summary, failure: None })
-                });
-            }
+            move |app: &mut App| app.delete_now(vec![(id, targets)])
         };
         if !confirm {
             run(self);
@@ -327,6 +360,24 @@ impl App {
                 .with_files(&targets, 8)
                 .confirm(run),
         );
+    }
+
+    /// Moves new files, of one project or of several (a group's list), to the Recycle Bin without asking: one Ctrl+Z
+    /// brings all of them back.
+    pub fn delete_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
+        if self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let (total, repos): (usize, usize) = (parts.iter().map(|(_, f)| f.len()).sum(), parts.len());
+        let mut work = Vec::new();
+        for (id, targets) in parts {
+            let targets: Vec<FileChange> = targets.into_iter().filter(can_delete).collect();
+            let Some(root) = self.project(id).map(|p| p.url.clone()).filter(|_| !targets.is_empty()) else { continue };
+            self.move_selection(&targets, id);
+            work.push((id, delete_work(targets, root)));
+        }
+        let summary = lf!("Moved {total} files in {repos} repositories to the Recycle Bin", "已把 {repos} 个仓库里的 {total} 个文件移到回收站");
+        self.perform(l("Could not delete", "删除失败"), summary, work);
     }
 
     // MARK: Undo
@@ -351,34 +402,42 @@ impl App {
         }
         let Some(item) = self.undo_stack.pop() else { return };
         self.is_applying_edit = true;
-        let record = item.record.clone();
+        let records: Vec<Record> = item.parts.iter().map(|p| p.record.clone()).collect();
         self.jobs.spawn(
-            move || working_tree::undo(&record),
-            move |app: &mut App, (restored, skipped): (Vec<(String, Option<working_tree::Stamp>)>, usize)| {
-                // An earlier operation on the same file expects to find what it left behind; it is back, with a new
-                // timestamp.
-                for (path, stamp) in &restored {
-                    let found = app
-                        .undo_stack
-                        .iter()
-                        .rposition(|other| other.record.root == item.record.root && other.record.entries.iter().any(|e| &e.path == path));
-                    if let Some(index) = found {
-                        for entry in app.undo_stack[index].record.entries.iter_mut().filter(|e| &e.path == path) {
-                            entry.after = *stamp;
+            move || records.iter().map(working_tree::undo).collect::<Vec<_>>(),
+            move |app: &mut App, results: Vec<(Vec<(String, Option<working_tree::Stamp>)>, usize)>| {
+                let (mut restored_count, mut skipped) = (0, 0);
+                for (part, (restored, missed)) in item.parts.iter().zip(results) {
+                    // An earlier operation on the same file expects to find what it left behind; it is back, with a
+                    // new timestamp.
+                    let root = &part.record.root;
+                    for (path, stamp) in &restored {
+                        let holds = |o: &UndoPart| &o.record.root == root && o.record.entries.iter().any(|e| &e.path == path);
+                        let found = app.undo_stack.iter().rposition(|other| other.parts.iter().any(holds));
+                        if let Some(index) = found {
+                            for o in app.undo_stack[index].parts.iter_mut().filter(|o| &o.record.root == root) {
+                                for entry in o.record.entries.iter_mut().filter(|e| &e.path == path) {
+                                    entry.after = *stamp;
+                                }
+                            }
                         }
                     }
+                    restored_count += restored.len();
+                    skipped += missed;
+                    if let Some(p) = app.project_mut(part.project) {
+                        p.invalidate_files();
+                        p.refresh();
+                    }
                 }
-                item.record.discard();
+                for part in &item.parts {
+                    part.record.discard();
+                }
                 app.is_applying_edit = false;
-                if let Some(p) = app.project_mut(item.project) {
-                    p.invalidate_files();
-                    p.refresh();
-                }
                 app.viewer.reload();
                 let summary = &item.summary;
                 if skipped == 0 {
                     app.show_toast(lf!("Undone · {summary}", "已撤销 · {summary}"));
-                } else if restored.is_empty() {
+                } else if restored_count == 0 {
                     app.show_toast(l("Not undone: the files have changed since", "未撤销：这些文件之后又被改过"));
                 } else {
                     app.show_toast(lf!(
@@ -401,7 +460,9 @@ impl App {
     fn push_undo(&mut self, item: UndoItem) {
         self.undo_stack.push(item);
         while self.undo_stack.len() > UNDO_LIMIT {
-            self.undo_stack.remove(0).record.discard();
+            for part in self.undo_stack.remove(0).parts {
+                part.record.discard();
+            }
         }
     }
 
@@ -413,39 +474,55 @@ impl App {
 
     // MARK: Plumbing
 
-    /// Runs one operation at a time, then refreshes the project and offers to undo.
-    fn perform(&mut self, id: ProjectId, failure: String, work: impl FnOnce() -> working_tree::Result<Outcome> + Send + 'static) {
-        if self.is_applying_edit {
+    /// Runs one operation at a time, in one project or one after another in several, then refreshes them and offers to
+    /// undo all of it at once. `summary`: what the toast says when it did something in more than one.
+    fn perform(&mut self, failure: String, summary: String, work: Vec<(ProjectId, Work)>) {
+        if self.is_applying_edit || work.is_empty() {
             return;
         }
         self.is_applying_edit = true;
-        self.jobs.spawn(work, move |app: &mut App, result| {
-            app.is_applying_edit = false;
-            match result {
-                Ok(outcome) => {
-                    app.push_undo(UndoItem { record: outcome.record, project: id, summary: outcome.summary });
-                    if let Some(p) = app.project_mut(id) {
-                        p.invalidate_files();
-                        p.refresh();
-                    }
-                    if let Some(error) = outcome.failure {
-                        app.show_failure(
-                            failure,
-                            &error,
-                            Some(l("Part of it was done. Ctrl+Z takes that part back.", "有一部分已经完成，按 Ctrl+Z 可以撤销这一部分。")),
-                        );
-                    } else {
-                        app.show_undo_toast();
+        self.jobs.spawn(
+            move || work.into_iter().map(|(id, work)| (id, work())).collect::<Vec<_>>(),
+            move |app: &mut App, results: Vec<(ProjectId, working_tree::Result<Outcome>)>| {
+                app.is_applying_edit = false;
+                let mut parts = Vec::new();
+                let mut summaries = Vec::new();
+                let mut error: Option<Failure> = None;
+                for (id, result) in results {
+                    match result {
+                        Ok(outcome) => {
+                            if let Some(p) = app.project_mut(id) {
+                                p.invalidate_files();
+                                p.refresh();
+                            }
+                            parts.push(UndoPart { record: outcome.record, project: id });
+                            summaries.push(outcome.summary);
+                            if let Some(e) = outcome.failure {
+                                error.get_or_insert(e);
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(p) = app.project_mut(id) {
+                                p.refresh();
+                            }
+                            error.get_or_insert(e);
+                        }
                     }
                 }
-                Err(error) => {
-                    if let Some(p) = app.project_mut(id) {
-                        p.refresh();
-                    }
-                    app.show_failure(failure, &error, None);
+                let done = !parts.is_empty();
+                if done {
+                    let summary = if parts.len() == 1 { summaries.remove(0) } else { summary };
+                    app.push_undo(UndoItem { parts, summary });
                 }
-            }
-        });
+                match error {
+                    Some(e) => {
+                        let note = done.then(|| l("Part of it was done. Ctrl+Z takes that part back.", "有一部分已经完成，按 Ctrl+Z 可以撤销这一部分。"));
+                        app.show_failure(failure, &e, note);
+                    }
+                    None => app.show_undo_toast(),
+                }
+            },
+        );
     }
 
     /// Before files leave the list, move its highlight to the nearest file that stays.

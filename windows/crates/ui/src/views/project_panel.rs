@@ -107,7 +107,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     }
 }
 
-fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usize>, shortcut: &str, selected: bool) -> bool {
+pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usize>, shortcut: &str, selected: bool) -> bool {
     let t = ui.theme;
     let font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
     let count_font = t.font_w(10.5, Weight::Semibold);
@@ -144,15 +144,15 @@ fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usiz
 
 /// Where a click on a row landed besides selecting it.
 #[derive(Default)]
-struct RowClicks {
-    chevron: Option<usize>,
-    tick: Option<usize>,
+pub(super) struct RowClicks {
+    pub chevron: Option<usize>,
+    pub tick: Option<usize>,
 }
 
 /// One row of a list of changed files: a group, a folder or a file. `inclusion`: the commit tick, where there is
 /// something to commit.
 #[allow(clippy::too_many_arguments)]
-fn draw_change_row(
+pub(super) fn draw_change_row(
     ui: &mut Ui,
     list: Id,
     row: &ChangeRow,
@@ -197,6 +197,24 @@ fn draw_change_row(
         }
     };
     match &row.kind {
+        RowKind::Repository { title, branch, count } => {
+            chevron(ui, &mut x, clicks);
+            tick(ui, &mut x, clicks);
+            let s = t.s(13.0);
+            ui.icon(Icon::Cube, Rect::new(x, cy - s / 2.0, s, s), t.text2);
+            x += s + gap;
+            let files = if *count == 1 { l("1 file", "1 个文件") } else { lf!("{count} files", "{count} 个文件") };
+            let fw = ui.text_width(&files, t.font(11.0)).ceil();
+            ui.label_with(Rect::new(right - fw, rect.y, fw + 1.0, rect.h), &files, t.font(11.0), t.text3, Align::Left, Overflow::Clip);
+            let end = right - fw - gap;
+            let font = t.font_w(12.0, Weight::Semibold);
+            let w = ui.text_width(title, font).ceil().min((end - x).max(0.0));
+            ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), title, font, t.text, Align::Left, Overflow::EllipsisMiddle);
+            x += w + gap;
+            if let Some(branch) = branch.as_deref().filter(|_| end - x > t.s(16.0)) {
+                ui.label_with(Rect::new(x, rect.y, end - x, rect.h), branch, t.font(11.0), t.text3, Align::Left, Overflow::EllipsisMiddle);
+            }
+        }
         RowKind::Group { title, count } => {
             chevron(ui, &mut x, clicks);
             tick(ui, &mut x, clicks);
@@ -484,7 +502,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
 }
 
 /// A tooltip for the row under the pointer (the file's path, or where it was renamed from).
-fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id) {
+pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32, rows: &[ChangeRow], memory: Id) {
     let m = ui.mouse();
     if !area.contains(m) {
         return;
@@ -525,7 +543,7 @@ fn add_edit_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<Men
     }
 }
 
-fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
+pub(super) fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
     let Some(p) = app.project(id) else { return };
     let full = crate::core::diff::join_repo_path(&p.url, path);
     items.push(app.open_in_editor_item(&p.url, path));

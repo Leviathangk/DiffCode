@@ -24,8 +24,14 @@ struct RootView: View {
                                 AccessNeededView(project: project)
                             } else {
                                 if store.listVisible {
-                                    ProjectPanel(project: project)
-                                        .frame(width: settings.listWidth)
+                                    Group {
+                                        if let folder = store.groupInView {
+                                            GroupPanel(folder: folder)
+                                        } else {
+                                            ProjectPanel(project: project)
+                                        }
+                                    }
+                                    .frame(width: settings.listWidth)
                                     ResizeHandle(width: $settings.listWidth, range: 236...620, onEnd: { settings.save() })
                                 }
                                 ViewerPanel(project: project)

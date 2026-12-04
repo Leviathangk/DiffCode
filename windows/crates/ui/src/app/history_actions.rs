@@ -22,6 +22,7 @@ impl App {
     /// Lists in the Log the commits that changed a file, or some of its lines, and shows the file's diff in the first.
     /// `hash`: a commit to pick instead of the newest (one clicked in the Annotate column).
     pub fn show_history(&mut self, filter: HistoryFilter, id: ProjectId, hash: Option<String>) {
+        self.selected_group = None;
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.persist_projects();

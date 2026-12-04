@@ -13,6 +13,7 @@ pub mod editor_actions;
 pub mod edits;
 pub mod file_tree;
 pub mod git_graph;
+pub mod group_changes;
 pub mod history_actions;
 pub mod history_edit_actions;
 pub mod jobs;
@@ -200,10 +201,15 @@ pub enum PlatformRequest {
 
 /// One rollback or delete that can still be taken back.
 pub struct UndoItem {
-    pub record: crate::core::working_tree::Record,
-    pub project: ProjectId,
+    /// What it changed in each project: one, or several for a group's list (#32), all taken back at once.
+    pub parts: Vec<UndoPart>,
     /// What it was, for the toast: "Rolled back 3 files".
     pub summary: String,
+}
+
+pub struct UndoPart {
+    pub record: crate::core::working_tree::Record,
+    pub project: ProjectId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +225,17 @@ pub struct App {
     pub viewer: Viewer,
     pub projects: Vec<Project>,
     pub selected: Option<ProjectId>,
+    /// The group whose repositories' changes the list column shows together (#32); the current project is then the
+    /// one of them the viewer shows a file of.
+    pub selected_group: Option<PathBuf>,
+    /// The group's list: the row picked, every row selected, the repositories folded, the filter.
+    pub group_selection: Option<String>,
+    pub group_selected_ids: HashSet<String>,
+    pub group_folded: HashSet<String>,
+    pub group_filter: crate::text_field::TextField,
+    /// The message under each group's list, by its folder's key.
+    pub group_messages: HashMap<String, crate::text_field::TextField>,
+    pub is_group_committing: bool,
     next_project_id: ProjectId,
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     awaited_selection: Option<PathBuf>,
@@ -313,6 +330,13 @@ impl App {
             viewer,
             projects: Vec::new(),
             selected: None,
+            selected_group: None,
+            group_selection: None,
+            group_selected_ids: HashSet::new(),
+            group_folded: HashSet::new(),
+            group_filter: Default::default(),
+            group_messages: HashMap::new(),
+            is_group_committing: false,
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),
@@ -1075,6 +1099,9 @@ impl App {
     /// The repositories stay, each on its own in the list; only the group goes.
     pub fn ungroup(&mut self, folder: PathBuf) {
         let key = project_tree::key(&folder);
+        if self.selected_group.as_ref().is_some_and(|g| project_tree::key(g) == key) {
+            self.selected_group = None;
+        }
         self.settings.groups.retain(|g| project_tree::key(g) != key);
         self.settings.collapsed.retain(|c| project_tree::key(c) != key);
         self.update_dormancy();
@@ -1237,6 +1264,7 @@ impl App {
             }
             self.settings.collapsed.retain(|c| !above.contains(&project_tree::key(c)));
         }
+        self.selected_group = None;
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.persist_projects();
@@ -1259,6 +1287,10 @@ impl App {
     }
 
     pub fn refresh_current(&mut self) {
+        if let Some(folder) = self.group_in_view() {
+            self.refresh_group_changes(&folder);
+            return;
+        }
         let Some(p) = self.current_project_mut() else { return };
         p.invalidate_files();
         p.refresh();
@@ -1279,6 +1311,7 @@ impl App {
             }
         }
         self.sync_viewer();
+        self.move_on_in_group(id);
     }
 
     // MARK: Viewer synchronisation
@@ -1541,6 +1574,10 @@ impl App {
 
     pub fn set_tab(&mut self, tab: ProjectTab) {
         self.list_visible = true;
+        // A group's list has no Log: the repository on screen's own is shown.
+        if tab == ProjectTab::Log && self.group_in_view().is_some() {
+            self.selected_group = None;
+        }
         if let Some(p) = self.current_project_mut() {
             if p.tab != tab {
                 p.tab = tab;
@@ -1554,6 +1591,11 @@ impl App {
     /// Moves to the next/previous file in the active list. Returns false at either end.
     pub fn step_file(&mut self, delta: i32) -> bool {
         let Some(id) = self.selected else { return false };
+        if let Some(folder) = self.group_in_view() {
+            if self.project(id).is_some_and(|p| p.browsed_path.is_none()) {
+                return self.step_file_in_group(&folder, delta);
+            }
+        }
         let flat = self.settings.flat_list;
         let p = self.project(id).expect("project");
         let listed = if p.comparison.is_some() { &p.compare_changes } else { &p.status.changes };
@@ -1614,6 +1656,12 @@ impl App {
 
     /// Opens a file by path (from a search): as a diff when it has local changes, otherwise as a plain file.
     pub fn open_file(&mut self, id: ProjectId, path: String, line: Option<usize>) {
+        // A file of a project outside the group on screen: the group's list gives way.
+        if let Some(folder) = self.selected_group.clone() {
+            if !self.group_projects(&folder).contains(&id) {
+                self.selected_group = None;
+            }
+        }
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.persist_projects();

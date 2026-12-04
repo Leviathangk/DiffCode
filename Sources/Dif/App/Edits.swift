@@ -9,10 +9,25 @@ struct ToastAction {
 
 /// One rollback or delete that can still be taken back.
 struct UndoItem {
-    var record: WorkingTree.Record
-    var projectID: UUID
+    struct Part {
+        var record: WorkingTree.Record
+        var projectID: UUID
+    }
+    /// What it changed in each project: one, or several for a group's list (#32), all taken back at once.
+    var parts: [Part]
     /// What it was, for the toast: "Rolled back 3 files".
     var summary: String
+
+    init(record: WorkingTree.Record, projectID: UUID, summary: String) {
+        self.init(parts: [Part(record: record, projectID: projectID)], summary: summary)
+    }
+
+    init(parts: [Part], summary: String) {
+        self.parts = parts
+        self.summary = summary
+    }
+
+    func discard() { for part in parts { part.record.discard() } }
 }
 
 /// The few edits Dif makes itself: rolling changes back, moving new files to the Trash, and undoing either.
@@ -53,6 +68,14 @@ extension AppStore {
 
     private var terminalHasFocus: Bool { terminals.focusedID != nil }
 
+    /// Whether a keyboard command acts on the group's list: it is on screen and neither the diff nor the tree has the
+    /// keyboard.
+    private var groupListHasFocus: Bool {
+        guard groupInView != nil else { return false }
+        if let canvas = viewer.container?.canvas, window?.firstResponder === canvas { return false }
+        return focusedListName != KeyboardListName.tree
+    }
+
     /// The files a keyboard command should act on, going by where the keyboard is.
     private func contextChanges(in project: Project) -> [FileChange] {
         if let canvas = viewer.container?.canvas, window?.firstResponder === canvas {
@@ -77,6 +100,10 @@ extension AppStore {
             rollbackHunk(hunk)
             return
         }
+        if groupListHasFocus {
+            rollbackInGroup(groupSelectedFiles())
+            return
+        }
         let targets = contextChanges(in: project).filter(Self.canRollback)
         if targets.isEmpty {
             showToast(L("Select changed files to roll back", "先选中要回滚的变更文件"))
@@ -88,6 +115,10 @@ extension AppStore {
     /// ⌫ in the Changes list or the tree.
     func deleteInContext() {
         guard let project = currentProject, !terminalHasFocus else { return }
+        if groupListHasFocus {
+            deleteInGroup(groupSelectedFiles())
+            return
+        }
         let selected = contextChanges(in: project)
         let targets = selected.filter(Self.canDelete)
         if targets.isEmpty {
@@ -112,19 +143,7 @@ extension AppStore {
     func rollback(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canRollback)
         guard !targets.isEmpty else { return }
-        let run = { [weak self] in
-            guard let self else { return }
-            // Typing not yet written goes to the file first, so the backup ⌘Z restores from has it.
-            guard self.viewer.saveEdits() else { return }
-            self.moveSelection(awayFrom: targets.filter { $0.kind != .added }, in: project)
-            self.perform(in: project, failure: L("Rollback failed", "回滚失败")) {
-                let (record, failure) = try await WorkingTree.rollback(targets, in: project.url)
-                let summary = targets.count == 1
-                    ? L("Rolled back \(targets[0].name)", "已回滚 \(targets[0].name)")
-                    : L("Rolled back \(targets.count) files", "已回滚 \(targets.count) 个文件")
-                return Outcome(record: record, summary: summary, failure: failure)
-            }
-        }
+        let run: () -> Void = { [weak self] in self?.rollbackNow([(project, targets)]) }
         guard confirm else {
             run()
             return
@@ -142,6 +161,29 @@ extension AppStore {
                               : L("Roll back \(targets.count) files?", "回滚 \(targets.count) 个文件？"),
                           message: message, items: items, hiddenCount: hidden,
                           confirmTitle: L("Roll Back", "回滚"), onConfirm: run))
+    }
+
+    /// Rolls back files, of one project or of several (a group's list), without asking: one ⌘Z takes all of it back.
+    func rollbackNow(_ parts: [(project: Project, files: [FileChange])]) {
+        // Typing not yet written goes to the file first, so the backup ⌘Z restores from has it.
+        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        let total = parts.reduce(0) { $0 + $1.files.count }
+        var work: [(Project, Work)] = []
+        for (project, files) in parts {
+            let targets = files.filter(Self.canRollback)
+            guard !targets.isEmpty else { continue }
+            moveSelection(awayFrom: targets.filter { $0.kind != .added }, in: project)
+            let root = project.url
+            work.append((project, {
+                let (record, failure) = try await WorkingTree.rollback(targets, in: root)
+                let summary = targets.count == 1
+                    ? L("Rolled back \(targets[0].name)", "已回滚 \(targets[0].name)")
+                    : L("Rolled back \(targets.count) files", "已回滚 \(targets.count) 个文件")
+                return Outcome(record: record, summary: summary, failure: failure)
+            }))
+        }
+        perform(work, failure: L("Rollback failed", "回滚失败"),
+                summary: L("Rolled back \(total) files in \(parts.count) repositories", "已回滚 \(parts.count) 个仓库里的 \(total) 个文件"))
     }
 
     /// Puts one change of the diff on screen back the way the left side has it. No question asked: ⌘Z undoes it.
@@ -198,24 +240,7 @@ extension AppStore {
     func delete(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canDelete)
         guard !targets.isEmpty else { return }
-        let run = { [weak self] in
-            guard let self else { return }
-            guard self.viewer.saveEdits() else { return }
-            self.moveSelection(awayFrom: targets, in: project)
-            self.perform(in: project, failure: L("Could not delete", "删除失败")) {
-                let (record, failed) = try await WorkingTree.trash(targets, in: project.url)
-                if record.entries.isEmpty, let first = failed.first {
-                    throw WorkingTree.Failure(message: L("“\(first)” could not be moved to the Trash.", "“\(first)”无法移到废纸篓。"))
-                }
-                let moved = record.entries.count
-                var summary = moved == 1
-                    ? L("Moved \((record.entries[0].path as NSString).lastPathComponent) to the Trash",
-                        "已把 \((record.entries[0].path as NSString).lastPathComponent) 移到废纸篓")
-                    : L("Moved \(moved) files to the Trash", "已把 \(moved) 个文件移到废纸篓")
-                if !failed.isEmpty { summary += L(" · \(failed.count) could not be moved", " · \(failed.count) 个未能移动") }
-                return Outcome(record: record, summary: summary, failure: nil)
-            }
-        }
+        let run: () -> Void = { [weak self] in self?.deleteNow([(project, targets)]) }
         guard confirm else {
             run()
             return
@@ -229,6 +254,36 @@ extension AppStore {
                                      "只会移动新增的文件。可以从废纸篓里找回，也可以用 ⌘Z 撤销。"),
                           items: items, hiddenCount: hidden,
                           confirmTitle: L("Move to Trash", "移到废纸篓"), onConfirm: run))
+    }
+
+    /// Moves new files, of one project or of several (a group's list), to the Trash without asking: one ⌘Z brings all
+    /// of them back.
+    func deleteNow(_ parts: [(project: Project, files: [FileChange])]) {
+        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        let total = parts.reduce(0) { $0 + $1.files.count }
+        var work: [(Project, Work)] = []
+        for (project, files) in parts {
+            let targets = files.filter(Self.canDelete)
+            guard !targets.isEmpty else { continue }
+            moveSelection(awayFrom: targets, in: project)
+            let root = project.url
+            work.append((project, {
+                let (record, failed) = try await WorkingTree.trash(targets, in: root)
+                if record.entries.isEmpty, let first = failed.first {
+                    throw WorkingTree.Failure(message: L("“\(first)” could not be moved to the Trash.", "“\(first)”无法移到废纸篓。"))
+                }
+                let moved = record.entries.count
+                var summary = moved == 1
+                    ? L("Moved \((record.entries[0].path as NSString).lastPathComponent) to the Trash",
+                        "已把 \((record.entries[0].path as NSString).lastPathComponent) 移到废纸篓")
+                    : L("Moved \(moved) files to the Trash", "已把 \(moved) 个文件移到废纸篓")
+                if !failed.isEmpty { summary += L(" · \(failed.count) could not be moved", " · \(failed.count) 个未能移动") }
+                return Outcome(record: record, summary: summary, failure: nil)
+            }))
+        }
+        perform(work, failure: L("Could not delete", "删除失败"),
+                summary: L("Moved \(total) files in \(parts.count) repositories to the Trash",
+                           "已把 \(parts.count) 个仓库里的 \(total) 个文件移到废纸篓"))
     }
 
     // MARK: Undo
@@ -248,37 +303,47 @@ extension AppStore {
         isApplyingEdit = true
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await WorkingTree.undo(item.record)
-            // An earlier operation on the same file expects to find what it left behind; it is back, with a new timestamp.
-            for (path, stamp) in result.restored {
-                guard let index = self.undoStack.lastIndex(where: { other in
-                    other.record.root == item.record.root && other.record.entries.contains { $0.path == path }
-                }) else { continue }
-                for entry in self.undoStack[index].record.entries.indices where self.undoStack[index].record.entries[entry].path == path {
-                    self.undoStack[index].record.entries[entry].after = stamp
+            var restoredCount = 0, skipped = 0
+            for part in item.parts {
+                let result = await WorkingTree.undo(part.record)
+                // An earlier operation on the same file expects to find what it left behind; it is back, with a new
+                // timestamp.
+                let root = part.record.root
+                for (path, stamp) in result.restored {
+                    guard let index = self.undoStack.lastIndex(where: { other in
+                        other.parts.contains { $0.record.root == root && $0.record.entries.contains { $0.path == path } }
+                    }) else { continue }
+                    for p in self.undoStack[index].parts.indices where self.undoStack[index].parts[p].record.root == root {
+                        for entry in self.undoStack[index].parts[p].record.entries.indices
+                        where self.undoStack[index].parts[p].record.entries[entry].path == path {
+                            self.undoStack[index].parts[p].record.entries[entry].after = stamp
+                        }
+                    }
+                }
+                restoredCount += result.restored.count
+                skipped += result.skipped
+                if let project = self.project(part.projectID) {
+                    project.invalidateFiles()
+                    project.refresh()
                 }
             }
-            item.record.discard()
+            item.discard()
             self.isApplyingEdit = false
-            if let project = self.project(item.projectID) {
-                project.invalidateFiles()
-                project.refresh()
-            }
             self.viewer.reload()
-            if result.skipped == 0 {
+            if skipped == 0 {
                 self.showToast(L("Undone · \(item.summary)", "已撤销 · \(item.summary)"))
-            } else if result.restored.isEmpty {
+            } else if restoredCount == 0 {
                 self.showToast(L("Not undone: the files have changed since", "未撤销：这些文件之后又被改过"))
             } else {
-                self.showToast(L("Undone, except \(result.skipped) files that have changed since",
-                                 "已撤销，但有 \(result.skipped) 个文件之后又被改过，保持原样"))
+                self.showToast(L("Undone, except \(skipped) files that have changed since",
+                                 "已撤销，但有 \(skipped) 个文件之后又被改过，保持原样"))
             }
         }
     }
 
     private func pushUndo(_ item: UndoItem) {
         undoStack.append(item)
-        while undoStack.count > Self.undoLimit { undoStack.removeFirst().record.discard() }
+        while undoStack.count > Self.undoLimit { undoStack.removeFirst().discard() }
     }
 
     private func showUndoToast() {
@@ -295,30 +360,43 @@ extension AppStore {
         var failure: Error?
     }
 
-    /// Runs one operation at a time, then refreshes the project and offers to undo.
-    private func perform(in project: Project, failure: String, _ work: @escaping () async throws -> Outcome) {
-        guard !isApplyingEdit else { return }
+    /// An operation in one project, run away from the window.
+    private typealias Work = () async throws -> Outcome
+
+    /// Runs one operation at a time, in one project or one after another in several, then refreshes them and offers to
+    /// undo all of it at once. `summary`: what the toast says when it did something in more than one.
+    private func perform(_ work: [(Project, Work)], failure: String, summary: String) {
+        guard !isApplyingEdit, !work.isEmpty else { return }
         isApplyingEdit = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isApplyingEdit = false }
-            do {
-                let outcome = try await work()
-                self.pushUndo(UndoItem(record: outcome.record, projectID: project.id, summary: outcome.summary))
-                project.invalidateFiles()
-                project.refresh()
-                if let error = outcome.failure {
-                    self.showFailure(failure, error, note: L("Part of it was done. ⌘Z takes that part back.", "有一部分已经完成，按 ⌘Z 可以撤销这一部分。"))
-                } else {
-                    self.showUndoToast()
+            var parts: [UndoItem.Part] = []
+            var summaries: [String] = []
+            var error: Error?
+            for (project, run) in work {
+                do {
+                    let outcome = try await run()
+                    parts.append(UndoItem.Part(record: outcome.record, projectID: project.id))
+                    summaries.append(outcome.summary)
+                    project.invalidateFiles()
+                    if error == nil { error = outcome.failure }
+                } catch let e {
+                    if error == nil { error = e }
                 }
-            } catch {
                 project.refresh()
-                self.showFailure(failure, error)
+            }
+            if !parts.isEmpty {
+                self.pushUndo(UndoItem(parts: parts, summary: parts.count == 1 ? summaries[0] : summary))
+            }
+            if let error {
+                self.showFailure(failure, error, note: parts.isEmpty ? nil
+                    : L("Part of it was done. ⌘Z takes that part back.", "有一部分已经完成，按 ⌘Z 可以撤销这一部分。"))
+            } else {
+                self.showUndoToast()
             }
         }
     }
-
 
     /// Before files leave the list, move its highlight to the nearest file that stays.
     private func moveSelection(awayFrom leaving: [FileChange], in project: Project) {

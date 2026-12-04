@@ -430,6 +430,15 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             app.project_search = Some(Default::default());
             app.focus_request = Some(diffcode_ui::app::ids::project_search());
         }
+        // The first group's changes (#32), with the keyboard in its message box for `group-message`.
+        Some(which @ ("group" | "group-message")) => {
+            if let Some(folder) = app.settings.groups.first().cloned() {
+                app.select_group(folder);
+                if which == "group-message" {
+                    app.focus_request = Some(diffcode_ui::app::ids::commit_message());
+                }
+            }
+        }
         Some("terminal") => app.toggle_terminal(),
         Some("terminal-empty") => app.terminals.visible = true,
         Some("terminals") => {
@@ -451,37 +460,36 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         _ => {}
     }
     settle(&mut app, &mut st, &mut run, 600);
-    // Typing and keys in the order given.
-    let steps: Vec<(String, String)> =
-        args.windows(2).filter(|w| w[0] == "--type" || w[0] == "--key").map(|w| (w[0].clone(), w[1].clone())).collect();
-    for (kind, value) in steps {
-        if kind == "--type" {
-            run(&mut app, &mut st, Some(Event::Text(value)), false);
-            settle(&mut app, &mut st, &mut run, 1200);
-            continue;
-        }
-        let key = match value.as_str() {
-            "down" => Key::Down,
-            "up" => Key::Up,
-            "enter" => Key::Enter,
-            "tab" => Key::Tab,
-            "escape" => Key::Escape,
-            "ctrl-a" | "ctrl-c" | "ctrl-k" | "ctrl-l" => Key::Char(value.chars().last().unwrap()),
-            _ => continue,
-        };
-        let mods = if value.starts_with("ctrl-") { Modifiers::CTRL } else { Modifiers::NONE };
-        run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
-        settle(&mut app, &mut st, &mut run, 400);
-    }
-    // The mouse in the order given, so a click can pick from the menu a right-click before it opened; `--wait ms`
-    // lets work in the background (a fetch) finish.
-    let mouse: Vec<(String, String)> = args
+    // Typing, keys and the mouse in the order given, so a click can pick from the menu a right-click before it opened,
+    // or put the keyboard where the keys go next; `--wait ms` lets work in the background (a fetch) finish.
+    let steps: Vec<(String, String)> = args
         .windows(2)
-        .filter(|w| matches!(w[0].as_str(), "--click" | "--dclick" | "--rclick" | "--drag" | "--wait"))
+        .filter(|w| matches!(w[0].as_str(), "--type" | "--key" | "--click" | "--dclick" | "--rclick" | "--drag" | "--wait"))
         .map(|w| (w[0].clone(), w[1].clone()))
         .collect();
-    for (kind, value) in mouse {
+    for (kind, value) in steps {
         match kind.as_str() {
+            "--type" => {
+                run(&mut app, &mut st, Some(Event::Text(value)), false);
+                settle(&mut app, &mut st, &mut run, 1200);
+            }
+            "--key" => {
+                let key = match value.as_str() {
+                    "down" => Key::Down,
+                    "up" => Key::Up,
+                    "enter" => Key::Enter,
+                    "tab" => Key::Tab,
+                    "escape" => Key::Escape,
+                    "space" => Key::Space,
+                    "backspace" => Key::Backspace,
+                    "ctrl-a" | "ctrl-c" | "ctrl-k" | "ctrl-l" | "ctrl-z" => Key::Char(value.chars().last().unwrap()),
+                    "ctrl-enter" => Key::Enter,
+                    _ => continue,
+                };
+                let mods = if value.starts_with("ctrl-") { Modifiers::CTRL } else { Modifiers::NONE };
+                run(&mut app, &mut st, Some(Event::Key { key, mods, repeat: false }), false);
+                settle(&mut app, &mut st, &mut run, 400);
+            }
             "--click" | "--dclick" | "--rclick" => {
                 let Some(pos) = point(value) else { continue };
                 let button = if kind == "--rclick" { MouseButton::Right } else { MouseButton::Left };

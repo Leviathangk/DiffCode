@@ -43,7 +43,25 @@ final class AppStore {
     var projectGroups: [String] = []
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
-    var selectedProjectID: UUID? { didSet { if selectedProjectID != oldValue { terminals.updatePolling() } } }
+    var selectedProjectID: UUID? {
+        didSet {
+            guard selectedProjectID != oldValue else { return }
+            terminals.updatePolling()
+            // A project outside the group on screen was picked (a search, Quick Open): the group's list gives way.
+            if let folder = selectedGroup, let project = currentProject, !isInGroup(project, folder) { selectedGroup = nil }
+        }
+    }
+    /// The group whose repositories' changes the list column shows together (#32); the current project is then the
+    /// one of them the viewer shows a file of.
+    var selectedGroup: String?
+    /// The group's list: the row picked, every row selected, the repositories folded, the filter.
+    var groupSelection: String?
+    var groupSelectedIDs: Set<String> = []
+    var groupFolded: Set<String> = []
+    var groupFilter = ""
+    /// The message under each group's list, by its folder.
+    var groupMessages: [String: String] = [:]
+    var isGroupCommitting = false
     var popup: Popup?
     var sidebarVisible = true
     var listVisible = true
@@ -225,7 +243,7 @@ final class AppStore {
         projects.append(project)
     }
 
-    private func persistProjects() {
+    func persistProjects() {
         // A window of one folder's repositories leaves the user's list alone: what is added there is for that window.
         guard single == nil else { return }
         let defaults = UserDefaults.standard
@@ -452,7 +470,7 @@ final class AppStore {
     // MARK: The projects as a tree
 
     /// For each project, the one it sits under: the repository of a work tree, or the listed folder it is inside.
-    private var projectParents: [Int?] {
+    var projectParents: [Int?] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
         return ProjectTree.parents(projects.map(\.url.path), owners: owners)
     }
@@ -539,6 +557,7 @@ final class AppStore {
 
     /// The repositories stay, each on its own in the list; only the group goes.
     func ungroup(_ folder: String) {
+        if selectedGroup == folder { selectedGroup = nil }
         projectGroups.removeAll { $0 == folder }
         collapsedProjects.remove(folder)
         updateDormancy()
@@ -618,7 +637,7 @@ final class AppStore {
 
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
-    private func updateDormancy() {
+    func updateDormancy() {
         let visible = Set(projectLines.compactMap { line -> UUID? in
             if case .project(let row) = line { return projects[row.index].id }
             return nil
@@ -697,6 +716,7 @@ final class AppStore {
             if let group = ProjectTree.group(of: projects[top].url.path, in: projectGroups) { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
         }
+        selectedGroup = nil
         if selectedProjectID != project.id {
             selectedProjectID = project.id
             persistProjects()
@@ -713,6 +733,10 @@ final class AppStore {
     }
 
     func refreshCurrent() {
+        if let folder = groupInView {
+            refreshGroup(folder)
+            return
+        }
         guard let project = currentProject else { return }
         project.invalidateFiles()
         project.refresh()
@@ -725,6 +749,7 @@ final class AppStore {
         guard project.id == selectedProjectID else { return }
         if sidebarVisible { project.loadTree() }
         syncViewer()
+        moveOnInGroup(from: project)
         // A merge starting or ending, or a file's tick changing with its status, changes what can be picked.
         updateCommitTicks()
     }
@@ -921,6 +946,8 @@ final class AppStore {
     func setTab(_ tab: ProjectTab) {
         guard let project = currentProject else { return }
         if !listVisible { listVisible = true }
+        // A group's list has no Log: the repository on screen's own is shown.
+        if groupInView != nil, tab == .log { selectedGroup = nil }
         if project.tab != tab {
             project.tab = tab
             project.browsedPath = nil
@@ -933,6 +960,7 @@ final class AppStore {
     @discardableResult
     func stepFile(_ delta: Int) -> Bool {
         guard let project = currentProject else { return false }
+        if let folder = groupInView, project.browsedPath == nil { return stepFileInGroup(folder, delta) }
         let listed = project.comparison != nil ? project.compareChanges : project.changes
         if let path = project.browsedPath, !(project.tab == .changes && listed.contains { $0.path == path }) {
             // Browsing a file the list column does not hold: walk the files the tree shows.

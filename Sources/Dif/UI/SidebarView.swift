@@ -101,7 +101,7 @@ struct SidebarView: View {
                             let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
                             // While searching nothing folds, so there are no arrows; a project shown only because one
                             // found is inside it is dimmed.
-                            ProjectRow(project: project, isSelected: project.id == store.selectedProjectID,
+                            ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
                                        depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
                                        parent: row.parent.map { store.projects[$0] },
                                        groupFolder: group.map { store.projectGroups[$0] })
@@ -317,13 +317,20 @@ private struct GroupRow: View {
         let inside = store.projects(inGroup: members)
         let changes = inside.reduce(0) { $0 + $1.changes.count }
         let repositories = inside.filter { $0.worktreeOf == nil }.count
+        let isSelected = store.groupInView == folder
         HStack(spacing: 9) {
             Group {
                 if canFold {
-                    Image(systemName: "chevron.right")
-                        .font(.ui(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(collapsed ? 0 : 90))
-                        .foregroundStyle(Color.difText3)
+                    Button { store.toggleCollapsed(group: folder) } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.ui(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(collapsed ? 0 : 90))
+                            .foregroundStyle(Color.difText3)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(collapsed ? L("Expand", "展开") : L("Collapse", "折叠"))
                 } else {
                     Color.clear
                 }
@@ -349,21 +356,24 @@ private struct GroupRow: View {
             if changes > 0 {
                 Text("\(changes)")
                     .font(.ui(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Color.difText2)
+                    .foregroundStyle(isSelected ? Color.difOnAccent : Color.difText2)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
-                    .background(Capsule().fill(Color.difChip))
+                    .background(Capsule().fill(isSelected ? Color.difAccent : Color.difChip))
                     .help(L("Changes in its repositories", "其中各仓库的改动"))
             }
         }
         .padding(.horizontal, 8)
         .frame(maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
         .contentShape(Rectangle())
-        .onTapGesture { if canFold { store.toggleCollapsed(group: folder) } }
+        // A click shows the changes of all its repositories; the arrow folds them away in the list.
+        .onTapGesture { store.selectGroup(folder) }
         .onHover { hovering = $0 }
         .help(folder)
         .contextMenu {
+            Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
             Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
             Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
             Button(L("Copy Path", "复制路径")) {

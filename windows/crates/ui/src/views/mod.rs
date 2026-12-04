@@ -10,6 +10,7 @@ mod file_tree;
 mod git_graph;
 mod menu;
 mod popups;
+mod group_panel;
 mod project_panel;
 mod commit_panel;
 mod sidebar;
@@ -74,7 +75,10 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             let max = (area.w - 280.0).max(LIST_RANGE.0);
             let w = app.settings.list_width.clamp(LIST_RANGE.0, LIST_RANGE.1.min(max));
             let list = area.take_left(w);
-            project_panel::project_panel(app, &mut vs, ui, platform, list);
+            match app.group_in_view() {
+                Some(folder) => group_panel::group_panel(app, &mut vs, ui, platform, folder, list),
+                None => project_panel::project_panel(app, &mut vs, ui, platform, list),
+            }
             ui.vline(area.x, area.y, area.h, t.border);
             area.take_left(1.0);
             splitters.push((Id::new("split-list"), Rect::new(area.x - 4.0, area.y, 7.0, area.h), Which::List));

@@ -367,6 +367,67 @@ enum DebugHooks {
         case "groupfold":
             // "groupfold:ws": folds or unfolds the group of the folder of that name (#32).
             if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) { store.toggleCollapsed(group: folder) }
+        case "groupselect":
+            // "groupselect:ws": a click on the group of the folder of that name: its repositories' changes in one list.
+            if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) { store.selectGroup(folder) }
+        case "grouppick":
+            // "grouppick:api/src/A.kt": picks the file of the repository whose path from the group's folder starts the
+            // argument; "grouppick:api" picks that repository's header.
+            guard let folder = store.groupInView else { break }
+            for project in store.groupProjects(folder) {
+                let title = store.groupTitle(project, in: folder)
+                if argument == title { store.pickInGroup(GroupChangeTree.headerID(project.id)); break }
+                if argument.hasPrefix(title + "/") {
+                    store.pickInGroup(GroupChangeTree.id(project.id, ChangeRow.fileID(String(argument.dropFirst(title.count + 1)))))
+                    break
+                }
+            }
+        case "grouptick":
+            // "grouptick:api": the tick of the row picked (or of that repository's header) clicked.
+            guard let folder = store.groupInView else { break }
+            if argument.isEmpty {
+                store.toggleGroupInclusion(store.groupSelectedFiles())
+            } else if let project = store.groupProjects(folder).first(where: { store.groupTitle($0, in: folder) == argument }) {
+                store.toggleGroupInclusion(store.groupFiles(for: [GroupChangeTree.headerID(project.id)], in: folder))
+            }
+        case "groupall":
+            // Every row of the group's list selected, as ⌘A there does.
+            if let folder = store.groupInView { store.groupSelectedIDs = Set(store.groupRows(store.groupMembers(folder)).map(\.id)) }
+        case "grouprollback":
+            // Rollback… on the group's selection: one question for every repository in it (answer with dialogok).
+            store.rollbackInGroup(store.groupSelectedFiles())
+        case "grouptrash":
+            store.deleteInGroup(store.groupSelectedFiles())
+        case "groupmsg":
+            if let folder = store.groupInView { store.groupMessages[folder] = argument.replacingOccurrences(of: "\\n", with: "\n") }
+        case "grouprows":
+            // The group's list as it is drawn: depth, tick, id; and what the viewer shows.
+            guard let folder = store.groupInView else {
+                FileHandle.standardError.write(Data("grouprows: no group\n".utf8))
+                break
+            }
+            let members = store.groupMembers(folder)
+            let rows = store.groupRows(members)
+            let ticks = store.groupInclusions(rows, members: members)
+            let lines = rows.map { row -> String in
+                let tick = ticks[row.id] == .on ? "[x]" : (ticks[row.id] == .mixed ? "[-]" : "[ ]")
+                let label: String
+                switch row.kind {
+                case .repository(let title, let branch, let count): label = "\(title) (\(branch ?? "-")) \(count)"
+                case .group(let title, let count): label = "\(title) \(count)"
+                case .directory(let name, let count): label = "\(name)/ \(count)"
+                case .file(let change): label = change.path + " " + change.kind.letter
+                }
+                let mark = row.id == store.groupSelection ? " <" : ""
+                return String(repeating: "  ", count: row.depth) + tick + " " + label + mark
+            }
+            let shown = store.viewer.request.map { "\($0.root.lastPathComponent)/\($0.path)" } ?? "-"
+            FileHandle.standardError.write(Data("""
+                grouprows: group=\((folder as NSString).lastPathComponent) current=\(store.currentProject?.name ?? "-") viewer=\(shown) \
+                message=\(store.groupMessage(folder).debugDescription)
+                \(lines.joined(separator: "\n"))
+
+                """.utf8))
         case "groupstate":
             let lines = store.projectLines.map { line -> String in
                 switch line {

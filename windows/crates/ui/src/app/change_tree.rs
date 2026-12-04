@@ -8,12 +8,14 @@ use crate::core::util::natural_cmp;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowKind {
+    /// A repository of a group, with its changes under it (#32).
+    Repository { title: String, branch: Option<String>, count: usize },
     Group { title: String, count: usize },
     Directory { name: String, count: usize },
     File(FileChange),
 }
 
-/// One visible row: a group header, a directory, or a file.
+/// One visible row: a repository or group header, a directory, or a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChangeRow {
     pub id: String,

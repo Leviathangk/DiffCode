@@ -211,16 +211,27 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changes().len()).sum();
     let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
     let key = project_tree::key(folder);
+    let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
     let r = ui.interact(Id::new("group-row").with(&key), row);
-    if r.hovered {
+    if selected {
+        ui.round(row, t.s(8.0), t.selection);
+    } else if r.hovered {
         ui.round(row, t.s(8.0), t.hover);
     }
     let left = row.x + t.s(8.0);
     let gutter = Rect::new(left - t.s(5.0), row.y, t.s(16.0), row.h);
+    // The arrow folds the repositories away in the sidebar; a click elsewhere shows all their changes.
+    let mut arrow_hit = false;
     if can_fold {
+        let hit = ui.interact(Id::new("group-fold").with(&key), gutter);
         let s = t.s(10.0);
         let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if r.hovered { t.text } else { t.text3 });
+        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if hit.hovered { t.text } else { t.text3 });
+        ui.tooltip(&hit, &if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") });
+        arrow_hit = hit.hovered;
+        if hit.clicked {
+            app.toggle_group_collapsed(folder.to_path_buf());
+        }
     }
     let avatar = t.s(24.0);
     let mark = Rect::new(gutter.right() + t.s(3.0), row.center().y - avatar / 2.0, avatar, avatar);
@@ -229,7 +240,8 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let text_x = mark.right() + t.s(9.0);
     let mut right = row.right() - t.s(8.0);
     if changes > 0 {
-        let b = badge(ui, right, row.center().y, &changes.to_string(), t.chip, t.text2);
+        let (fill, color) = if selected { (t.accent, t.on_accent) } else { (t.chip, t.text2) };
+        let b = badge(ui, right, row.center().y, &changes.to_string(), fill, color);
         right = b.x - t.s(4.0);
     }
     let name = app::group_name(folder);
@@ -244,9 +256,11 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
         tip.push('\n');
         tip.push_str(&lf!("{changes} changes in its repositories", "其中各仓库共有 {changes} 处改动"));
     }
-    ui.tooltip(&r, &tip);
-    if r.clicked && can_fold {
-        app.toggle_group_collapsed(folder.to_path_buf());
+    if !arrow_hit {
+        ui.tooltip(&r, &tip);
+    }
+    if r.clicked && !arrow_hit {
+        app.select_group(folder.to_path_buf());
     }
     if r.secondary {
         group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
@@ -256,8 +270,10 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
 fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
     let collapsed = app.is_group_collapsed(&folder);
     let path = folder.display().to_string();
+    let show = folder.clone();
     let (a, b, c, d, e) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
     let items = vec![
+        MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)),
         MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
         MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
         MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
@@ -282,7 +298,8 @@ fn project_row(
     dim: bool,
 ) {
     let t = ui.theme;
-    let selected = app.selected == Some(id);
+    // While a group's changes are on screen the group is what is selected, not the repository the diff is from.
+    let selected = app.selected == Some(id) && app.group_in_view().is_none();
     let collapsed = app.is_collapsed(id);
     let hidden = app.hidden_changes(id);
     // Under its parent a repository goes by its path from there, and so it does in a group.

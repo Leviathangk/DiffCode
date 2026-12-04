@@ -46,7 +46,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Roll back a file or a single hunk, delete new files to the Trash — everything can be undone with `⌘Z`.
 
 **All your repositories in one window**
-- A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together and folded away with a click.
+- A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together. Click the group to see the changes of all of them in one list, each repository under its own header: view the diffs, roll back, and commit them with one message (a commit in each repository). Its arrow folds them away.
 - Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
 - A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them), a built-in terminal per project, and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 

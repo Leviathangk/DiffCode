@@ -25,6 +25,14 @@ impl App {
     pub fn focus_commit_message(&mut self) {
         let Some(id) = self.selected else { return };
         self.list_visible = true;
+        if let Some(folder) = self.group_in_view() {
+            if self.group_projects(&folder).iter().all(|m| self.project(*m).is_none_or(|p| p.changes().is_empty())) {
+                self.show_toast(l("Nothing to commit", "没有可提交的改动"));
+            } else {
+                self.focus_request = Some(ids::commit_message());
+            }
+            return;
+        }
         let p = self.project_mut(id).expect("project");
         if p.tab != ProjectTab::Changes {
             p.tab = ProjectTab::Changes;
@@ -42,6 +50,10 @@ impl App {
     /// The Amend box under the commit message: the next commit replaces the last one, and its message fills the box
     /// (what was typed there comes back when Amend goes off again, if the message was left as it was).
     pub fn set_amend(&mut self, on: bool, id: ProjectId) {
+        // A group's list commits several repositories: no last commit to replace.
+        if on && self.group_in_view().is_some() {
+            return;
+        }
         let Some(p) = self.project_mut(id) else { return };
         if on == p.amend {
             return;
@@ -98,6 +110,10 @@ impl App {
     /// Commits the ticked files with the message typed below the list.
     /// `then_push`: Commit and Push: the push dialog follows a commit that went through.
     pub fn commit_current(&mut self, then_push: bool) {
+        if self.group_in_view().is_some() {
+            self.commit_group();
+            return;
+        }
         let Some(id) = self.selected else { return };
         let p = self.project(id).expect("project");
         if p.is_committing {

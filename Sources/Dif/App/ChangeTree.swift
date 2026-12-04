@@ -1,8 +1,10 @@
 import Foundation
 
-/// One visible row of a change list: a group header, a directory, or a file.
+/// One visible row of a change list: a repository or group header, a directory, or a file.
 struct ChangeRow: Identifiable, Equatable {
     enum Kind: Equatable {
+        /// A repository of a group, with its changes under it (#32).
+        case repository(title: String, branch: String?, count: Int)
         case group(title: String, count: Int)
         case directory(name: String, count: Int)
         case file(FileChange)
