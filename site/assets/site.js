@@ -15,18 +15,13 @@
     onScroll();
   }
 
-  // Mac first unless the visitor is on Windows; on Linux, the Linux download takes the place of the Windows one.
+  // All three downloads are always offered; the visitor's own system comes first, in the accent colour (Mac unless on Windows or Linux).
   var agent = navigator.userAgent || "";
   var os = /Windows/.test(agent) ? "windows" : /Linux/.test(agent) && !/Android|CrOS/.test(agent) ? "linux" : "";
   if (os) {
     document.querySelectorAll(".cta").forEach(function (cta) {
       var mac = cta.querySelector('[data-os="mac"]'), own = cta.querySelector('[data-os="' + os + '"]');
       if (!mac || !own) return;
-      if (os === "linux") {
-        var win = cta.querySelector('[data-os="windows"]');
-        if (win) win.hidden = true;
-        own.hidden = false;
-      }
       mac.classList.add("alt");
       own.classList.remove("alt");
       cta.insertBefore(own, mac);

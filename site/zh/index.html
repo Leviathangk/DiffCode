@@ -59,7 +59,7 @@
     { "@type": "Question", "name": "DiffCode 免费吗？", "acceptedAnswer": { "@type": "Answer", "text": "免费。DiffCode 是开源软件，采用 GNU 通用公共许可证 v3.0，没有账号、订阅或付费版本，源码在 GitHub 上。" } },
     { "@type": "Question", "name": "DiffCode 是做什么用的？", "acceptedAnswer": { "@type": "Answer", "text": "它是 Mac、Windows 和 Linux 上的 Git diff 和代码对比工具，用来查看和提交 Git 仓库里的改动：并排或单栏显示 diff，可以直接改、按行提交，也能处理分支、历史、Stash 和合并冲突。它不是代码编辑器，也不是 IDE。" } },
     { "@type": "Question", "name": "和直接打开 IDE 有什么区别？", "acceptedAnswer": { "@type": "Answer", "text": "在 IDE 里打开项目，要等它加载插件、建好索引，还常常占掉几个 GB 内存。DiffCode 只保留 diff、提交、历史和终端，所以打开快，平时只占 30–50 MB 内存。" } },
-    { "@type": "Question", "name": "DiffCode 有多大？", "acceptedAnswer": {"@type": "Answer", "text": "Mac 和 Windows 的安装包都在 4 MB 左右，Linux 版下载约 1.8 MB，Mac 版装好后大约 8 MB。它是原生应用（Mac 上用 AppKit，Windows 上用 Win32，Linux 上用 GTK），没有打包浏览器内核或额外的运行时，所以启动快，平时只占 30–50 MB 内存。"}},
+    { "@type": "Question", "name": "DiffCode 有多大？", "acceptedAnswer": {"@type": "Answer", "text": "Mac 和 Windows 的安装包都在 4 MB 左右，Linux 版下载约 2 MB，Mac 版装好后大约 10 MB。它是原生应用（Mac 上用 AppKit，Windows 上用 Win32，Linux 上用 GTK），没有打包浏览器内核或额外的运行时，所以启动快，平时只占 30–50 MB 内存。"}},
     { "@type": "Question", "name": "能看 Claude Code 或 Codex 改了什么吗？", "acceptedAnswer": { "@type": "Answer", "text": "能。在 DiffCode 的内置终端里（或者任何地方）运行 agent，它改的每个文件都会实时出现在 diff 里。「与分支比较」可以一次看完 agent 自分叉以来的全部改动。" } },
     { "@type": "Question", "name": "能只提交文件的一部分吗？", "acceptedAnswer": { "@type": "Answer", "text": "能。取消勾选某一处改动，或者选中几行不提交，这些改动会留在工作区，下次再提交。" } },
     { "@type": "Question", "name": "DiffCode 会改动我的仓库吗？", "acceptedAnswer": { "@type": "Answer", "text": "你不动手，它就不写入。刷新、diff 和搜索都不写仓库，也不占 index.lock，可以和 IDE、终端、agent 同时开着。" } },
@@ -117,7 +117,7 @@
     <div class="cta">
       <a class="btn" data-os="mac" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg"><svg class="i"><use href="#i-down"/></svg>下载 Mac 版<span class="btn-size"><span data-size>4.0</span> MB</span></a>
       <a class="btn alt" data-os="windows" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe"><svg class="i"><use href="#i-down"/></svg>下载 Windows 版<span class="btn-size"><span data-size-win>4.0</span> MB</span></a>
-      <a class="btn alt" data-os="linux" hidden href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg>下载 Linux 版<span class="btn-size"><span data-size-linux>1.8</span> MB</span></a>
+      <a class="btn alt" data-os="linux" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg>下载 Linux 版<span class="btn-size"><span data-size-linux>2.2</span> MB</span></a>
       <a class="more" href="https://github.com/ihou/DiffCode">在 GitHub 上查看源码</a>
     </div>
     <ul class="facts">
@@ -316,7 +316,7 @@
       <div class="qa"><h3>DiffCode 免费吗？</h3><p>免费。DiffCode 是开源软件，采用 GNU 通用公共许可证 v3.0，没有账号、订阅或付费版本，源码在 GitHub 上。</p></div>
       <div class="qa"><h3>DiffCode 是做什么用的？</h3><p>它是 Mac、Windows 和 Linux 上的 Git diff 和代码对比工具，用来查看和提交 Git 仓库里的改动：并排或单栏显示 diff，可以直接改、按行提交，也能处理分支、历史、Stash 和合并冲突。它不是代码编辑器，也不是 IDE。</p></div>
       <div class="qa"><h3>和直接打开 IDE 有什么区别？</h3><p>在 IDE 里打开项目，要等它加载插件、建好索引，还常常占掉几个 GB 内存。DiffCode 只保留 diff、提交、历史和终端，所以打开快，平时只占 30–50 MB 内存。</p></div>
-      <div class="qa"><h3>DiffCode 有多大？</h3><p>Mac 和 Windows 的安装包都在 4 MB 左右，Linux 版下载约 1.8 MB，Mac 版装好后大约 8 MB。它是原生应用（Mac 上用 AppKit，Windows 上用 Win32，Linux 上用 GTK），没有打包浏览器内核或额外的运行时，所以启动快，平时只占 30–50 MB 内存。</p></div>
+      <div class="qa"><h3>DiffCode 有多大？</h3><p>Mac 和 Windows 的安装包都在 4 MB 左右，Linux 版下载约 2 MB，Mac 版装好后大约 10 MB。它是原生应用（Mac 上用 AppKit，Windows 上用 Win32，Linux 上用 GTK），没有打包浏览器内核或额外的运行时，所以启动快，平时只占 30–50 MB 内存。</p></div>
       <div class="qa"><h3>能看 Claude Code 或 Codex 改了什么吗？</h3><p>能。在 DiffCode 的内置终端里（或者任何地方）运行 agent，它改的每个文件都会实时出现在 diff 里。「与分支比较」可以一次看完 agent 自分叉以来的全部改动。</p></div>
       <div class="qa"><h3>能只提交文件的一部分吗？</h3><p>能。取消勾选某一处改动，或者选中几行不提交，这些改动会留在工作区，下次再提交。</p></div>
       <div class="qa"><h3>DiffCode 会改动我的仓库吗？</h3><p>你不动手，它就不写入。刷新、diff 和搜索都不写仓库，也不占 <code>index.lock</code>，可以和 IDE、终端、agent 同时开着。</p></div>
@@ -337,7 +337,7 @@
       <div class="cta">
         <a class="btn" data-os="mac" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg"><svg class="i"><use href="#i-down"/></svg><span>下载 Mac 版</span><span class="btn-size"><span data-size>4.0</span> MB</span></a>
         <a class="btn alt" data-os="windows" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Setup-x64.exe"><svg class="i"><use href="#i-down"/></svg><span>下载 Windows 版</span><span class="btn-size"><span data-size-win>4.0</span> MB</span></a>
-        <a class="btn alt" data-os="linux" hidden href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg><span>下载 Linux 版</span><span class="btn-size"><span data-size-linux>1.8</span> MB</span></a>
+        <a class="btn alt" data-os="linux" href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-linux-x86_64.tar.gz"><svg class="i"><use href="#i-down"/></svg><span>下载 Linux 版</span><span class="btn-size"><span data-size-linux>2.2</span> MB</span></a>
       </div>
       <p class="small">Mac：打开 DiffCode.pkg，按提示完成安装。需要 macOS 14 Sonoma 及以上，适用于 Apple Silicon；Intel 处理器的 Mac 请改下 <a href="https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg">DiffCode-Intel.pkg</a>。<br>
         Windows：运行安装包即可，不需要管理员权限。需要 64 位 Windows 10 或 11。安装包没有代码签名，SmartScreen 拦下时点「更多信息 → 仍要运行」。<br>
