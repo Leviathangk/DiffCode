@@ -15,6 +15,7 @@ use crate::remote::{self, RepoOperation};
 use crate::text_codec;
 use crate::util::{natural_cmp, split_max, split_nul, split_nul_keep_empty};
 use crate::wsl;
+use crate::{host, ssh};
 
 /// SHA of git's well-known empty tree; used as the base of a repo with no commits.
 pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -198,14 +199,14 @@ impl CancelToken {
 }
 
 #[cfg(unix)]
-fn terminate(pid: u32) {
+pub(crate) fn terminate(pid: u32) {
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGTERM);
     }
 }
 
 #[cfg(windows)]
-fn terminate(pid: u32) {
+pub(crate) fn terminate(pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     unsafe {
@@ -330,6 +331,9 @@ impl Cmd {
 
     /// Runs git and returns stdout. Fails unless the exit status is one of the accepted ones.
     pub fn run(self) -> Result<Vec<u8>> {
+        if let Some(at) = ssh::location(&self.dir) {
+            return self.run_remote(&at);
+        }
         let mut command = self.command();
         command
             .stdin(if self.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -388,12 +392,44 @@ impl Cmd {
         Err(Error::Failed { status: code, message: msg })
     }
 
+    /// The same for a repository on another computer (#13): git runs there, in one of its ssh connections.
+    fn run_remote(self, at: &ssh::Location) -> Result<Vec<u8>> {
+        let cancelled = |c: &Option<CancelToken>| c.as_ref().is_some_and(CancelToken::is_cancelled);
+        if cancelled(&self.cancel) {
+            return Err(Error::Cancelled);
+        }
+        let args: Vec<String> = BASE_ARGS.iter().map(|a| a.to_string()).chain(self.args.iter().cloned()).collect();
+        let reply =
+            ssh::git(&at.target, &at.path, &args, &self.env, self.stdin.as_deref()).map_err(|e| Error::Spawn(e.message()))?;
+        if cancelled(&self.cancel) {
+            return Err(Error::Cancelled);
+        }
+        if self.ok.contains(&reply.status) {
+            return Ok(reply.output);
+        }
+        let mut msg = reply.error_text();
+        let head = String::from_utf8_lossy(&reply.output[..reply.output.len().min(4096)]).trim().to_string();
+        if !head.is_empty() && (head.contains("CONFLICT") || msg.is_empty()) {
+            msg = if msg.is_empty() { head } else { format!("{head}\n{msg}") };
+        }
+        Err(Error::Failed { status: reply.status, message: msg })
+    }
+
     pub fn run_string(self) -> Result<String> {
         self.run().map(|d| String::from_utf8_lossy(&d).into_owned())
     }
 
     /// Streams stdout in chunks. Return `false` from `on_chunk` to stop early (the process is terminated).
     pub fn stream(self, mut on_chunk: impl FnMut(&[u8]) -> bool) -> Result<()> {
+        if ssh::is_remote(&self.dir) {
+            // A remote command's output comes back whole: one chunk.
+            let any: Vec<i32> = (0..=255).collect();
+            let data = self.ok(&any).run()?;
+            if !data.is_empty() {
+                on_chunk(&data);
+            }
+            return Ok(());
+        }
         let mut command = self.command();
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(|e| self.spawn_error(e))?;
@@ -487,11 +523,21 @@ pub fn normalize_git_path(p: &str) -> String {
 
 /// A path git printed when run in `dir`, as a native path: for a repository inside WSL, git spoke from inside the
 /// distro (`/home/me/app`), so it is put back on the share (`\\wsl.localhost\Ubuntu\home\me\app`).
+/// For a repository on another computer, a path on that computer.
 pub fn path_from_git(dir: &Path, p: &str) -> PathBuf {
+    if let Some(at) = ssh::location(dir) {
+        return if p.starts_with('/') { at.sibling(p) } else { PathBuf::from(p) };
+    }
     match wsl::location(dir) {
         Some(at) if p.starts_with('/') => at.windows_path(p),
         _ => PathBuf::from(normalize_git_path(p)),
     }
+}
+
+/// A path git printed when run in `dir` (`--git-path`), relative ones taken from `dir`.
+pub fn resolved_path_from_git(dir: &Path, p: &str) -> PathBuf {
+    let path = path_from_git(dir, p);
+    if path.is_absolute() || ssh::is_remote(&path) { path } else { dir.join(path) }
 }
 
 /// One of a repository's work trees, as `git worktree list` has it.
@@ -548,6 +594,10 @@ pub fn repositories_for(directory: &Path, max_depth: usize) -> Vec<PathBuf> {
         for inner in repositories_inside(&repository) {
             add(inner, found);
         }
+    }
+    if ssh::is_remote(directory) {
+        // On another computer (#13): the repository there, and nothing looked for inside it.
+        return repository_root(directory).into_iter().collect();
     }
     let mut found = Vec::new();
     match repository_root(directory) {
@@ -968,13 +1018,24 @@ fn kind_from_xy(xy: &str) -> ChangeKind {
 fn apply_numstat(status: &mut RepoStatus, dir: &Path) {
     let base = if status.is_initial { EMPTY_TREE } else { "HEAD" };
     let stats = run(dir, ["diff", "--numstat", "-z", "-M", base]).map(|d| parse_numstat(&d)).unwrap_or_default();
+    // On another computer (#13) one command looks at every changed file: the untracked ones' lines, and each one's
+    // stamp, which tells the diff on screen that its file changed.
+    let remote = ssh::is_remote(dir);
+    let mut survey = HashMap::new();
+    if remote {
+        let paths: Vec<String> =
+            status.changes.iter().filter(|c| c.kind != ChangeKind::Deleted).map(|c| c.path.clone()).collect();
+        survey = host::survey(dir, &paths);
+        host::remember(&survey, dir);
+    }
     for change in status.changes.iter_mut() {
         if let Some(&(a, d)) = stats.get(&change.path) {
             change.additions = Some(a);
             change.deletions = Some(d);
         } else if change.kind == ChangeKind::Untracked {
             // Untracked files are invisible to `git diff`; their lines are counted directly.
-            if let Some(lines) = line_count(&dir.join(&change.path)) {
+            let lines = if remote { survey.get(&change.path).and_then(|s| s.lines) } else { line_count(&dir.join(&change.path)) };
+            if let Some(lines) = lines {
                 change.additions = Some(lines);
                 change.deletions = Some(0);
             }

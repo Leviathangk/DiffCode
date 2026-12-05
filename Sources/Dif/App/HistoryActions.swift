@@ -164,7 +164,8 @@ extension AppStore {
                     return parent.map { HistoryFilter(path: request.oldPath ?? request.path, rev: $0) }
                 }
                 // From HEAD while the file is still there under that name, which shows what came after too.
-                let exists = FileManager.default.fileExists(atPath: project.url.appendingPathComponent(request.path).path)
+                // (On another computer, #13, from the commit itself: the working tree is not looked at from here.)
+                let exists = !project.isRemote && FileManager.default.fileExists(atPath: project.url.appendingPathComponent(request.path).path)
                 return HistoryFilter(path: request.path, rev: exists ? "HEAD" : hash)
             }
             if lines.side == .left {

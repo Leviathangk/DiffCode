@@ -166,6 +166,9 @@ enum Git {
     /// - Parameter environment: added to git's usual environment (`GIT_INDEX_FILE`, `GIT_EDITOR`).
     static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
                     environment extra: [String: String] = [:]) async throws -> Data {
+        if let target = dir.sshTarget {
+            return try await runRemote(args, in: dir.path, on: target, okStatuses: okStatuses, environment: extra)
+        }
         let box = ProcessBox()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
@@ -208,6 +211,20 @@ enum Git {
         }
     }
 
+    /// `run` for a repository on another computer (#13): the same command in one of its ssh connections.
+    private static func runRemote(_ args: [String], in directory: String, on target: SSHTarget, okStatuses: Set<Int32>,
+                                  environment extra: [String: String]) async throws -> Data {
+        let reply = try await SSH.git(baseArgs + args, in: directory, on: target, environment: extra)
+        try Task.checkCancellation()
+        guard okStatuses.contains(reply.status) else {
+            var msg = reply.errorText
+            let out = String(decoding: reply.output.prefix(4096), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !out.isEmpty, out.contains("CONFLICT") || msg.isEmpty { msg = msg.isEmpty ? out : out + "\n" + msg }
+            throw Failure(status: reply.status, message: msg)
+        }
+        return reply.output
+    }
+
     static func runString(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
                           environment extra: [String: String] = [:]) async throws -> String {
         String(decoding: try await run(args, in: dir, okStatuses: okStatuses, environment: extra), as: UTF8.self)
@@ -216,6 +233,12 @@ enum Git {
     /// Streams stdout in chunks, one after another on a background thread. Return `false` from `onChunk` to stop
     /// early (the process is terminated).
     static func stream(_ args: [String], in dir: URL, onChunk: @escaping @Sendable (Data) -> Bool) async throws {
+        if dir.isSSH {
+            // A remote command's output comes back whole: one chunk.
+            let data = try await run(args, in: dir, okStatuses: Set(0...255))
+            if !data.isEmpty { _ = onChunk(data) }
+            return
+        }
         let box = ProcessBox()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -250,7 +273,7 @@ enum Git {
     static func repositoryRoot(for url: URL) async -> URL? {
         guard let out = try? await runString(["rev-parse", "--show-toplevel"], in: url) else { return nil }
         let path = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return path.isEmpty ? nil : URL(fileURLWithPath: path)
+        return path.isEmpty ? nil : url.sibling(atPath: path)
     }
 
     /// Why git would not take a folder as a repository, when the reason is not just that there is none.
@@ -321,6 +344,8 @@ enum Git {
     /// folder, each followed by the independent repositories inside it (a workspace that is a repository itself,
     /// with others in it).
     static func repositories(for directory: URL) async -> [URL] {
+        // On another computer (#13), only the repository named: looking through its folders would cost a round trip each.
+        if directory.isSSH { return await repositoryRoot(for: directory).map { [$0] } ?? [] }
         var found: [URL] = []
         var seen = Set<String>()
         func add(_ repository: URL) async {
@@ -468,7 +493,7 @@ extension Git {
         let data = try await run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], in: dir)
         var status = parseStatus(data)
         status.isSplit = staging
-        if let gitDirectory { status.operation = operation(in: gitDirectory) }
+        if let gitDirectory { status.operation = await currentOperation(in: gitDirectory) }
         if !status.changes.isEmpty {
             await applyNumstat(to: &status, in: dir)
             if staging {
@@ -628,12 +653,22 @@ extension Git {
             stats = parseNumstat(data)
         }
         let root = dir
+        // On another computer (#13) one command looks at every changed file: the untracked ones' lines, and each one's
+        // stamp, which tells the diff on screen that its file changed.
+        var survey: [String: HostFiles.Survey] = [:]
+        if root.isSSH {
+            survey = await HostFiles.survey(root, paths: status.changes.filter { $0.kind != .deleted }.map(\.path))
+            HostFiles.remember(survey, in: root)
+        }
         for idx in status.changes.indices {
             let change = status.changes[idx]
             if let s = stats[change.path] {
                 status.changes[idx].additions = s.0
                 status.changes[idx].deletions = s.1
-            } else if change.kind == .untracked, let lines = lineCount(root.appendingPathComponent(change.path)) {
+            } else if change.kind == .untracked, root.isSSH, let lines = survey[change.path]?.lines {
+                status.changes[idx].additions = lines
+                status.changes[idx].deletions = 0
+            } else if change.kind == .untracked, !root.isSSH, let lines = lineCount(root.appendingPathComponent(change.path)) {
                 // Untracked files are invisible to `git diff`; their lines are counted directly.
                 status.changes[idx].additions = lines
                 status.changes[idx].deletions = 0

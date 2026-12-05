@@ -601,11 +601,8 @@ enum DiffLoader {
         return doc
     }
 
-    private static func readWorktree(_ root: URL, _ path: String) -> Data? {
-        let url = root.appendingPathComponent(path)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
-        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    private static func readWorktree(_ root: URL, _ path: String) async -> Data? {
+        await HostFiles.read(root.appendingPathComponent(path))
     }
 
     private static func build(_ request: DiffRequest) async -> DiffDocument {
@@ -619,7 +616,7 @@ enum DiffLoader {
 
         switch request.source {
         case .file:
-            newData = readWorktree(root, request.path)
+            newData = await readWorktree(root, request.path)
             guard let data = newData else {
                 return .message(L("File not found", "文件不存在"), detail: request.path)
             }
@@ -642,7 +639,7 @@ enum DiffLoader {
             let hasOld = request.kind != .added && request.kind != .untracked
             let hasNew = request.kind != .deleted
             async let old: Data? = hasOld ? Git.blob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
-            if hasNew { newData = readWorktree(root, request.path) }
+            if hasNew { newData = await readWorktree(root, request.path) }
             oldData = await old
             // A commit compared with is named by its short hash, as in a commit's own diff.
             switch base {
@@ -761,8 +758,11 @@ enum DiffLoader {
     /// and highlighted keeping the lexer states that editing needs. Otherwise read as any other side, with the reason.
     private static func makeWorktreeSide(_ data: Data, _ language: LanguageSpec, url: URL, base: Data?) async -> (TextBuffer, EditInfo?) {
         var info = EditInfo()
-        let type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
-        if type == .typeSymbolicLink {
+        let type = url.isSSH ? nil : (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+        if url.isSSH {
+            // Editing a file on another computer comes in a later step of #13.
+            info.readOnlyReason = L("Over SSH · read-only for now", "在另一台电脑上 · 暂时只读")
+        } else if type == .typeSymbolicLink {
             info.readOnlyReason = L("A symbolic link · read-only", "符号链接 · 只读")
         } else if !FileManager.default.isWritableFile(atPath: url.path) {
             // Read-only permissions, or locked in the Finder.

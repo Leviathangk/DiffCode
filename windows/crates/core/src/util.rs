@@ -206,6 +206,12 @@ pub fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+
+/// The user's home folder.
+pub fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from).unwrap_or_else(|| ".".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

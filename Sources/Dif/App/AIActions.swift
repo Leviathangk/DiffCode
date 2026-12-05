@@ -216,9 +216,15 @@ extension AppStore {
                 // A merge as the changes it brought to its first parent; `-m` for gits older than 2.31.
                 let commit = try await Git.runString(["show", "-m", "--first-parent", "--no-ext-diff", "--stat", "--patch",
                                                       "-M", "--format=fuller", hash], in: project.url)
-                let gitPath = try await Git.runString(["rev-parse", "--git-path", AICommand.reviewFile], in: project.url)
-                    .trimmingCharacters(in: .newlines)
-                let file = gitPath.hasPrefix("/") ? URL(fileURLWithPath: gitPath) : project.url.appendingPathComponent(gitPath)
+                let file: URL
+                if project.isRemote {
+                    // The command runs on this Mac (#13): the prompt goes in a file here.
+                    file = DiffLoader.scratchDirectory.appendingPathComponent(AICommand.reviewFile)
+                } else {
+                    let gitPath = try await Git.runString(["rev-parse", "--git-path", AICommand.reviewFile], in: project.url)
+                        .trimmingCharacters(in: .newlines)
+                    file = gitPath.hasPrefix("/") ? URL(fileURLWithPath: gitPath) : project.url.appendingPathComponent(gitPath)
+                }
                 let prompt = AICommand.reviewPrompt(commit: commit, chinese: Localization.isChinese)
                 try Data(prompt.utf8).write(to: file)
                 let start = TerminalStart(

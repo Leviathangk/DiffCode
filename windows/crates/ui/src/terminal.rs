@@ -101,7 +101,15 @@ impl Shell {
     }
 
     /// The shell for a terminal in `directory`: inside WSL, the distro's own shell, started in that folder.
+    /// On another computer (#13), ssh to it, landing in that folder with the login shell there.
     pub fn for_directory(directory: &Path) -> Shell {
+        if let Some(at) = crate::core::ssh::location(directory) {
+            let mut args = crate::core::ssh::config_arguments();
+            args.push("-t".into());
+            args.extend(at.target.arguments());
+            args.push(format!("cd -- {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l", crate::core::ssh::quote(&at.path)));
+            return Shell { program: crate::core::ssh::program().to_string_lossy().into_owned(), args, kind: ShellKind::Posix };
+        }
         match crate::core::wsl::location(directory) {
             Some(at) => Shell { program: "wsl.exe".into(), args: vec!["-d".into(), at.distro, "--cd".into(), at.linux], kind: ShellKind::Posix },
             None => Shell::default_shell(),
@@ -111,6 +119,10 @@ impl Shell {
     /// The program's name without its folder or `.exe`; a distro's shell goes by the distro, which says more than "wsl".
     pub fn name(&self) -> String {
         let name = process_name(&self.program);
+        // ssh goes by the computer it logs in to: the argument before the command.
+        if name.eq_ignore_ascii_case("ssh") && self.args.len() >= 2 {
+            return self.args[self.args.len() - 2].clone();
+        }
         if name.eq_ignore_ascii_case("wsl") {
             if let [flag, distro, ..] = self.args.as_slice() {
                 if flag == "-d" {
@@ -244,6 +256,10 @@ impl Session {
     /// Launches the shell, sized for the pane it is in, so the first prompt is laid out for it.
     /// A path as this terminal's shell reaches it: a Windows path is put as the distro sees it in a WSL terminal.
     pub fn shell_path(&self, path: &str) -> String {
+        // A file on another computer (#13), as the shell there knows it.
+        if let Some(at) = crate::core::ssh::location(Path::new(path)) {
+            return at.path;
+        }
         crate::core::wsl::location(&self.directory).and_then(|at| at.linux_path(path)).unwrap_or_else(|| path.to_string())
     }
 
@@ -708,6 +724,17 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_for_a_folder_on_another_computer_logs_in_there() {
+        let shell = Shell::for_directory(Path::new("ssh://me@server:2222/srv/my app/src"));
+        assert_eq!(shell.kind, ShellKind::Posix);
+        assert_eq!(process_name(&shell.program), "ssh");
+        let n = shell.args.len();
+        assert_eq!(&shell.args[n - 5..n - 1], ["-t", "-p", "2222", "me@server"]);
+        assert_eq!(shell.args[n - 1], "cd -- '/srv/my app/src' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l");
+        assert_eq!(shell.name(), "me@server");
+    }
 
     #[test]
     fn foreground_is_the_deepest_child() {

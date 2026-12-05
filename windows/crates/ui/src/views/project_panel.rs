@@ -535,6 +535,10 @@ pub(super) fn hover_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, row_h: f32,
 
 /// "Rollback…" and "Delete…" for whatever the menu applies to: the selection if the row is in it, else the row.
 fn add_edit_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<MenuItem>) {
+    // Nothing is changed on another computer yet (#13).
+    if app.is_remote(id) {
+        return;
+    }
     let targets = app.edit_targets(&row.id, id);
     let rollback: Vec<FileChange> = targets.iter().filter(|c| can_rollback(c)).cloned().collect();
     let delete: Vec<FileChange> = targets.iter().filter(|c| can_delete(c)).cloned().collect();
@@ -565,8 +569,11 @@ fn add_ignore_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<M
 pub(super) fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
     let Some(p) = app.project(id) else { return };
     let full = crate::core::diff::join_repo_path(&p.url, path);
-    items.push(app.open_in_editor_item(&p.url, path));
-    items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
+    // On another computer (#13): no editor or file manager here can open it.
+    if !crate::core::ssh::is_remote(&p.url) {
+        items.push(app.open_in_editor_item(&p.url, path));
+        items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
+    }
     let path = path.to_string();
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
 }

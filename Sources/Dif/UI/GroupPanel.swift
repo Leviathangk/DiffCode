@@ -151,9 +151,11 @@ struct GroupPanel: View {
             menu.addItem(.separator())
             addEditItems(rollback: rollback, delete: delete, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
-            menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
-                NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
-            })
+            if !project.isRemote {
+                menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
+                })
+            }
             menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
             return menu
         }
@@ -163,9 +165,11 @@ struct GroupPanel: View {
         if case .repository = row.kind, let project = target {
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Show in Its Own List", "在它自己的列表中查看")) { store.select(project) })
-            menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
-                NSWorkspace.shared.activateFileViewerSelecting([project.url])
-            })
+            if !project.isRemote {
+                menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([project.url])
+                })
+            }
         }
         return menu
     }

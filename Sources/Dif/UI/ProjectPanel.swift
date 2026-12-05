@@ -269,9 +269,11 @@ struct ChangesList: View {
             menu.addItem(ClosureMenuItem(L("Take Incoming Version", "采用传入的版本")) { store.takeSide(.theirs, path: file.path, in: project) })
             menu.addItem(.separator())
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
-            menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
-                NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
-            })
+            if !project.isRemote {
+                menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
+                })
+            }
             menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
             return menu
         }
@@ -287,9 +289,11 @@ struct ChangesList: View {
             addEditItems(row, to: menu)
             addIgnoreItems(row, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
-            menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
-                NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
-            })
+            if !project.isRemote {
+                menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
+                })
+            }
             menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
         } else {
             addEditItems(row, to: menu)
@@ -560,9 +564,11 @@ struct ComparisonList: View {
         }
         menu.addItem(.separator())
         store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
-        menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
-            NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
-        })
+        if !project.isRemote {
+            menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
+                NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
+            })
+        }
         menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
         return menu
     }

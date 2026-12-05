@@ -210,6 +210,9 @@ impl App {
     // MARK: Rollback
 
     pub fn rollback(&mut self, changes: Vec<FileChange>, id: ProjectId, confirm: bool) {
+        if self.refuses_remote_edit(id) {
+            return;
+        }
         let targets: Vec<FileChange> = changes.into_iter().filter(can_rollback).collect();
         if targets.is_empty() {
             return;
@@ -265,6 +268,9 @@ impl App {
     /// Rolls back files, of one project or of several (a group's list), without asking: one Ctrl+Z takes all of it
     /// back.
     pub fn rollback_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
+        if parts.iter().any(|(id, _)| self.refuses_remote_edit(*id)) {
+            return;
+        }
         // Typing not yet written goes to the file first, so the backup Ctrl+Z restores from has it.
         if self.is_applying_edit || !self.viewer.save_edits() {
             return;
@@ -285,6 +291,9 @@ impl App {
     /// Puts one change of the diff on screen back the way the left side has it. No question asked: Ctrl+Z undoes it.
     pub fn rollback_hunk(&mut self, index: usize) {
         let Some(id) = self.selected else { return };
+        if self.refuses_remote_edit(id) {
+            return;
+        }
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         let Some(request) = self.viewer.request.clone().filter(|r| r.root == url) else { return };
         if !self.viewer.can_revert_hunks() || self.is_applying_edit {
@@ -352,6 +361,9 @@ impl App {
     // MARK: Delete
 
     pub fn delete(&mut self, changes: Vec<FileChange>, id: ProjectId, confirm: bool) {
+        if self.refuses_remote_edit(id) {
+            return;
+        }
         let targets: Vec<FileChange> = changes.into_iter().filter(can_delete).collect();
         if targets.is_empty() {
             return;
@@ -385,6 +397,9 @@ impl App {
     /// Moves new files, of one project or of several (a group's list), to the Recycle Bin without asking: one Ctrl+Z
     /// brings all of them back.
     pub fn delete_now(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
+        if parts.iter().any(|(id, _)| self.refuses_remote_edit(*id)) {
+            return;
+        }
         if self.is_applying_edit || !self.viewer.save_edits() {
             return;
         }
@@ -605,6 +620,9 @@ impl App {
     /// `.git/info/exclude`, each as a line that leaves out exactly it; Ctrl+Z or the toast's Undo gives the file back
     /// as it was.
     pub fn add_to_ignore(&mut self, items: Vec<(String, bool)>, file: IgnoreFile, id: ProjectId) {
+        if self.refuses_remote_edit(id) {
+            return;
+        }
         let patterns: Vec<String> = items.iter().map(|(path, dir)| crate::core::gitignore::pattern(path, *dir)).collect();
         let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
         if patterns.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
@@ -646,9 +664,19 @@ impl App {
         );
     }
 
-    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
+    /// Changing files on another computer comes later (#13): says so, and true when project `id` is such a repository.
+    pub fn refuses_remote_edit(&mut self, id: ProjectId) -> bool {
+        if !self.is_remote(id) {
+            return false;
+        }
+        self.show_toast(l("Not available for repositories over SSH yet", "通过 SSH 添加的仓库暂时还不支持这个操作"));
+        true
+    }
+
+    /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none, or the
+    /// repository is on another computer (#13).
     pub fn ignore_menu_items(&self, items: Vec<(String, bool)>, id: ProjectId) -> Vec<super::MenuItem> {
-        if items.is_empty() {
+        if items.is_empty() || self.is_remote(id) {
             return Vec::new();
         }
         let n = items.len();

@@ -198,6 +198,10 @@ impl Viewer {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     pub fn can_revert_hunks(&self) -> bool {
         let (Some(request), Some(doc)) = (&self.request, self.document()) else { return false };
+        // Changing files on another computer comes later (#13).
+        if crate::core::ssh::is_remote(&request.root) {
+            return false;
+        }
         if self.is_loading || !request.is_against_head() || !matches!(doc.content, Content::Text) || doc.is_plain_file || doc.hunks().is_empty() {
             return false;
         }
@@ -1176,6 +1180,11 @@ impl Viewer {
 
 /// What tells whether the file (or the base) changed since it was read: its date and size, and the base.
 fn signature(request: &DiffRequest, base: Option<&str>) -> String {
+    if crate::core::ssh::is_remote(&request.root) {
+        // On another computer (#13): what the last refresh found there, never a look over the network from here.
+        let stamp = crate::core::host::remote_stamp(&request.root, &request.path).unwrap_or_else(|| "remote".into());
+        return format!("{stamp}|{}", base.unwrap_or(""));
+    }
     let path = diff::join_repo_path(&request.root, &request.path);
     let (modified, size) = match std::fs::metadata(&path) {
         Ok(m) => (m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos()), m.len() as i64),

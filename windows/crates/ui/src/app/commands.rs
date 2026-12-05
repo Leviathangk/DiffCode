@@ -149,6 +149,7 @@ pub fn commands(app: &App) -> Vec<Command> {
     let mut list = vec![
         // File
         Command::new("project.add", l("Add Project…", "添加项目…"), Icon::FolderOpen, File, |a| a.present_add_project()).key(Char('n'), CTRL),
+        Command::new("project.addSSH", l("Add Repository over SSH…", "通过 SSH 添加仓库…"), Icon::Globe, File, |a| a.present_add_ssh_project()),
         Command::new("project.openWindow", l("Open Folder in New Window…", "在新窗口中打开文件夹…"), Icon::FolderOpen, File, |a| {
             a.present_open_window()
         }),

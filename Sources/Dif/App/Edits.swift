@@ -35,6 +35,13 @@ extension AppStore {
     static let undoLimit = 20
 
     nonisolated static func canRollback(_ change: FileChange) -> Bool { change.kind != .untracked && !change.isSubmodule }
+
+    /// Changing files on another computer comes in a later step of #13: says so and refuses.
+    func refusesRemoteEdit(_ projects: [Project]) -> Bool {
+        guard projects.contains(where: \.isRemote) else { return false }
+        showToast(L("Not available for repositories over SSH yet", "通过 SSH 添加的仓库暂时还不支持这个操作"))
+        return true
+    }
     nonisolated static func canDelete(_ change: FileChange) -> Bool { change.kind == .untracked || change.kind == .added }
 
     // MARK: What a command applies to
@@ -143,7 +150,7 @@ extension AppStore {
 
     func rollback(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canRollback)
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty, !refusesRemoteEdit([project]) else { return }
         let run: () -> Void = { [weak self] in self?.rollbackNow([(project, targets)]) }
         guard confirm else {
             run()
@@ -179,7 +186,7 @@ extension AppStore {
     /// Rolls back files, of one project or of several (a group's list), without asking: one ⌘Z takes all of it back.
     func rollbackNow(_ parts: [(project: Project, files: [FileChange])]) {
         // Typing not yet written goes to the file first, so the backup ⌘Z restores from has it.
-        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        guard !isApplyingEdit, !refusesRemoteEdit(parts.map(\.project)), viewer.saveEdits() else { return }
         let total = parts.reduce(0) { $0 + $1.files.count }
         var work: [(Project, Work)] = []
         for (project, files) in parts {
@@ -254,7 +261,7 @@ extension AppStore {
 
     func delete(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canDelete)
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty, !refusesRemoteEdit([project]) else { return }
         let run: () -> Void = { [weak self] in self?.deleteNow([(project, targets)]) }
         guard confirm else {
             run()
@@ -274,7 +281,7 @@ extension AppStore {
     /// Moves new files, of one project or of several (a group's list), to the Trash without asking: one ⌘Z brings all
     /// of them back.
     func deleteNow(_ parts: [(project: Project, files: [FileChange])]) {
-        guard !isApplyingEdit, viewer.saveEdits() else { return }
+        guard !isApplyingEdit, !refusesRemoteEdit(parts.map(\.project)), viewer.saveEdits() else { return }
         let total = parts.reduce(0) { $0 + $1.files.count }
         var work: [(Project, Work)] = []
         for (project, files) in parts {
@@ -371,7 +378,7 @@ extension AppStore {
     /// line that leaves out exactly it; ⌘Z or the toast's Undo gives the file back as it was.
     func addToIgnore(_ items: [(path: String, isDirectory: Bool)], file: IgnoreFile, in project: Project) {
         let patterns = items.map { GitIgnore.pattern(for: $0.path, isDirectory: $0.isDirectory) }
-        guard !patterns.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
+        guard !patterns.isEmpty, !isApplyingEdit, !refusesRemoteEdit([project]), viewer.saveEdits() else { return }
         isApplyingEdit = true
         let root = project.url
         let summary = patterns.count == 1 ? L("Added \(patterns[0]) to \(file.name)", "已把 \(patterns[0]) 添加到 \(file.name)")
@@ -399,7 +406,7 @@ extension AppStore {
 
     /// The menu items that add `items` to `.gitignore` or to `.git/info/exclude`; nothing when there are none.
     func addIgnoreItems(_ items: [(path: String, isDirectory: Bool)], in project: Project, to menu: NSMenu) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !project.isRemote else { return }
         let what = items.count == 1 ? "" : L(" (\(items.count))", "（\(items.count) 项）")
         menu.addItem(ClosureMenuItem(L("Add to .gitignore", "添加到 .gitignore") + what) { [weak self] in
             self?.addToIgnore(items, file: .gitignore, in: project)

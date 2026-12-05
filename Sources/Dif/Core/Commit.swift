@@ -37,13 +37,11 @@ extension WorkingTree {
         }
         let untracked = changes.filter { $0.kind == .untracked }.map(\.path)
 
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let messageFile = directory.appendingPathComponent("message")
-        let pathsFile = directory.appendingPathComponent("paths")
-        try Data((text + "\n").utf8).write(to: messageFile)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
         // NUL-separated, so any file name is passed exactly; no command line is long enough to matter.
-        try Data(Array(paths.joined(separator: "\0").utf8) + [0]).write(to: pathsFile)
+        let pathsFile = try await scratch.write(Data(Array(paths.joined(separator: "\0").utf8) + [0]), named: "paths")
 
         try await git(["add"], paths: untracked, in: root)
         do {
@@ -84,11 +82,10 @@ extension WorkingTree {
             throw Failure(message: L("Write a commit message first.", "先写提交说明。"))
         }
         let amended = amend ? try await amendTarget(in: root) : nil
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let staged = try await stage(whole: whole, partial: partial, in: root, directory: directory)
-        let messageFile = directory.appendingPathComponent("message")
-        try Data((text + "\n").utf8).write(to: messageFile)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let staged = try await stage(whole: whole, partial: partial, in: root, scratch: scratch)
+        let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
         _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []),
                               in: root, environment: staged.environment)
 
@@ -107,9 +104,9 @@ extension WorkingTree {
     /// What a commit of `whole` and `partial` would bring, as `git diff --stat --patch` prints it: exactly what Commit
     /// would put in (#35), staged nowhere but in an index of DiffCode's own. With `amend`, the whole amended commit.
     static func pendingDiff(whole: [FileChange], partial: [PartialFile], amend: Bool, in root: URL) async throws -> String {
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let staged = try await stage(whole: whole, partial: partial, in: root, directory: directory)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let staged = try await stage(whole: whole, partial: partial, in: root, scratch: scratch)
         var base = "HEAD"
         if staged.unborn {
             base = Git.emptyTree
@@ -136,7 +133,7 @@ extension WorkingTree {
     /// Puts together, in an index under `directory` started from HEAD, `whole` as they are on disk and `partial`
     /// without the lines left out of them. Fails, changing nothing, if a partial file's picked lines cannot be found
     /// in it again, or it is a kind of file that can only be committed whole.
-    static func stage(whole: [FileChange], partial: [PartialFile], in root: URL, directory: URL) async throws -> StagedIndex {
+    static func stage(whole: [FileChange], partial: [PartialFile], in root: URL, scratch: Scratch) async throws -> StagedIndex {
         // Every partial file's content first: if one cannot be worked out, nothing is done.
         var contents: [(path: String, data: Data)] = []
         for file in partial {
@@ -158,7 +155,7 @@ extension WorkingTree {
         }
         let partialPaths = contents.map(\.path)
 
-        let index = directory.appendingPathComponent("index")
+        let index = scratch.url.appendingPathComponent("index")
         let environment = ["GIT_INDEX_FILE": index.path]
 
         let unborn = (try? await Git.run(["rev-parse", "--verify", "--quiet", "HEAD"], in: root)) == nil
@@ -170,14 +167,14 @@ extension WorkingTree {
             var started = false
             if let real = try? await Git.runString(["rev-parse", "--git-path", "index"], in: root) {
                 let name = real.trimmingCharacters(in: .newlines)
-                let url = name.hasPrefix("/") ? URL(fileURLWithPath: name) : root.appendingPathComponent(name)
-                if (try? FileManager.default.copyItem(at: url, to: index)) != nil,
+                let url = name.hasPrefix("/") ? root.sibling(atPath: name) : root.appendingPathComponent(name)
+                if await scratch.copy(url, named: "index") != nil,
                    (try? await Git.run(["read-tree", "-m", "HEAD"], in: root, environment: environment)) != nil {
                     started = true
                 }
             }
             if !started {
-                try? FileManager.default.removeItem(at: index)
+                await scratch.remove(named: "index")
                 _ = try await Git.run(["read-tree", "HEAD"], in: root, environment: environment)
             }
         }
@@ -192,8 +189,7 @@ extension WorkingTree {
                 throw Failure(message: L("“\((item.path as NSString).lastPathComponent)” can only be committed whole.",
                                          "“\((item.path as NSString).lastPathComponent)”只能整个提交。"))
             }
-            let file = directory.appendingPathComponent("part\(number)")
-            try item.data.write(to: file)
+            let file = try await scratch.write(item.data, named: "part\(number)")
             // `--path`: the content goes through the file's filters (line endings) the way `git add` would take it.
             let hash = try await Git.runString(["hash-object", "-w", "--path=\(item.path)", file.path], in: root)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -230,10 +226,9 @@ extension WorkingTree {
             paths.append(change.path)
             if change.kind == .renamed, let old = change.oldPath { paths.append(old) }
         }
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let messageFile = directory.appendingPathComponent("message")
-        try Data((text + "\n").utf8).write(to: messageFile)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
         // `-A` also takes a ticked file's deletion.
         try await git(["add", "-A"], paths: paths, in: root)
         _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"], in: root)
@@ -301,9 +296,7 @@ extension WorkingTree {
             old = blob
         }
         if hasNew {
-            let url = root.appendingPathComponent(change.path)
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  attributes[.type] as? FileAttributeType == .typeRegular, let data = try? Data(contentsOf: url) else {
+            guard let data = await HostFiles.readRegular(root.appendingPathComponent(change.path)) else {
                 throw Failure(message: L("“\(change.name)” can only be committed whole.", "“\(change.name)”只能整个提交。"))
             }
             new = data

@@ -87,6 +87,9 @@ extension AppStore {
             // File
             AppCommand(id: "project.add", title: L("Add Project…", "添加项目…"), symbol: "plus.rectangle.on.folder", group: .file,
                        key: "n", modifiers: .command) { [weak self] in self?.presentAddProject() },
+            // A repository on another computer, over SSH (#13).
+            AppCommand(id: "project.addSSH", title: L("Add Repository over SSH…", "通过 SSH 添加仓库…"), symbol: "network",
+                       group: .file) { [weak self] in self?.presentAddSSHProject() },
             // A folder's repositories in a window of their own, leaving this window's list as it is (#27).
             AppCommand(id: "project.openWindow", title: L("Open Folder in New Window…", "在新窗口中打开文件夹…"), symbol: "macwindow.badge.plus",
                        group: .file) { [weak self] in self?.presentOpenFolderWindow() },
@@ -289,6 +292,8 @@ extension AppStore {
             },
         ]
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal" && $0.id != "view.terminalUnderDiff") }
+        // The sandbox runs no ssh.
+        .filter { !AppEnvironment.isAppStore || $0.id != "project.addSSH" }
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
         + editionCommands

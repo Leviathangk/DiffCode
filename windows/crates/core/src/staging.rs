@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use crate::commit::{amend_target, is_root_commit, partial_content, path_arg, relocate, trimmed_message, ChangeLine, CommitResult, Sides, TempDir};
+use crate::commit::{amend_target, is_root_commit, partial_content, relocate, trimmed_message, ChangeLine, CommitResult, Sides};
+use crate::host::{self, Scratch};
 use crate::diff::{self, join_repo_path, Hunk};
 use crate::git::{self, ChangeKind, FileChange, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
@@ -120,9 +121,7 @@ pub fn staging_sides(change: &FileChange, root: &Path) -> Result<Sides> {
         if staged {
             new = git::blob(INDEX_REV, &change.path, root).ok_or_else(changed)?;
         } else {
-            let full = join_repo_path(root, &change.path);
-            let is_file = std::fs::symlink_metadata(&full).map(|m| m.file_type().is_file()).unwrap_or(false);
-            new = if is_file { std::fs::read(&full).ok() } else { None }
+            new = host::read_regular(&join_repo_path(root, &change.path))
                 .ok_or_else(|| Failure::new(lf!("“{name}” can only be staged whole.", "“{name}”只能整个暂存。")))?;
         }
     }
@@ -200,19 +199,23 @@ pub fn move_lines(lines: &HashSet<ChangeLine>, change: &FileChange, root: &Path)
     if mode != "100644" && mode != "100755" {
         return Err(Failure::new(lf!("“{name}” can only be staged whole.", "“{name}”只能整个暂存。")));
     }
-    let directory = TempDir(make_backup_directory()?);
-    let file = directory.0.join("part");
-    std::fs::write(&file, &data)?;
+    // Beside the repository: on another computer (#13), git there reads it.
+    let scratch = Scratch::make(root)?;
+    let file = scratch.write("part", &data)?;
     // From the working tree, the content goes through the file's filters as `git add` would take it; from HEAD and the
     // index, it is what git keeps already.
     let filter = if staged { "--no-filters".to_string() } else { format!("--path={}", change.path) };
-    let hash = git::run_string(root, ["hash-object".to_string(), "-w".into(), filter, path_arg(&file)])?.trim().to_string();
+    let hash = git::run_string(root, ["hash-object".to_string(), "-w".into(), filter, file])?.trim().to_string();
     git::run(root, ["update-index".to_string(), "--add".into(), "--cacheinfo".into(), format!("{mode},{hash},{}", change.path)])?;
     Ok(IndexSnapshot { before, after: index_entries(&paths, root)? })
 }
 
 /// The mode a new file would be staged with.
 fn disk_mode(path: &Path) -> &'static str {
+    if crate::ssh::is_remote(path) {
+        let executable = host::info(path).is_some_and(|i| i.kind == host::Kind::File && i.executable);
+        return if executable { "100755" } else { "100644" };
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -328,10 +331,9 @@ pub fn commit_index(message: &str, amend: bool, root: &Path) -> Result<CommitRes
         return Err(Failure::new(l("Stage the files to commit first.", "先暂存要提交的文件。")));
     }
     let amended = if amend { Some(amend_target(root)?) } else { None };
-    let directory = TempDir(make_backup_directory()?);
-    let message_file = directory.0.join("message");
-    std::fs::write(&message_file, format!("{text}\n"))?;
-    let mut args: Vec<String> = vec!["commit".into(), "--quiet".into(), format!("--file={}", path_arg(&message_file))];
+    let scratch = Scratch::make(root)?;
+    let message_file = scratch.write("message", format!("{text}\n").as_bytes())?;
+    let mut args: Vec<String> = vec!["commit".into(), "--quiet".into(), format!("--file={message_file}")];
     if amend {
         args.push("--amend".into());
     }

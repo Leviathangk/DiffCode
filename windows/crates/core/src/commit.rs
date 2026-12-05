@@ -5,10 +5,11 @@ use std::path::Path;
 
 use crate::diff::{self, join_repo_path, Hunk};
 use crate::git::{self, ChangeKind, FileChange};
+use crate::host::{self, Scratch};
 use crate::lang::l;
 use crate::lf;
 use crate::text_codec;
-use crate::working_tree::{git_paths, line_ranges, make_backup_directory, Failure, Result};
+use crate::working_tree::{git_paths, line_ranges, Failure, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitResult {
@@ -25,19 +26,6 @@ impl CommitResult {
     pub fn short_hash(&self) -> &str {
         &self.hash[..self.hash.len().min(7)]
     }
-}
-
-/// Removes a directory when dropped.
-pub(crate) struct TempDir(pub(crate) std::path::PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(crate) fn path_arg(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
 }
 
 pub(crate) fn trimmed_message(message: &str) -> Result<String> {
@@ -93,14 +81,13 @@ pub fn commit(message: &str, changes: &[FileChange], amend: bool, root: &Path) -
     let untracked: Vec<String> =
         changes.iter().filter(|c| c.kind == ChangeKind::Untracked).map(|c| c.path.clone()).collect();
 
-    let directory = TempDir(make_backup_directory()?);
-    let message_file = directory.0.join("message");
-    let paths_file = directory.0.join("paths");
-    std::fs::write(&message_file, format!("{text}\n"))?;
+    // Beside the repository: on another computer (#13), git there reads them.
+    let scratch = Scratch::make(root)?;
+    let message_file = scratch.write("message", format!("{text}\n").as_bytes())?;
     // NUL-separated, so any file name is passed exactly; no command line is long enough to matter.
     let mut list = paths.join("\0").into_bytes();
     list.push(0);
-    std::fs::write(&paths_file, list)?;
+    let paths_file = scratch.write("paths", &list)?;
 
     git_paths(&["add"], &untracked, root, &[])?;
     let mut args: Vec<String> = vec![
@@ -108,14 +95,14 @@ pub fn commit(message: &str, changes: &[FileChange], amend: bool, root: &Path) -
         "commit".into(),
         "--quiet".into(),
         "--only".into(),
-        format!("--file={}", path_arg(&message_file)),
+        format!("--file={message_file}"),
     ];
     if amend {
         args.push("--amend".into());
     }
     // Amending with no files: `--only` and no paths takes nothing that is staged, just the new message.
     if !paths.is_empty() {
-        args.push(format!("--pathspec-from-file={}", path_arg(&paths_file)));
+        args.push(format!("--pathspec-from-file={paths_file}"));
         args.push("--pathspec-file-nul".into());
     }
     if let Err(e) = git::run(root, args) {
@@ -170,9 +157,8 @@ pub fn commit_partial(
     let text = trimmed_message(message)?;
     let amended = if amend { Some(amend_target(root)?) } else { None };
     let staged = stage(whole, partial, root)?;
-    let message_file = staged.directory.0.join("message");
-    std::fs::write(&message_file, format!("{text}\n"))?;
-    let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={}", path_arg(&message_file))];
+    let message_file = staged.scratch.write("message", format!("{text}\n").as_bytes())?;
+    let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={message_file}")];
     if amend {
         args.push("--amend".into());
     }
@@ -207,7 +193,7 @@ pub fn pending_diff(whole: &[FileChange], partial: &[PartialFile], amend: bool, 
 
 /// An index of DiffCode's own, in a folder that goes when this does, holding what a commit would have.
 struct StagedIndex {
-    directory: TempDir,
+    scratch: Scratch,
     index_arg: String,
     /// The branch has no commit yet: the index was started empty.
     unborn: bool,
@@ -250,9 +236,8 @@ fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<S
     let paths = commit_paths(whole.iter().chain(partial.iter().map(|p| &p.change)));
     let partial_paths: Vec<String> = contents.iter().map(|(p, _)| p.clone()).collect();
 
-    let directory = TempDir(make_backup_directory()?);
-    let index = directory.0.join("index");
-    let mut staged = StagedIndex { index_arg: path_arg(&index), directory, unborn: false, paths };
+    let scratch = Scratch::make(root)?;
+    let mut staged = StagedIndex { index_arg: scratch.arg("index"), scratch, unborn: false, paths };
     let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
     staged.unborn = git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
@@ -263,15 +248,13 @@ fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<S
         // the commit (and its hooks) then need not read every file of the working tree again.
         let mut started = false;
         if let Ok(real) = git::run_string(root, ["rev-parse", "--git-path", "index"]) {
-            let name = real.trim_end_matches(['\r', '\n']);
-            let p = git::path_from_git(root, name);
-            let real_index = if p.is_absolute() { p } else { root.join(p) };
-            if std::fs::copy(&real_index, &index).is_ok() && staged.cmd(root, strings(&["read-tree", "-m", "HEAD"])).run().is_ok() {
+            let real_index = git::resolved_path_from_git(root, real.trim_end_matches(['\r', '\n']));
+            if staged.scratch.copy(&real_index, "index") && staged.cmd(root, strings(&["read-tree", "-m", "HEAD"])).run().is_ok() {
                 started = true;
             }
         }
         if !started {
-            let _ = std::fs::remove_file(&index);
+            staged.scratch.remove("index");
             staged.cmd(root, strings(&["read-tree", "HEAD"])).run()?;
         }
     }
@@ -287,11 +270,10 @@ fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<S
             let name = crate::util::file_name(path);
             return Err(Failure::new(lf!("“{name}” can only be committed whole.", "“{name}”只能整个提交。")));
         }
-        let file = staged.directory.0.join(format!("part{number}"));
-        std::fs::write(&file, data)?;
+        let file = staged.scratch.write(&format!("part{number}"), data)?;
         // `--path`: the content goes through the file's filters (line endings) the way `git add` would take it.
         let hash =
-            git::run_string(root, ["hash-object".to_string(), "-w".into(), format!("--path={path}"), path_arg(&file)])?
+            git::run_string(root, ["hash-object".to_string(), "-w".into(), format!("--path={path}"), file])?
                 .trim()
                 .to_string();
         staged.cmd(root, vec!["update-index".into(), "--add".into(), "--cacheinfo".into(), format!("{mode},{hash},{path}")]).run()?;
@@ -327,12 +309,11 @@ fn staged_modes(paths: &[String], root: &Path, env: &[(&str, &str)]) -> Result<H
 pub fn commit_merge(message: &str, adding: &[FileChange], root: &Path) -> Result<CommitResult> {
     let text = trimmed_message(message)?;
     let paths = commit_paths(adding);
-    let directory = TempDir(make_backup_directory()?);
-    let message_file = directory.0.join("message");
-    std::fs::write(&message_file, format!("{text}\n"))?;
+    let scratch = Scratch::make(root)?;
+    let message_file = scratch.write("message", format!("{text}\n").as_bytes())?;
     // `-A` also takes a ticked file's deletion.
     git_paths(&["add", "-A"], &paths, root, &[])?;
-    git::run(root, ["commit".to_string(), "--quiet".into(), format!("--file={}", path_arg(&message_file))])?;
+    git::run(root, ["commit".to_string(), "--quiet".into(), format!("--file={message_file}")])?;
     let hash = head(root)?;
     Ok(CommitResult { hash, is_root: false, file_count: adding.len(), message: text, amended: None })
 }
@@ -380,9 +361,7 @@ pub fn partial_sides(change: &FileChange, root: &Path) -> Result<Sides> {
             .ok_or_else(|| Failure::new(lf!("HEAD has no “{name}”.", "HEAD 里没有“{name}”。")))?;
     }
     if has_new {
-        let full = join_repo_path(root, &change.path);
-        let is_file = std::fs::symlink_metadata(&full).map(|m| m.file_type().is_file()).unwrap_or(false);
-        new = if is_file { std::fs::read(&full).ok() } else { None }
+        new = host::read_regular(&join_repo_path(root, &change.path))
             .ok_or_else(|| Failure::new(lf!("“{name}” can only be committed whole.", "“{name}”只能整个提交。")))?;
     }
     if diff::is_utf16(&old) || diff::is_utf16(&new) {

@@ -227,6 +227,12 @@ pub fn run(command: &str, input: &[u8], dir: &Path, cancel: &CancelToken) -> Res
     Err(RunError::Failed { message, output: if said.is_empty() { printed } else { said } })
 }
 
+/// Where a command for the repository in `dir` runs: that folder, or the home folder for a repository on another
+/// computer (#13), whose folder is not on this one.
+fn working_folder(dir: &Path) -> std::path::PathBuf {
+    if crate::ssh::is_remote(dir) { crate::util::home_dir() } else { dir.to_path_buf() }
+}
+
 /// The process that runs `command` in `dir`, as described at the top.
 fn runner(command: &str, dir: &Path) -> Command {
     let mut c;
@@ -240,10 +246,10 @@ fn runner(command: &str, dir: &Path) -> Command {
     } else if cfg!(windows) {
         c = Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
         raw_command_line(&mut c, command);
-        c.current_dir(dir);
+        c.current_dir(working_folder(dir));
     } else {
         c = Command::new("/bin/sh");
-        c.args(["-c", &shell_line(command)]).current_dir(dir);
+        c.args(["-c", &shell_line(command)]).current_dir(working_folder(dir));
         if let Some(path) = login_path(None) {
             let own = std::env::var("PATH").unwrap_or_default();
             c.env("PATH", merge_paths(&[&path, &own]));

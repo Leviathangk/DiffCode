@@ -89,7 +89,7 @@ private struct TerminalPane: View {
                     .foregroundStyle(isFocused ? Color.difText : Color.difText2)
                     .lineLimit(1)
                     .fixedSize()
-                if session.directory.path != store.project(session.projectID)?.url.path {
+                if session.directory.projectKey != store.project(session.projectID)?.key {
                     Text(session.directory.lastPathComponent)
                         .font(.ui(size: 10.5, weight: .medium))
                         .foregroundStyle(Color.difText2)

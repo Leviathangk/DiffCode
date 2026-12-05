@@ -228,7 +228,8 @@ impl App {
                         });
                     }
                     // From HEAD while the file is still there under that name, which shows what came after too.
-                    let exists = join_repo_path(&p.url, &request.path).exists();
+                    // Not looked for on another computer (#13): from the commit, which is right either way.
+                    let exists = !crate::core::ssh::is_remote(&p.url) && join_repo_path(&p.url, &request.path).exists();
                     return Some(HistoryFilter { path: request.path.clone(), lines: None, rev: if exists { "HEAD".into() } else { hash.clone() } });
                 };
                 if side == Side::Left {

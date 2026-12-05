@@ -23,7 +23,13 @@ struct SidebarView: View {
                         IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: search != nil, size: 11.5) {
                             if search == nil { search = "" } else { endSearch(refocus: false) }
                         }
-                        IconButton(symbol: "plus", help: L("Add Project (⌘N)", "添加项目 (⌘N)"), size: 12) { store.presentAddProject() }
+                        IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
+                            store.presentAddProject()
+                        }
+                        .contextMenu {
+                            Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
+                            Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                        }
                     }
                 }
                 .padding(.leading, 16)
@@ -84,7 +90,7 @@ struct SidebarView: View {
             if case .project(let row) = line { return row.hasChildren || row.depth > 0 }
             return true
         }
-        let paths = store.projects.map(\.url.path)
+        let paths = store.projects.map(\.key)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
@@ -404,12 +410,12 @@ private struct ProjectRow: View {
     /// Under its parent a repository goes by its path from there ("services/core"), and so it does in a group; a
     /// work tree by its folder's name, wherever that folder is.
     private var title: String {
-        guard project.worktreeOf == nil, let above = parent?.url.path ?? groupFolder, project.url.path.hasPrefix(above + "/") else { return project.name }
-        return String(project.url.path.dropFirst(above.count + 1))
+        guard project.worktreeOf == nil, let above = parent?.key ?? groupFolder, project.key.hasPrefix(above + "/") else { return project.name }
+        return String(project.key.dropFirst(above.count + 1))
     }
 
     var body: some View {
-        let collapsed = store.collapsedProjects.contains(project.url.path)
+        let collapsed = store.collapsedProjects.contains(project.key)
         let changes = project.changedFiles.count + store.hiddenChanges(under: project)
         HStack(spacing: 9) {
             if nested {
@@ -450,6 +456,13 @@ private struct ProjectRow: View {
                 BranchLabel(project: project)
             }
             Spacer(minLength: 4)
+            if let target = project.url.sshTarget {
+                // On another computer (#13).
+                Image(systemName: "network")
+                    .font(.ui(size: 10, weight: .medium))
+                    .foregroundStyle(Color.difText3)
+                    .help(L("On \(target.label), over SSH", "在 \(target.label) 上，通过 SSH"))
+            }
             if store.terminals.hasSessions(project) {
                 // A terminal is open here; orange once it rings for attention (an agent waiting on you).
                 let waiting = store.terminals.needsAttention(project)
@@ -482,17 +495,19 @@ private struct ProjectRow: View {
         .onTapGesture { store.select(project) }
         .onHover { hovering = $0 }
         .help(collapsed && changes > project.changedFiles.count
-              ? project.url.path + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
-                                             "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
-              : (project.worktreeOf != nil ? L("Work tree", "工作树") + " · " + project.url.path : project.url.path))
+              ? project.url.displayPath + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
+                                                    "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
+              : (project.worktreeOf != nil ? L("Work tree", "工作树") + " · " + project.url.displayPath : project.url.displayPath))
         .contextMenu {
-            if AppEnvironment.canOpenEditors {
+            if AppEnvironment.canOpenEditors && !project.isRemote {
                 Button(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
             }
-            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([project.url]) }
+            if !project.isRemote {
+                Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([project.url]) }
+            }
             Button(L("Copy Path", "复制路径")) {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(project.url.path, forType: .string)
+                NSPasteboard.general.setString(project.url.displayPath, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
             Divider()
@@ -597,6 +612,11 @@ struct WelcomeView: View {
             Text(L("…or drop folders anywhere in this window", "…或者把文件夹拖进这个窗口"))
                 .font(.ui(size: 12))
                 .foregroundStyle(Color.difText3)
+            if !AppEnvironment.isAppStore {
+                Button(L("Add a repository on another computer, over SSH…", "添加另一台电脑上的仓库（通过 SSH）…")) { store.presentAddSSHProject() }
+                    .buttonStyle(.link)
+                    .font(.ui(size: 12))
+            }
             if FolderAccess.shared.isNeeded {
                 // The sandbox asks once per folder chosen; the folder of all the repositories asks once for all of them.
                 Text(L("Tip: choose the folder that holds all your repositories. \(appName) finds every one in it, and you grant access only once.",

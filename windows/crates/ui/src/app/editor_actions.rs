@@ -22,6 +22,10 @@ impl App {
 
     /// Opens `path` of the repository at `root` in the chosen editor, asking which one first if none is chosen.
     pub fn open_file_in_editor(&mut self, root: PathBuf, path: String, line: usize, column: usize) {
+        if crate::core::ssh::is_remote(&root) {
+            self.show_toast(l("The file is on another computer: open it from a terminal there", "这个文件在另一台电脑上：请在那里的终端里打开"));
+            return;
+        }
         let file = join_repo_path(&root, &path);
         if !file.is_file() {
             let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(path);
@@ -52,6 +56,10 @@ impl App {
     /// Opens the folder of project `id` in the chosen editor, asking which one first if none is chosen.
     pub fn open_project_in_editor_for(&mut self, id: ProjectId) {
         let Some(folder) = self.project(id).map(|p| p.url.clone()) else { return };
+        if crate::core::ssh::is_remote(&folder) {
+            self.show_toast(l("The project is on another computer: open it from a terminal there", "这个项目在另一台电脑上：请在那里的终端里打开"));
+            return;
+        }
         if !folder.is_dir() {
             let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.show_toast(lf!("The folder {name} is gone", "文件夹 {name} 不存在了"));

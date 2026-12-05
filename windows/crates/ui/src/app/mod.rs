@@ -25,6 +25,7 @@ pub mod project_tree;
 pub mod ref_actions;
 pub mod search;
 pub mod settings;
+pub mod ssh_projects;
 pub mod stash_actions;
 pub mod staging_actions;
 pub mod terminal;
@@ -443,7 +444,8 @@ impl App {
             None => self.settings.projects.clone(),
         };
         for path in listed {
-            if path.is_dir() {
+            // A repository on another computer (#13) is listed as it is; it says so if it cannot be reached.
+            if path.is_dir() || crate::core::ssh::is_remote(&path) {
                 self.install(path);
             }
         }
@@ -579,9 +581,16 @@ impl App {
         let visible = self.window_visible;
         let selected = self.selected;
         for p in &mut self.projects {
-            // How often a repository that cannot be watched (inside WSL) is looked at: the one on screen often enough
-            // to follow an agent at work, the others for their counts in the list.
-            let poll_every = Duration::from_secs(if Some(p.id) == selected { 2 } else { 10 });
+            // How often a repository that cannot be watched (inside WSL, or on another computer) is looked at: the one on
+            // screen often enough to follow an agent at work, the others for their counts in the list. One on another
+            // computer a little less often: each look is a few round trips over the network.
+            let remote = crate::core::ssh::is_remote(&p.url);
+            let poll_every = Duration::from_secs(match (Some(p.id) == selected, remote) {
+                (true, false) => 2,
+                (false, false) => 10,
+                (true, true) => 5,
+                (false, true) => 15,
+            });
             if let Some(t) = p.tick(visible, poll_every) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
@@ -807,6 +816,13 @@ impl App {
     /// added, put right below it. Only this one looks for repositories; the other refreshes stay as light as they were.
     pub fn refresh_and_discover(&mut self, id: ProjectId) {
         let Some(p) = self.project_mut(id) else { return };
+        if let Some(at) = crate::core::ssh::location(&p.url) {
+            // On another computer (#13): asked for now, so a login that failed is tried again; nothing is looked for
+            // inside it.
+            crate::core::ssh::retry(&at.target);
+            p.refresh();
+            return;
+        }
         p.refresh();
         let url = p.url.clone();
         self.sync_worktrees(id, true);
@@ -888,7 +904,8 @@ impl App {
     /// lists them under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
     pub fn sync_worktrees(&mut self, id: ProjectId, force: bool) {
         let Some(main) = self.project(id) else { return };
-        if main.worktree_of.is_some() {
+        // A repository on another computer (#13) is listed alone.
+        if main.worktree_of.is_some() || crate::core::ssh::is_remote(&main.url) {
             return;
         }
         let Some(git_directory) = main.git_directory().map(Path::to_path_buf) else { return };
@@ -1309,6 +1326,10 @@ impl App {
             return;
         }
         let Some(p) = self.current_project_mut() else { return };
+        // Asked for now: a computer that could not be reached is tried again (#13).
+        if let Some(at) = crate::core::ssh::location(&p.url) {
+            crate::core::ssh::retry(&at.target);
+        }
         p.invalidate_files();
         p.refresh();
         if p.tab == ProjectTab::Log {
@@ -1346,7 +1367,9 @@ impl App {
         let p = self.project(id).expect("project");
         if let Some(path) = p.browsed_path.clone() {
             let request = self.worktree_request(&path, p);
-            if request.source == Source::File && !crate::core::diff::join_repo_path(&p.url, &path).exists() {
+            // On another computer (#13) the file is not looked for from here: the viewer says so if it is gone.
+            let remote = crate::core::ssh::is_remote(&p.url);
+            if request.source == Source::File && !remote && !crate::core::diff::join_repo_path(&p.url, &path).exists() {
                 // Deleted and committed, or gone with a checkout: nothing left to follow.
                 self.project_mut(id).expect("project").browsed_path = None;
             } else {
@@ -1962,7 +1985,16 @@ impl App {
 
     pub fn reveal_in_explorer(&mut self) {
         let Some(path) = self.current_file_path() else { return };
+        if crate::core::ssh::is_remote(&path) {
+            self.show_toast(l("The file is on another computer", "这个文件在另一台电脑上"));
+            return;
+        }
         self.requests.push(PlatformRequest::Reveal(path));
+    }
+
+    /// Whether project `id` is a repository on another computer, reached over SSH (#13).
+    pub fn is_remote(&self, id: ProjectId) -> bool {
+        self.project(id).is_some_and(|p| crate::core::ssh::is_remote(&p.url))
     }
 
     /// The local change the viewer is showing, if that is what it shows.
@@ -2034,7 +2066,9 @@ impl App {
         if self.has_terminal() {
             items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), |app| app.insert_reference_in_terminal()).shortcut("Ctrl+Alt+T"));
         }
-        items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), |app| app.reveal_in_explorer()));
+        if !self.current_file_path().is_some_and(|p| crate::core::ssh::is_remote(&p)) {
+            items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), |app| app.reveal_in_explorer()));
+        }
         items.push(MenuItem::separator());
         items.push(MenuItem::new(l("Copy Path", "复制路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
         items.push(MenuItem::new(l("Copy Path with Line Number", "复制路径和行号"), |app| app.copy_path(true)).shortcut("Ctrl+Alt+Shift+C"));
@@ -2061,6 +2095,10 @@ pub fn group_name(folder: &Path) -> String {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
+    // Folders on other computers (#13) by their whole address, case and all.
+    if crate::core::ssh::is_remote(a) || crate::core::ssh::is_remote(b) {
+        return crate::core::ssh::location(a) == crate::core::ssh::location(b);
+    }
     let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
     norm(a) == norm(b)
 }

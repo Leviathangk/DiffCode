@@ -513,8 +513,9 @@ impl Project {
         if self.watcher.is_some() || self.polls || self.is_dormant {
             return;
         }
-        // A watch on the share would start and never report anything.
-        if crate::core::wsl::location(&self.url).is_some() {
+        // A watch on the share would start and never report anything; a folder on another computer (#13) cannot be
+        // watched from here at all.
+        if crate::core::wsl::location(&self.url).is_some() || crate::core::ssh::is_remote(&self.url) {
             self.polls = true;
             return;
         }
@@ -1018,9 +1019,10 @@ impl Project {
                     p.tree_loaded(first);
                     return;
                 }
-                let folder = p.url.clone();
+                // Ignored folders are read from disk when opened; on another computer (#13) they stay closed.
+                let folder = (!crate::core::ssh::is_remote(&p.url)).then(|| p.url.clone());
                 p.jobs.spawn(
-                    move || FileTreeIndex::new((*list).clone(), ignored, Some(folder)),
+                    move || FileTreeIndex::new((*list).clone(), ignored, folder),
                     move |p: &mut Project, index: FileTreeIndex| {
                         p.tree_paths = std::sync::Arc::new(index.all_paths());
                         p.tree_index = Some(index);

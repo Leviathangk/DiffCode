@@ -94,7 +94,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     var canRevertHunks: Bool {
         guard let request, let doc = document, !isLoading, request.isAgainstHead, case .text = doc.content,
-              !doc.isPlainFile, !doc.hunks.isEmpty else { return false }
+              !doc.isPlainFile, !doc.hunks.isEmpty, !request.root.isSSH else { return false }
         return request.kind == .modified || request.kind == .renamed
     }
 
@@ -295,9 +295,7 @@ final class ViewerModel: CodeCanvasDelegate {
     }
 
     static func signature(for request: DiffRequest, base: String?) -> String {
-        let url = request.root.appendingPathComponent(request.path)
-        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        return "\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(values?.fileSize ?? -1)|\(base ?? "")"
+        "\(HostFiles.stamp(of: request.root, path: request.path))|\(base ?? "")"
     }
 
     // MARK: Navigation

@@ -298,7 +298,10 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
         let r = row.clone();
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
         let root = p.url.clone();
-        items.push(app.open_in_editor_item(&root, &row.path));
+        let remote = crate::core::ssh::is_remote(&root);
+        if !remote {
+            items.push(app.open_in_editor_item(&root, &row.path));
+        }
         if !row.ignored && !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Untracked | ChangeKind::Added)) {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
@@ -307,7 +310,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), move |app| app.insert_path_in_terminal(&path, id)));
         }
-        if let Some(change) = &row.change {
+        if let Some(change) = row.change.as_ref().filter(|_| !remote) {
             items.push(MenuItem::separator());
             if can_rollback(change) {
                 let c = change.clone();
@@ -325,12 +328,17 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
         items.extend(ignore);
     }
     items.push(MenuItem::separator());
-    items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
+    let remote = crate::core::ssh::is_remote(&full);
+    if !remote {
+        items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
+    }
     let path = row.path.clone();
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
     // The whole project, whichever row was clicked.
-    items.push(MenuItem::separator());
-    items.push(app.open_project_in_editor_item(id));
+    if !remote {
+        items.push(MenuItem::separator());
+        items.push(app.open_project_in_editor_item(id));
+    }
     items
 }
 

@@ -596,16 +596,22 @@ extension AppStore {
                 }
             }
         }
-        if let data = try? Data(contentsOf: url), Git.hasConflictMarkers(data) {
+        let ask = { [weak self] in
             var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                         title: L("\((path as NSString).lastPathComponent) still has conflict markers", "\((path as NSString).lastPathComponent) 里还有冲突标记"),
                                         message: L("Lines starting with <<<<<<< or >>>>>>> are still in the file. Mark it as resolved anyway?",
                                                    "文件里还有以 <<<<<<< 或 >>>>>>> 开头的行。仍然标记为已解决？"),
                                         confirmTitle: L("Mark as Resolved", "标记为已解决"))
             request.onConfirm = { resolve() }
-            ask(request)
-        } else {
-            resolve()
+            self?.ask(request)
+        }
+        guard url.isSSH else {
+            if let data = try? Data(contentsOf: url), Git.hasConflictMarkers(data) { ask() } else { resolve() }
+            return
+        }
+        // On another computer (#13) the file is read there first.
+        Task { @MainActor in
+            if let data = await HostFiles.read(url), Git.hasConflictMarkers(data) { ask() } else { resolve() }
         }
     }
 

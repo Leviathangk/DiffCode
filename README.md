@@ -50,6 +50,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 
 **All your repositories in one window**
 - A sidebar with every project, its branch, ahead/behind counts and number of changes. Drag folders in, or run `dif ~/work/app ~/work/lib`. A folder that holds several repositories stays in the list as a group of them, with their changes counted together. Click the group to see the changes of all of them in one list, each repository under its own header: view the diffs, roll back, and commit them with one message (a commit in each repository). Its arrow folds them away.
+- Repositories on other computers: right-click the **+** above the projects (or run *Add Repository over SSH…*) and type `me@server:/srv/app`. DiffCode logs in with your own `ssh`, keys, agent and `~/.ssh/config` — it stores no passwords — and runs git there: changes, diffs, the file tree, the Log and branches work as for a local repository, and so do commit, pull and push; the terminal opens a shell in that folder. For now DiffCode changes no files there: the diff is read-only, and roll back, delete and *Add to .gitignore* are not offered yet.
 - Search across projects: *Search Everywhere* (`⇧⇧`), *Go to File* with camel-case matching (`⇧⌘O`, `cvm` → `CartViewModel.kt`), and *Find in Files* (`⇧⌘F`) powered by `git grep`, with a live preview.
 - A file tree designed for a narrow sidebar (it can also show git-ignored files such as `.env`, in a color of their own, and you can edit them; right-click a file or folder git does not track to add it to `.gitignore` or `.git/info/exclude`), a built-in terminal per project (across the bottom of the window, or under the diff only so the lists run the full height), and `⌥⌘T` to type the current file path — with the selected line range — into the terminal for your agent.
 
@@ -158,7 +159,7 @@ On a Mac keyboard, `F1`–`F12` need `Fn` unless you turn on *Use F1, F2, etc. k
 
 ## Privacy and safety
 
-- No account, no telemetry, no analytics. DiffCode talks to the network only when you fetch, pull or push (through your own `git`, credential helper and SSH agent) and, in the downloadable editions, to check for updates.
+- No account, no telemetry, no analytics. DiffCode talks to the network only when you fetch, pull or push (through your own `git`, credential helper and SSH agent), to the computers of the repositories you added over SSH (through your own `ssh`), and, in the downloadable editions, to check for updates.
 - Everything that writes — editing, rolling back, committing, checking out, history changes — happens because you asked for it. Destructive steps ask first and offer *Undo*.
 - The built-in terminal runs your login shell (PowerShell or cmd on Windows) with your own privileges, exactly like Terminal.app. Programs you start there, including coding agents, can do whatever your account can.
 

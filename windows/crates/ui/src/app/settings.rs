@@ -155,6 +155,8 @@ pub struct Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; None
     /// until one is chosen.
     pub ai_command: Option<String>,
+    /// What was last typed to add a repository over SSH (#13): `me@server:/srv/app`.
+    pub last_ssh_location: Option<String>,
     /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
     /// projects and the window's place to the main window.
     pub single_repository: bool,
@@ -240,6 +242,7 @@ impl Default for Settings {
             skipped_update: None,
             editor: None,
             ai_command: None,
+            last_ssh_location: None,
             single_repository: false,
             file: None,
             written: Written::default(),
@@ -329,6 +332,7 @@ impl Settings {
             s.editor = Some(ExternalEditor { name, command });
         }
         s.ai_command = name("aiCommand");
+        s.last_ssh_location = name("lastSSHLocation");
         s.selected_project = map.get("selectedProject").map(PathBuf::from);
         if let Some(v) = map.get("window") {
             let parts: Vec<&str> = v.split(',').collect();
@@ -405,6 +409,9 @@ impl Settings {
         }
         if let Some(c) = &self.ai_command {
             put("aiCommand", c.clone());
+        }
+        if let Some(t) = &self.last_ssh_location {
+            put("lastSSHLocation", t.clone());
         }
         if let Some(p) = &self.selected_project {
             put("selectedProject", p.display().to_string());

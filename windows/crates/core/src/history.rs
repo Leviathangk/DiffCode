@@ -224,7 +224,7 @@ pub fn line_history(
 /// commit). None when HEAD does not have the file or none of the lines.
 /// `path` is in the working tree, `head_path` its path in HEAD; `lines` are 0-based, inclusive, as on disk.
 pub fn head_lines(path: &str, head_path: &str, lines: (usize, usize), dir: &Path) -> Option<(usize, usize)> {
-    let new = std::fs::read(join_repo_path(dir, path)).ok()?;
+    let new = crate::host::read(&join_repo_path(dir, path))?;
     let old = git::blob("HEAD", head_path, dir)?;
     let hunks = diff::compute_hunks(Some(&old), Some(&new), false)?;
     old_lines_for_new(lines, &hunks, git::line_count_of(&old))
@@ -302,12 +302,17 @@ pub fn compare_files(base: &str, head: Option<&str>, dir: &Path) -> git::Result<
         }
     }
     let tracked: HashSet<String> = changes.iter().map(|c| c.path.clone()).collect();
-    for path in crate::util::split_nul(&others) {
-        if tracked.contains(&path) {
-            continue;
-        }
+    let untracked: Vec<String> = crate::util::split_nul(&others).into_iter().filter(|p| !tracked.contains(p)).collect();
+    // On another computer (#13) one command counts every new file's lines.
+    let survey = crate::host::survey(dir, &untracked);
+    for path in untracked {
         let mut change = FileChange::new(path.clone(), None, ChangeKind::Untracked);
-        if let Some(lines) = git::line_count(&join_repo_path(dir, &path)) {
+        let lines = if crate::ssh::is_remote(dir) {
+            survey.get(&path).and_then(|s| s.lines)
+        } else {
+            git::line_count(&join_repo_path(dir, &path))
+        };
+        if let Some(lines) = lines {
             change.additions = Some(lines);
             change.deletions = Some(0);
         }

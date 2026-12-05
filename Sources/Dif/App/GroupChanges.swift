@@ -94,7 +94,7 @@ extension AppStore {
 
     /// The projects of a group, top to bottom as the sidebar lists them, work trees and nested repositories included.
     func groupProjects(_ folder: String) -> [Project] {
-        let paths = projects.map(\.url.path)
+        let paths = projects.map(\.key)
         let parents = projectParents
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
         return ProjectTree.rows(paths: paths, owners: owners).compactMap { row in
@@ -108,8 +108,8 @@ extension AppStore {
 
     /// What a repository goes by in its group's list: its path from the group's folder, or a work tree's name.
     func groupTitle(_ project: Project, in folder: String) -> String {
-        guard project.worktreeOf == nil, project.url.path.hasPrefix(folder + "/") else { return project.name }
-        return String(project.url.path.dropFirst(folder.count + 1))
+        guard project.worktreeOf == nil, project.key.hasPrefix(folder + "/") else { return project.name }
+        return String(project.key.dropFirst(folder.count + 1))
     }
 
     func groupMembers(_ folder: String, projects: [Project]? = nil) -> [GroupChangeTree.Member] {

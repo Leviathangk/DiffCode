@@ -34,8 +34,16 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let header = area.take_top(t.s(34.0));
     components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
     let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
-    if icon_button(ui, Id::new("add-project"), b, Icon::Add, &l("Add Project (Ctrl+N)", "添加项目 (Ctrl+N)"), true, false).clicked {
+    let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &l("Add Project (Ctrl+N) · right-click for SSH", "添加项目 (Ctrl+N) · 右键可通过 SSH 添加"), true, false);
+    if add.clicked {
         app.present_add_project();
+    }
+    if add.secondary {
+        let items = vec![
+            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
+            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
+        ];
+        app.open_menu(ui.mouse(), items);
     }
     let s = Rect::new(b.x - t.s(1.0) - b.w, b.y, b.w, b.h);
     let searching = app.project_search.is_some();
@@ -316,7 +324,8 @@ fn project_row(
         }
         _ => p.name.clone(),
     };
-    let mut path = p.url.to_string_lossy().to_string();
+    let remote = crate::core::ssh::location(&p.url).map(|at| at.target.label());
+    let mut path = crate::core::ssh::display(&p.url);
     if worktree {
         path = format!("{} · {path}", l("Work tree", "工作树"));
     }
@@ -393,6 +402,15 @@ fn project_row(
         if hover.clicked {
             app.select(id);
         }
+        right = icon.x - t.s(4.0);
+    }
+    // On another computer (#13).
+    if let Some(host) = &remote {
+        let s = t.s(13.0);
+        let icon = Rect::new(right - s, row.center().y - s / 2.0, s, s);
+        ui.icon(Icon::Globe, icon, t.text3);
+        let hover = ui.interact(Id::new("project-remote").with(id), icon.inset(-t.s(3.0)));
+        ui.tooltip(&hover, &lf!("On {host}, over SSH", "在 {host} 上，通过 SSH"));
         right = icon.x - t.s(4.0);
     }
     let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
@@ -497,13 +515,17 @@ fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, der
     let (up, down) = (app.can_move_project(id, -1), app.can_move_project(id, 1));
     let collapsed = app.is_collapsed(id);
     let path = url.to_string_lossy().to_string();
-    let mut items = vec![
-        app.open_project_in_editor_item(id),
-        MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(url))),
-        MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
-        MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)),
-        MenuItem::separator(),
-    ];
+    let remote = crate::core::ssh::is_remote(&url);
+    let path = if remote { crate::core::ssh::display(&url) } else { path };
+    let mut items = Vec::new();
+    // On another computer (#13): no editor or file manager here can open it.
+    if !remote {
+        items.push(app.open_project_in_editor_item(id));
+        items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(url))));
+    }
+    items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
+    items.push(MenuItem::separator());
     if has_children {
         let title = if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") };
         items.push(MenuItem::new(title, move |app| app.toggle_collapsed(id)));
@@ -577,7 +599,7 @@ pub fn welcome(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Re
         area,
         &l("Welcome to DiffCode", "欢迎使用 DiffCode"),
         &l("A featherweight viewer for Git changes.", "一个极轻量的 Git 变更查看器。"),
-        button_h + t.s(18.0) + t.s(18.0),
+        button_h + t.s(18.0) + t.s(18.0) + t.s(26.0),
     );
     // The app's own icon, at the size in the icon nearest the pixels it covers.
     let pixels = (glyph.w * ui.painter.scale()).round() as u32;
@@ -619,6 +641,19 @@ pub fn welcome(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Re
         Align::Center,
         Overflow::Ellipsis,
     );
+    // A repository on another computer (#13).
+    let link = l("Add a repository over SSH…", "通过 SSH 添加仓库…");
+    let font = t.font(12.0);
+    let lw = ui.text_width(&link, font).ceil() + t.s(8.0);
+    let lr = Rect::new(area.center().x - lw / 2.0, b.bottom() + t.s(38.0), lw, t.s(20.0));
+    let hit = ui.interact(Id::new("welcome-add-ssh"), lr);
+    if hit.hovered {
+        ui.round(lr, t.s(5.0), t.hover);
+    }
+    ui.label_with(lr, &link, font, t.accent, Align::Center, Overflow::Clip);
+    if hit.clicked {
+        app.present_add_ssh_project();
+    }
 }
 
 /// Shown instead of the panels when no Git is found.

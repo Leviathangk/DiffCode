@@ -860,6 +860,14 @@ enum DebugHooks {
                     NSApp.postEvent(event, atStart: false)
                 }
             }
+        case "addssh":
+            // "addssh:me@server:/srv/app" adds a repository over SSH (#13), as the dialog does; "addssh" alone opens it.
+            if argument.isEmpty { store.presentAddSSHProject() } else { store.addSSHProject(argument) }
+        case "sshstate":
+            let lines = store.projects.map { project in
+                "\(project.key) remote=\(project.isRemote) loaded=\(project.hasLoaded) error=\(project.errorMessage ?? "-") branch=\(project.status.branch ?? "-") changes=\(project.changes.map { "\($0.kind.letter) \($0.path)\($0.additions.map { " +\($0)" } ?? "")" })"
+            }
+            FileHandle.standardError.write(Data(("ssh: selected=\(store.currentProject?.key ?? "-") viewer=\(describeViewer(store)) readOnly=\(store.viewer.document?.editing?.readOnlyReason ?? "-")\n" + lines.joined(separator: "\n") + "\n").utf8))
         case "comparepick": store.showComparePicker()
         case "endcompare": store.endComparison()
         case "comparecommits":

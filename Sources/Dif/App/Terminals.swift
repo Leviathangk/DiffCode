@@ -379,10 +379,16 @@ final class TerminalSession: Identifiable {
         // only now, when the width is final, avoids re-flowing thousands of empty lines on first layout.
         view.getTerminal().changeHistorySize(TerminalManager.scrollbackLines)
         var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        let exists = !directory.isSSH && FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue
         let start = exists ? directory.path : NSHomeDirectory()
         let spawned: PTYProcess?
-        if let first = self.start {
+        if self.start == nil, let target = directory.sshTarget {
+            // A repository on another computer (#13): a login shell there, in its folder. ssh asks for anything it
+            // needs (a password, a new host's key) right here.
+            let remote = "cd -- \(SSH.quote(directory.path)) 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l"
+            spawned = PTYProcess.spawn(executable: "/usr/bin/ssh", arguments: ["ssh"] + SSH.configArguments + ["-t"] + target.arguments + [remote],
+                                       environment: Shell.environment(directory: start), directory: start, size: view.windowSize)
+        } else if let first = self.start {
             view.feed(text: "\u{1B}[2m" + first.banner + "\u{1B}[0m\r\n\r\n")
             // The command finds its tools on the login shell's PATH, as git hooks do; the shell after it sets up its own.
             var environment = Shell.environment(directory: start)

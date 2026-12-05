@@ -117,9 +117,7 @@ extension WorkingTree {
                 }
                 new = blob
             } else {
-                let url = root.appendingPathComponent(change.path)
-                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      attributes[.type] as? FileAttributeType == .typeRegular, let data = try? Data(contentsOf: url) else {
+                guard let data = await HostFiles.readRegular(root.appendingPathComponent(change.path)) else {
                     throw Failure(message: L("“\(change.name)” can only be staged whole.", "“\(change.name)”只能整个暂存。"))
                 }
                 new = data
@@ -189,16 +187,15 @@ extension WorkingTree {
         }
         if mode == nil {
             // Not in the index yet (a new file): its mode on disk.
-            let url = root.appendingPathComponent(change.path)
-            mode = FileManager.default.isExecutableFile(atPath: url.path) ? "100755" : "100644"
+            let info = await HostFiles.info(root.appendingPathComponent(change.path))
+            mode = info?.executable == true ? "100755" : "100644"
         }
         guard let mode, mode == "100644" || mode == "100755" else {
             throw Failure(message: L("“\(change.name)” can only be staged whole.", "“\(change.name)”只能整个暂存。"))
         }
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("part")
-        try data.write(to: file)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let file = try await scratch.write(data, named: "part")
         // From the working tree, the content goes through the file's filters as `git add` would take it; from HEAD and
         // the index, it is what git keeps already.
         let filter = staged ? "--no-filters" : "--path=\(change.path)"
@@ -291,10 +288,9 @@ extension WorkingTree {
         }
         let amended = amend ? try await amendTarget(in: root) : nil
         let unborn = await isUnborn(root)
-        let directory = try makeBackupDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let messageFile = directory.appendingPathComponent("message")
-        try Data((text + "\n").utf8).write(to: messageFile)
+        let scratch = try await Scratch.make(for: root)
+        defer { scratch.discard() }
+        let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
         _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []), in: root)
         let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
         var isRoot = unborn

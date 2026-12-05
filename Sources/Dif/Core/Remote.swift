@@ -50,13 +50,28 @@ extension Git {
     static func gitDirectory(in dir: URL) async -> URL? {
         guard let out = try? await runString(["rev-parse", "--absolute-git-dir"], in: dir) else { return nil }
         let path = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return path.isEmpty ? nil : URL(fileURLWithPath: path)
+        return path.isEmpty ? nil : dir.sibling(atPath: path)
+    }
+
+    /// The markers `operation(in:)` looks for, in its order.
+    private static let operationMarkers = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+
+    /// `operation(in:)` wherever the repository is: on another computer (#13) one command looks for every marker.
+    static func currentOperation(in gitDirectory: URL) async -> RepoOperation? {
+        guard let target = gitDirectory.sshTarget else { return operation(in: gitDirectory) }
+        let script = "cd -- \(SSH.quote(gitDirectory.path)) || exit 3; for n in \(operationMarkers.joined(separator: " ")); do [ -e \"$n\" ] && echo \"$n\"; done; exit 0"
+        guard let reply = try? await SSH.run(script, on: target), reply.status == 0 else { return nil }
+        let found = Set(String(decoding: reply.output, as: UTF8.self).split(separator: "\n").map(String.init))
+        return operation { found.contains($0) }
     }
 
     /// What git is in the middle of, from the marker files it keeps in its directory.
     static func operation(in gitDirectory: URL) -> RepoOperation? {
         let fm = FileManager.default
-        func exists(_ name: String) -> Bool { fm.fileExists(atPath: gitDirectory.appendingPathComponent(name).path) }
+        return operation { fm.fileExists(atPath: gitDirectory.appendingPathComponent($0).path) }
+    }
+
+    private static func operation(_ exists: (String) -> Bool) -> RepoOperation? {
         if exists("rebase-merge") || exists("rebase-apply") { return .rebase }
         if exists("MERGE_HEAD") { return .merge }
         if exists("CHERRY_PICK_HEAD") { return .cherryPick }
@@ -65,8 +80,9 @@ extension Git {
     }
 
     /// The message git prepared for the commit that finishes a merge (`MERGE_MSG`), without its comment lines.
-    static func preparedMessage(in gitDirectory: URL) -> String? {
-        guard let text = try? String(contentsOf: gitDirectory.appendingPathComponent("MERGE_MSG"), encoding: .utf8) else { return nil }
+    static func preparedMessage(in gitDirectory: URL) async -> String? {
+        guard let data = await HostFiles.read(gitDirectory.appendingPathComponent("MERGE_MSG")) else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#") }
         let message = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return message.isEmpty ? nil : message

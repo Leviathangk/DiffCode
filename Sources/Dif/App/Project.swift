@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 
 /// What the list column shows. The file tree lives in the sidebar and is always there.
@@ -196,6 +196,9 @@ final class Project: Identifiable {
     var compareError: String?
 
     @ObservationIgnored private var watcher: FileWatcher?
+    /// A repository on another computer (#13) has no file events: it is asked again every few seconds instead.
+    @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored private var pollTicks = 0
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var refreshScheduled = false
@@ -233,6 +236,13 @@ final class Project: Identifiable {
         self.name = url.lastPathComponent
     }
 
+    /// What tells it apart from every other project, and is saved for it: its folder's path, or for a repository on
+    /// another computer (#13) its whole ssh address.
+    var key: String { url.projectKey }
+
+    /// On another computer, reached with ssh (#13).
+    var isRemote: Bool { url.isSSH }
+
     /// The Changes list: each changed file once, or in the staging-area mode what is staged, then what is not.
     var changes: [FileChange] { isStaging ? status.staged + status.unstaged : status.changes }
 
@@ -256,7 +266,9 @@ final class Project: Identifiable {
 
     /// The files of `changes` that are on disk, to drag out of the window.
     func existingURLs(_ changes: [FileChange]) -> [URL] {
-        changes.compactMap { change in
+        // Files on another computer cannot be dragged out as files of this Mac.
+        guard !isRemote else { return [] }
+        return changes.compactMap { change in
             guard change.kind != .deleted else { return nil }
             let url = url.appendingPathComponent(change.path)
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -309,7 +321,27 @@ final class Project: Identifiable {
 
     // MARK: Watching and refresh
 
+    /// Seconds between looks at a repository on another computer: while DiffCode is in front, and behind other apps
+    /// (still in sight, as when an agent works in a terminal next to it).
+    static let remotePollSeconds = 5.0
+    static let remoteBackgroundPollTicks = 3
+
     func startWatching() {
+        if isRemote {
+            guard pollTimer == nil, !isDormant else { return }
+            let timer = Timer(timeInterval: Self.remotePollSeconds, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pollTicks += 1
+                    guard NSApp.isActive || self.pollTicks % Self.remoteBackgroundPollTicks == 0 else { return }
+                    self.scheduleRefresh()
+                }
+            }
+            timer.tolerance = 1
+            RunLoop.main.add(timer, forMode: .common)
+            pollTimer = timer
+            return
+        }
         guard watcher == nil, !needsAccess, !isDormant else { return }
         watcher = FileWatcher(root: url) { [weak self] _, gitStateChanged in
             let project = self
@@ -325,6 +357,8 @@ final class Project: Identifiable {
     func stopWatching() {
         watcher?.stop()
         watcher = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 
     @ObservationIgnored var logStale = false
@@ -361,14 +395,23 @@ final class Project: Identifiable {
                 // A merge that stopped for conflicts has its commit message ready; it goes in the box, as in the IDE.
                 if fresh.operation == .merge, self.status.operation != .merge,
                    self.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let directory = self.gitDirectory, let prepared = Git.preparedMessage(in: directory) {
+                   let directory = self.gitDirectory, let prepared = await Git.preparedMessage(in: directory) {
                     self.commitMessage = prepared
                     self.prefilledMessage = prepared
                 } else if fresh.operation != .merge, let prefilled = self.prefilledMessage {
                     if self.commitMessage == prefilled { self.commitMessage = "" }
                     self.prefilledMessage = nil
                 }
-                if fresh != self.status { self.status = fresh }
+                if fresh != self.status {
+                    if self.isRemote {
+                        // What file events say for a folder on this Mac: the files changed, and git's state too.
+                        self.fileIndexStale = true
+                        if fresh.headOID != self.status.headOID || fresh.branch != self.status.branch, !self.commits.isEmpty {
+                            self.logStale = true
+                        }
+                    }
+                    self.status = fresh
+                }
                 // Ticks of files that are no longer changed mean nothing, and must not come back if the file changes again.
                 let paths = Set(fresh.changes.map(\.path))
                 if self.commitOverrides.keys.contains(where: { !paths.contains($0) }) {
@@ -646,7 +689,8 @@ final class Project: Identifiable {
             let list = current ? Array(self.treeIndex?.listedPaths ?? []) : await self.files()
             let ignored = self.showsIgnored ? await Git.listIgnored(in: self.url) : []
             if self.treeIndex?.isBuilt(from: list, ignored: ignored) != true || self.treeIndex?.listedFoldersChanged() == true {
-                let folder = self.url
+                // Ignored folders are read from disk when opened: not on another computer (#13), where they stay closed.
+                let folder: URL? = self.isRemote ? nil : self.url
                 let index = await Task.detached(priority: .userInitiated) { FileTreeIndex(paths: list, ignored: ignored, folder: folder) }.value
                 self.treeIndex = index
                 self.treeVersion += 1

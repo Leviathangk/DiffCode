@@ -116,7 +116,9 @@ enum AICommand {
                     let process = Process()
                     process.executableURL = URL(fileURLWithPath: "/bin/sh")
                     process.arguments = ["-c", shellLine(command)]
-                    process.currentDirectoryURL = directory
+                    // A repository on another computer (#13) has no folder here: the command runs in the home folder,
+                    // with everything it needs in the prompt.
+                    process.currentDirectoryURL = directory.isSSH ? FileManager.default.homeDirectoryForCurrentUser : directory
                     var env = AppEnvironment.toolEnvironment(waitingUpTo: 5)
                     env["NO_COLOR"] = "1"
                     env["TERM"] = "dumb"

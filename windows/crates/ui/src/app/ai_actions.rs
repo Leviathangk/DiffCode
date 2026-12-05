@@ -301,9 +301,15 @@ impl App {
                 // A merge as the changes it brought to its first parent; `-m` for gits older than 2.31.
                 let args = ["show", "-m", "--first-parent", "--no-ext-diff", "--stat", "--patch", "-M", "--format=fuller", hash.as_str()];
                 let shown = git::run_string(&url, args).map_err(|e| e.to_string())?;
-                let git_path = git::run_string(&url, ["rev-parse", "--git-path", ai::REVIEW_FILE]).map_err(|e| e.to_string())?;
-                let p = git::path_from_git(&url, git_path.trim_end_matches(['\r', '\n']));
-                let file = if p.is_absolute() { p } else { url.join(p) };
+                let file = if crate::core::ssh::is_remote(&url) {
+                    // On another computer (#13) the tool runs here: the prompt goes beside DiffCode's own scratch files.
+                    let folder = crate::core::diff::scratch_directory().join("review").join(crate::core::diff::unique_name());
+                    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                    folder.join(ai::REVIEW_FILE)
+                } else {
+                    let git_path = git::run_string(&url, ["rev-parse", "--git-path", ai::REVIEW_FILE]).map_err(|e| e.to_string())?;
+                    git::resolved_path_from_git(&url, git_path.trim_end_matches(['\r', '\n']))
+                };
                 std::fs::write(&file, ai::review_prompt(&shown, chinese)).map_err(|e| e.to_string())?;
                 let file_text = file.to_string_lossy().into_owned();
                 Ok(review_shell(&command, &url, &file_text, &banner))

@@ -879,7 +879,23 @@ impl App {
                 },
             );
         };
+        if crate::core::ssh::is_remote(&full) {
+            // On another computer (#13) the file is read there, off the window's thread.
+            self.jobs.spawn(
+                {
+                    let full = full.clone();
+                    move || crate::core::host::read(&full).is_some_and(|data| remote::has_conflict_markers(&data))
+                },
+                move |app: &mut App, has_markers: bool| app.resolve_unless_markers(has_markers, &full, resolve),
+            );
+            return;
+        }
         let has_markers = std::fs::read(&full).is_ok_and(|data| remote::has_conflict_markers(&data));
+        self.resolve_unless_markers(has_markers, &full, resolve);
+    }
+
+    /// Runs `resolve` straight away, or once the user agrees when the file still has conflict markers.
+    fn resolve_unless_markers(&mut self, has_markers: bool, full: &std::path::Path, resolve: impl FnOnce(&mut App) + 'static) {
         if has_markers {
             let name = file_name(&full.to_string_lossy()).to_string();
             let request = DialogRequest::new(

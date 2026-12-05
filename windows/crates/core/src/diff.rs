@@ -909,12 +909,9 @@ pub fn load(request: &DiffRequest) -> DiffDocument {
     doc
 }
 
+/// A file of the working tree, on this computer or another (#13).
 fn read_worktree(path: &Path) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if meta.is_dir() {
-        return None;
-    }
-    std::fs::read(path).ok()
+    crate::host::read(path)
 }
 
 fn is_image(path: &str) -> bool {
@@ -1146,6 +1143,11 @@ fn make_worktree_side(
     base: Option<Vec<u8>>,
 ) -> (TextBuffer, EditInfo) {
     let mut info = EditInfo::default();
+    if crate::ssh::is_remote(path) {
+        // Changing files on another computer comes later (#13): no edits there yet.
+        info.read_only_reason = Some(l("Over SSH · read-only for now", "在另一台电脑上 · 暂时只读"));
+        return (make_buffer(Some(data), language), info);
+    }
     let is_link = std::fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false);
     if is_link {
         info.read_only_reason = Some(l("A symbolic link · read-only", "符号链接 · 只读"));

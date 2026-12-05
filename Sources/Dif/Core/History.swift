@@ -176,7 +176,7 @@ extension Git {
     ///   - lines: 0-based, as the file is on disk.
     static func headLines(of path: String, headPath: String, lines: ClosedRange<Int>, in dir: URL) async -> ClosedRange<Int>? {
         async let head = blob(rev: "HEAD", path: headPath, in: dir)
-        guard let new = try? Data(contentsOf: dir.appendingPathComponent(path)), let old = await head,
+        guard let new = await HostFiles.read(dir.appendingPathComponent(path)), let old = await head,
               let hunks = await DiffLoader.computeHunks(old: old, new: new, ignoreWhitespace: false) else { return nil }
         return Hunk.oldLines(forNew: lines, in: hunks, oldCount: lineCount(of: old))
     }
@@ -226,11 +226,13 @@ extension Git {
             }
         }
         let tracked = Set(changes.map(\.path))
-        for token in ((try? await othersData) ?? Data()).split(separator: 0, omittingEmptySubsequences: true) {
-            let path = String(decoding: token, as: UTF8.self)
-            guard !tracked.contains(path) else { continue }
+        let others = ((try? await othersData) ?? Data()).split(separator: 0, omittingEmptySubsequences: true)
+            .map { String(decoding: $0, as: UTF8.self) }.filter { !tracked.contains($0) }
+        // On another computer (#13), one command counts every untracked file's lines.
+        let survey = dir.isSSH ? await HostFiles.survey(dir, paths: others) : [:]
+        for path in others {
             var change = FileChange(path: path, oldPath: nil, kind: .untracked)
-            if let lines = lineCount(dir.appendingPathComponent(path)) {
+            if let lines = dir.isSSH ? survey[path]?.lines : lineCount(dir.appendingPathComponent(path)) {
                 change.additions = lines
                 change.deletions = 0
             }

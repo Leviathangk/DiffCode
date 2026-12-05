@@ -53,9 +53,26 @@ pub fn git_directory(dir: &Path) -> Option<PathBuf> {
     if p.is_empty() { None } else { Some(git::path_from_git(dir, p)) }
 }
 
-/// What git is in the middle of, from the marker files it keeps in its directory.
+const OPERATION_MARKERS: [&str; 5] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+
+/// What git is in the middle of, from the marker files it keeps in its directory. On another computer (#13) one
+/// command looks for every marker.
 pub fn operation(git_directory: &Path) -> Option<RepoOperation> {
-    let exists = |name: &str| git_directory.join(name).exists();
+    let Some(at) = crate::ssh::location(git_directory) else {
+        return operation_from(|name| git_directory.join(name).exists());
+    };
+    let script = format!(
+        "cd -- {} || exit 3; for n in {}; do [ -e \"$n\" ] && echo \"$n\"; done; exit 0",
+        crate::ssh::quote(&at.path),
+        OPERATION_MARKERS.join(" ")
+    );
+    let reply = crate::ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0)?;
+    let text = reply.output_text();
+    let found: Vec<&str> = text.lines().collect();
+    operation_from(|name| found.contains(&name))
+}
+
+fn operation_from(exists: impl Fn(&str) -> bool) -> Option<RepoOperation> {
     if exists("rebase-merge") || exists("rebase-apply") {
         return Some(RepoOperation::Rebase);
     }
@@ -73,7 +90,7 @@ pub fn operation(git_directory: &Path) -> Option<RepoOperation> {
 
 /// The message git prepared for the commit that finishes a merge (`MERGE_MSG`), without its comment lines.
 pub fn prepared_message(git_directory: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(git_directory.join("MERGE_MSG")).ok()?;
+    let text = String::from_utf8(crate::host::read(&git_directory.join("MERGE_MSG"))?).ok()?;
     let kept: Vec<&str> = text.split('\n').filter(|l| !l.starts_with('#')).collect();
     let message = kept.join("\n").trim().to_string();
     if message.is_empty() { None } else { Some(message) }

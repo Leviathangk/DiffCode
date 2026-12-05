@@ -177,6 +177,12 @@ final class AppStore {
         let access = FolderAccess.shared
         access.restore()
         for path in defaults.stringArray(forKey: "projects") ?? [] {
+            // A repository on another computer (#13): listed as saved, and asked for when it refreshes.
+            if path.hasPrefix("ssh://") {
+                let url = URL(projectKey: path)
+                if url.isSSH { install(Project(url: url)) }
+                continue
+            }
             if !access.covers(path) {
                 // Kept, so the project is not lost; it asks for its folder when selected.
                 let project = Project(url: URL(fileURLWithPath: path))
@@ -191,8 +197,8 @@ final class AppStore {
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
-        if let last, !projects.contains(where: { $0.url.path == last }) { awaitedSelection = last }
-        selectedProjectID = (projects.first { $0.url.path == last } ?? projects.first)?.id
+        if let last, !projects.contains(where: { $0.key == last }) { awaitedSelection = last }
+        selectedProjectID = (projects.first { $0.key == last } ?? projects.first)?.id
         projects.forEach { $0.refresh() }
         syncViewer()
     }
@@ -252,15 +258,21 @@ final class AppStore {
         projects.append(project)
     }
 
+    /// Lists a project made elsewhere (one over SSH) and reads its status.
+    func addInstalled(_ project: Project) {
+        install(project)
+        project.refresh()
+    }
+
     func persistProjects() {
         // A window of one folder's repositories leaves the user's list alone: what is added there is for that window.
         guard single == nil else { return }
         let defaults = UserDefaults.standard
         // Work trees listed by git are not the user's list: they come back from git.
-        defaults.set(projects.filter { !$0.isDerived }.map(\.url.path), forKey: "projects")
-        defaults.set(currentProject?.url.path, forKey: "selectedProject")
+        defaults.set(projects.filter { !$0.isDerived }.map(\.key), forKey: "projects")
+        defaults.set(currentProject?.key, forKey: "selectedProject")
         // A group whose repositories have all been removed goes with the last of them.
-        let paths = projects.map(\.url.path)
+        let paths = projects.map(\.key)
         projectGroups.removeAll { folder in !paths.contains { $0.hasPrefix(folder + "/") } }
         defaults.set(projectGroups, forKey: "projectGroups")
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
@@ -340,7 +352,7 @@ final class AppStore {
                         // A folder inside the repository was chosen, but the sandbox needs the repository's own.
                         guard await self.requestAccess(to: root) else { continue }
                     }
-                    if let existing = self.projects.first(where: { $0.url.path == path }) {
+                    if let existing = self.projects.first(where: { $0.key == path }) {
                         // A work tree git listed, now added by hand: it stays whatever happens to the list.
                         existing.isDerived = false
                         self.unlockGrantedProjects()
@@ -391,6 +403,8 @@ final class AppStore {
     /// The sidebar's Refresh: the project's changes, and the repositories that appeared inside it since it was
     /// added, put right below it. Only this one looks for repositories; the other refreshes stay as light as they were.
     func refreshAndDiscover(_ project: Project) {
+        // Asked for: a computer that refused or could not be reached is tried again now (#13).
+        if let target = project.url.sshTarget { SSH.retry(target) }
         project.refresh()
         if project.gitDirectory != nil { syncWorktrees(of: project, force: true) }
         Task { @MainActor in
@@ -410,13 +424,13 @@ final class AppStore {
         guard projects.contains(where: { $0.id == project.id }) else { return 0 }
         var added = 0
         for root in found {
-            let path = root.standardizedFileURL.path
-            guard !projects.contains(where: { $0.url.path == path }) else { continue }
+            let path = root.projectKey
+            guard !projects.contains(where: { $0.key == path }) else { continue }
             let inner = Project(url: root)
             install(inner)
             // Below the project and the repositories of its already listed.
-            let below = project.url.path + "/"
-            if let last = projects.dropLast().lastIndex(where: { $0.id == project.id || $0.url.path.hasPrefix(below) }) {
+            let below = project.key + "/"
+            if let last = projects.dropLast().lastIndex(where: { $0.id == project.id || $0.key.hasPrefix(below) }) {
                 projects.move(fromOffsets: IndexSet(integer: projects.count - 1), toOffset: last + 1)
             }
             inner.refresh()
@@ -466,7 +480,7 @@ final class AppStore {
         project.stopWatching()
         projects.removeAll { $0.id == project.id }
         // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
-        if single == nil { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
+        if single == nil, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
         if selectedProjectID == project.id {
             // A work tree that went: back to its repository.
             let owner = project.worktreeOf.flatMap { id in projects.first { $0.id == id } }
@@ -481,25 +495,25 @@ final class AppStore {
     /// For each project, the one it sits under: the repository of a work tree, or the listed folder it is inside.
     var projectParents: [Int?] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.parents(projects.map(\.url.path), owners: owners)
+        return ProjectTree.parents(projects.map(\.key), owners: owners)
     }
 
     /// The sidebar's rows: a repository inside another one listed sits under it, a work tree under its repository.
     var projectRows: [ProjectTree.Row] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners, collapsed: collapsedProjects)
+        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, collapsed: collapsedProjects)
     }
 
     /// The sidebar's lines: the rows, with the groups of plain folders among them.
     var projectLines: [ProjectTree.Line] {
-        ProjectTree.lines(rows: projectRows, paths: projects.map(\.url.path), groups: projectGroups, collapsed: collapsedProjects)
+        ProjectTree.lines(rows: projectRows, paths: projects.map(\.key), groups: projectGroups, collapsed: collapsedProjects)
     }
 
     /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
     /// also goes by its path from there ("services/core"), as its row shows it, and one in a group by its path
     /// from the group's folder.
     func projectMatches(_ query: String) -> Set<Int> {
-        let paths = projects.map(\.url.path)
+        let paths = projects.map(\.key)
         let parents = projectParents
         return Set(projects.indices.filter { index in
             var names = [projects[index].name]
@@ -517,12 +531,12 @@ final class AppStore {
     /// The sidebar's rows while searching: the projects `found`, and those above them.
     func projectRows(matching found: Set<Int>) -> [ProjectTree.Row] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.rows(paths: projects.map(\.url.path), owners: owners) { found.contains($0) }
+        return ProjectTree.rows(paths: projects.map(\.key), owners: owners) { found.contains($0) }
     }
 
     /// The sidebar's lines while searching: the projects `found`, those above them, and their groups.
     func projectLines(matching found: Set<Int>) -> [ProjectTree.Line] {
-        ProjectTree.lines(rows: projectRows(matching: found), paths: projects.map(\.url.path), groups: projectGroups)
+        ProjectTree.lines(rows: projectRows(matching: found), paths: projects.map(\.key), groups: projectGroups)
     }
 
     // MARK: Groups
@@ -543,14 +557,14 @@ final class AppStore {
     /// The group's Refresh: its repositories' changes, and the repositories that appeared in its folder since,
     /// added to it.
     func refreshAndDiscover(group folder: String) {
-        let paths = projects.map(\.url.path)
-        for project in projects where project.url.path.hasPrefix(folder + "/") { project.refresh() }
+        let paths = projects.map(\.key)
+        for project in projects where project.key.hasPrefix(folder + "/") { project.refresh() }
         Task { @MainActor in
             let found = await Git.repositories(for: URL(fileURLWithPath: folder))
             var added = 0
             for root in found {
                 let path = root.standardizedFileURL.path
-                guard !paths.contains(path), !self.projects.contains(where: { $0.url.path == path }),
+                guard !paths.contains(path), !self.projects.contains(where: { $0.key == path }),
                       FolderAccess.shared.covers(path) else { continue }
                 let project = Project(url: root)
                 self.install(project)
@@ -582,7 +596,7 @@ final class AppStore {
                                              "从 \(appName) 中移除“\(name)”及其中的 \(inside.count) 个项目？"),
                                     confirmTitle: L("Remove", "移除"))
         request.message = L("Only the list changes: the folders and their files stay as they are.", "只是从列表中移除：文件夹和其中的文件都不会改动。")
-        request.items = inside.prefix(8).map { DialogRequest.Item(title: $0.name, detail: $0.url.path, symbol: "folder") }
+        request.items = inside.prefix(8).map { DialogRequest.Item(title: $0.name, detail: $0.url.displayPath, symbol: "folder") }
         request.hiddenCount = max(0, inside.count - 8)
         request.onConfirm = { [weak self] in
             guard let self else { return }
@@ -598,7 +612,7 @@ final class AppStore {
     private func siblings(of project: Project) -> [Project] {
         let parents = projectParents
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return [] }
-        func group(_ i: Int) -> Int? { parents[i] == nil ? ProjectTree.group(of: projects[i].url.path, in: projectGroups) : nil }
+        func group(_ i: Int) -> Int? { parents[i] == nil ? ProjectTree.group(of: projects[i].key, in: projectGroups) : nil }
         let own = group(index)
         return projects.indices.filter { parents[$0] == parents[index] && group($0) == own }.map { projects[$0] }
     }
@@ -624,12 +638,12 @@ final class AppStore {
     /// The changes in the repositories and work trees folded away under a collapsed project, to count with its own
     /// (a work tree's as they were when it was folded: it is not watched meanwhile).
     func hiddenChanges(under project: Project) -> Int {
-        guard collapsedProjects.contains(project.url.path), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
+        guard collapsedProjects.contains(project.key), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
         return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].changedFiles.count }
     }
 
     func toggleCollapsed(_ project: Project) {
-        let path = project.url.path
+        let path = project.key
         if collapsedProjects.remove(path) == nil {
             collapsedProjects.insert(path)
             // The selection would vanish with the rows: it moves to the project folded.
@@ -667,7 +681,9 @@ final class AppStore {
     /// Looks at the repository's work trees again when the folder git keeps them in has changed (or `force`), and
     /// lists them under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
     func syncWorktrees(of main: Project, force: Bool = false) {
-        guard !main.needsAccess, main.worktreeOf == nil, let gitDirectory = main.gitDirectory else { return }
+        // Linked work trees of a repository on another computer (#13) are not looked for: that would cost a round trip
+        // on every refresh.
+        guard !main.needsAccess, !main.isRemote, main.worktreeOf == nil, let gitDirectory = main.gitDirectory else { return }
         // Work trees whose folder was deleted without telling git: the folder is the truth.
         for worktree in projects where worktree.isDerived && worktree.worktreeOf == main.id
             && !FileManager.default.fileExists(atPath: worktree.url.path) {
@@ -720,9 +736,9 @@ final class AppStore {
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
-            var folded = ancestors.map { projects[$0].url.path }
+            var folded = ancestors.map { projects[$0].key }
             let top = ancestors.last ?? index
-            if let group = ProjectTree.group(of: projects[top].url.path, in: projectGroups) { folded.append(projectGroups[group]) }
+            if let group = ProjectTree.group(of: projects[top].key, in: projectGroups) { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
         }
         selectedGroup = nil
@@ -747,6 +763,8 @@ final class AppStore {
             return
         }
         guard let project = currentProject else { return }
+        // Asked for now: a computer that could not be reached is tried again (#13).
+        if let target = project.url.sshTarget { SSH.retry(target) }
         project.invalidateFiles()
         project.refresh()
         if project.tab == .log { project.loadLog(reset: true) }
@@ -775,7 +793,8 @@ final class AppStore {
         viewer.setBaseStamp(project.status.headOID)
         if let path = project.browsedPath {
             let request = worktreeRequest(for: path, in: project)
-            if request.source == .file, !FileManager.default.fileExists(atPath: project.url.appendingPathComponent(path).path) {
+            if request.source == .file, !project.isRemote,
+               !FileManager.default.fileExists(atPath: project.url.appendingPathComponent(path).path) {
                 // Deleted and committed, or gone with a checkout: nothing left to follow.
                 project.browsedPath = nil
             } else {
@@ -1282,7 +1301,7 @@ final class AppStore {
     }
 
     func revealInFinder() {
-        guard let url = currentFileURL else { return }
+        guard let url = currentFileURL, !url.isSSH else { return }
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {

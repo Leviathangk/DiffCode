@@ -1,0 +1,394 @@
+//! Files of a repository, wherever it is: on this computer through the file system, on another one (#13) through a
+//! command in one of its ssh connections. What reads a project's files goes through here, so nothing looks for a
+//! remote path on this computer's disk.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use crate::ssh::{self, quote};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Directory,
+    Link,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub kind: Kind,
+    pub writable: bool,
+    pub executable: bool,
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified: f64,
+}
+
+/// The bytes of a file (a link is followed); None when it is missing, a folder or unreadable.
+pub fn read(path: &Path) -> Option<Vec<u8>> {
+    let Some(at) = ssh::location(path) else {
+        if std::fs::metadata(path).ok()?.is_dir() {
+            return None;
+        }
+        return std::fs::read(path).ok();
+    };
+    let p = quote(&at.path);
+    let reply = ssh::run(&at.target, &format!("[ -f {p} ] || exit 3; cat -- {p}"), None).ok()?;
+    (reply.status == 0).then_some(reply.output)
+}
+
+/// The bytes of a regular file only: not a link, not a folder.
+pub fn read_regular(path: &Path) -> Option<Vec<u8>> {
+    let Some(at) = ssh::location(path) else {
+        if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+            return None;
+        }
+        return std::fs::read(path).ok();
+    };
+    let p = quote(&at.path);
+    let reply = ssh::run(&at.target, &format!("[ -f {p} ] && [ ! -L {p} ] || exit 3; cat -- {p}"), None).ok()?;
+    (reply.status == 0).then_some(reply.output)
+}
+
+/// Whether something is there (a link is followed).
+pub fn exists(path: &Path) -> bool {
+    match ssh::location(path) {
+        None => path.exists(),
+        Some(at) => ssh::run(&at.target, &format!("[ -e {} ]", quote(&at.path)), None).is_ok_and(|r| r.status == 0),
+    }
+}
+
+/// What is there, without following a link; None when nothing is.
+pub fn info(path: &Path) -> Option<Info> {
+    let Some(at) = ssh::location(path) else { return local_info(path) };
+    let p = quote(&at.path);
+    let script = format!(
+        "if [ -L {p} ]; then t=l; elif [ -d {p} ]; then t=d; elif [ -f {p} ]; then t=f; elif [ -e {p} ]; then t=o; else exit 3; fi\n\
+         w=0; [ -w {p} ] && w=1; x=0; [ -x {p} ] && x=1; s=0\n\
+         [ $t = f ] && s=$(wc -c <{p} | tr -d ' ')\n\
+         printf '%s %s %s %s %s\\n' $t $w $x \"$s\" \"$($__dc_m {p} 2>/dev/null)\""
+    );
+    let reply = ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0)?;
+    let text = reply.output_text();
+    let fields: Vec<&str> = text.split_whitespace().collect();
+    if fields.len() < 4 {
+        return None;
+    }
+    let kind = match fields[0] {
+        "l" => Kind::Link,
+        "d" => Kind::Directory,
+        "f" => Kind::File,
+        _ => Kind::Other,
+    };
+    Some(Info {
+        kind,
+        writable: fields[1] == "1",
+        executable: fields[2] == "1",
+        size: fields[3].parse().unwrap_or(0),
+        modified: fields.get(4).and_then(|m| m.parse().ok()).unwrap_or(0.0),
+    })
+}
+
+fn local_info(path: &Path) -> Option<Info> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let kind = if meta.file_type().is_symlink() {
+        Kind::Link
+    } else if meta.is_dir() {
+        Kind::Directory
+    } else if meta.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    Some(Info { kind, writable: !meta.permissions().readonly(), executable, size: meta.len(), modified })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// A folder, or a link to one.
+    pub is_directory: bool,
+}
+
+/// What a folder holds, hidden entries too; None when it cannot be read.
+pub fn list(directory: &Path) -> Option<Vec<Entry>> {
+    let Some(at) = ssh::location(directory) else {
+        let entries = std::fs::read_dir(directory).ok()?;
+        return Some(
+            entries
+                .flatten()
+                .map(|e| Entry {
+                    name: e.file_name().to_string_lossy().into_owned(),
+                    is_directory: std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()),
+                })
+                .collect(),
+        );
+    };
+    let script = format!(
+        "cd -- {} 2>/dev/null || exit 3\n\
+         for f in * .[!.]* ..?*; do if [ -d \"$f\" ]; then printf 'd/%s\\0' \"$f\"; elif [ -e \"$f\" ] || [ -L \"$f\" ]; then printf 'f/%s\\0' \"$f\"; fi; done",
+        quote(&at.path)
+    );
+    let reply = ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0)?;
+    Some(
+        reply
+            .output
+            .split(|b| *b == 0)
+            .filter(|r| r.len() > 2)
+            .map(|r| Entry { name: String::from_utf8_lossy(&r[2..]).into_owned(), is_directory: r[0] == b'd' })
+            .collect(),
+    )
+}
+
+/// One file of a survey.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Survey {
+    pub size: u64,
+    pub modified: f64,
+    /// Lines of a text file of up to 512 KB, as git counts them; None for a bigger or binary one.
+    pub lines: Option<usize>,
+}
+
+impl Survey {
+    /// Changes when the file does: what a diff on screen is checked against.
+    pub fn stamp(&self) -> String {
+        format!("{}|{}", self.modified, self.size)
+    }
+}
+
+/// The most files one survey looks at.
+pub const SURVEY_LIMIT: usize = 1000;
+
+/// Size, time and line count of regular files in a folder on another computer, in one command. Missing files, links
+/// and folders are left out; nothing for a folder on this computer.
+pub fn survey(root: &Path, paths: &[String]) -> HashMap<String, Survey> {
+    let Some(at) = ssh::location(root) else { return HashMap::new() };
+    if paths.is_empty() {
+        return HashMap::new();
+    }
+    let picked = &paths[..paths.len().min(SURVEY_LIMIT)];
+    let words: Vec<String> = picked.iter().map(|p| quote(p)).collect();
+    let script = format!(
+        "cd -- {} 2>/dev/null || exit 3\nset -- {}\n{}",
+        quote(&at.path),
+        words.join(" "),
+        r#"for f do
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    s=$(wc -c <"$f" | tr -d ' '); n=-
+    if [ "$s" -eq 0 ]; then n=0
+    elif [ "$s" -le 524288 ] && [ "$(head -c 8000 "$f" | tr -d '\000' | wc -c | tr -d ' ')" = "$(head -c 8000 "$f" | wc -c | tr -d ' ')" ]; then n=$(awk 'END { print NR }' "$f"); fi
+    printf '%s %s %s\n' "$s" "$($__dc_m "$f" 2>/dev/null || echo 0)" "$n"
+  else echo '- - -'; fi
+done"#
+    );
+    let Some(reply) = ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0) else { return HashMap::new() };
+    let text = reply.output_text();
+    let mut result = HashMap::new();
+    for (path, line) in picked.iter().zip(text.split('\n')) {
+        let fields: Vec<&str> = line.split(' ').collect();
+        if fields.len() != 3 {
+            continue;
+        }
+        let Ok(size) = fields[0].parse::<u64>() else { continue };
+        result.insert(
+            path.clone(),
+            Survey { size, modified: fields[1].parse().unwrap_or(0.0), lines: fields[2].parse().ok() },
+        );
+    }
+    result
+}
+
+// MARK: Stamps of files on other computers
+
+fn stamps() -> &'static Mutex<HashMap<String, String>> {
+    static STAMPS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    STAMPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// What tells projects apart: a folder's path here, the whole address of one on another computer.
+pub fn key(root: &Path) -> String {
+    match ssh::location(root) {
+        Some(at) => at.to_path().to_string_lossy().into_owned(),
+        None => root.to_string_lossy().into_owned(),
+    }
+}
+
+/// Keeps what the last survey of a remote project found, for `remote_stamp`.
+pub fn remember(survey: &HashMap<String, Survey>, root: &Path) {
+    let prefix = format!("{}/", key(root));
+    let mut all = stamps().lock().unwrap();
+    all.retain(|k, _| !k.starts_with(&prefix));
+    for (path, item) in survey {
+        all.insert(format!("{prefix}{path}"), item.stamp());
+    }
+}
+
+/// What the last refresh found for a file of a remote project (None for one that is not a change).
+pub fn remote_stamp(root: &Path, path: &str) -> Option<String> {
+    stamps().lock().unwrap().get(&format!("{}/{path}", key(root))).cloned()
+}
+
+/// Scratch files for git beside a repository (a commit message, an index of DiffCode's own): on this computer for a
+/// repository here, in the temporary folder of the computer the repository is on otherwise, since git reads them
+/// there. Removed when dropped.
+pub struct Scratch {
+    local: Option<PathBuf>,
+    remote: Option<ssh::Location>,
+}
+
+fn remote_error(e: ssh::Error) -> std::io::Error {
+    std::io::Error::other(e.message())
+}
+
+impl Scratch {
+    pub fn make(root: &Path) -> std::io::Result<Scratch> {
+        let Some(at) = ssh::location(root) else {
+            let dir = crate::diff::scratch_directory().join("undo").join(crate::diff::unique_name());
+            std::fs::create_dir_all(&dir)?;
+            return Ok(Scratch { local: Some(dir), remote: None });
+        };
+        let reply = ssh::run(&at.target, "mktemp -d \"${TMPDIR:-/tmp}/diffcode.XXXXXX\"", None).map_err(remote_error)?;
+        let path = reply.output_text().trim().to_string();
+        if reply.status != 0 || !path.starts_with('/') {
+            return Err(std::io::Error::other(reply.error_text()));
+        }
+        Ok(Scratch { local: None, remote: Some(ssh::Location { target: at.target, path }) })
+    }
+
+    /// The file `name` of this folder as git there takes it on its command line.
+    pub fn arg(&self, name: &str) -> String {
+        match (&self.local, &self.remote) {
+            (Some(dir), _) => dir.join(name).to_string_lossy().into_owned(),
+            (None, Some(at)) => format!("{}/{name}", at.path),
+            _ => name.to_string(),
+        }
+    }
+
+    /// Writes `data` to the file `name` of this folder; its path as git there takes it.
+    pub fn write(&self, name: &str, data: &[u8]) -> std::io::Result<String> {
+        if let Some(dir) = &self.local {
+            std::fs::write(dir.join(name), data)?;
+        } else if let Some(at) = &self.remote {
+            let reply = ssh::run(&at.target, &format!("cat >{}", quote(&self.arg(name))), Some(data)).map_err(remote_error)?;
+            if reply.status != 0 {
+                return Err(std::io::Error::other(reply.error_text()));
+            }
+        }
+        Ok(self.arg(name))
+    }
+
+    /// Copies `source` (on the same computer) to the file `name`; false when it could not.
+    pub fn copy(&self, source: &Path, name: &str) -> bool {
+        if let Some(dir) = &self.local {
+            return std::fs::copy(source, dir.join(name)).is_ok();
+        }
+        match (&self.remote, ssh::location(source)) {
+            (Some(at), Some(from)) => ssh::run(&at.target, &format!("cp -- {} {}", quote(&from.path), quote(&self.arg(name))), None)
+                .is_ok_and(|r| r.status == 0),
+            _ => false,
+        }
+    }
+
+    pub fn remove(&self, name: &str) {
+        if let Some(dir) = &self.local {
+            let _ = std::fs::remove_file(dir.join(name));
+        } else if let Some(at) = &self.remote {
+            let _ = ssh::run(&at.target, &format!("rm -f -- {}", quote(&self.arg(name))), None);
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.local {
+            let _ = std::fs::remove_dir_all(dir);
+        } else if let Some(at) = self.remote.take() {
+            // Only ever a folder `make` made; removed in the background.
+            if at.path.contains("/diffcode.") {
+                std::thread::spawn(move || {
+                    let _ = ssh::run(&at.target, &format!("rm -rf -- {}", quote(&at.path)), None);
+                });
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::ssh::tests::stand_in;
+    use crate::ssh::{Location, Target};
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("diffcode-host-{}", crate::diff::unique_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn there(path: &Path) -> PathBuf {
+        Location { target: Target::parse("test@stand-in-files").unwrap(), path: path.to_string_lossy().into_owned() }.to_path()
+    }
+
+    #[test]
+    fn files_there_can_be_looked_at_and_scratch_files_made() {
+        stand_in();
+        let dir = folder();
+        std::fs::create_dir_all(dir.join("d/inner")).unwrap();
+        std::fs::write(dir.join("d/inner/file.txt"), "hello").unwrap();
+        std::fs::write(dir.join("d/.hidden"), "").unwrap();
+        std::fs::write(dir.join("text.txt"), "a\nb\nc").unwrap();
+        std::fs::write(dir.join("bin.dat"), [0u8, 1, 2]).unwrap();
+        std::os::unix::fs::symlink("inner", dir.join("d/link")).unwrap();
+        let remote = there(&dir);
+
+        let file = crate::diff::join_repo_path(&remote, "d/inner/file.txt");
+        let info = info(&file).unwrap();
+        assert_eq!((info.kind, info.size, info.writable), (Kind::File, 5, true));
+        assert!(info.modified > 0.0);
+        assert_eq!(super::info(&crate::diff::join_repo_path(&remote, "d/link")).unwrap().kind, Kind::Link);
+        assert_eq!(super::info(&crate::diff::join_repo_path(&remote, "nothing")), None);
+        assert!(exists(&file));
+        assert_eq!(read(&crate::diff::join_repo_path(&remote, "d")), None, "a folder is no file");
+        assert_eq!(read_regular(&crate::diff::join_repo_path(&remote, "d/link/file.txt")).unwrap(), b"hello");
+        assert_eq!(read_regular(&crate::diff::join_repo_path(&remote, "d/link")), None);
+
+        let mut entries = list(&crate::diff::join_repo_path(&remote, "d")).unwrap();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let names: Vec<(&str, bool)> = entries.iter().map(|e| (e.name.as_str(), e.is_directory)).collect();
+        assert_eq!(names, [(".hidden", false), ("inner", true), ("link", true)]);
+        assert_eq!(list(&crate::diff::join_repo_path(&remote, "nothing")), None);
+
+        let found = survey(&remote, &["text.txt".into(), "bin.dat".into(), "d".into(), "gone".into()]);
+        assert_eq!(found["text.txt"].lines, Some(3));
+        assert_eq!(found["bin.dat"].lines, None);
+        assert!(!found.contains_key("d") && !found.contains_key("gone"));
+        remember(&found, &remote);
+        assert_eq!(remote_stamp(&remote, "text.txt"), Some(found["text.txt"].stamp()));
+
+        let scratch = Scratch::make(&remote).unwrap();
+        let written = scratch.write("message", b"message\n").unwrap();
+        assert_eq!(std::fs::read(&written).unwrap(), b"message\n");
+        assert!(scratch.copy(&file, "copy"));
+        assert_eq!(std::fs::read(scratch.arg("copy")).unwrap(), b"hello");
+        let made = PathBuf::from(scratch.arg(""));
+        drop(scratch);
+        for _ in 0..100 {
+            if !made.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!made.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
