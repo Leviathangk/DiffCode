@@ -148,6 +148,7 @@ final class AppStore {
         }
         memoryMB = Self.footprintMB()
         visibilityChanged()
+        if !gitMissing { terminals.restoreAtLaunch() }
     }
 
     /// The window of one folder: its repositories, the first selected, and the repositories inside them a moment

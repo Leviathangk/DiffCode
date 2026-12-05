@@ -164,13 +164,22 @@ impl App {
 
     /// Opens a new terminal beside the others and gives it the keyboard.
     pub fn open_terminal(&mut self, project: ProjectId, directory: Option<PathBuf>) -> Option<SessionId> {
+        self.open_terminal_with(project, directory, true)
+    }
+
+    /// Opens a new terminal beside the others, giving it the keyboard if `take_focus`.
+    pub fn open_terminal_with(&mut self, project: ProjectId, directory: Option<PathBuf>, take_focus: bool) -> Option<SessionId> {
         let directory = directory.or_else(|| self.project(project).map(|p| p.url.clone()))?;
         let id = self.terminals.next_id;
         self.terminals.next_id += 1;
         let session = Session::new(id, project, directory, self.terminals.tx.clone(), self.terminals.waker.clone());
         self.terminals.sessions.push(session);
         self.terminals.visible = true;
-        self.focus_terminal_session(id);
+        if take_focus {
+            self.focus_terminal_session(id);
+        } else {
+            self.terminals.last_active.insert(project, id);
+        }
         Some(id)
     }
 

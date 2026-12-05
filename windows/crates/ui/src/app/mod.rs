@@ -287,6 +287,8 @@ pub struct App {
     pub keymap_filter: crate::text_field::TextField,
     /// The user agreed to quit and lose what could not be saved.
     pub quit_confirmed: bool,
+    /// The window is closing: its shells are ending, which is no reason to forget that the terminals were shown (#40).
+    closing: bool,
     /// No Git was found: the window shows how to get it.
     pub git_missing: bool,
     /// What the views remember between frames (scroll positions and the like).
@@ -377,6 +379,7 @@ impl App {
             pending_clipboard: None,
             keymap_filter: Default::default(),
             quit_confirmed: false,
+            closing: false,
             git_missing: false,
             views: Default::default(),
             drop_targeted: false,
@@ -456,6 +459,13 @@ impl App {
         self.sync_viewer();
         // Without Git there is nothing to show; the panels make way for how to get it.
         self.git_missing = !git::is_available();
+        // The terminals were on screen when DiffCode last quit (#40): they come back, with a shell in the current
+        // project, as Alt+F12 would bring them; the keyboard stays where it is.
+        if self.settings.terminal_visible && !self.git_missing && self.has_terminal() {
+            if let Some(project) = self.selected {
+                self.open_terminal_with(project, None, false);
+            }
+        }
         // The main window looks for updates; one per folder would ask as often as there are windows.
         if self.single.is_none() {
             self.start_updates(platform.http_get());
@@ -2178,6 +2188,7 @@ impl Program for App {
                 PlatformRequest::Attention => platform.request_attention(),
                 PlatformRequest::DragFiles(paths) => platform.drag_files(paths),
                 PlatformRequest::Quit => {
+                    self.closing = true;
                     self.terminals.terminate_all();
                     platform.quit();
                 }
@@ -2190,12 +2201,18 @@ impl Program for App {
         let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
         let title = launch::window_title(file, self.current_project().map(|p| p.name.as_str()), self.single.as_ref());
         platform.set_title(&title);
+        // Remembered, so the terminals come back when DiffCode starts again (#40).
+        if !self.closing && self.terminals.visible != self.settings.terminal_visible {
+            self.settings.terminal_visible = self.terminals.visible;
+            self.settings.save();
+        }
     }
 
     fn close_requested(&mut self, platform: &mut dyn Platform) -> bool {
         let _ = platform;
         let allowed = self.quit_requested();
         if allowed {
+            self.closing = true;
             self.terminals.terminate_all();
         }
         allowed

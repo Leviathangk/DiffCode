@@ -509,7 +509,17 @@ final class TerminalManager {
     static let scrollbackLines = 2000
 
     var sessions: [TerminalSession] = [] { didSet { updatePolling() } }
-    var isVisible = false { didSet { if isVisible != oldValue { updatePolling() } } }
+    var isVisible = false {
+        didSet {
+            guard isVisible != oldValue else { return }
+            updatePolling()
+            // Remembered, so the terminals come back when DiffCode starts again (#40).
+            if let settings = store?.settings, settings.terminalVisible != isVisible {
+                settings.terminalVisible = isVisible
+                settings.save()
+            }
+        }
+    }
     /// The terminal that has keyboard focus, if one does.
     var focusedID: UUID?
 
@@ -599,9 +609,17 @@ final class TerminalManager {
         if hadFocus { store?.viewer.focusCanvas() }
     }
 
-    /// Opens a new terminal beside the others and gives it the keyboard.
+    /// The terminals were on screen when DiffCode quit (#40): they come back, with a shell in the current project, as
+    /// ⌥F12 would bring them; the keyboard stays where it is.
+    func restoreAtLaunch() {
+        guard AppEnvironment.hasTerminal, let store, store.settings.terminalVisible,
+              let project = store.currentProject, !project.needsAccess else { return }
+        open(in: project, takeFocus: false)
+    }
+
+    /// Opens a new terminal beside the others and gives it the keyboard (unless `takeFocus` is false).
     @discardableResult
-    func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil) -> TerminalSession? {
+    func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil, takeFocus: Bool = true) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
         let session = TerminalSession(projectID: project.id, directory: directory ?? project.url,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
@@ -609,7 +627,7 @@ final class TerminalManager {
         session.manager = self
         sessions.append(session)
         isVisible = true
-        focus(session)
+        if takeFocus { focus(session) } else { lastActive[project.id] = session.id }
         return session
     }
 
