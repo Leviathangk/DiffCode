@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.12.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.12.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>通过 SSH 打开另一台电脑上的仓库。</b>用「文件 → 通过 SSH 添加仓库…」添加，写法和 scp 一样：<code>me@server:/srv/app</code>。DiffCode 用系统的 ssh、<code>~/.ssh/config</code> 和你的密钥登录，不会保存密码。改动、diff、文件树、Log、分支、提交、推送和拉取都能用，终端会在那个文件夹里打开 shell。</li>
+  <li>目前还不会修改这类仓库里的文件：在 diff 里编辑、回滚和撤销会在之后的版本里支持。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Repositories on other computers, over SSH.</b> Add one with File → Add Repository over SSH…, written as for scp: <code>me@server:/srv/app</code>. DiffCode logs in with your system's ssh, <code>~/.ssh/config</code> and your keys, and never stores a password. Changes, diffs, the file tree, the Log, branches, commit, push and pull work, and the terminal opens a shell in that folder.</li>
+  <li>For now DiffCode does not change the files of these repositories: editing in the diff, rolling back and undo come in a later version.</li>
+</ul>
+</body>
+</html>
