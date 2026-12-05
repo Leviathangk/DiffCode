@@ -120,7 +120,7 @@ final class Settings {
     var listWidth: Double
     var terminalHeight: Double
     /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
-    /// (#38); off, they run the full width of the window.
+    /// (#38); off, they run the full width of the window. On unless full width was picked.
     var terminalUnderDiff: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
@@ -152,9 +152,10 @@ final class Settings {
     /// until one is chosen.
     var aiCommand: String?
 
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         // First launch is dark, as Android Studio's default theme is; a choice made in Settings is kept.
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .dark
         scheme = defaults.string(forKey: "colorScheme").flatMap { $0.isEmpty ? nil : $0 } ?? "default"
@@ -176,7 +177,9 @@ final class Settings {
         sidebarWidth = min(Self.sidebarRange.upperBound, max(Self.sidebarRange.lowerBound, sidebar))
         listWidth = defaults.object(forKey: "listWidth") as? Double ?? 300
         terminalHeight = defaults.object(forKey: "terminalHeight") as? Double ?? 280
-        terminalUnderDiff = defaults.bool(forKey: "terminalUnderDiff")
+        // Under a key of its own since under the diff became the default: every quit wrote "terminalUnderDiff", so
+        // its false does not tell a choice from the old default.
+        terminalUnderDiff = defaults.string(forKey: "terminalPlacement") != "fullWidth"
         terminalVisible = defaults.bool(forKey: "terminalVisible")
         commitBoxHeight = min(Self.commitBoxRange.upperBound,
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
@@ -212,7 +215,8 @@ final class Settings {
         defaults.set(sidebarWidth, forKey: "sidebarWidth")
         defaults.set(listWidth, forKey: "listWidth")
         defaults.set(terminalHeight, forKey: "terminalHeight")
-        defaults.set(terminalUnderDiff, forKey: "terminalUnderDiff")
+        defaults.set(terminalUnderDiff ? "underDiff" : "fullWidth", forKey: "terminalPlacement")
+        defaults.removeObject(forKey: "terminalUnderDiff")  // the key before, see init
         defaults.set(terminalVisible, forKey: "terminalVisible")
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(followFile, forKey: "followFile")

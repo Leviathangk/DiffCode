@@ -131,7 +131,8 @@ pub struct Settings {
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
     /// The terminals sit under the diff only, so the sidebar and the Changes list run to the bottom of the window
-    /// (#38); off, they run the full width of the window.
+    /// (#38); off, they run the full width of the window. On unless full width was picked: the file holds the key
+    /// only once a placement was picked.
     pub terminal_under_diff: bool,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
@@ -230,7 +231,7 @@ impl Default for Settings {
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
-            terminal_under_diff: false,
+            terminal_under_diff: true,
             terminal_visible: false,
             projects: Vec::new(),
             selected_project: None,
@@ -323,7 +324,7 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
-        s.terminal_under_diff = b("terminalUnderDiff").unwrap_or(false);
+        s.terminal_under_diff = b("terminalUnderDiff").unwrap_or(true);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
@@ -581,6 +582,25 @@ mod tests {
         assert!(t.groups.is_empty());
         assert_eq!(t.window, Some((1, 2, 800, 600, false)));
         assert_eq!(t.scheme, "dracula");
+    }
+
+    /// The terminals sit under the diff unless full width was picked (#38). That reaches whoever updates because a save
+    /// writes only what changed: an earlier version wrote the key only once a placement was picked.
+    #[test]
+    fn the_terminals_sit_under_the_diff_unless_full_width_was_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        assert!(s.terminal_under_diff);
+        s.font_size = 14.0;
+        s.save();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("terminalUnderDiff"), "{text}");
+        s.terminal_under_diff = false;
+        s.save();
+        assert!(!Settings::load(&file).terminal_under_diff);
+        std::fs::write(&file, "terminalUnderDiff=true\n").unwrap();
+        assert!(Settings::load(&file).terminal_under_diff);
     }
 
     /// Edited by hand and saved by Notepad as UTF-8 with a byte order mark.
