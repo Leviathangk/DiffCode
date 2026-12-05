@@ -49,6 +49,28 @@ struct Comparison: Equatable {
     var head: String? { other?.hash }
 }
 
+/// One side of a comparison as the Log lists it (#37): the commits on `include` that `exclude` does not have.
+struct LogRange: Equatable {
+    /// Full ref names, hashes or "HEAD".
+    var include: String
+    var exclude: String
+    /// "feature/login", "main".
+    var includeTitle: String
+    var excludeTitle: String
+    /// Which side of the comparison this is: its newer side (HEAD, or the later commit) or the side compared with.
+    var newerSide: Bool
+
+    var revisions: [String] { [include, "^" + exclude] }
+}
+
+/// How many commits only each side of a comparison has (#37).
+struct CompareCounts: Equatable {
+    /// On HEAD (or the later commit) and not on what it is compared with: what HEAD is ahead by.
+    var newer: Int
+    /// On what HEAD is compared with and not on HEAD: what HEAD is behind by.
+    var older: Int
+}
+
 /// A repository in the sidebar, with its live status and per-project UI state.
 @MainActor
 @Observable
@@ -145,6 +167,11 @@ final class Project: Identifiable {
     var logAllBranches = false
     /// A branch or tag whose history the Log lists instead of HEAD's (a full ref name), picked in the Git graph.
     var logRef: String?
+    /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
+    var logRange: LogRange?
+    /// Commits only on each side of the comparison (#37): the newer side (HEAD, or the later commit) and the side
+    /// compared with. nil until counted, and for a stash.
+    var compareCounts: CompareCounts?
     var hasMoreCommits = true
     var isLoadingLog = false
     var selectedCommitID: String?
@@ -251,6 +278,20 @@ final class Project: Identifiable {
         }
         if overrides != commitOverrides { commitOverrides = overrides }
         if excluded != excludedLines { excludedLines = excluded }
+    }
+
+    /// The two sides of a branch or commit comparison, for its commit counts (#37): the newer one (the current branch,
+    /// or the later commit) and the one compared with. nil for a stash or with no comparison.
+    var comparisonSides: (newer: String, older: String)? {
+        guard let comparison, comparison.stash == nil else { return nil }
+        return (comparison.other?.title ?? status.branch ?? "HEAD", comparison.title)
+    }
+
+    /// What the Log lists: a comparison's one side (#37), every branch, a branch picked in the Git graph, or HEAD.
+    var logScope: [String] {
+        if let range = logRange { return range.revisions }
+        if logAllBranches { return ["--all"] }
+        return logRef.map { [$0] } ?? []
     }
 
     /// "main", "origin/main", "v1.0" for the Log's branch filter.
@@ -398,7 +439,7 @@ final class Project: Identifiable {
         logTask?.cancel()
         isLoadingLog = true
         let skip = reset ? 0 : commits.count
-        let query = logQuery, all = logAllBranches, ref = logRef, history = self.history
+        let query = logQuery, scope = logScope, history = self.history
         let limit = max(Self.logPageSize, atLeast)
         let knowsPaths = !historyPaths.isEmpty
         logTask = Task { @MainActor [weak self] in
@@ -416,13 +457,13 @@ final class Project: Identifiable {
                     page = (try? await commits) ?? []
                 } else {
                     // From the commit asked for (a file deleted since, say), otherwise from what the Log lists.
-                    let scope = history.rev != "HEAD" ? [history.rev] : (all ? ["--all"] : (ref.map { [$0] } ?? []))
-                    let result = try? await Git.fileHistory(history.path, in: self.url, skip: skip, limit: limit, query: query, scope: scope)
+                    let result = try? await Git.fileHistory(history.path, in: self.url, skip: skip, limit: limit, query: query,
+                                                            scope: history.rev != "HEAD" ? [history.rev] : scope)
                     page = result?.commits ?? []
                     paths = result?.paths ?? [:]
                 }
             } else {
-                page = (try? await Git.log(in: self.url, skip: skip, limit: limit, query: query, allBranches: all, ref: ref)) ?? []
+                page = (try? await Git.log(in: self.url, skip: skip, limit: limit, query: query, scope: scope)) ?? []
             }
             if Task.isCancelled { return }
             if reset { self.historyPaths = paths } else { self.historyPaths.merge(paths) { old, _ in old } }
@@ -504,9 +545,14 @@ final class Project: Identifiable {
             } else {
                 try? await Git.compareFiles(base: current.base, head: current.head, in: self.url)
             }
+            // The commits on each side (#37): against the branch itself, not where it forked, so both directions count.
+            let counts = comparison.stash != nil ? nil
+                : await Git.leftRightCounts(comparison.target, current.other?.hash ?? "HEAD", in: self.url)
+                    .map { CompareCounts(newer: $0.right, older: $0.left) }
             guard !Task.isCancelled, let active = self.comparison, active.target == comparison.target,
                   active.forkPoint == comparison.forkPoint else { return }
             if current != active { self.comparison = current }
+            if counts != self.compareCounts { self.compareCounts = counts }
             if let files {
                 if files != self.compareChanges { self.compareChanges = files }
                 self.compareError = resolved == nil ? L("\(comparison.title) no longer exists · showing the last commit found",

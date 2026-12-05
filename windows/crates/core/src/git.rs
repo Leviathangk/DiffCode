@@ -1074,6 +1074,12 @@ pub fn log(
     } else {
         reference.map(|r| vec![r.to_string()]).unwrap_or_default()
     };
+    log_scope(dir, skip, limit, query, &scope)
+}
+
+/// The Log of `scope`: nothing for HEAD, `--all`, a full ref name, or a range such as `["HEAD", "^refs/heads/main"]`
+/// (#37). None of these can be read as another option.
+pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[String]) -> Result<Vec<Commit>> {
     let mut args: Vec<String> = vec![
         "log".into(),
         format!("--format={LOG_FORMAT}"),
@@ -1109,7 +1115,7 @@ pub fn log(
             "-i".into(),
             format!("--author={q}"),
         ];
-        author_args.extend(scope);
+        author_args.extend(scope.iter().cloned());
         if let Ok(by_author) = run(dir, author_args) {
             let seen: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
             commits.extend(parse_log(&by_author).into_iter().filter(|c| !seen.contains(&c.hash)));
@@ -1117,6 +1123,14 @@ pub fn log(
         }
     }
     Ok(commits)
+}
+
+/// How many commits only `left` has and only `right` has (`git rev-list --left-right --count left...right`); None when
+/// either cannot be resolved.
+pub fn left_right_counts(left: &str, right: &str, dir: &Path) -> Option<(usize, usize)> {
+    let out = run_string(dir, ["rev-list".to_string(), "--left-right".into(), "--count".into(), format!("{left}...{right}"), "--".into()]).ok()?;
+    let numbers: Vec<usize> = out.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (numbers.len() == 2).then(|| (numbers[0], numbers[1]))
 }
 
 pub fn parse_log(data: &[u8]) -> Vec<Commit> {
@@ -1350,6 +1364,53 @@ pub fn parse_grep_record(record: &[u8]) -> Option<GrepHit> {
 
 #[cfg(test)]
 mod tests {
+
+    /// main: Initial import, Add billing, Fix crash; feature (checked out) forked after the first with Add login,
+    /// Polish login (#37).
+    fn forked() -> tempfile::TempDir {
+        use crate::working_tree::tests::{repo, sh};
+        let dir = repo();
+        let root = dir.path();
+        let commit = |file: &str, message: &str| {
+            std::fs::write(root.join(file), format!("{message}\n")).unwrap();
+            sh(root, &["add", "-A"]);
+            sh(root, &["commit", "-q", "-m", message]);
+        };
+        commit("a.txt", "Initial import");
+        sh(root, &["branch", "feature"]);
+        commit("b.txt", "Add billing");
+        commit("c.txt", "Fix crash");
+        sh(root, &["checkout", "-q", "feature"]);
+        commit("d.txt", "Add login");
+        commit("e.txt", "Polish login");
+        dir
+    }
+
+    #[test]
+    fn each_side_of_a_comparison_counts_the_commits_the_other_does_not_have() {
+        if !is_available() {
+            return;
+        }
+        let dir = forked();
+        assert_eq!(left_right_counts("refs/heads/main", "HEAD", dir.path()), Some((2, 2)));
+        assert_eq!(left_right_counts("refs/heads/nope", "HEAD", dir.path()), None);
+    }
+
+    #[test]
+    fn the_log_lists_one_side_of_a_comparison() {
+        if !is_available() {
+            return;
+        }
+        let dir = forked();
+        let subjects = |scope: &[&str], query: &str| -> Vec<String> {
+            let scope: Vec<String> = scope.iter().map(|s| s.to_string()).collect();
+            log_scope(dir.path(), 0, 50, query, &scope).unwrap().into_iter().map(|c| c.subject).collect()
+        };
+        assert_eq!(subjects(&["HEAD", "^refs/heads/main"], ""), ["Polish login", "Add login"]);
+        assert_eq!(subjects(&["refs/heads/main", "^HEAD"], ""), ["Fix crash", "Add billing"]);
+        assert_eq!(subjects(&["refs/heads/main", "^HEAD"], "crash"), ["Fix crash"]);
+    }
+
     use super::*;
 
     #[test]

@@ -14,6 +14,7 @@ extension AppStore {
         }
         project.history = filter
         project.historyPaths = [:]
+        project.logRange = nil
         project.logQuery = ""
         project.browsedPath = nil
         project.tab = .log
@@ -212,7 +213,9 @@ extension AppStore {
     func startComparison(_ comparison: Comparison, in project: Project) {
         if popup == .gitGraph || popup == .quickOpen { dismissPopup(restoreFocus: false) }
         if selectedProjectID != project.id { select(project) }
+        endComparisonCommits(in: project)
         project.comparison = comparison
+        project.compareCounts = nil
         project.compareChanges = []
         project.compareSelectedID = nil
         project.compareCollapsed = []
@@ -235,12 +238,54 @@ extension AppStore {
     /// Back to the local changes.
     func endComparison(in project: Project? = nil) {
         guard let project = project ?? currentProject, project.comparison != nil else { return }
+        endComparisonCommits(in: project)
         project.comparison = nil
+        project.compareCounts = nil
         project.compareChanges = []
         project.compareSelectedID = nil
         project.compareError = nil
         project.loadComparison()
         syncViewer()
+    }
+
+    /// The Log lists the commits only one side of the comparison has (#37): the newer side's (what HEAD is ahead by),
+    /// or the side compared with (what HEAD is behind by). Its commits open as any in the Log do.
+    func showComparisonCommits(newerSide: Bool, in project: Project) {
+        guard let comparison = project.comparison, comparison.stash == nil else { return }
+        let newer = comparison.other.map { ($0.hash, $0.title) } ?? ("HEAD", project.status.branch ?? "HEAD")
+        let older = (comparison.target, comparison.title)
+        let range = newerSide ? LogRange(include: newer.0, exclude: older.0, includeTitle: newer.1, excludeTitle: older.1, newerSide: true)
+                              : LogRange(include: older.0, exclude: newer.0, includeTitle: older.1, excludeTitle: newer.1, newerSide: false)
+        if selectedProjectID != project.id { select(project) }
+        project.history = nil
+        project.historyPaths = [:]
+        project.logRange = range
+        project.logRef = nil
+        project.logAllBranches = false
+        project.logQuery = ""
+        project.browsedPath = nil
+        project.tab = .log
+        project.commits = []
+        project.selectedCommitID = nil
+        project.selectedCommitFileID = nil
+        if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
+        project.loadLog(reset: true) { [weak self, weak project] in
+            guard let self, let project else { return }
+            self.commitSelectionChanged(project)
+        }
+        focusList()
+    }
+
+    /// Back to HEAD's history from a comparison's commits.
+    func endComparisonCommits(in project: Project) {
+        guard project.logRange != nil else { return }
+        project.logRange = nil
+        project.commits = []
+        project.selectedCommitID = nil
+        project.loadLog(reset: true) { [weak self, weak project] in
+            guard let self, let project, project.tab == .log else { return }
+            self.commitSelectionChanged(project)
+        }
     }
 
     /// Picks a branch or tag (or types a commit) to compare the working tree with.

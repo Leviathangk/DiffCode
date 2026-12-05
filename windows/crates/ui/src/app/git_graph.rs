@@ -490,6 +490,7 @@ impl App {
         let scope = self.git_graph.scope.clone();
         self.dismiss_popup(false);
         let Some(p) = self.project_mut(id) else { return };
+        p.log_range = None;
         match scope {
             GraphScope::All => {
                 p.log_all_branches = true;

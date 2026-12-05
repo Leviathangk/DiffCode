@@ -406,6 +406,7 @@ extension AppStore {
     func showCommitInLog(_ hash: String) {
         guard let project = currentProject else { return }
         let index = gitGraph.rows.firstIndex { $0.id == hash } ?? 0
+        project.logRange = nil
         switch gitGraph.scope {
         case .all:
             project.logAllBranches = true

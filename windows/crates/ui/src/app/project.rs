@@ -62,6 +62,34 @@ pub struct ComparisonEnd {
     pub hash: String,
 }
 
+/// One side of a comparison as the Log lists it (#37): the commits on `include` that `exclude` does not have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogRange {
+    /// Full ref names, hashes or "HEAD".
+    pub include: String,
+    pub exclude: String,
+    /// "feature/login", "main".
+    pub include_title: String,
+    pub exclude_title: String,
+    /// Which side of the comparison this is: its newer side (HEAD, or the later commit) or the side compared with.
+    pub newer_side: bool,
+}
+
+impl LogRange {
+    pub fn revisions(&self) -> Vec<String> {
+        vec![self.include.clone(), format!("^{}", self.exclude)]
+    }
+}
+
+/// How many commits only each side of a comparison has (#37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompareCounts {
+    /// On HEAD (or the later commit) and not on what it is compared with: what HEAD is ahead by.
+    pub newer: usize,
+    /// On what HEAD is compared with and not on HEAD: what HEAD is behind by.
+    pub older: usize,
+}
+
 /// The Changes tab comparing the working tree with another commit or branch instead of HEAD: everything that changed
 /// since then, committed or not, as when reviewing what an agent did. Or two commits compared with each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +207,8 @@ pub struct Project {
     pub log_all_branches: bool,
     /// A branch or tag whose history the Log lists instead of HEAD's (a full ref name), picked in the Git graph.
     pub log_ref: Option<String>,
+    /// The commits one side of a comparison has and the other does not (#37), listed instead of HEAD's history.
+    pub log_range: Option<LogRange>,
     pub has_more_commits: bool,
     pub is_loading_log: bool,
     pub selected_commit_id: Option<String>,
@@ -202,6 +232,8 @@ pub struct Project {
     pub compare_collapsed: HashSet<String>,
     pub is_loading_compare: bool,
     pub compare_error: Option<String>,
+    /// Commits only on each side of the comparison (#37). None until counted, and for a stash.
+    pub compare_counts: Option<CompareCounts>,
 
     watcher: Option<FileWatcher>,
     /// A repository inside WSL: Windows hears of no change on a distro's share, so its status is asked for again every
@@ -285,6 +317,7 @@ impl Project {
             log_query: Default::default(),
             log_all_branches: false,
             log_ref: None,
+            log_range: None,
             has_more_commits: true,
             is_loading_log: false,
             selected_commit_id: None,
@@ -297,6 +330,7 @@ impl Project {
             history_paths: HashMap::new(),
             comparison: None,
             compare_changes: Vec::new(),
+            compare_counts: None,
             compare_selected_id: None,
             compare_collapsed: HashSet::new(),
             is_loading_compare: false,
@@ -426,6 +460,25 @@ impl Project {
             }
             self.excluded_lines.remove(&change.path);
         }
+    }
+
+    /// What the Log lists: a comparison's one side (#37), every branch, a branch picked in the Git graph, or HEAD.
+    pub fn log_scope(&self) -> Vec<String> {
+        if let Some(range) = &self.log_range {
+            return range.revisions();
+        }
+        if self.log_all_branches {
+            return vec!["--all".to_string()];
+        }
+        self.log_ref.clone().into_iter().collect()
+    }
+
+    /// The two sides of a branch or commit comparison, for its commit counts (#37): the newer one (the current branch,
+    /// or the later commit) and the one compared with. None for a stash or with no comparison.
+    pub fn comparison_sides(&self) -> Option<(String, String)> {
+        let c = self.comparison.as_ref().filter(|c| c.stash.is_none())?;
+        let newer = c.other.as_ref().map(|o| o.title.clone()).or_else(|| self.status.branch.clone()).unwrap_or_else(|| "HEAD".into());
+        Some((newer, c.title.clone()))
     }
 
     /// "main", "origin/main", "v1.0" for the Log's branch filter.
@@ -668,8 +721,7 @@ impl Project {
         self.is_loading_log = true;
         let skip = if reset { 0 } else { self.commits.len() };
         let query = self.log_query.text.clone();
-        let all = self.log_all_branches;
-        let reference = self.log_ref.clone();
+        let log_scope = self.log_scope();
         let filter = self.history.clone();
         let limit = LOG_PAGE_SIZE.max(at_least);
         let knows_paths = !self.history_paths.is_empty();
@@ -689,13 +741,7 @@ impl Project {
                         history::line_history(&filter.path, lines, &filter.rev, &url, skip, limit, &query).unwrap_or_default()
                     } else {
                         // From the commit asked for (a file deleted since, say), otherwise from what the Log lists.
-                        let scope: Vec<String> = if filter.rev != "HEAD" {
-                            vec![filter.rev.clone()]
-                        } else if all {
-                            vec!["--all".to_string()]
-                        } else {
-                            reference.clone().into_iter().collect()
-                        };
+                        let scope: Vec<String> = if filter.rev != "HEAD" { vec![filter.rev.clone()] } else { log_scope.clone() };
                         match history::file_history(&filter.path, &url, skip, limit, &query, &scope) {
                             Ok((commits, p)) => {
                                 paths = p;
@@ -705,7 +751,7 @@ impl Project {
                         }
                     }
                 } else {
-                    git::log(&url, skip, limit, &query, all, reference.as_deref()).unwrap_or_default()
+                    git::log_scope(&url, skip, limit, &query, &log_scope).unwrap_or_default()
                 };
                 (page, paths)
             },
@@ -828,10 +874,18 @@ impl Project {
                         Some(stash) => history_edits::stash_files(stash, &url).ok(),
                         None => history::compare_files(&current.base, current.head(), &url).ok(),
                     };
-                    (current, resolved.is_some(), files)
+                    // The commits on each side (#37): against the branch itself, not where it forked, so both
+                    // directions count.
+                    let counts = if comparison.stash.is_some() {
+                        None
+                    } else {
+                        let newer = current.other.as_ref().map_or("HEAD", |o| o.hash.as_str());
+                        git::left_right_counts(&comparison.target, newer, &url).map(|(older, newer)| CompareCounts { newer, older })
+                    };
+                    (current, resolved.is_some(), files, counts)
                 }
             },
-            move |p: &mut Project, (current, resolved, files): (Comparison, bool, Option<Vec<FileChange>>)| {
+            move |p: &mut Project, (current, resolved, files, counts): (Comparison, bool, Option<Vec<FileChange>>, Option<CompareCounts>)| {
                 if p.compare_generation != generation {
                     return;
                 }
@@ -842,6 +896,7 @@ impl Project {
                 if current != active {
                     p.comparison = Some(current);
                 }
+                p.compare_counts = counts;
                 let title = &comparison.title;
                 match files {
                     Some(files) => {

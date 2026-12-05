@@ -701,8 +701,12 @@ extension Git {
 
     /// - Parameter ref: a full ref name (`refs/heads/x`) whose history to list instead of HEAD's. Ignored with `allBranches`.
     static func log(in dir: URL, skip: Int, limit: Int, query: String, allBranches: Bool, ref: String? = nil) async throws -> [Commit] {
-        // A full ref name never starts with "-", so it cannot be read as an option.
-        let scope = allBranches ? ["--all"] : (ref.map { [$0] } ?? [])
+        try await log(in: dir, skip: skip, limit: limit, query: query, scope: allBranches ? ["--all"] : (ref.map { [$0] } ?? []))
+    }
+
+    /// - Parameter scope: what to list: nothing for HEAD, `--all`, a full ref name, or a range such as
+    ///   `["HEAD", "^refs/heads/main"]`. None of these can be read as another option.
+    static func log(in dir: URL, skip: Int, limit: Int, query: String, scope: [String] = []) async throws -> [Commit] {
         // Full ref names, so a local "feature/x" and a remote "origin/x" can be told apart.
         var args = ["log", "--format=\(logFormat)", "--decorate=full", "--skip=\(skip)", "--max-count=\(limit)", "--date-order"] + scope
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -727,6 +731,14 @@ extension Git {
             }
         }
         return commits
+    }
+
+    /// How many commits only `left` has and only `right` has (`git rev-list --left-right --count left...right`); nil
+    /// when either cannot be resolved.
+    static func leftRightCounts(_ left: String, _ right: String, in dir: URL) async -> (left: Int, right: Int)? {
+        guard let output = try? await runString(["rev-list", "--left-right", "--count", "\(left)...\(right)", "--"], in: dir) else { return nil }
+        let numbers = output.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        return numbers.count == 2 ? (numbers[0], numbers[1]) : nil
     }
 
     static func parseLog(_ data: Data) -> [Commit] {

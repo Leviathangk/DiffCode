@@ -473,7 +473,7 @@ struct ComparisonList: View {
                 if let stash = comparison.stash {
                     StashBanner(entry: stash, project: project)
                 } else {
-                    ComparisonBanner(comparison: comparison) { store.endComparison() }
+                    ComparisonBanner(comparison: comparison, project: project) { store.endComparison() }
                 }
             }
             if project.compareChanges.count > 8 || !project.filter.isEmpty {
@@ -571,7 +571,9 @@ struct ComparisonList: View {
 /// What the Changes tab compares with, over its list.
 private struct ComparisonBanner: View {
     var comparison: Comparison
+    var project: Project
     var onClose: () -> Void
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 7) {
@@ -593,6 +595,11 @@ private struct ComparisonBanner: View {
                     .foregroundStyle(Color.difText3)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                // The commits each side has and the other does not (#37), shown in the Log on a click.
+                if let sides = project.comparisonSides, let counts = project.compareCounts {
+                    ComparisonCountPills(sides: sides, counts: counts, picked: nil) { store.showComparisonCommits(newerSide: $0, in: project) }
+                        .padding(.top, 3)
+                }
             }
             Spacer(minLength: 4)
             Button(action: onClose) {
@@ -616,6 +623,87 @@ private struct ComparisonBanner: View {
         }
         return comparison.forkPoint ? L("Since forking from \(comparison.title)", "自从与 \(comparison.title) 分叉以来")
                                     : L("Compared with \(comparison.title)", "与 \(comparison.title) 比较")
+    }
+}
+
+/// "↑5 only on feature  ↓3 only on main": how many commits each side of a comparison has that the other does not
+/// (#37). A click lists that side's in the Log; `picked` is the side the Log lists, if it does.
+struct ComparisonCountPills: View {
+    var sides: (newer: String, older: String)
+    var counts: CompareCounts
+    var picked: Bool?
+    var onPick: (Bool) -> Void
+
+    var body: some View {
+        // When both do not fit, the shorter keeps its width and the longer is cut in the middle.
+        let newerText = Self.text(newer: true, count: counts.newer, title: sides.newer)
+        let olderText = Self.text(newer: false, count: counts.older, title: sides.older)
+        HStack(spacing: 6) {
+            pill(newer: true, text: newerText, count: counts.newer, title: sides.newer, other: sides.older)
+                .layoutPriority(newerText.count <= olderText.count ? 1 : 0)
+            pill(newer: false, text: olderText, count: counts.older, title: sides.older, other: sides.newer)
+                .layoutPriority(olderText.count < newerText.count ? 1 : 0)
+        }
+    }
+
+    private static func text(newer: Bool, count: Int, title: String) -> String {
+        newer ? L("↑\(count) only on \(title)", "↑\(count) 只在 \(title) 上") : L("↓\(count) only on \(title)", "↓\(count) 只在 \(title) 上")
+    }
+
+    private func pill(newer: Bool, text: String, count: Int, title: String, other: String) -> some View {
+        let isPicked = picked == newer
+        return Button { onPick(newer) } label: {
+            Text(text)
+                .font(.ui(size: 11, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(isPicked ? Color.difOnAccent : (count == 0 ? Color.difText3 : Color.difAccent))
+                .padding(.horizontal, 7)
+                .frame(height: UI.s(20))
+                .background(Capsule().fill(isPicked ? Color.difAccent : Color.difWindow.opacity(0.7)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(L("\(count) commits on \(title) that \(other) does not have · show them in the Log",
+                "\(title) 上有、\(other) 上没有的 \(count) 个提交 · 在提交历史里查看"))
+    }
+}
+
+/// Over the Log while it lists one side of a comparison (#37): which comparison, the two sides to switch between,
+/// and ✕ back to HEAD's history.
+private struct ComparisonCommitsBar: View {
+    var range: LogRange
+    var project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.left.arrow.right").font(.ui(size: 9.5, weight: .semibold))
+                Text(L("Commits only on \(range.includeTitle), not on \(range.excludeTitle)",
+                       "只在 \(range.includeTitle) 上、不在 \(range.excludeTitle) 上的提交"))
+                    .font(.ui(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Button { store.endComparisonCommits(in: project) } label: {
+                    Image(systemName: "xmark").font(.ui(size: 8, weight: .bold)).padding(3).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("Back to the whole Log", "回到完整历史"))
+            }
+            .foregroundStyle(Color.difAccent)
+            if let sides = project.comparisonSides, let counts = project.compareCounts {
+                ComparisonCountPills(sides: sides, counts: counts, picked: range.newerSide) { newer in
+                    if newer != range.newerSide { store.showComparisonCommits(newerSide: newer, in: project) }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.difSelection))
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
     }
 }
 
@@ -829,7 +917,7 @@ struct LogPanel: View {
                 IconButton(symbol: "arrow.triangle.branch", help: L("Show all branches", "显示所有分支"),
                            isActive: project.logAllBranches, size: 11.5) {
                     project.logAllBranches.toggle()
-                    if project.logAllBranches { project.logRef = nil }
+                    if project.logAllBranches { project.logRef = nil; project.logRange = nil }
                     project.loadLog(reset: true)
                 }
                 .padding(.top, 6)
@@ -841,6 +929,9 @@ struct LogPanel: View {
                            text: L("History of \(history.label)", "\(history.label) 的历史"),
                            help: history.rev == "HEAD" ? history.path : "\(history.path) @ \(history.rev.prefix(7))",
                            clearHelp: L("Back to the whole Log", "回到完整历史")) { store.endHistory() }
+            }
+            if let range = project.logRange {
+                ComparisonCommitsBar(range: range, project: project)
             }
             if let label = project.logRefLabel {
                 // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
@@ -859,6 +950,11 @@ struct LogPanel: View {
                     EmptyListState(symbol: "clock", title: history.lines == nil ? L("No commits changed this file", "没有提交改动过这个文件")
                                                                                  : L("No commits changed these lines", "没有提交改动过这些行"),
                                    detail: project.logQuery.isEmpty ? "" : L("Nothing matches the search.", "没有符合搜索条件的提交。"))
+                } else if let range = project.logRange {
+                    EmptyListState(symbol: "checkmark.circle", title: L("No commits only on \(range.includeTitle)", "没有只在 \(range.includeTitle) 上的提交"),
+                                   detail: project.logQuery.isEmpty ? L("Every commit on \(range.includeTitle) is on \(range.excludeTitle) too.",
+                                                                        "\(range.includeTitle) 上的提交，\(range.excludeTitle) 上都有。")
+                                                                    : L("Nothing matches the search.", "没有符合搜索条件的提交。"))
                 } else {
                     EmptyListState(symbol: "clock", title: L("No commits", "没有提交"), detail: "")
                 }

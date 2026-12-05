@@ -862,6 +862,17 @@ enum DebugHooks {
             }
         case "comparepick": store.showComparePicker()
         case "endcompare": store.endComparison()
+        case "comparecommits":
+            // "comparecommits:newer|older" lists that side's commits in the Log, as a click on its count does (#37);
+            // "comparecommits:end" goes back to HEAD's history.
+            guard let project = store.currentProject else { break }
+            if argument == "end" { store.endComparisonCommits(in: project) } else { store.showComparisonCommits(newerSide: argument != "older", in: project) }
+        case "comparecommitsstate":
+            if let project = store.currentProject {
+                let counts = project.compareCounts.map { "newer=\($0.newer) older=\($0.older)" } ?? "-"
+                let range = project.logRange.map { "\($0.include)^\($0.exclude) newer=\($0.newerSide)" } ?? "-"
+                FileHandle.standardError.write(Data("comparecommits: counts=\(counts) range=\(range) tab=\(project.tab.rawValue) commits=\(project.commits.map(\.subject)) files=\(project.commitFiles.map(\.path))\n".utf8))
+            }
         case "comparestate":
             if let project = store.currentProject {
                 let comparison = project.comparison

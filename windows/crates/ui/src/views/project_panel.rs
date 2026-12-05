@@ -7,7 +7,7 @@ use super::commit_panel;
 use super::components::{self, ListView, ViewState};
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
-use crate::app::project::{Comparison, ProjectId, ProjectTab};
+use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
 use crate::core::git::{ChangeKind, Commit, FileChange};
@@ -808,8 +808,52 @@ fn short(hash: &str) -> String {
     hash.chars().take(7).collect()
 }
 
-/// What the Changes tab compares with, over its list.
-fn comparison_banner(app: &mut App, ui: &mut Ui, comparison: &Comparison, rect: Rect) {
+/// "↑5 only on feature  ↓3 only on main": how many commits each side of a comparison has that the other does not
+/// (#37), in `row`. `picked` is the side the Log lists, if it does. Returns the side clicked.
+fn count_pills(ui: &mut Ui, key: &str, row: Rect, sides: &(String, String), counts: CompareCounts, picked: Option<bool>) -> Option<bool> {
+    let t = ui.theme;
+    let font = t.font_w(11.0, Weight::Semibold);
+    let h = t.s(20.0);
+    let gap = t.s(6.0);
+    let pills = [(true, counts.newer, &sides.0, &sides.1), (false, counts.older, &sides.1, &sides.0)];
+    let texts: Vec<String> = pills
+        .iter()
+        .map(|(newer, n, title, _)| if *newer { lf!("↑{n} only on {title}", "↑{n} 只在 {title} 上") } else { lf!("↓{n} only on {title}", "↓{n} 只在 {title} 上") })
+        .collect();
+    // Each as wide as its text; when both cannot be, the shorter keeps its width and the longer takes the rest.
+    let natural: Vec<f32> = texts.iter().map(|text| ui.text_width(text, font).ceil() + t.s(14.0)).collect();
+    let room = (row.w - gap).max(0.0);
+    let widths = if natural[0] + natural[1] <= room {
+        [natural[0], natural[1]]
+    } else if natural[1] <= room / 2.0 {
+        [room - natural[1], natural[1]]
+    } else if natural[0] <= room / 2.0 {
+        [natural[0], room - natural[0]]
+    } else {
+        [room / 2.0, room / 2.0]
+    };
+    let mut x = row.x;
+    let mut clicked = None;
+    for (i, (newer, n, title, other)) in pills.iter().enumerate() {
+        let w = widths[i];
+        let pill = Rect::new(x, row.center().y - h / 2.0, w, h);
+        let r = ui.interact(Id::new(key).with(i), pill);
+        let is_picked = picked == Some(*newer);
+        let fill = if is_picked { t.accent } else if r.hovered { t.hover } else { t.window.alpha(0.7) };
+        ui.round(pill, h / 2.0, fill);
+        let color = if is_picked { t.on_accent } else if *n == 0 { t.text3 } else { t.accent };
+        ui.label_with(pill.inset_by(t.s(7.0), 0.0, t.s(7.0), 0.0), &texts[i], font, color, Align::Left, Overflow::EllipsisMiddle);
+        ui.tooltip(&r, &lf!("{n} commits on {title} that {other} does not have · show them in the Log", "{title} 上有、{other} 上没有的 {n} 个提交 · 在提交历史里查看"));
+        if r.clicked {
+            clicked = Some(*newer);
+        }
+        x += w + gap;
+    }
+    clicked
+}
+
+/// What the Changes tab compares with, over its list; with the commit counts of each side under it (#37).
+fn comparison_banner(app: &mut App, ui: &mut Ui, id: ProjectId, comparison: &Comparison, rect: Rect) {
     let t = ui.theme;
     ui.round(rect, t.s(8.0), t.selection);
     let r = ui.interact(Id::new("compare-banner"), rect);
@@ -838,6 +882,14 @@ fn comparison_banner(app: &mut App, ui: &mut Ui, comparison: &Comparison, rect: 
     let tw = (close.x - t.s(4.0) - tx).max(0.0);
     ui.label_with(Rect::new(tx, rect.y + t.s(5.0), tw, t.s(17.0)), &headline, t.font_w(11.5, Weight::Semibold), t.accent, Align::Left, Overflow::EllipsisMiddle);
     ui.label(Rect::new(tx, rect.y + t.s(22.0), tw, t.s(15.0)), &detail, t.font(10.5), t.text3);
+    let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?)));
+    if let Some((sides, counts)) = pills {
+        let row = Rect::new(tx, rect.y + t.s(41.0), (rect.right() - t.s(10.0) - tx).max(0.0), t.s(22.0));
+        if let Some(newer) = count_pills(ui, "compare-pill", row, &sides, counts, None) {
+            app.show_comparison_commits(newer, id);
+            return;
+        }
+    }
     let c = ui.interact(Id::new("compare-close"), close);
     if c.hovered {
         ui.round(close, t.s(4.0), t.hover);
@@ -918,8 +970,9 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         let banner = area.take_top(t.s(84.0));
         stash_banner(app, ui, id, stash, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     } else {
-        let banner = area.take_top(t.s(52.0));
-        comparison_banner(app, ui, &comparison, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
+        let counted = p.compare_counts.is_some();
+        let banner = area.take_top(t.s(if counted { 78.0 } else { 52.0 }));
+        comparison_banner(app, ui, id, &comparison, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     }
     let Some(p) = app.project(id) else { return };
     if p.compare_changes.len() > 8 || !p.filter.text.is_empty() {
@@ -1098,6 +1151,7 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
             p.log_all_branches = !p.log_all_branches;
             if p.log_all_branches {
                 p.log_ref = None;
+                p.log_range = None;
             }
             p.load_log(true, 0, None);
         }
@@ -1128,6 +1182,40 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         }
     }
     let Some(p) = app.project(id) else { return };
+    if let Some(range) = p.log_range.clone() {
+        // The Log lists one side of a comparison (#37): which, the two sides to switch between, ✕ back to HEAD's.
+        let bar = area.take_top(t.s(62.0)).inset_by(t.s(8.0), t.s(6.0), t.s(8.0), 0.0);
+        ui.round(bar, t.s(8.0), t.selection);
+        let s = t.s(11.0);
+        let x = bar.x + t.s(10.0);
+        ui.icon(Icon::ArrowSwap, Rect::new(x, bar.y + t.s(8.0), s, s), t.accent);
+        let close = Rect::new(bar.right() - t.s(24.0), bar.y + t.s(5.0), t.s(16.0), t.s(16.0));
+        let (inc, exc) = (&range.include_title, &range.exclude_title);
+        let headline = lf!("Commits only on {inc}, not on {exc}", "只在 {inc} 上、不在 {exc} 上的提交");
+        let tx = x + s + t.s(6.0);
+        ui.label_with(Rect::new(tx, bar.y + t.s(4.0), (close.x - t.s(4.0) - tx).max(0.0), t.s(18.0)), &headline, t.font_w(11.5, Weight::Medium), t.accent, Align::Left, Overflow::EllipsisMiddle);
+        let c = ui.interact(Id::new("range-close"), close);
+        if c.hovered {
+            ui.round(close, t.s(8.0), t.accent.alpha(0.15));
+        }
+        ui.icon(Icon::Dismiss, close.inset(t.s(3.5)), t.accent);
+        ui.tooltip(&c, &l("Back to the whole Log", "回到完整历史"));
+        if c.clicked {
+            app.end_comparison_commits(id);
+            return;
+        }
+        let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?)));
+        if let Some((sides, counts)) = pills {
+            let row = Rect::new(x, bar.y + t.s(28.0), bar.w - t.s(20.0), t.s(22.0));
+            if let Some(newer) = count_pills(ui, "range-pill", row, &sides, counts, Some(range.newer_side)) {
+                if newer != range.newer_side {
+                    app.show_comparison_commits(newer, id);
+                }
+                return;
+            }
+        }
+    }
+    let Some(p) = app.project(id) else { return };
     if let Some(label) = p.log_ref_label() {
         // The Log lists a branch picked in the Git graph; ✕ goes back to the current branch.
         let chip = area.take_top(t.s(28.0));
@@ -1148,6 +1236,14 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
             let title = if history.lines.is_none() { l("No commits changed this file", "没有提交改动过这个文件") } else { l("No commits changed these lines", "没有提交改动过这些行") };
             let detail = if p.log_query.text.is_empty() { String::new() } else { l("Nothing matches the search.", "没有符合搜索条件的提交。") };
             components::empty_state(ui, area, Icon::History, &title, &detail);
+        } else if let Some(range) = &p.log_range {
+            let (inc, exc) = (&range.include_title, &range.exclude_title);
+            let detail = if p.log_query.text.is_empty() {
+                lf!("Every commit on {inc} is on {exc} too.", "{inc} 上的提交，{exc} 上都有。")
+            } else {
+                l("Nothing matches the search.", "没有符合搜索条件的提交。")
+            };
+            components::empty_state(ui, area, Icon::History, &lf!("No commits only on {inc}", "没有只在 {inc} 上的提交"), &detail);
         } else {
             components::empty_state(ui, area, Icon::History, &l("No commits", "没有提交"), "");
         }

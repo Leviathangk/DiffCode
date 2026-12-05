@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::change_tree::{self, ChangeRow};
-use super::project::{Comparison, ComparisonEnd, HistoryFilter, ProjectId, ProjectTab};
+use super::project::{Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
 use super::{App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
 use crate::core::diff::{join_repo_path, DiffRequest, Side, Source};
@@ -30,6 +30,7 @@ impl App {
         let Some(p) = self.project_mut(id) else { return };
         p.history = Some(filter.clone());
         p.history_paths.clear();
+        p.log_range = None;
         p.log_query.set_text("");
         p.browsed_path = None;
         p.tab = ProjectTab::Log;
@@ -302,8 +303,10 @@ impl App {
         if self.selected != Some(id) {
             self.select(id);
         }
+        self.end_comparison_commits(id);
         let Some(p) = self.project_mut(id) else { return };
         p.comparison = Some(comparison);
+        p.compare_counts = None;
         p.compare_changes.clear();
         p.compare_selected_id = None;
         p.compare_collapsed.clear();
@@ -336,16 +339,74 @@ impl App {
 
     /// Back to the local changes.
     pub fn end_comparison_in(&mut self, id: ProjectId) {
-        let Some(p) = self.project_mut(id) else { return };
-        if p.comparison.is_none() {
+        if self.project(id).is_none_or(|p| p.comparison.is_none()) {
             return;
         }
+        self.end_comparison_commits(id);
+        let Some(p) = self.project_mut(id) else { return };
         p.comparison = None;
+        p.compare_counts = None;
         p.compare_changes.clear();
         p.compare_selected_id = None;
         p.compare_error = None;
         p.load_comparison();
         self.sync_viewer();
+    }
+
+    /// The Log lists the commits only one side of the comparison has (#37): the newer side's (what HEAD is ahead by),
+    /// or the side compared with (what HEAD is behind by). Its commits open as any in the Log do.
+    pub fn show_comparison_commits(&mut self, newer_side: bool, id: ProjectId) {
+        let Some(p) = self.project(id) else { return };
+        let Some(c) = p.comparison.clone().filter(|c| c.stash.is_none()) else { return };
+        let (newer, newer_title) = match &c.other {
+            Some(o) => (o.hash.clone(), o.title.clone()),
+            None => ("HEAD".to_string(), p.status.branch.clone().unwrap_or_else(|| "HEAD".into())),
+        };
+        let (older, older_title) = (c.target.clone(), c.title.clone());
+        let range = if newer_side {
+            LogRange { include: newer, exclude: older, include_title: newer_title, exclude_title: older_title, newer_side: true }
+        } else {
+            LogRange { include: older, exclude: newer, include_title: older_title, exclude_title: newer_title, newer_side: false }
+        };
+        self.selected_group = None;
+        if self.selected != Some(id) {
+            self.select(id);
+        }
+        let Some(p) = self.project_mut(id) else { return };
+        p.history = None;
+        p.history_paths.clear();
+        p.log_range = Some(range);
+        p.log_ref = None;
+        p.log_all_branches = false;
+        p.log_query.set_text("");
+        p.browsed_path = None;
+        p.tab = ProjectTab::Log;
+        p.commits.clear();
+        p.selected_commit_id = None;
+        p.selected_commit_file_id = None;
+        p.load_log(true, 0, Some(Box::new(move |app: &mut App| app.commit_selection_changed(id))));
+        self.list_visible = true;
+        self.sync_viewer();
+        self.focus_list();
+    }
+
+    /// Back to HEAD's history from a comparison's commits.
+    pub fn end_comparison_commits(&mut self, id: ProjectId) {
+        let Some(p) = self.project_mut(id) else { return };
+        if p.log_range.take().is_none() {
+            return;
+        }
+        p.commits.clear();
+        p.selected_commit_id = None;
+        p.load_log(
+            true,
+            0,
+            Some(Box::new(move |app: &mut App| {
+                if app.project(id).is_some_and(|p| p.tab == ProjectTab::Log) {
+                    app.commit_selection_changed(id);
+                }
+            })),
+        );
     }
 
     /// Picks a branch or tag (or types a commit) to compare the working tree with.
