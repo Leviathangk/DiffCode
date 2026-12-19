@@ -340,6 +340,10 @@ private struct ProjectTabItem: View {
                 NSPasteboard.general.setString(project.url.displayPath, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+            if AppEnvironment.hasTerminal && !project.needsAccess {
+                Divider()
+                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
+            }
             Divider()
             setAside
             Divider()
@@ -352,6 +356,10 @@ private struct ProjectTabItem: View {
                 NSPasteboard.general.setString(folder, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
+            if AppEnvironment.hasTerminal {
+                Divider()
+                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
+            }
             Divider()
             setAside
             Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }

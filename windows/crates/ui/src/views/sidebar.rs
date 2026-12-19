@@ -513,7 +513,7 @@ pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at
     let show = folder.clone();
     let aside = app.is_set_aside(&folder);
     let set = folder.clone();
-    let (a, b, c, d, e) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
+    let (a, b, c, d, e, f) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
     let items = vec![
         MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)),
         MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
@@ -521,6 +521,8 @@ pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at
         MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
         MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
         MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)),
+        MenuItem::separator(),
+        MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_group(f)),
         MenuItem::separator(),
         MenuItem::new(l("Ungroup", "取消分组"), move |app| app.ungroup(d)),
         MenuItem::new(l("Remove from DiffCode…", "从 DiffCode 中移除…"), move |app| app.remove_group(e, members)),
@@ -776,6 +778,8 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     }
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
+    items.push(MenuItem::separator());
+    items.push(MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_project(id)));
     // Worktrees of a repository here (#104).
     if !remote {
         items.push(MenuItem::separator());

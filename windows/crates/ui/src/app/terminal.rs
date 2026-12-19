@@ -365,6 +365,27 @@ impl App {
         Some(self.add_terminal(Some(project), directory, take_focus))
     }
 
+    /// A new tab in the folder of a project, from its row's menu (#121). The project comes on screen with it: the panel
+    /// shows the current project's terminals.
+    pub fn open_terminal_in_project(&mut self, project: ProjectId) {
+        if self.selected != Some(project) {
+            self.select(project);
+        }
+        self.open_terminal(project, None);
+    }
+
+    /// A new tab in a group's folder (#121). A tab belongs to a project, so this one goes to the group's repository on
+    /// screen; from elsewhere the group's changes come on screen first.
+    pub fn open_terminal_in_group(&mut self, folder: PathBuf) {
+        let members = self.group_projects(&folder);
+        if !self.selected.is_some_and(|id| members.contains(&id)) {
+            self.select_group(folder.clone());
+        }
+        if let Some(id) = self.selected.filter(|id| members.contains(id)) {
+            self.open_terminal(id, Some(folder));
+        }
+    }
+
     /// Opens a tab of no project, in the home folder.
     pub fn open_terminal_home(&mut self) -> SessionId {
         self.add_terminal(None, crate::core::util::home_dir(), true)
@@ -972,5 +993,39 @@ mod tests {
         let blog_dirs: Vec<PathBuf> = app.terminals.for_project(2).map(|s| s.directory.clone()).collect();
         assert_eq!(blog_dirs, vec![blog.clone(), blog]);
         assert!(app.terminals.pending_tabs.is_empty());
+    }
+
+    /// Open Terminal Here in the menu of a project's row, or of a folder group's (#121).
+    #[test]
+    fn a_terminal_opens_in_the_projects_folder_or_the_groups_and_comes_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["shop", "tools/cli", "tools/linter"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let mut app = App::new(crate::app::settings::Settings::load(&root.join("settings.ini")));
+        app.projects = ["shop", "tools/cli", "tools/linter"].iter().enumerate().map(|(i, n)| crate::app::project::Project::new(i as u64 + 1, root.join(n))).collect();
+        app.next_project_id = 4;
+        app.settings.groups = vec![root.join("tools")];
+        app.select(1);
+
+        // Another project's row: the project comes on screen, with its terminal.
+        app.open_terminal_in_project(3);
+        assert_eq!(app.selected, Some(3));
+        assert_eq!(app.terminals.sessions[0].directory, root.join("tools/linter"));
+        assert_eq!(app.shown_terminal(), Some(app.terminals.sessions[0].id));
+
+        // The group's row: in its folder, as a tab of the repository on screen.
+        app.open_terminal_in_group(root.join("tools"));
+        assert_eq!((app.selected, app.terminals.sessions[1].project), (Some(3), Some(3)));
+        assert_eq!(app.terminals.sessions[1].directory, root.join("tools"));
+        assert_eq!(app.shown_terminal(), Some(app.terminals.sessions[1].id));
+
+        // From a project elsewhere, the group comes on screen first.
+        app.select(1);
+        app.open_terminal_in_group(root.join("tools"));
+        assert_eq!(app.group_in_view(), Some(root.join("tools")));
+        assert_eq!(app.terminals.sessions[2].project, app.selected);
+        assert_eq!(app.terminals.sessions[2].directory, root.join("tools"));
     }
 }

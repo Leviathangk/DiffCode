@@ -739,6 +739,13 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "rowterminal":
+            // "rowterminal:api": Open Terminal Here in the menu of the project or the folder group of that name (#121).
+            if let project = store.projects.first(where: { $0.name == argument }) {
+                store.openTerminal(in: project)
+            } else if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) {
+                store.openTerminal(inGroup: folder)
+            }
         case "closefile": store.closeViewerFile()
         case "pause": break
         case "groupfold":

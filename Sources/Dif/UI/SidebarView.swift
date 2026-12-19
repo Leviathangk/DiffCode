@@ -739,6 +739,10 @@ private struct GroupRow: View {
                 NSPasteboard.general.setString(folder, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
+            if AppEnvironment.hasTerminal {
+                Divider()
+                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
+            }
             Divider()
             setAsideButton(store: store, key: folder)
             Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }
@@ -866,6 +870,10 @@ private struct ProjectRow: View {
                 NSPasteboard.general.setString(project.url.displayPath, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+            if AppEnvironment.hasTerminal && !project.needsAccess {
+                Divider()
+                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
+            }
             // Worktrees of a repository on this Mac (#104).
             if !project.isRemote && !project.needsAccess {
                 Divider()
