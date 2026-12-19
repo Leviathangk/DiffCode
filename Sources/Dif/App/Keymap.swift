@@ -96,13 +96,15 @@ extension AppStore {
     }
 
     /// Gives a command a shortcut, or none (an empty key), and takes the key from any other command that had it,
-    /// saying which.
+    /// saying which. A command that counts only in a terminal and one that doesn't can have the same key (#121).
     func setShortcut(_ id: String, key: String, modifiers: NSEvent.ModifierFlags) {
         let defaults = defaultCommands
         var shortcuts = settings.shortcuts
         var taken: [String] = []
         if !key.isEmpty {
-            for command in commands where command.id != id && !command.isFixed && command.matches(key: key, modifiers: modifiers) {
+            let inTerminal = defaults.first { $0.id == id }?.inTerminal ?? false
+            for command in commands where command.id != id && !command.isFixed && command.inTerminal == inTerminal
+                && command.matches(key: key, modifiers: modifiers) {
                 Keymap.put(&shortcuts, defaults: defaults, id: command.id, key: "", modifiers: [])
                 taken.append(command.title.replacingOccurrences(of: "…", with: ""))
             }

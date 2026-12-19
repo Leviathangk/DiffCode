@@ -128,7 +128,7 @@ struct RootView: View {
                     if let still, let docked = layout.rect(.terminal) {
                         TerminalPanel(project: project, column: store.settings.layout.terminalColumn,
                                       atTop: layout.atTop(.terminal), maximized: still.maximized,
-                                      still: still.image ?? NSImage(size: NSSize(width: 1, height: 1)))
+                                      still: still)
                             .placed(in: still.grown ? bounds : docked)
                             .allowsHitTesting(false)
                             .zIndex(6)

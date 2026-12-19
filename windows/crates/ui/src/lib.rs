@@ -15,6 +15,7 @@ pub mod input;
 pub mod layout;
 pub mod markdown;
 pub mod paint;
+pub mod pane_tree;
 pub mod platform;
 pub mod project_icon;
 pub mod svg;

@@ -9,6 +9,7 @@ use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 use crate::layout::{Preset, SizeKey, Sizes};
 use crate::markdown::MarkdownMode;
+use crate::pane_tree::PaneTree;
 use crate::platform::WindowPlace;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
@@ -395,12 +396,42 @@ const MAIN_WINDOW_KEYS: [&str; 9] =
     ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window", "terminalTab", "terminalTabsSaved"];
 
 /// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its folder; empty for a tab of
-/// the home folder), the folder it was opened in, and whether it was the one last used there.
+/// the home folder), the folder it was opened in, and whether it was the one last used there. One divided into panes
+/// (#121) has their layout too, with each pane's folder, and which was used last; `directory` is then that pane's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTerminalTab {
     pub project: String,
     pub directory: PathBuf,
     pub active: bool,
+    /// None for a tab of one pane, as every tab was before there were panes.
+    pub panes: Option<PaneTree<String>>,
+    pub active_pane: usize,
+}
+
+impl SavedTerminalTab {
+    /// A line of the settings file: what it is, and for a tab with panes the one used last and their layout after it.
+    fn line(&self) -> String {
+        let mut out = format!("{}\t{}\t{}", if self.active { "1" } else { "0" }, self.project, self.directory.display());
+        if let Some(panes) = &self.panes {
+            out += &format!("\t{}\t{}", self.active_pane, panes.encoded().join("\t"));
+        }
+        out
+    }
+
+    fn parse(line: &str) -> Option<SavedTerminalTab> {
+        let mut parts = line.splitn(3, '\t');
+        let (active, project, rest) = (parts.next()?, parts.next()?, parts.next()?);
+        let mut tab = SavedTerminalTab { project: project.to_string(), directory: PathBuf::from(rest), active: active == "1", panes: None, active_pane: 0 };
+        let words: Vec<&str> = rest.split('\t').collect();
+        if let [directory, pane, layout @ ..] = words.as_slice() {
+            if let (Ok(pane), Some(panes)) = (pane.parse(), PaneTree::decode(layout).filter(PaneTree::is_split)) {
+                tab.directory = PathBuf::from(directory);
+                tab.panes = Some(panes);
+                tab.active_pane = pane;
+            }
+        }
+        Some(tab)
+    }
 }
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
@@ -517,9 +548,7 @@ impl Settings {
                     s.terminal_tabs.get_or_insert_with(Vec::new);
                 }
                 "terminalTab" => {
-                    let mut parts = v.splitn(3, '\t');
-                    if let (Some(active), Some(project), Some(directory)) = (parts.next(), parts.next(), parts.next()) {
-                        let tab = SavedTerminalTab { project: project.to_string(), directory: PathBuf::from(directory), active: active == "1" };
+                    if let Some(tab) = SavedTerminalTab::parse(v) {
                         s.terminal_tabs.get_or_insert_with(Vec::new).push(tab);
                     }
                 }
@@ -756,7 +785,7 @@ impl Settings {
         if let Some(tabs) = &self.terminal_tabs {
             put("terminalTabsSaved", "true".to_string());
             for tab in tabs {
-                put("terminalTab", format!("{}\t{}\t{}", if tab.active { "1" } else { "0" }, tab.project, tab.directory.display()));
+                put("terminalTab", tab.line());
             }
         }
         put("checkUpdates", self.check_updates.to_string());
@@ -1114,9 +1143,9 @@ mod tests {
         s.save();
         assert_eq!(Settings::load(&file).terminal_tabs, Some(Vec::new()));
         let tabs = vec![
-            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop/app".into(), active: false },
-            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop".into(), active: true },
-            SavedTerminalTab { project: String::new(), directory: "/home/test".into(), active: true },
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop/app".into(), active: false, panes: None, active_pane: 0 },
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop".into(), active: true, panes: None, active_pane: 0 },
+            SavedTerminalTab { project: String::new(), directory: "/home/test".into(), active: true, panes: None, active_pane: 0 },
         ];
         s.terminal_tabs = Some(tabs.clone());
         s.save();

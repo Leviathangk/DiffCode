@@ -68,6 +68,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     let over = project.is_some() && (app.terminals.maximized || app.terminals.motion.is_some());
     if layout.rect(Region::Terminal).is_none() && !over {
         app.terminals.pane_rects.clear();
+        app.terminals.dragging_divider = false;
     }
     for (region, rect) in layout.rects.clone() {
         match region {

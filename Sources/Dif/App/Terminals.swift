@@ -216,6 +216,11 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
     var onTitle: ((String) -> Void)?
     /// ⌘1–⌘9 and ⌃Tab / ⌃⇧Tab, as in Terminal: they pick tabs while this terminal has the keyboard.
     var onSwitchTab: ((TabSwitch) -> Void)?
+    /// A key pressed while this terminal has the keyboard, for the commands that count only then (the panes', #121). True
+    /// when it ran one.
+    var onShortcut: ((NSEvent) -> Bool)?
+    /// The right-click menu.
+    var onMenu: (() -> NSMenu?)?
 
     enum TabSwitch: Equatable {
         case number(Int)
@@ -247,7 +252,15 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
             onSwitchTab(step)
             return true
         }
+        if event.type == .keyDown, window?.firstResponder === self, onShortcut?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// The terminal right-clicked takes the keyboard: what the menu does, it does there.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let onMenu else { return super.menu(for: event) }
+        window?.makeFirstResponder(self)
+        return onMenu()
     }
 
     override init(frame: CGRect) {
@@ -643,9 +656,6 @@ struct TerminalStart {
     var name: String?
 }
 
-/// One terminal tab: a shell running in a project directory (or, for a tab of no project, the home folder), and the
-/// view that shows it. The view lives here, not in SwiftUI, so switching tabs or projects, or hiding the panel, never
-/// restarts a shell.
 /// Whether a program is at work, told from what it prints: an agent waiting for its next task keeps running, but goes
 /// quiet.
 struct TerminalActivity {
@@ -670,6 +680,9 @@ struct TerminalActivity {
     func isRecent(at time: TimeInterval) -> Bool { time - lastPrinted < Self.quiet }
 }
 
+/// One terminal, a pane of a tab: a shell running in a project directory (or, for a tab of no project, the home folder),
+/// and the view that shows it. The view lives here, not in SwiftUI, so switching tabs or projects, or hiding the panel,
+/// never restarts a shell.
 @MainActor
 @Observable
 final class TerminalSession: Identifiable {
@@ -739,6 +752,11 @@ final class TerminalSession: Identifiable {
             case .number(let number): manager.select(number: number)
             case .step(let delta): _ = manager.cycle(delta)
             }
+        }
+        view.onShortcut = { [weak self] event in self?.manager?.runShortcut(event) ?? false }
+        view.onMenu = { [weak self] in
+            guard let self else { return nil }
+            return self.manager?.menu(for: self)
         }
         applyTheme(TerminalTheme.current(for: NSApp.effectiveAppearance))
         view.getTerminal().setCursorStyle(cursor.style)
@@ -925,6 +943,18 @@ final class TerminalSession: Identifiable {
     }
 }
 
+// MARK: - Tab
+
+/// A terminal tab: one terminal, or several panes sharing its room (#121).
+struct TerminalTab: Identifiable, Equatable {
+    let id = UUID()
+    /// The project the tab belongs to; nil for a tab opened in the home folder.
+    let projectID: UUID?
+    var panes: PaneTree<TerminalSession.ID>
+    /// The pane used last: what the tab goes by in the list, and where commands go while the keyboard is elsewhere.
+    var active: TerminalSession.ID
+}
+
 // MARK: - Manager
 
 /// Every open terminal tab, and the panel that shows one of them beside the list of them all.
@@ -937,12 +967,10 @@ final class TerminalManager {
     /// How long the panel takes to fill the window, and to go back.
     static let maximizeDuration = 0.28
 
-    var sessions: [TerminalSession] = [] {
-        didSet {
-            updatePolling()
-            saveTabs()
-        }
-    }
+    /// Every terminal there is: each the only pane of its tab, or one of several (#121).
+    private(set) var sessions: [TerminalSession] = []
+    /// The tabs, in the order they were opened.
+    private(set) var openTabs: [TerminalTab] = []
     var isVisible = false {
         didSet {
             guard isVisible != oldValue else { return }
@@ -961,7 +989,7 @@ final class TerminalManager {
     /// The terminal that has keyboard focus, if one does.
     var focusedID: UUID?
     /// The tab picked last, in the list or by typing in it.
-    private(set) var selectedID: UUID?
+    private(set) var selectedID: TerminalTab.ID?
     /// The project that was current when a tab of no project was picked: outside the maximized panel, that tab shows
     /// while this project is current.
     private var homeTabProjectID: UUID?
@@ -970,16 +998,26 @@ final class TerminalManager {
     private(set) var still: Still?
 
     struct Still {
-        /// What the terminal that shows looked like when the move began.
-        var image: NSImage?
+        /// What the terminals that show looked like when the move began, and where each was.
+        var panes: [Pane]
+        /// The dividers between them.
+        var lines: [CGRect]
         /// The panel is laid out maximized, as it ends up when growing.
         var maximized: Bool
         /// Where it is: the whole window, or its place in the plan.
         var grown: Bool
+
+        struct Pane {
+            var image: NSImage
+            var origin: CGPoint
+            var dimmed: Bool
+        }
     }
+    /// How big the room is that the panes of the tab on screen share.
+    @ObservationIgnored var paneArea = CGSize(width: 900, height: 600)
 
     @ObservationIgnored weak var store: AppStore?
-    @ObservationIgnored private var lastActive: [UUID: UUID] = [:]
+    @ObservationIgnored private var lastActive: [UUID: TerminalTab.ID] = [:]
     /// Tabs open when DiffCode last quit (#88), each opened again the first time its project's terminal shows, so
     /// projects not looked at start no shell.
     @ObservationIgnored var pendingTabs: [SavedTerminalTab] = []
@@ -1001,11 +1039,19 @@ final class TerminalManager {
 
     func session(_ id: UUID) -> TerminalSession? { sessions.first { $0.id == id } }
 
+    func tab(_ id: TerminalTab.ID) -> TerminalTab? { openTabs.first { $0.id == id } }
+
+    /// The tab a terminal is in.
+    func tab(of session: TerminalSession) -> TerminalTab? { openTabs.first { $0.panes.contains(session.id) } }
+
+    /// A tab's terminals, from the left and the top.
+    func panes(of tab: TerminalTab) -> [TerminalSession] { tab.panes.panes.compactMap(session) }
+
     /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
     /// they were opened.
-    var tabs: [TerminalSession] {
+    var tabs: [TerminalTab] {
         let order = Dictionary((store?.projects ?? []).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return sessions.enumerated().sorted { a, b in
+        return openTabs.enumerated().sorted { a, b in
             let first = a.element.projectID.flatMap { order[$0] } ?? Int.max
             let second = b.element.projectID.flatMap { order[$0] } ?? Int.max
             return first != second ? first < second : a.offset < b.offset
@@ -1015,32 +1061,41 @@ final class TerminalManager {
     /// The tab the panel shows. Maximized, the one picked last, whatever it belongs to. Otherwise the one picked last
     /// while it belongs to the current project (a tab of no project: while the project it was picked in is current),
     /// else the current project's own.
-    func shown(in project: Project?) -> TerminalSession? {
-        let picked = selectedID.flatMap(session)
+    func shownTab(in project: Project?) -> TerminalTab? {
+        let picked = selectedID.flatMap(tab)
         if isMaximized { return picked ?? tabs.first }
         if let picked, let owner = picked.projectID ?? homeTabProjectID, owner == project?.id { return picked }
-        return project.flatMap { active(for: $0) }
+        return project.flatMap { activeTab(for: $0) }
     }
 
-    /// The terminal that commands act on in a project: the focused one, else the one last used there.
+    /// The terminal of the tab that shows; of several panes, the one used last.
+    func shown(in project: Project?) -> TerminalSession? {
+        shownTab(in: project).flatMap { session($0.active) }
+    }
+
     /// Whether the panel lists its tabs (#76). With one terminal in each project the list only repeats the sidebar's
     /// projects, so it goes; it comes back with a second terminal in a project. A home folder's tab doesn't bring it:
     /// people seldom work there. Maximized or with the sidebar hidden it always shows: there it is the way to the
     /// other tabs.
     func listShown(sidebarVisible: Bool) -> Bool {
-        guard !sessions.isEmpty else { return false }
+        guard !openTabs.isEmpty else { return false }
         if isMaximized || !sidebarVisible { return true }
         var seen = Set<Project.ID>()
-        return sessions.contains { session in
-            guard let project = session.projectID else { return false }
+        return openTabs.contains { tab in
+            guard let project = tab.projectID else { return false }
             return !seen.insert(project).inserted
         }
     }
 
+    /// The terminal that commands act on in a project: the focused one, else the one last used there.
     func active(for project: Project) -> TerminalSession? {
-        let own = sessions(for: project)
-        if let focused, focused.projectID == project.id { return focused }
-        if let id = lastActive[project.id], let session = own.first(where: { $0.id == id }) { return session }
+        activeTab(for: project).flatMap { session($0.active) }
+    }
+
+    private func activeTab(for project: Project) -> TerminalTab? {
+        if let focused, focused.projectID == project.id, let tab = tab(of: focused) { return tab }
+        let own = openTabs.filter { $0.projectID == project.id }
+        if let id = lastActive[project.id], let tab = own.first(where: { $0.id == id }) { return tab }
         return own.last
     }
 
@@ -1064,11 +1119,14 @@ final class TerminalManager {
         updatePolling()
     }
 
-    /// Remembers the tab as the one picked, and as its project's last used.
+    /// Remembers the terminal's tab as the one picked, and as its project's last used, and the terminal as the pane last
+    /// used in it.
     private func picked(_ session: TerminalSession) {
-        if selectedID != session.id { selectedID = session.id }
+        guard let index = openTabs.firstIndex(where: { $0.panes.contains(session.id) }) else { return }
+        if openTabs[index].active != session.id { openTabs[index].active = session.id }
+        if selectedID != openTabs[index].id { selectedID = openTabs[index].id }
         if let project = session.projectID {
-            lastActive[project] = session.id
+            lastActive[project] = openTabs[index].id
         } else if !isMaximized, homeTabProjectID != store?.currentProject?.id {
             homeTabProjectID = store?.currentProject?.id
         }
@@ -1077,7 +1135,7 @@ final class TerminalManager {
     /// What every tab is running is polled only while the panel is on screen; with no terminal, a hidden panel or a
     /// covered window there is nothing to look at and no timer.
     func updatePolling() {
-        let needed = isVisible && !sessions.isEmpty && store?.isWindowVisible == true
+        let needed = isVisible && !openTabs.isEmpty && store?.isWindowVisible == true
         if needed, pollTimer == nil {
             let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
             timer.tolerance = 0.5
@@ -1160,25 +1218,35 @@ final class TerminalManager {
         }
         guard !mine.isEmpty || !home.isEmpty else { return false }
         let before = selectedID
-        var active: TerminalSession?, last: TerminalSession?
-        for tab in mine {
-            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : project.url
-            guard let session = add(projectID: project.id, directory: folder, start: nil, takeFocus: false) else { continue }
-            last = session
-            if tab.active { active = session }
+        var active: TerminalTab?, last: TerminalTab?
+        for saved in mine {
+            guard let tab = reopen(saved, projectID: project.id, fallback: project.url) else { continue }
+            last = tab
+            if saved.active { active = tab }
         }
-        for tab in home {
-            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : URL(fileURLWithPath: NSHomeDirectory())
-            add(projectID: nil, directory: folder, start: nil, takeFocus: false)
-        }
+        for saved in home { _ = reopen(saved, projectID: nil, fallback: URL(fileURLWithPath: NSHomeDirectory())) }
         if let shown = active ?? last {
             lastActive[project.id] = shown.id
             selectedID = shown.id
         } else {
             selectedID = before
         }
-        saveTabs()
+        tabsChanged()
         return true
+    }
+
+    /// One tab from last time, with its panes as they were (#121); a pane whose folder is gone opens in `fallback`.
+    private func reopen(_ saved: SavedTerminalTab, projectID: UUID?, fallback: URL) -> TerminalTab? {
+        guard AppEnvironment.hasTerminal else { return nil }
+        let panes = (saved.panes ?? .pane(saved.directory)).map { folder in
+            makeSession(projectID: projectID, directory: Self.isFolder(folder) ? URL(fileURLWithPath: folder) : fallback, start: nil).id
+        }
+        let ids = panes.panes
+        let tab = TerminalTab(projectID: projectID, panes: panes, active: ids.indices.contains(saved.activePane) ? ids[saved.activePane] : ids[0])
+        openTabs.append(tab)
+        isVisible = true
+        if let session = session(tab.active) { picked(session) }
+        return tab
     }
 
     private static func isFolder(_ path: String) -> Bool {
@@ -1186,20 +1254,33 @@ final class TerminalManager {
         return !path.isEmpty && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    /// Keeps the tabs for next time (#88): every one open, in the list's order, and those not opened again yet.
+    /// Keeps the tabs for next time (#88).
     func saveTabs() {
         guard savesTabs, !quitting, let store else { return }
-        var saved: [SavedTerminalTab] = tabs.compactMap { session in
-            guard let id = session.projectID else {
-                return SavedTerminalTab(project: "", directory: session.directory.path, active: selectedID == session.id)
-            }
-            guard let project = store.project(id) else { return nil }
-            return SavedTerminalTab(project: project.key, directory: session.directory.path, active: lastActive[id] == session.id)
-        }
-        saved += pendingTabs
+        let saved = tabsToSave()
         guard store.settings.terminalTabs != saved else { return }
         store.settings.terminalTabs = saved
         store.settings.save()
+    }
+
+    /// Every tab open, in the list's order, with its panes, and those not opened again yet.
+    func tabsToSave() -> [SavedTerminalTab] {
+        guard let store else { return pendingTabs }
+        return tabs.compactMap { tab in
+            let folders = tab.panes.map { session($0)?.directory.path ?? "" }
+            let pane = tab.panes.panes.firstIndex(of: tab.active) ?? 0
+            var out = SavedTerminalTab(project: "", directory: folders.panes[pane], active: selectedID == tab.id)
+            if folders.isSplit {
+                out.panes = folders
+                out.activePane = pane
+            }
+            if let id = tab.projectID {
+                guard let project = store.project(id) else { return nil }
+                out.project = project.key
+                out.active = lastActive[id] == tab.id
+            }
+            return out
+        } + pendingTabs
     }
 
     /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false).
@@ -1219,16 +1300,30 @@ final class TerminalManager {
         guard AppEnvironment.hasTerminal else { return nil }
         // The project's tabs from last time come first, as they were (#88).
         if let projectID, let project = store?.project(projectID) { restoreTabs(for: project) }
+        let session = makeSession(projectID: projectID, directory: directory, start: start)
+        openTabs.append(TerminalTab(projectID: projectID, panes: .pane(session.id), active: session.id))
+        isVisible = true
+        picked(session)
+        tabsChanged()
+        if takeFocus { focus(session) }
+        return session
+    }
+
+    /// A terminal, not yet in a tab.
+    private func makeSession(projectID: UUID?, directory: URL, start: TerminalStart?) -> TerminalSession {
         let session = TerminalSession(projectID: projectID, directory: directory,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
                                       fontFamily: store?.settings.terminalFontFamily, start: start,
                                       shell: store?.settings.terminalShell, cursor: store?.settings.terminalCursor ?? .block)
         session.manager = self
         sessions.append(session)
-        isVisible = true
-        picked(session)
-        if takeFocus { focus(session) }
         return session
+    }
+
+    /// A tab or a pane came, went or was divided anew.
+    private func tabsChanged() {
+        updatePolling()
+        saveTabs()
     }
 
     /// ⌘T or ＋: a new tab in the current project; maximized, in the project of the tab that shows (a tab of no project
@@ -1261,7 +1356,8 @@ final class TerminalManager {
 
     /// A tab was picked in the list, by its number or by stepping. Outside the maximized panel, a tab of another project
     /// shows that project, as picking it in the sidebar would; maximized, that waits until the panel goes back.
-    func select(_ session: TerminalSession) {
+    func select(_ tab: TerminalTab) {
+        guard let session = session(tab.active) else { return }
         if !isMaximized, let id = session.projectID, id != store?.currentProject?.id, let project = store?.project(id) {
             store?.select(project)
         }
@@ -1279,8 +1375,8 @@ final class TerminalManager {
     /// Moves to the neighbouring tab in the list. Returns false when no terminal has focus.
     func cycle(_ delta: Int) -> Bool {
         guard let focused else { return false }
-        let list = tabs
-        guard list.count > 1, let index = list.firstIndex(where: { $0.id == focused.id }) else { return true }
+        let list = tabs, current = tab(of: focused)?.id
+        guard list.count > 1, let index = list.firstIndex(where: { $0.id == current }) else { return true }
         select(list[(index + delta + list.count) % list.count])
         return true
     }
@@ -1296,7 +1392,7 @@ final class TerminalManager {
         restoreTabs(for: project)
         let wasVisible = isVisible
         if shown(in: project) == nil { open(in: project, takeFocus: false) }
-        if let shown = shown(in: project) { selectedID = shown.id }
+        if let shown = shownTab(in: project) { selectedID = shown.id }
         if wasVisible {
             move(maximizing: true)
         } else {
@@ -1308,7 +1404,7 @@ final class TerminalManager {
 
     private func restore(animated: Bool) {
         guard isMaximized, let store else { return }
-        let picked = selectedID.flatMap(session)
+        let picked = selectedID.flatMap(tab).flatMap { session($0.active) }
         if let id = picked?.projectID, id != store.currentProject?.id, let project = store.project(id) {
             store.select(project)
         } else if let picked, picked.projectID == nil {
@@ -1321,7 +1417,7 @@ final class TerminalManager {
     /// Puts the panel where it ends up at once, out of sight, and moves a picture of it there from where it was.
     private func move(maximizing: Bool) {
         guard still == nil else { return }
-        still = Still(image: shown(in: store?.currentProject)?.view.still(), maximized: maximizing, grown: !maximizing)
+        still = picture(maximizing: maximizing)
         isMaximized = maximizing
         // The picture is drawn where it starts before it moves.
         DispatchQueue.main.async { [weak self] in
@@ -1333,21 +1429,136 @@ final class TerminalManager {
         }
     }
 
-    /// Closes a terminal, asking first when that would kill a running program.
-    func close(_ session: TerminalSession) {
-        guard session.hasForegroundJob, let store else {
-            remove(session)
-            return
+    /// What the panel's move shows: the terminals on screen, each where it is.
+    private func picture(maximizing: Bool) -> Still {
+        var out = Still(panes: [], lines: [], maximized: maximizing, grown: !maximizing)
+        guard let tab = shownTab(in: store?.currentProject) else { return out }
+        let layout = PaneLayout(tab.panes, in: CGRect(origin: .zero, size: paneArea))
+        let inset = TerminalContainerView.inset
+        out.lines = layout.dividers.map(\.line)
+        out.panes = layout.panes.compactMap { pane in
+            guard let image = session(pane.id)?.view.still() else { return nil }
+            return .init(image: image, origin: CGPoint(x: pane.frame.minX + inset.left, y: pane.frame.minY + inset.top),
+                         dimmed: tab.panes.isSplit && pane.id != tab.active)
         }
-        session.pollForeground()
-        store.ask(DialogRequest(style: .caution, symbol: "terminal", title: L("Close this terminal?", "关闭这个终端？"),
-                                message: L("This program is still running and will be terminated.", "这个程序仍在运行，关闭终端会终止它。"),
-                                items: [.init(title: session.processName, detail: session.directory.path, symbol: "terminal")],
-                                confirmTitle: L("Close Terminal", "关闭终端"),
-                                onConfirm: { [weak self] in self?.remove(session) }))
+        return out
     }
 
-    /// ⌘W: closes the focused terminal. Returns false when no terminal has focus.
+    // MARK: Panes (#121)
+
+    /// ⌘D and ⇧⌘D, or the right-click menu: divides the terminal that has the keyboard (else the one used last) in two
+    /// halves, side by side or one above the other. The new one starts in the same folder and takes the keyboard.
+    @discardableResult
+    func split(_ axis: PaneAxis) -> TerminalSession? {
+        guard AppEnvironment.hasTerminal, still == nil, let session = focused ?? shown(in: store?.currentProject),
+              let index = openTabs.firstIndex(where: { $0.panes.contains(session.id) }) else { return nil }
+        if let container = session.view.superview, container.window != nil, !PaneLayout<UUID>.canSplit(container.bounds.size, axis) {
+            store?.showToast(L("There is no room for another pane here", "这里放不下更多分屏了"))
+            return nil
+        }
+        let new = makeSession(projectID: session.projectID, directory: session.directory, start: nil)
+        openTabs[index].panes = openTabs[index].panes.splitting(session.id, axis, with: new.id)
+        isVisible = true
+        focus(new)
+        tabsChanged()
+        return new
+    }
+
+    /// Whether the tab that has the keyboard has panes to move between.
+    var canMoveBetweenPanes: Bool { focused.flatMap { tab(of: $0) }?.panes.isSplit == true }
+
+    /// The keyboard goes to the pane on that side of the one that has it, if there is one.
+    func moveFocus(_ direction: PaneDirection) {
+        guard let session = focused ?? shown(in: store?.currentProject), let tab = tab(of: session) else { return }
+        let layout = PaneLayout(tab.panes, in: CGRect(origin: .zero, size: paneArea))
+        if let next = layout.neighbor(of: session.id, direction).flatMap(self.session) { focus(next) }
+    }
+
+    /// The keyboard goes to the tab's next pane, or the one before, around the ends.
+    func stepPane(_ delta: Int) {
+        guard let session = focused ?? shown(in: store?.currentProject), let tab = tab(of: session),
+              let next = tab.panes.pane(after: session.id, by: delta).flatMap(self.session) else { return }
+        focus(next)
+    }
+
+    /// A divider between two panes was dragged.
+    func setPaneRatio(_ ratio: Double, at path: [Bool], in id: TerminalTab.ID) {
+        guard let index = openTabs.firstIndex(where: { $0.id == id }) else { return }
+        openTabs[index].panes = openTabs[index].panes.settingRatio(ratio, at: path[...])
+    }
+
+    /// Runs the command a key stands for while a terminal has the keyboard. These come before the menus', so ⌘D divides a
+    /// terminal, and shows the diff anywhere else.
+    func runShortcut(_ event: NSEvent) -> Bool {
+        guard let store, let key = KeyLabel.key(of: event) else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard !modifiers.isEmpty || key.unicodeScalars.first.map({ $0.value >= 0xF700 }) == true,
+              let command = store.commands.first(where: { $0.inTerminal && $0.matches(key: key, modifiers: modifiers) }),
+              command.isEnabled?() != false else { return false }
+        command.action()
+        return true
+    }
+
+    /// The menu of a right click in a terminal.
+    func menu(for session: TerminalSession) -> NSMenu? {
+        guard let store else { return nil }
+        let commands = store.commands
+        let menu = NSMenu()
+        func add(_ title: String, _ id: String? = nil, key: String = "", modifiers: NSEvent.ModifierFlags = [], _ action: @escaping () -> Void) {
+            let command = id.flatMap { id in commands.first { $0.id == id } }
+            menu.addItem(ClosureMenuItem(title, key: command?.key ?? key, modifiers: command?.modifiers ?? modifiers, handler: action))
+        }
+        // The Edit menu's own actions: the terminal says whether it can do them.
+        for (title, action, key) in [(L("Copy", "复制"), #selector(NSText.copy(_:)), "c"), (L("Paste", "粘贴"), #selector(NSText.paste(_:)), "v")] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = session.view
+        }
+        menu.addItem(.separator())
+        add(L("Split Right", "向右分屏"), "term.splitRight") { [weak self] in self?.split(.row) }
+        add(L("Split Down", "向下分屏"), "term.splitDown") { [weak self] in self?.split(.column) }
+        menu.addItem(.separator())
+        add(L("New Terminal Tab", "新建终端标签"), "term.new") { [weak self] in self?.newTab() }
+        add(L("Clear", "清屏"), key: "k", modifiers: .command) { [weak self] in self?.clearFocused() }
+        menu.addItem(.separator())
+        let tab = tab(of: session), several = tab?.panes.isSplit == true
+        if several { add(L("Close This Pane", "关闭这个分屏"), key: "w", modifiers: .command) { [weak self] in self?.close(session) } }
+        add(L("Close Terminal Tab", "关闭终端标签"), key: several ? "" : "w", modifiers: .command) { [weak self] in
+            if let tab { self?.close(tab) }
+        }
+        return menu
+    }
+
+    // MARK: Closing
+
+    /// Closes a terminal, and its tab if it was the only one there, asking first when that would kill a running program.
+    func close(_ session: TerminalSession) {
+        close([session]) { [weak self] in self?.remove(session) }
+    }
+
+    /// Closes a tab with every pane in it, asking first when programs are running there.
+    func close(_ tab: TerminalTab) {
+        close(panes(of: tab)) { [weak self] in
+            guard let self, let tab = self.tab(tab.id) else { return }
+            self.panes(of: tab).forEach { $0.terminate() }
+            self.drop(tab)
+        }
+    }
+
+    private func close(_ closing: [TerminalSession], _ remove: @escaping () -> Void) {
+        let busy = closing.filter(\.hasForegroundJob)
+        guard !busy.isEmpty, let store else { return remove() }
+        busy.forEach { $0.pollForeground() }
+        let one = busy.count == 1
+        store.ask(DialogRequest(style: .caution, symbol: "terminal",
+                                title: closing.count == 1 ? L("Close this terminal?", "关闭这个终端？")
+                                                          : L("Close this tab with its \(closing.count) panes?", "关闭这个标签和里面的 \(closing.count) 个分屏？"),
+                                message: one ? L("This program is still running and will be terminated.", "这个程序仍在运行，关闭终端会终止它。")
+                                             : L("These programs are still running and will be terminated.", "这些程序仍在运行，关闭终端会终止它们。"),
+                                items: busy.map { .init(title: $0.processName, detail: $0.directory.path, symbol: "terminal") },
+                                confirmTitle: L("Close Terminal", "关闭终端"),
+                                onConfirm: remove))
+    }
+
+    /// ⌘W: closes the focused terminal, one pane of its tab or the whole of it. Returns false when no terminal has focus.
     func closeFocused() -> Bool {
         guard let focused else { return false }
         close(focused)
@@ -1383,21 +1594,36 @@ final class TerminalManager {
         sessionEnded(session)
     }
 
-    /// The shell exited, or the terminal was closed: drop the tab and pass focus on. Maximized, to the tab below it in
-    /// the list (above, for the last); otherwise to the project's next tab. With none the panel stays, empty for this
-    /// project, while other projects' tabs are in its list (#75), and goes with the last tab.
+    /// The shell exited, or the terminal was closed: its pane goes, the one beside it gets the room and the keyboard; with
+    /// the last pane, the tab goes.
     func sessionEnded(_ session: TerminalSession) {
-        guard let index = sessions.firstIndex(where: { $0.id == session.id }) else { return }
+        guard let index = openTabs.firstIndex(where: { $0.panes.contains(session.id) }) else { return }
+        guard let rest = openTabs[index].panes.removing(session.id) else { return drop(openTabs[index]) }
+        let wasFocused = focusedID == session.id
+        openTabs[index].panes = rest.tree
+        if openTabs[index].active == session.id { openTabs[index].active = rest.next }
+        let next = self.session(openTabs[index].active)
+        sessions.removeAll { $0.id == session.id }
+        tabsChanged()
+        if wasFocused, let next { focus(next) }
+    }
+
+    /// Drops a tab whose terminals have ended and passes focus on. Maximized, to the tab below it in the list (above, for
+    /// the last); otherwise to the project's next tab. With none the panel stays, empty for this project, while other
+    /// projects' tabs are in its list (#75), and goes with the last tab.
+    private func drop(_ tab: TerminalTab) {
         let before = tabs
         let current = store?.currentProject
-        let wasShown = shown(in: current)?.id == session.id
-        let wasFocused = focusedID == session.id
-        sessions.remove(at: index)
-        if let project = session.projectID, lastActive[project] == session.id { lastActive[project] = nil }
-        if selectedID == session.id { selectedID = nil }
+        let wasShown = shownTab(in: current)?.id == tab.id
+        let wasFocused = focusedID.map(tab.panes.contains) ?? false
+        openTabs.removeAll { $0.id == tab.id }
+        sessions.removeAll { tab.panes.contains($0.id) }
+        if let project = tab.projectID, lastActive[project] == tab.id { lastActive[project] = nil }
+        if selectedID == tab.id { selectedID = nil }
+        tabsChanged()
         guard let store else { return }
         if isMaximized {
-            guard !sessions.isEmpty else {
+            guard !openTabs.isEmpty else {
                 isMaximized = false
                 isVisible = false
                 store.ensureSomethingShows()
@@ -1406,17 +1632,17 @@ final class TerminalManager {
             }
             guard wasShown else { return }
             let after = tabs
-            let place = before.firstIndex { $0.id == session.id } ?? 0
+            let place = before.firstIndex { $0.id == tab.id } ?? 0
             let next = after[min(place, after.count - 1)]
             selectedID = next.id
-            if wasFocused { focus(next) }
+            if wasFocused, let session = session(next.active) { focus(session) }
             return
         }
         guard wasShown else { return }
-        if let current, let next = active(for: current) {
+        if let current, let next = activeTab(for: current) {
             selectedID = next.id
-            if wasFocused { focus(next) }
-        } else if !sessions.isEmpty {
+            if wasFocused, let session = session(next.active) { focus(session) }
+        } else if !openTabs.isEmpty {
             // Only the tab closed goes: the list keeps the others, and the panel offers a new tab here.
             if wasFocused { store.focusAfterHiding() }
         } else {
@@ -1429,13 +1655,13 @@ final class TerminalManager {
 
     func removeAll(for project: Project) {
         pendingTabs.removeAll { $0.project == project.key }
-        for session in sessions(for: project) {
-            session.terminate()
-            sessions.removeAll { $0.id == session.id }
-            if selectedID == session.id { selectedID = nil }
-        }
+        sessions(for: project).forEach { $0.terminate() }
+        openTabs.removeAll { $0.projectID == project.id }
+        sessions.removeAll { $0.projectID == project.id }
+        if let id = selectedID, tab(id) == nil { selectedID = nil }
         lastActive[project.id] = nil
-        if isMaximized, sessions.isEmpty {
+        tabsChanged()
+        if isMaximized, openTabs.isEmpty {
             isMaximized = false
             isVisible = false
         }

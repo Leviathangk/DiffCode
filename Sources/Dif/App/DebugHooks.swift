@@ -530,6 +530,46 @@ enum DebugHooks {
         case "termlist":
             FileHandle.standardError.write(Data("termlist: shown=\(store.terminals.listShown(sidebarVisible: store.sidebarVisible)) visible=\(store.terminals.isVisible)\n".utf8))
         case "termmax": store.terminals.toggleMaximized()
+        case "termsplit": store.terminals.split(argument == "down" ? .column : .row) // "termsplit:right|down" (#121)
+        case "termpanes":
+            // Each pane of the tab that shows: its place, its terminal's size, "*" the one used last, "!" the keyboard there;
+            // then the dividers, in window points from the top-left, for "termdrag".
+            let manager = store.terminals
+            guard let tab = manager.shownTab(in: store.currentProject) else { break }
+            let layout = PaneLayout(tab.panes, in: CGRect(origin: .zero, size: manager.paneArea))
+            var origin = CGPoint.zero
+            if let first = layout.panes.first, let box = manager.session(first.id)?.view.superview, let height = store.window?.contentView?.bounds.height {
+                let frame = box.convert(box.bounds, to: nil)
+                origin = CGPoint(x: frame.minX - first.frame.minX, y: height - frame.maxY - first.frame.minY)
+            }
+            let lines = layout.panes.compactMap { pane -> String? in
+                guard let session = manager.session(pane.id) else { return nil }
+                let terminal = session.view.getTerminal()
+                return (pane.id == tab.active ? "*" : "") + (pane.id == manager.focusedID ? "!" : "")
+                    + "\(Int(pane.frame.minX)),\(Int(pane.frame.minY)) \(Int(pane.frame.width))x\(Int(pane.frame.height)) \(terminal.cols)x\(terminal.rows) alpha=\(session.view.alphaValue) \(session.directory.lastPathComponent)"
+            }
+            let dividers = layout.dividers.map { "\(Int(origin.x + $0.line.midX)),\(Int(origin.y + $0.line.midY))" }
+            FileHandle.standardError.write(Data("termpanes: \(lines.joined(separator: " | ")) dividers: \(dividers.joined(separator: " "))\n".utf8))
+        case "termdrag", "termmenu":
+            // "termdrag:x1,y1,x2,y2": a drag in window points from the top-left (a pane's divider, a selection);
+            // "termmenu:x,y": the titles of the menu a right click there opens.
+            let v = argument.split(separator: ",").compactMap { Double($0) }
+            guard v.count >= 2, let window = store.window, let height = window.contentView?.bounds.height else { break }
+            func event(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: height - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            }
+            if parts[0] == "termmenu" {
+                guard let click = event(.rightMouseDown, v[0], v[1]), let content = window.contentView?.superview,
+                      let hit = content.hitTest(content.convert(click.locationInWindow, from: nil)) else { break }
+                let items = hit.menu(for: click)?.items.map { $0.isSeparatorItem ? "-" : "\($0.title) [\(KeyLabel.describe(key: $0.keyEquivalent, modifiers: $0.keyEquivalentModifierMask))]" } ?? []
+                FileHandle.standardError.write(Data("termmenu \(type(of: hit)): \(items.joined(separator: ", "))\n".utf8))
+            } else if v.count == 4 {
+                for e in [event(.leftMouseDown, v[0], v[1]), event(.leftMouseDragged, (v[0] + v[2]) / 2, (v[1] + v[3]) / 2),
+                          event(.leftMouseDragged, v[2], v[3]), event(.leftMouseUp, v[2], v[3])].compactMap({ $0 }) {
+                    NSApp.postEvent(e, atStart: false)
+                }
+            }
         case "termmaxframes":
             // "termmaxframes:/dir/prefix": maximizes (or restores) and captures the window as the panel grows, with the
             // shown terminal's size at each moment, so the animation and the single resize at its end can be checked.
@@ -560,10 +600,10 @@ enum DebugHooks {
         case "tabs":
             // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
             let manager = store.terminals
-            let shown = manager.shown(in: store.currentProject)
-            let list = manager.tabs.map { session -> String in
-                let owner = session.projectID.flatMap { store.project($0)?.name } ?? "~"
-                return (session.id == shown?.id ? "*" : "") + owner + (session.id == manager.focusedID ? "(focus)" : "")
+            let shown = manager.shown(in: store.currentProject), shownTab = manager.shownTab(in: store.currentProject)
+            let list = manager.tabs.map { tab -> String in
+                let owner = tab.projectID.flatMap { store.project($0)?.name } ?? "~"
+                return (tab.id == shownTab?.id ? "*" : "") + owner + (manager.focusedID.map(tab.panes.contains) == true ? "(focus)" : "")
             }
             let size = shown.map { "\($0.view.getTerminal().cols)x\($0.view.getTerminal().rows)" } ?? "-"
             let responder = store.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-"

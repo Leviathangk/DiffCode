@@ -111,13 +111,15 @@ impl App {
         self.settings.shortcuts.iter().any(|(i, _)| i == id)
     }
 
-    /// Gives a command a shortcut, or none, and takes the key from any other command that had it, saying which.
+    /// Gives a command a shortcut, or none, and takes the key from any other command that had it, saying which. A command
+    /// that counts only in a terminal and one that doesn't can have the same key (#121).
     pub fn set_shortcut(&mut self, id: &str, shortcut: Option<Shortcut>) {
         let defaults = default_commands(self);
         let current = commands(self);
         let mut taken = Vec::new();
         if let Some(s) = shortcut {
-            for c in current.iter().filter(|c| c.id != id && !c.fixed() && c.matches(s.key, s.mods)) {
+            let in_terminal = defaults.iter().any(|c| c.id == id && c.in_terminal);
+            for c in current.iter().filter(|c| c.id != id && !c.fixed() && c.in_terminal == in_terminal && c.matches(s.key, s.mods)) {
                 let rest = [c.shortcut, c.also].into_iter().flatten().find(|k| *k != s);
                 put(&mut self.settings.shortcuts, &defaults, c.id, rest);
                 taken.push(c.title.replace('…', ""));
@@ -257,6 +259,32 @@ mod tests {
         let text = "\u{feff}# notes\nnot.here=Ctrl+J\ngit.commit=Hyper+K\ngit.commit=ctrl+j\n\nview.log = F9\nview.log=f8\n";
         let got = parse_keymap(text, &["git.commit", "view.log"]);
         assert_eq!(got, vec![("git.commit".to_string(), "Ctrl+J".to_string()), ("view.log".to_string(), "F8".to_string())]);
+    }
+
+    /// The panes' keys (#121) count only in a terminal, so they share one with a command that counts elsewhere, and take
+    /// it only from each other.
+    #[test]
+    fn a_key_for_terminals_leaves_the_same_key_elsewhere_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(crate::app::settings::Settings::load(&dir.path().join("settings.ini")));
+        assert_eq!(app.shortcut_label("term.splitRight"), "Alt+Shift+=");
+        assert_eq!(app.shortcut_label("term.paneLeft"), "Alt+Shift+←");
+        let ctrl_d = shortcut(Key::Char('d'), true, false, false);
+        app.set_shortcut("term.splitRight", Some(ctrl_d));
+        assert_eq!(app.shortcut_label("term.splitRight"), "Ctrl+D");
+        assert_eq!(app.shortcut_label("nav.showDiff"), "Ctrl+D");
+        app.set_shortcut("term.splitDown", Some(ctrl_d));
+        assert_eq!(app.shortcut_label("term.splitRight"), "");
+        assert_eq!(app.shortcut_label("nav.showDiff"), "Ctrl+D");
+        // As they come, no two commands that count in the same place have the same key.
+        app.settings.shortcuts.clear();
+        let list = commands(&app);
+        for (i, c) in list.iter().enumerate() {
+            for other in list[i + 1..].iter().filter(|o| o.in_terminal == c.in_terminal) {
+                let same = [c.shortcut, c.also].into_iter().flatten().any(|k| other.matches(k.key, k.mods));
+                assert!(!same, "{} and {}", c.id, other.id);
+            }
+        }
     }
 
     #[test]

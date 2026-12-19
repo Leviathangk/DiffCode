@@ -13,6 +13,7 @@ use crate::core::git_flow::Kind;
 use crate::core::lang::l;
 use crate::icons::Icon;
 use crate::input::{Event, Key, Modifiers};
+use crate::pane_tree::{PaneAxis, PaneDirection};
 use crate::ui::Ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,12 +153,15 @@ pub struct Command {
     /// Shown instead of the shortcut's own label, for keys handled elsewhere (double Shift, Delete in a list).
     pub label: Option<String>,
     pub separator_before: bool,
+    /// Its key counts only while a terminal has the keyboard, and there comes before the program's and any other
+    /// command's (the panes', #121).
+    pub in_terminal: bool,
     pub action: fn(&mut App),
 }
 
 impl Command {
     fn new(id: &'static str, title: String, icon: Icon, group: Group, action: fn(&mut App)) -> Self {
-        Command { id, title, icon, group, shortcut: None, also: None, label: None, separator_before: false, action }
+        Command { id, title, icon, group, shortcut: None, also: None, label: None, separator_before: false, in_terminal: false, action }
     }
 
     fn key(mut self, key: Key, mods: Modifiers) -> Self {
@@ -177,6 +181,11 @@ impl Command {
 
     fn sep(mut self) -> Self {
         self.separator_before = true;
+        self
+    }
+
+    fn in_terminal(mut self) -> Self {
+        self.in_terminal = true;
         self
     }
 
@@ -209,6 +218,7 @@ const ALT: Modifiers = mods(false, true, false);
 const SHIFT: Modifiers = mods(false, false, true);
 const CTRL_SHIFT: Modifiers = mods(true, false, true);
 const CTRL_ALT: Modifiers = mods(true, true, false);
+const ALT_SHIFT: Modifiers = mods(false, true, true);
 const CTRL_ALT_SHIFT: Modifiers = mods(true, true, true);
 const NONE: Modifiers = mods(false, false, false);
 
@@ -446,6 +456,45 @@ pub fn default_commands(app: &App) -> Vec<Command> {
                 a.cycle_terminal(-1);
             })
             .label(if cfg!(target_os = "linux") { "Ctrl+PgUp" } else { "Ctrl+Shift+Tab" }),
+            // Panes of a tab (#121), divided with Windows Terminal's keys, which Linux names by what Shift types. Its
+            // Alt+arrows between panes walk the tabs here already, so Shift goes with them.
+            Command::new("term.splitRight", l("Split Terminal Right", "终端向右分屏"), Icon::SplitVertical, Terminal, |a| {
+                a.split_terminal(PaneAxis::Row);
+            })
+            .key(Char('='), ALT_SHIFT)
+            .also(Char('+'), ALT_SHIFT)
+            .in_terminal()
+            .sep(),
+            Command::new("term.splitDown", l("Split Terminal Down", "终端向下分屏"), Icon::SplitHorizontal, Terminal, |a| {
+                a.split_terminal(PaneAxis::Column);
+            })
+            .key(Char('-'), ALT_SHIFT)
+            .also(Char('_'), ALT_SHIFT)
+            .in_terminal(),
+            Command::new("term.paneLeft", l("Go to Terminal Pane on the Left", "切到左边的终端分屏"), Icon::ArrowLeft, Terminal, |a| {
+                a.move_terminal_focus(PaneDirection::Left)
+            })
+            .key(Key::Left, ALT_SHIFT)
+            .in_terminal(),
+            Command::new("term.paneRight", l("Go to Terminal Pane on the Right", "切到右边的终端分屏"), Icon::ArrowRight, Terminal, |a| {
+                a.move_terminal_focus(PaneDirection::Right)
+            })
+            .key(Key::Right, ALT_SHIFT)
+            .in_terminal(),
+            Command::new("term.paneUp", l("Go to Terminal Pane Above", "切到上边的终端分屏"), Icon::ArrowUp, Terminal, |a| {
+                a.move_terminal_focus(PaneDirection::Up)
+            })
+            .key(Key::Up, ALT_SHIFT)
+            .in_terminal(),
+            Command::new("term.paneDown", l("Go to Terminal Pane Below", "切到下边的终端分屏"), Icon::ArrowDown, Terminal, |a| {
+                a.move_terminal_focus(PaneDirection::Down)
+            })
+            .key(Key::Down, ALT_SHIFT)
+            .in_terminal(),
+            Command::new("term.nextPane", l("Next Terminal Pane", "下一个终端分屏"), Icon::ArrowRight, Terminal, |a| a.step_terminal_pane(1))
+                .in_terminal(),
+            Command::new("term.prevPane", l("Previous Terminal Pane", "上一个终端分屏"), Icon::ArrowLeft, Terminal, |a| a.step_terminal_pane(-1))
+                .in_terminal(),
             Command::new("term.focus", l("Focus Terminal", "聚焦终端"), Icon::WindowConsole, Terminal, |a| a.focus_terminal()),
             Command::new("term.editScripts", l("Edit Project Scripts…", "编辑项目脚本…"), Icon::Play, Terminal, |a| a.edit_current_scripts()),
             Command::new("term.insertPath", l("Insert File Path into Terminal", "把当前文件路径插入终端"), Icon::TextExpand, Terminal, |a| {
@@ -455,7 +504,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             // No key of its own: in a terminal, Ctrl+K belongs to the shell (delete to the end of the line) and Ctrl+L
             // clears the screen there already, as in Windows Terminal.
             Command::new("term.clear", l("Clear Terminal", "清空终端"), Icon::Dismiss, Terminal, |a| a.clear_terminal()).sep(),
-            Command::new("term.close", l("Close Terminal Tab", "关闭终端标签"), Icon::DismissCircle, Terminal, |a| a.close_terminal()).label("Ctrl+Shift+W"),
+            Command::new("term.close", l("Close Terminal Pane or Tab", "关闭终端分屏或标签"), Icon::DismissCircle, Terminal, |a| a.close_terminal())
+                .label("Ctrl+Shift+W"),
         ]);
     } else {
         list.retain(|c| c.id != "view.terminal");
@@ -479,6 +529,7 @@ fn ready(app: &App, id: &str) -> bool {
         "nav.nextTab" | "nav.prevTab" => app.uses_tabs(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
         "view.closeFile" => app.viewer.request.is_some(),
+        "term.paneLeft" | "term.paneRight" | "term.paneUp" | "term.paneDown" | "term.nextPane" | "term.prevPane" => app.can_move_between_panes(),
         // Code folds where code shows: not in Markdown shown only as it reads.
         "view.foldBlock" | "view.unfoldBlock" | "view.foldAll" | "view.unfoldAll" => {
             app.viewer.canvas.can_fold_code() && app.viewer.markdown_mode != Some(crate::markdown::MarkdownMode::Rendered)
@@ -575,6 +626,19 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
             }
             return;
         }
+        // The panes' keys (#121), before the program in the terminal sees them.
+        _ if app.terminal_has_focus() && (!mods.none() || matches!(key, Key::F(_))) => {
+            let found = commands(app).into_iter().find(|c| c.in_terminal && c.matches(key, mods) && ready(app, c.id));
+            if let Some(command) = found {
+                ui.consume();
+                app.note_action(command.id);
+                (command.action)(app);
+                return;
+            }
+            if terminal_keeps(key, mods) {
+                return;
+            }
+        }
         // A terminal takes typing, Ctrl+letters and F-keys for its program; Alt with a digit, an arrow or an F-key,
         // and Ctrl+Shift or Ctrl+Alt chords still reach DiffCode (Ctrl+Shift+C and V copy and paste in the terminal).
         _ if app.terminal_has_focus() && terminal_keeps(key, mods) => return,
@@ -587,7 +651,7 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         _ => {}
     }
     let list = commands(app);
-    let Some(command) = list.iter().find(|c| c.matches(key, mods)) else { return };
+    let Some(command) = list.iter().find(|c| !c.in_terminal && c.matches(key, mods)) else { return };
     if !ready(app, command.id) {
         return;
     }

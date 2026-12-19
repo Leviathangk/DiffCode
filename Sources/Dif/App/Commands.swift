@@ -47,6 +47,9 @@ struct AppCommand: Identifiable {
     /// The submenu of its group's menu it goes in ("Git Flow"), under `menuTitle` there.
     var submenu: String?
     var menuTitle: String?
+    /// Its key counts only while a terminal has the keyboard, and there comes before another command's: ⌘D divides a
+    /// terminal, and shows the diff anywhere else (#121).
+    var inTerminal = false
     /// Whether the command can run now; its key goes on to the view with the keyboard while it cannot.
     var isEnabled: (() -> Bool)?
     let action: () -> Void
@@ -70,6 +73,8 @@ enum KeyLabel {
 
     static let leftArrow = String(UnicodeScalar(UInt32(NSLeftArrowFunctionKey))!)
     static let rightArrow = String(UnicodeScalar(UInt32(NSRightArrowFunctionKey))!)
+    static let upArrow = String(UnicodeScalar(UInt32(NSUpArrowFunctionKey))!)
+    static let downArrow = String(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!)
 
     static func describe(key: String, modifiers: NSEvent.ModifierFlags) -> String {
         guard let scalar = key.unicodeScalars.first else { return "" }
@@ -135,6 +140,16 @@ enum KeyLabel {
 }
 
 extension AppStore {
+    /// A way to another pane of the terminal's tab, in the menu's submenu of them.
+    private func paneCommand(_ id: String, _ title: String, _ menuTitle: String, _ symbol: String, _ key: String,
+                             _ modifiers: NSEvent.ModifierFlags, _ action: @escaping (TerminalManager) -> Void) -> AppCommand {
+        AppCommand(id: id, title: title, symbol: symbol, group: .terminal, key: key, modifiers: modifiers,
+                   submenu: L("Go to Pane", "切换分屏"), menuTitle: menuTitle, inTerminal: true,
+                   isEnabled: { [weak self] in self?.terminals.canMoveBetweenPanes == true }) { [weak self] in
+            if let self { action(self.terminals) }
+        }
+    }
+
     /// Every command, with the user's own shortcuts (#74) in place of the defaults.
     var commands: [AppCommand] { Keymap.apply(settings.shortcuts, to: defaultCommands) }
 
@@ -421,6 +436,25 @@ extension AppStore {
                        shortcutLabel: "⌃⇥") { [weak self] in _ = self?.terminals.cycle(1) },
             AppCommand(id: "term.prevTab", title: L("Previous Terminal Tab", "上一个终端标签"), symbol: "chevron.up", group: .terminal,
                        shortcutLabel: "⌃⇧⇥") { [weak self] in _ = self?.terminals.cycle(-1) },
+            // Panes of a tab (#121), with iTerm2's keys; ⌥⌘ with the arrows, its way between panes, switches project tabs here.
+            AppCommand(id: "term.splitRight", title: L("Split Terminal Right", "终端向右分屏"), symbol: "rectangle.split.2x1", group: .terminal,
+                       key: "d", modifiers: .command, separatorBefore: true, inTerminal: true,
+                       isEnabled: { [weak self] in self?.terminals.focusedID != nil }) { [weak self] in self?.terminals.split(.row) },
+            AppCommand(id: "term.splitDown", title: L("Split Terminal Down", "终端向下分屏"), symbol: "rectangle.split.1x2", group: .terminal,
+                       key: "d", modifiers: [.command, .shift], inTerminal: true,
+                       isEnabled: { [weak self] in self?.terminals.focusedID != nil }) { [weak self] in self?.terminals.split(.column) },
+            paneCommand("term.paneLeft", L("Go to Terminal Pane on the Left", "切到左边的终端分屏"), L("Left", "左边"), "arrow.left",
+                        KeyLabel.leftArrow, [.control, .command]) { $0.moveFocus(.left) },
+            paneCommand("term.paneRight", L("Go to Terminal Pane on the Right", "切到右边的终端分屏"), L("Right", "右边"), "arrow.right",
+                        KeyLabel.rightArrow, [.control, .command]) { $0.moveFocus(.right) },
+            paneCommand("term.paneUp", L("Go to Terminal Pane Above", "切到上边的终端分屏"), L("Above", "上边"), "arrow.up",
+                        KeyLabel.upArrow, [.control, .command]) { $0.moveFocus(.up) },
+            paneCommand("term.paneDown", L("Go to Terminal Pane Below", "切到下边的终端分屏"), L("Below", "下边"), "arrow.down",
+                        KeyLabel.downArrow, [.control, .command]) { $0.moveFocus(.down) },
+            paneCommand("term.nextPane", L("Next Terminal Pane", "下一个终端分屏"), L("Next", "下一个"), "chevron.forward.square",
+                        "]", .command) { $0.stepPane(1) },
+            paneCommand("term.prevPane", L("Previous Terminal Pane", "上一个终端分屏"), L("Previous", "上一个"), "chevron.backward.square",
+                        "[", .command) { $0.stepPane(-1) },
             AppCommand(id: "term.focus", title: L("Focus Terminal", "聚焦终端"), symbol: "terminal", group: .terminal) { [weak self] in
                 self?.terminals.focusActive()
             },
@@ -437,7 +471,7 @@ extension AppStore {
             // ⌘K belongs to Commit; with a terminal focused, Commit hands it to the terminal.
             AppCommand(id: "term.clear", title: L("Clear Terminal", "清空终端"), symbol: "clear", group: .terminal,
                        shortcutLabel: "⌘K", separatorBefore: true) { [weak self] in self?.terminals.clearFocused() },
-            AppCommand(id: "term.close", title: L("Close Terminal Tab", "关闭终端标签"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
+            AppCommand(id: "term.close", title: L("Close Terminal Pane or Tab", "关闭终端分屏或标签"), symbol: "xmark.rectangle", group: .terminal) { [weak self] in
                 _ = self?.terminals.closeFocused()
             },
         ]

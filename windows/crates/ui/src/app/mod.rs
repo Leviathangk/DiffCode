@@ -3153,7 +3153,8 @@ impl Program for App {
             self.settings.terminal_visible = self.terminals.visible;
             self.settings.save();
         }
-        if !self.closing && self.single.is_none() {
+        // A divider between panes is saved where it is let go.
+        if !self.closing && self.single.is_none() && !self.terminals.dragging_divider {
             let tabs = Some(self.terminal_tabs_to_save());
             if tabs != self.settings.terminal_tabs {
                 self.settings.terminal_tabs = tabs;

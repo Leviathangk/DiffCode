@@ -463,22 +463,39 @@ final class Settings {
 }
 
 /// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its key; empty for a tab of the
-/// home folder), the folder it was opened in, and whether it was the one last used there.
+/// home folder), the folder it was opened in, and whether it was the one last used there. One divided into panes (#121)
+/// has their layout too, with each pane's folder, and which was used last; `directory` is then that pane's.
 struct SavedTerminalTab: Equatable {
     var project: String
     var directory: String
     var active: Bool
+    /// nil for a tab of one pane, as every tab was before there were panes.
+    var panes: PaneTree<String>?
+    var activePane = 0
 
-    init(project: String, directory: String, active: Bool) {
+    init(project: String, directory: String, active: Bool, panes: PaneTree<String>? = nil, activePane: Int = 0) {
         self.project = project
         self.directory = directory
         self.active = active
+        self.panes = panes
+        self.activePane = activePane
     }
 
     init?(plist: [String: Any]) {
         guard let project = plist["project"] as? String, let directory = plist["directory"] as? String else { return nil }
         self.init(project: project, directory: directory, active: plist["active"] as? Bool ?? false)
+        if let words = plist["panes"] as? [String], let panes = PaneTree(encoded: words), panes.isSplit {
+            self.panes = panes
+            activePane = plist["pane"] as? Int ?? 0
+        }
     }
 
-    var plist: [String: Any] { ["project": project, "directory": directory, "active": active] }
+    var plist: [String: Any] {
+        var out: [String: Any] = ["project": project, "directory": directory, "active": active]
+        if let panes {
+            out["panes"] = panes.encoded
+            out["pane"] = activePane
+        }
+        return out
+    }
 }

@@ -11,9 +11,9 @@ struct TerminalPanel: View {
     var atTop = false
     /// The panel fills the window, over everything else.
     var maximized = false
-    /// Drawn as a picture that moves while the panel grows or shrinks: the terminal is this image of it, and nothing
-    /// in it is an AppKit view, so all of it moves as one.
-    var still: NSImage?
+    /// Drawn as a picture that moves while the panel grows or shrinks: the terminals are these images of them, and
+    /// nothing in it is an AppKit view, so all of it moves as one.
+    var still: TerminalManager.Still?
     @Environment(AppStore.self) private var store
 
     /// Below this width the tab list shows only the projects' icons.
@@ -21,7 +21,7 @@ struct TerminalPanel: View {
 
     var body: some View {
         let manager = store.terminals
-        let shown = manager.shown(in: project)
+        let shown = manager.shown(in: project), shownTab = manager.shownTab(in: project)
         VStack(spacing: 0) {
             if atTop || maximized {
                 header
@@ -31,7 +31,7 @@ struct TerminalPanel: View {
                 HStack(spacing: 0) {
                     // The list of tabs only while it says more than the sidebar does (#76).
                     if manager.listShown(sidebarVisible: store.sidebarVisible) {
-                        TerminalTabList(shownID: shown?.id, compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
+                        TerminalTabList(shownID: shownTab?.id, compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
                         Rectangle().fill(Color.difHairline).frame(width: 1)
                     }
                     VStack(spacing: 0) {
@@ -40,9 +40,9 @@ struct TerminalPanel: View {
                         }
                         if let still {
                             stillTerminal(still)
-                        } else if let shown {
-                            // One container per tab: picking another mounts its terminal, and the shell keeps running.
-                            TerminalHost(session: shown).id(shown.id)
+                        } else if let shownTab {
+                            // One container per tab: picking another mounts its terminals, and the shells keep running.
+                            TerminalPanes(tab: shownTab).id(shownTab.id)
                         } else {
                             empty
                         }
@@ -54,15 +54,24 @@ struct TerminalPanel: View {
         .background(Color.difWindow)
     }
 
-    /// The terminal's picture, where the terminal sits in its container, cut off where the panel ends. An overlay, so
-    /// a picture bigger than the panel (shrinking back) never pushes the rest of it about.
-    private func stillTerminal(_ image: NSImage) -> some View {
-        let inset = TerminalContainerView.inset
-        return Color(nsColor: NSColor(hex: TerminalTheme.current(for: NSApp.effectiveAppearance).background))
+    /// The terminals' pictures, each where its terminal sits in its container, cut off where the panel ends. An overlay,
+    /// so pictures bigger than the panel (shrinking back) never push the rest of it about.
+    private func stillTerminal(_ still: TerminalManager.Still) -> some View {
+        Color(nsColor: NSColor(hex: TerminalTheme.current(for: NSApp.effectiveAppearance).background))
             .overlay(alignment: .topLeading) {
-                Image(nsImage: image)
-                    .frame(width: image.size.width, height: image.size.height)
-                    .offset(x: inset.left, y: inset.top)
+                ZStack(alignment: .topLeading) {
+                    ForEach(still.panes.indices, id: \.self) { index in
+                        let pane = still.panes[index]
+                        Image(nsImage: pane.image)
+                            .frame(width: pane.image.size.width, height: pane.image.size.height)
+                            .opacity(pane.dimmed ? TerminalContainerView.dimmed : 1)
+                            .offset(x: pane.origin.x, y: pane.origin.y)
+                    }
+                    ForEach(still.lines.indices, id: \.self) { index in
+                        let line = still.lines[index]
+                        Rectangle().fill(PaneDivider.color).frame(width: line.width, height: line.height).offset(x: line.minX, y: line.minY)
+                    }
+                }
             }
             .clipped()
     }
@@ -212,7 +221,7 @@ private struct TerminalHeader<Buttons: View>: View {
     }
 }
 
-/// ✕: closes the tab, asking first when a program is running in it.
+/// ✕: closes the terminal shown, one pane of the tab or all there is in it, asking first when a program is running there.
 private struct TerminalCloseButton: View {
     let session: TerminalSession
     @Environment(AppStore.self) private var store
@@ -231,7 +240,8 @@ private struct TerminalCloseButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
+        .help(store.terminals.tab(of: session)?.panes.isSplit == true ? L("Close This Pane (⌘W)", "关闭这个分屏 (⌘W)")
+                                                                      : L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
     }
 }
 
@@ -260,8 +270,10 @@ private struct TerminalTabList: View {
 
     private var rows: some View {
         VStack(spacing: 2) {
-            ForEach(store.terminals.tabs) { session in
-                TerminalTabRow(session: session, isShown: session.id == shownID, compact: compact)
+            ForEach(store.terminals.tabs) { tab in
+                if let session = store.terminals.session(tab.active) {
+                    TerminalTabRow(tab: tab, session: session, isShown: tab.id == shownID, compact: compact)
+                }
             }
         }
         .padding(.horizontal, compact ? 4 : 6)
@@ -270,32 +282,39 @@ private struct TerminalTabList: View {
 }
 
 private struct TerminalTabRow: View {
+    let tab: TerminalTab
+    /// The tab's terminal, of several panes the one used last: what the row goes by.
     let session: TerminalSession
     var isShown: Bool
     var compact: Bool
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
-    static func dotColor(_ session: TerminalSession) -> Color {
-        if session.needsAttention { return .orange }
-        if session.isBusy { return Color.difAdded }
+    static func dotColor(_ sessions: TerminalSession...) -> Color { dotColor(sessions) }
+
+    static func dotColor(_ sessions: [TerminalSession]) -> Color {
+        if sessions.contains(where: \.needsAttention) { return .orange }
+        if sessions.contains(where: \.isBusy) { return Color.difAdded }
         return Color.difText3.opacity(0.6)
     }
 
     var body: some View {
         let project = session.projectID.flatMap { store.project($0) }
+        // The light and the mark speak for every pane.
+        let panes = store.terminals.panes(of: tab)
+        let waiting = panes.contains(where: \.needsAttention)
         HStack(spacing: 8) {
             icon(project)
                 .overlay(alignment: .bottomTrailing) {
-                    if session.isWorking && !session.needsAttention {
+                    if !waiting, panes.contains(where: \.isWorking) {
                         // At work: a green light that breathes slowly, at the mark's corner.
                         BreathingLight(color: Palette.added, ring: Palette.panel, diameter: 8)
                             .frame(width: 16, height: 16)
                             .offset(x: 6.5, y: 6.5)
-                    } else if compact || session.needsAttention || session.isBusy {
+                    } else if compact || waiting || panes.contains(where: \.isBusy) {
                         // Running but quiet (an agent waiting for its next task, say): the light stays still.
                         Circle()
-                            .fill(Self.dotColor(session))
+                            .fill(Self.dotColor(panes))
                             .frame(width: 7, height: 7)
                             .overlay(Circle().strokeBorder(Color.difPanel, lineWidth: 1.5))
                             .offset(x: 2, y: 2)
@@ -316,7 +335,7 @@ private struct TerminalTabRow: View {
                 }
                 Spacer(minLength: 0)
                 Button {
-                    store.terminals.close(session)
+                    store.terminals.close(tab)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.ui(size: 8.5, weight: .bold))
@@ -327,7 +346,8 @@ private struct TerminalTabRow: View {
                 .buttonStyle(.plain)
                 // The picked tab always shows its ✕; the others when the pointer is over them.
                 .opacity(hovering || isShown ? 1 : 0)
-                .help(L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
+                .help(panes.count > 1 ? L("Close This Tab with Its \(panes.count) Panes", "关闭这个标签和里面的 \(panes.count) 个分屏")
+                                      : L("Close Terminal Tab (⌘W)", "关闭终端标签 (⌘W)"))
             }
         }
         .padding(.horizontal, compact ? 0 : 8)
@@ -336,19 +356,20 @@ private struct TerminalTabRow: View {
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(isShown ? Color.difSelection : hovering ? Color.difHover : Color.clear))
         .contentShape(Rectangle())
-        .onTapGesture { store.terminals.select(session) }
+        .onTapGesture { store.terminals.select(tab) }
         .onHover { hovering = $0 }
-        .help(compact ? "\(name(project)) · \(session.processName)\n\(session.directory.path)" : session.directory.path)
+        .help(compact || panes.count > 1 ? "\(name(project)) · \(panes.map(\.processName).joined(separator: ", "))\n\(session.directory.path)"
+                                         : session.directory.path)
         .contextMenu {
             Button(L("New Tab Here", "在这里新建标签")) {
                 if let project { store.terminals.open(in: project, directory: session.directory) } else { store.terminals.openHome() }
             }
             Button(L("Clear", "清屏")) {
-                store.terminals.select(session)
+                store.terminals.select(tab)
                 store.terminals.clearFocused()
             }
             Divider()
-            Button(L("Close Terminal Tab", "关闭终端标签")) { store.terminals.close(session) }
+            Button(L("Close Terminal Tab", "关闭终端标签")) { store.terminals.close(tab) }
         }
     }
 
@@ -483,18 +504,80 @@ struct BreathingLight: NSViewRepresentable {
     }
 }
 
+/// A tab's terminals: one, or several panes (#121) with a divider to drag between each two halves.
+private struct TerminalPanes: View {
+    let tab: TerminalTab
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        GeometryReader { proxy in
+            let layout = PaneLayout(tab.panes, in: CGRect(origin: .zero, size: proxy.size))
+            ZStack(alignment: .topLeading) {
+                ForEach(layout.panes, id: \.id) { pane in
+                    if let session = store.terminals.session(pane.id) {
+                        TerminalHost(session: session, isDimmed: layout.panes.count > 1 && pane.id != tab.active)
+                            .frame(width: pane.frame.width, height: pane.frame.height)
+                            .offset(x: pane.frame.minX, y: pane.frame.minY)
+                    }
+                }
+                ForEach(layout.dividers, id: \.path) { PaneDivider(tab: tab.id, divider: $0) }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .onChange(of: proxy.size, initial: true) { store.terminals.paneArea = $1 }
+        }
+    }
+}
+
+private struct PaneDivider: View {
+    /// Between two terminals, which have the same background: lighter than it when that is dark.
+    static let color = Color.difText3.opacity(0.4)
+
+    let tab: TerminalTab.ID
+    let divider: PaneLayout<TerminalSession.ID>.Divider
+    @Environment(AppStore.self) private var store
+    /// How long the first half was when the drag began.
+    @State private var start: CGFloat?
+
+    var body: some View {
+        let upright = divider.axis == .row
+        DividerGrip(axis: upright ? .columns : .rows, color: Self.color) { translation in
+            guard let translation else {
+                if start != nil { store.terminals.saveTabs() }
+                start = nil
+                return
+            }
+            let base = start ?? divider.length
+            if start == nil { start = base }
+            if let ratio = divider.ratio(from: base, by: translation) { store.terminals.setPaneRatio(ratio, at: divider.path, in: tab) }
+        }
+        .frame(width: upright ? 1 : divider.line.width, height: upright ? divider.line.height : 1)
+        .offset(x: divider.line.minX, y: divider.line.minY)
+    }
+}
+
 /// Mounts a session's long-lived terminal view.
 private struct TerminalHost: NSViewRepresentable {
     let session: TerminalSession
+    /// One of several panes, and not the one used last.
+    var isDimmed = false
 
     func makeNSView(context: Context) -> TerminalContainerView { TerminalContainerView(session: session) }
-    func updateNSView(_ view: TerminalContainerView, context: Context) {}
+    func updateNSView(_ view: TerminalContainerView, context: Context) { view.isDimmed = isDimmed }
 }
 
 final class TerminalContainerView: NSView {
     private let session: TerminalSession
     /// The right edge stays clear of a divider's grab strip, so the terminal's own pointer never competes with it.
     static let inset = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: DividerGrip.grabWidth / 2 + 1)
+    /// How strong the text is of a pane that is not the one used last.
+    static let dimmed: CGFloat = 0.6
+
+    var isDimmed = false {
+        didSet {
+            let alpha = isDimmed ? Self.dimmed : 1
+            if session.view.superview === self, session.view.alphaValue != alpha { session.view.alphaValue = alpha }
+        }
+    }
 
     init(session: TerminalSession) {
         self.session = session
