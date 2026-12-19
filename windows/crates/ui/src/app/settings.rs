@@ -80,6 +80,46 @@ impl LogDetails {
     }
 }
 
+/// The cursor's shape in terminals (#121), unless the program in one chooses its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalCursor {
+    Block,
+    Bar,
+    Underline,
+}
+
+impl TerminalCursor {
+    pub const ALL: [TerminalCursor; 3] = [TerminalCursor::Block, TerminalCursor::Bar, TerminalCursor::Underline];
+
+    pub fn title(self) -> String {
+        match self {
+            TerminalCursor::Block => l("Block", "方块"),
+            TerminalCursor::Bar => l("Bar", "竖线"),
+            TerminalCursor::Underline => l("Underline", "下划线"),
+        }
+    }
+
+    pub fn shape(self) -> crate::terminal::CursorShape {
+        match self {
+            TerminalCursor::Block => crate::terminal::CursorShape::Block,
+            TerminalCursor::Bar => crate::terminal::CursorShape::Beam,
+            TerminalCursor::Underline => crate::terminal::CursorShape::Underline,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            TerminalCursor::Block => "block",
+            TerminalCursor::Bar => "bar",
+            TerminalCursor::Underline => "underline",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<TerminalCursor> {
+        TerminalCursor::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
 /// What stands for a commit's author in the Log and the Git graph (#82).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthorAvatars {
@@ -205,6 +245,8 @@ pub struct Settings {
     /// Font families picked for code and for terminals; None: the default monospace face.
     pub code_font: Option<String>,
     pub terminal_font: Option<String>,
+    /// The cursor's shape in terminals, unless the program there chooses one (#121).
+    pub terminal_cursor: TerminalCursor,
     pub unified: bool,
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     pub wrap_lines: bool,
@@ -378,6 +420,7 @@ impl Default for Settings {
             terminal_font_size: 12.0,
             code_font: None,
             terminal_font: None,
+            terminal_cursor: TerminalCursor::Block,
             unified: false,
             wrap_lines: false,
             markdown_file_view: MarkdownMode::Rendered,
@@ -528,6 +571,7 @@ impl Settings {
         let name = |k: &str| map.get(k).filter(|v| !v.is_empty()).map(|v| v.to_string());
         s.code_font = name("codeFont");
         s.terminal_font = name("terminalFont");
+        s.terminal_cursor = map.get("terminalCursor").and_then(|v| TerminalCursor::from_key(v)).unwrap_or(TerminalCursor::Block);
         s.unified = b("unified").unwrap_or(false);
         s.wrap_lines = b("wrapLines").unwrap_or(false);
         let view = |k: &str| map.get(k).and_then(|v| MarkdownMode::named(v));
@@ -642,6 +686,7 @@ impl Settings {
         if let Some(v) = &self.terminal_font {
             put("terminalFont", v.clone());
         }
+        put("terminalCursor", self.terminal_cursor.key().into());
         put("unified", self.unified.to_string());
         put("wrapLines", self.wrap_lines.to_string());
         put("markdownFileView", self.markdown_file_view.name().to_string());
@@ -899,6 +944,8 @@ mod tests {
         s.skipped_update = Some("0.3.1".into());
         s.code_font = Some("JetBrainsMono Nerd Font Mono".into());
         s.terminal_font = Some("Cascadia Mono NF".into());
+        assert_eq!(s.terminal_cursor, TerminalCursor::Block);
+        s.terminal_cursor = TerminalCursor::Bar;
         s.editor = Some(ExternalEditor {
             name: "GoLand".into(),
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
@@ -918,6 +965,9 @@ mod tests {
         // As are details the Log does not offer (D#102).
         std::fs::write(&file, "logDetails=someday\n").unwrap();
         assert_eq!(Settings::load(&file).log_details, LogDetails::All);
+        // And a terminal cursor it does not offer (#121).
+        std::fs::write(&file, "terminalCursor=star\n").unwrap();
+        assert_eq!(Settings::load(&file).terminal_cursor, TerminalCursor::Block);
     }
 
     /// GitHub is asked for authors' pictures only when the setting says so and the repository is there (#82).

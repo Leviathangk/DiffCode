@@ -399,6 +399,7 @@ impl App {
         let id = self.terminals.next_id;
         self.terminals.next_id += 1;
         let session = Session::new(id, project, directory, self.terminals.tx.clone(), self.terminals.waker.clone());
+        session.set_cursor_shape(self.settings.terminal_cursor.shape());
         self.terminals.sessions.push(session);
         self.terminals.visible = true;
         self.picked_terminal(id);
@@ -771,6 +772,17 @@ impl App {
         if family != self.settings.terminal_font {
             self.settings.terminal_font = family;
             self.settings.save();
+        }
+    }
+
+    /// The cursor's shape in terminals (#121), those open included.
+    pub fn set_terminal_cursor(&mut self, cursor: super::settings::TerminalCursor) {
+        if cursor != self.settings.terminal_cursor {
+            self.settings.terminal_cursor = cursor;
+            self.settings.save();
+            for s in &self.terminals.sessions {
+                s.set_cursor_shape(cursor.shape());
+            }
         }
     }
 

@@ -522,6 +522,7 @@ enum DebugHooks {
             guard xy.count == 2 else { break }
             let url = session.view.debugShowLink(at: NSPoint(x: xy[0], y: height - xy[1]))
             FileHandle.standardError.write(Data("termlink \(url ?? "none")\n".utf8))
+        case "termcursor": if let cursor = TerminalCursor(rawValue: argument) { store.setTerminalCursor(cursor) } // "termcursor:bar" (#121)
         case "termhome": store.terminals.openHome()
         case "termclose":
             // As the ✕ of the tab that shows (#75).

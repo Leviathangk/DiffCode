@@ -6,7 +6,7 @@ use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, AuthorAvatars, Language, SettingsSection};
+use crate::app::settings::{Appearance, AuthorAvatars, Language, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1310,6 +1310,12 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     if let Some(d) = stepper(ui, Id::new("set-terminal"), r, &points(app.settings.terminal_font_size), &l("Smaller", "减小"), &l("Larger", "增大")) {
                         app.change_terminal_font_size(d);
                     }
+                    let r = row(ui, &mut y, &l("Terminal cursor", "终端光标"));
+                    let titles: Vec<String> = TerminalCursor::ALL.iter().map(|c| c.title()).collect();
+                    let current = TerminalCursor::ALL.iter().position(|c| *c == app.settings.terminal_cursor).unwrap_or(0);
+                    if let Some(i) = segmented(ui, Id::new("set-terminal-cursor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                        app.set_terminal_cursor(TerminalCursor::ALL[i]);
+                    }
                 }
             }
             SettingsSection::Viewer => {
@@ -1539,7 +1545,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // version with Check Now under the updates.
         SettingsSection::General => (6 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
-        SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
+        SettingsSection::Fonts => (if app.has_terminal() { 6 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the

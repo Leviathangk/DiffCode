@@ -138,6 +138,8 @@ final class Settings {
     /// Font families picked for code and for terminals; nil is the default face (see `MonospaceFonts`).
     var codeFontFamily: String?
     var terminalFontFamily: String?
+    /// The cursor's shape in terminals, unless the program there chooses one (#121).
+    var terminalCursor: TerminalCursor
     var unified: Bool
     var ignoreWhitespace: Bool
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
@@ -259,6 +261,7 @@ final class Settings {
                                max(Self.terminalFontRange.lowerBound, defaults.object(forKey: "terminalFontSize") as? Double ?? 12))
         codeFontFamily = defaults.string(forKey: "codeFontFamily").flatMap { $0.isEmpty ? nil : $0 }
         terminalFontFamily = defaults.string(forKey: "terminalFontFamily").flatMap { $0.isEmpty ? nil : $0 }
+        terminalCursor = TerminalCursor(rawValue: defaults.string(forKey: "terminalCursor") ?? "") ?? .block
         unified = defaults.bool(forKey: "unified")
         ignoreWhitespace = defaults.bool(forKey: "ignoreWhitespace")
         wrapLines = defaults.bool(forKey: "wrapLines")
@@ -332,6 +335,7 @@ final class Settings {
         defaults.set(terminalFontSize, forKey: "terminalFontSize")
         defaults.set(codeFontFamily, forKey: "codeFontFamily")  // nil removes the key
         defaults.set(terminalFontFamily, forKey: "terminalFontFamily")
+        defaults.set(terminalCursor.rawValue, forKey: "terminalCursor")
         defaults.set(unified, forKey: "unified")
         defaults.set(ignoreWhitespace, forKey: "ignoreWhitespace")
         defaults.set(wrapLines, forKey: "wrapLines")

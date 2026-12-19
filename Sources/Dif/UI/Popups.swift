@@ -1081,6 +1081,14 @@ struct SettingsView: View {
                 row(L("Terminal font size", "终端字号")) {
                     stepper(settings.terminalFontSize, down: L("Smaller", "减小"), up: L("Larger", "增大")) { store.changeTerminalFontSize(by: $0) }
                 }
+                row(L("Terminal cursor", "终端光标")) {
+                    Picker("", selection: Binding(get: { settings.terminalCursor }, set: { store.setTerminalCursor($0) })) {
+                        ForEach(TerminalCursor.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
             }
         }
         .padding(20)

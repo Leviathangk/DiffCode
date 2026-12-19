@@ -1420,6 +1420,14 @@ final class AppStore {
         terminals.applyFont(size: settings.terminalFontSize, family: family)
     }
 
+    /// The cursor's shape in terminals (#121), those open included.
+    func setTerminalCursor(_ cursor: TerminalCursor) {
+        guard cursor != settings.terminalCursor else { return }
+        settings.terminalCursor = cursor
+        settings.save()
+        terminals.applyCursor(cursor)
+    }
+
     private func rememberParts() {
         guard settings.sidebarVisible != sidebarVisible || settings.listVisible != listVisible
             || settings.viewerVisible != viewerVisible else { return }

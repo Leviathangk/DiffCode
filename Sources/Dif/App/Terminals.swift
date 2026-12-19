@@ -119,6 +119,91 @@ struct TerminalTheme {
     }
 }
 
+// MARK: - Cursor
+
+/// The cursor's shape in terminals (Settings › Fonts, #121), unless the program in one chooses its own.
+enum TerminalCursor: String, CaseIterable {
+    case block, bar, underline
+
+    var title: String {
+        switch self {
+        case .block: return L("Block", "方块")
+        case .bar: return L("Bar", "竖线")
+        case .underline: return L("Underline", "下划线")
+        }
+    }
+
+    /// It blinks, as the terminal's cursor always did here.
+    var style: CursorStyle {
+        switch self {
+        case .block: return .blinkBlock
+        case .bar: return .blinkBar
+        case .underline: return .blinkUnderline
+        }
+    }
+}
+
+/// Follows what a program does to the cursor's shape: `ESC [ n SP q` chooses one, `ESC [ 0 SP q` and a full reset
+/// (`ESC c`) give it back. SwiftTerm takes the first of those for a blinking block and leaves the shape alone on the
+/// second, so what a program gives back is put here to the shape chosen in Settings.
+struct TerminalCursorWatch {
+    /// The program chose the shape, and has not given it back.
+    private(set) var isChosen = false
+    private var state = State.text
+
+    private enum State: Equatable {
+        case text, escape
+        /// In `ESC [`: the first number so far, and whether it is over (a second one began).
+        case control(number: Int, over: Bool)
+        /// After the space that comes before the `q`.
+        case space(number: Int)
+    }
+
+    /// Reads a piece of output, which may begin or end in the middle of a sequence. Returns the places in it right after
+    /// each sequence that gives the shape back.
+    mutating func read(_ bytes: ArraySlice<UInt8>) -> [Int] {
+        var resets: [Int] = []
+        var index = bytes.startIndex
+        while index < bytes.endIndex {
+            if state == .text {
+                guard let escape = bytes[index...].firstIndex(of: 0x1B) else { break }
+                state = .escape
+                index = escape + 1
+                continue
+            }
+            let byte = bytes[index]
+            index += 1
+            switch (state, byte) {
+            case (_, 0x1B):
+                state = .escape
+            case (.escape, UInt8(ascii: "[")):
+                state = .control(number: 0, over: false)
+            case (.escape, UInt8(ascii: "c")):
+                state = .text
+                isChosen = false
+                resets.append(index)
+            case (.control(let number, let over), UInt8(ascii: "0")...UInt8(ascii: "9")):
+                if !over { state = .control(number: min(number * 10 + Int(byte - UInt8(ascii: "0")), 999), over: false) }
+            case (.control(let number, _), UInt8(ascii: ";")):
+                state = .control(number: number, over: true)
+            case (.control(let number, _), UInt8(ascii: " ")):
+                state = .space(number: number)
+            case (.space(let number), UInt8(ascii: "q")):
+                state = .text
+                if number == 0 {
+                    isChosen = false
+                    resets.append(index)
+                } else if number <= 6 {
+                    isChosen = true
+                }
+            default:
+                state = .text
+            }
+        }
+        return resets
+    }
+}
+
 // MARK: - View
 
 /// SwiftTerm's terminal view, plus what Dif adds: a silent bell that flags the pane, and dropped files
@@ -510,6 +595,16 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
         return max(-rows, min(rows, lines))
     }
 
+    /// The cursor is a hollow box that stays still while the keyboard is elsewhere. SwiftTerm starts its blinking again
+    /// whenever the shape or the size changes.
+    func settleCursor() {
+        guard window?.firstResponder !== self else { return }
+        for caret in subviews where String(describing: type(of: caret)) == "CaretView" {
+            caret.layer?.removeAllAnimations()
+            caret.layer?.opacity = 1
+        }
+    }
+
     func enableFileDrops() {
         registerForDraggedTypes([.fileURL])
     }
@@ -604,12 +699,16 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var pty: PTYProcess?
     @ObservationIgnored private var startedAt = Date.distantPast
     @ObservationIgnored private var activity = TerminalActivity()
+    @ObservationIgnored private var cursor: TerminalCursor
+    @ObservationIgnored private var cursorWatch = TerminalCursorWatch()
     @ObservationIgnored private let start: TerminalStart?
     /// The shell it runs on this Mac (#92).
     @ObservationIgnored let launch: Shell.Launch
 
-    init(projectID: UUID?, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil, shell: String? = nil) {
+    init(projectID: UUID?, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil, shell: String? = nil,
+         cursor: TerminalCursor = .block) {
         self.projectID = projectID
+        self.cursor = cursor
         self.directory = directory
         self.start = start
         launch = Shell.launch(shell)
@@ -628,6 +727,7 @@ final class TerminalSession: Identifiable {
             guard let self, let pty = self.pty else { return }
             self.activity.poke(at: ProcessInfo.processInfo.systemUptime)
             pty.resize(self.view.windowSize)
+            self.view.settleCursor()
         }
         view.onTitle = { [weak self] title in
             guard let self, self.title != title else { return }
@@ -641,7 +741,32 @@ final class TerminalSession: Identifiable {
             }
         }
         applyTheme(TerminalTheme.current(for: NSApp.effectiveAppearance))
+        view.getTerminal().setCursorStyle(cursor.style)
     }
+
+    /// The shape chosen in Settings (#121); a program that chose its own keeps it until it gives it back.
+    func applyCursor(_ cursor: TerminalCursor) {
+        self.cursor = cursor
+        guard !cursorWatch.isChosen else { return }
+        view.getTerminal().setCursorStyle(cursor.style)
+        view.settleCursor()
+    }
+
+    /// Output from the program, on its way to the screen.
+    private func show(_ bytes: ArraySlice<UInt8>) {
+        var from = bytes.startIndex
+        for end in cursorWatch.read(bytes) {
+            view.feed(byteArray: bytes[from..<end])
+            view.getTerminal().setCursorStyle(cursor.style)
+            from = end
+        }
+        if from < bytes.endIndex { view.feed(byteArray: bytes[from...]) }
+    }
+
+    #if DEBUG || DIF_HOOKS
+    /// Output as if the program had printed it, for tests.
+    func receive(_ text: String) { show(Array(text.utf8)[...]) }
+    #endif
 
     /// `family`: a family picked in Settings (a Nerd Font, say, for the icons in a shell prompt), or nil for the
     /// default face.
@@ -692,8 +817,8 @@ final class TerminalSession: Identifiable {
             couldNotStart()
             return
         }
-        pty.onData = { [weak self, weak view] bytes in
-            view?.feed(byteArray: bytes)
+        pty.onData = { [weak self] bytes in
+            self?.show(bytes)
             self?.printed()
         }
         self.pty = pty
@@ -1097,7 +1222,7 @@ final class TerminalManager {
         let session = TerminalSession(projectID: projectID, directory: directory,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
                                       fontFamily: store?.settings.terminalFontFamily, start: start,
-                                      shell: store?.settings.terminalShell)
+                                      shell: store?.settings.terminalShell, cursor: store?.settings.terminalCursor ?? .block)
         session.manager = self
         sessions.append(session)
         isVisible = true
@@ -1329,6 +1454,10 @@ final class TerminalManager {
     func applyFont(size: Double, family: String?) {
         let font = TerminalSession.font(size: size, family: family)
         for session in sessions { session.view.font = font }
+    }
+
+    func applyCursor(_ cursor: TerminalCursor) {
+        for session in sessions { session.applyCursor(cursor) }
     }
 }
 

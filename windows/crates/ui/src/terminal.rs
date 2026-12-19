@@ -20,7 +20,7 @@ pub use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty;
 pub use alacritty_terminal::vte::ansi::{Color as TermColor, CursorShape, NamedColor, Rgb};
-use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
+use alacritty_terminal::vte::ansi::{CursorStyle, Handler, Processor, StdSyncHandler};
 
 use crate::app::project::ProjectId;
 use crate::core::lf;
@@ -393,13 +393,23 @@ pub struct Session {
     listener: Listener,
     started_at: Instant,
     activity: Cell<Activity>,
+    /// The cursor's shape while the program chooses none.
+    cursor_shape: Cell<CursorShape>,
+}
+
+/// How a terminal keeps its screen: its history, and the cursor's shape until the program chooses one.
+fn term_config(cursor: CursorShape) -> Config {
+    Config {
+        scrolling_history: SCROLLBACK_LINES,
+        default_cursor_style: CursorStyle { shape: cursor, blinking: false },
+        ..Config::default()
+    }
 }
 
 impl Session {
     pub fn new(id: SessionId, project: Option<ProjectId>, directory: PathBuf, tx: mpsc::Sender<(SessionId, TermEvent)>, waker: Option<Waker>) -> Session {
         let listener = Listener { id, tx, waker };
-        let config = Config { scrolling_history: SCROLLBACK_LINES, ..Config::default() };
-        let term = Term::new(config, &GridSize { columns: 80, lines: 24 }, listener.clone());
+        let term = Term::new(term_config(CursorShape::Block), &GridSize { columns: 80, lines: 24 }, listener.clone());
         let shell = Shell::for_directory(&directory);
         Session {
             id,
@@ -429,7 +439,24 @@ impl Session {
             listener,
             started_at: Instant::now(),
             activity: Cell::new(Activity::default()),
+            cursor_shape: Cell::new(CursorShape::Block),
         }
+    }
+
+    /// The cursor's shape chosen in Settings (#121). A program that chose its own keeps it until it gives it back
+    /// (DECSCUSR 0, or a full reset).
+    pub fn set_cursor_shape(&self, shape: CursorShape) {
+        let before = self.cursor_shape.replace(shape);
+        if before == shape {
+            return;
+        }
+        let mut term = self.term.lock();
+        // Programs that only say whether the cursor blinks, as many do on leaving, hold on to the shape it had then;
+        // that is no choice of theirs.
+        if term.cursor_style().shape == before {
+            Handler::set_cursor_style(&mut *term, None);
+        }
+        term.set_options(term_config(shape));
     }
 
     /// A program in the foreground that printed something of its own lately: at work, not waiting for you.
@@ -1131,6 +1158,34 @@ mod tests {
     fn the_shells_listed_are_those_there_each_once() {
         let listed = "# List of acceptable shells\n/bin/zsh\n\n/bin/bash\n/bin/zsh\nfish\n/opt/gone/sh\n";
         assert_eq!(listed_shells(listed, |p| p != "/opt/gone/sh"), vec!["/bin/zsh", "/bin/bash"]);
+    }
+
+    /// The cursor has the shape chosen in Settings (#121) unless the program chose one, until it gives it back.
+    #[test]
+    fn the_cursor_is_the_settings_until_a_program_chooses_one() {
+        let (tx, _rx) = mpsc::channel();
+        let s = Session::new(1, None, std::env::temp_dir(), tx, None);
+        let shape = || s.term.lock().cursor_style().shape;
+        assert_eq!(shape(), CursorShape::Block);
+        s.set_cursor_shape(CursorShape::Beam);
+        assert_eq!(shape(), CursorShape::Beam);
+        // A program's own shape stays when the setting changes, and goes back to the new one.
+        s.feed(b"\x1b[4 q");
+        assert_eq!(shape(), CursorShape::Underline);
+        s.set_cursor_shape(CursorShape::Block);
+        assert_eq!(shape(), CursorShape::Underline);
+        s.feed(b"\x1b[0 q");
+        assert_eq!(shape(), CursorShape::Block);
+        s.feed(b"\x1b[6 q\x1bc");
+        assert_eq!(shape(), CursorShape::Block, "a full reset");
+        // Blinking turned off, as many programs do on leaving, chooses no shape.
+        s.feed(b"\x1b[?12l");
+        s.set_cursor_shape(CursorShape::Underline);
+        assert_eq!(shape(), CursorShape::Underline);
+        // The history is as long as it was.
+        s.feed("line\r\n".repeat(60).as_bytes());
+        s.set_cursor_shape(CursorShape::Beam);
+        assert!(s.term.lock().grid().history_size() > 30);
     }
 
     #[test]
