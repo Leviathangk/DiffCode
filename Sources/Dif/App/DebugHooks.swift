@@ -739,6 +739,26 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "scripts":
+            // "scripts" opens the current project's scripts (#121); "scripts:Name=command" adds one, "scripts:run Name" runs
+            // it, "scripts:file" clicks ▶ beside the first line of the file on screen; "scriptstate" lists what there is.
+            guard let project = store.currentProject else { break }
+            if argument.isEmpty {
+                store.editScripts(of: project)
+            } else if argument == "file" {
+                guard let canvas = store.viewer.container?.canvas, let rect = canvas.runRect, let content = store.window?.contentView else { break }
+                let point = content.convert(CGPoint(x: rect.midX, y: rect.midY), from: canvas)
+                perform("click:\(point.x),\(content.isFlipped ? point.y : content.bounds.height - point.y)", store: store)
+            } else if argument.hasPrefix("run ") {
+                store.scripts(of: project).first { $0.name == argument.dropFirst(4) }.map { store.runScript($0, in: project) }
+            } else if let equals = argument.firstIndex(of: "=") {
+                let script = ProjectScript(name: String(argument[..<equals]), command: String(argument[argument.index(after: equals)...]))
+                store.settings.projectScripts[store.scriptsOwner(of: project), default: []].append(script)
+            }
+        case "scriptstate":
+            let owners = store.settings.projectScripts.map { "\($0.key): \($0.value.map { "\($0.name)=\($0.command)" })" }
+            let run = store.viewer.container?.canvas.runRect.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-"
+            FileHandle.standardError.write(Data("scripts: \(owners) project=\(store.currentProject.map(store.scripts(of:))?.map(\.name) ?? []) ▶=\(run) file=\(store.viewer.request?.path ?? "-")\n".utf8))
         case "rowterminal":
             // "rowterminal:api": Open Terminal Here in the menu of the project or the folder group of that name (#121).
             if let project = store.projects.first(where: { $0.name == argument }) {
@@ -1670,6 +1690,11 @@ enum DebugHooks {
                     if let token = observer.token { NotificationCenter.default.removeObserver(token) }
                     let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
                     FileHandle.standardError.write(Data("menu: \(titles)\n".utf8))
+                    for item in menu.items {
+                        guard let submenu = item.submenu else { continue }
+                        submenu.delegate?.menuNeedsUpdate?(submenu)
+                        FileHandle.standardError.write(Data("menu ▸ \(item.title): \(submenu.items.map { $0.isSeparatorItem ? "—" : $0.title })\n".utf8))
+                    }
                     // The menu runs its own event loop; a delayed perform in the common modes still fires inside it.
                     menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0.2, inModes: [.common])
                     guard let pick else { return }

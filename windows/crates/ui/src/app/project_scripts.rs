@@ -1,0 +1,623 @@
+//! Project scripts (#121): commands a project's right-click menu runs in a terminal ("Dev server", `npm run dev`), and ▶
+//! beside the first line of a script file. They are kept in DiffCode's own settings: nothing is written to the repository.
+//! They stay when the project leaves the list, for when it is added again.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::dialog::{DialogItem, DialogItemAction, DialogRequest, DialogStyle};
+use super::project::ProjectId;
+use super::{project_tree, App, MenuItem, Popup};
+use crate::core::lang::l;
+use crate::core::script::{self, Job, Place, WindowsFile};
+use crate::core::{ai, lf, ssh, wsl};
+use crate::geom::Point;
+use crate::icons::Icon;
+use crate::terminal::{Shell, ShellKind};
+
+pub const SCRIPTS_DIALOG_TAG: &str = "scripts";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectScript {
+    pub name: String,
+    pub command: String,
+}
+
+impl ProjectScript {
+    /// One line of text each, as the settings file keeps them.
+    pub fn new(name: &str, command: &str) -> ProjectScript {
+        let line = |text: &str| text.replace(['\r', '\n'], " ").trim().to_string();
+        ProjectScript { name: line(&name.replace('\t', " ")), command: line(command) }
+    }
+}
+
+/// Whether scripts run in a repository's folder: not on a Windows computer over SSH, whose shell takes none of this.
+pub fn can_run(root: &Path) -> bool {
+    !ssh::location(root).is_some_and(|at| ssh::is_drive_path(&at.path))
+}
+
+/// The repository of a worktree whose git directory is `…/shop/.git/worktrees/feature` (`…/shop`, or a bare repository's
+/// own folder); None for any other.
+fn main_repository(git_directory: &Path) -> Option<PathBuf> {
+    let folder = git_directory.parent().filter(|f| f.file_name().is_some_and(|n| n == "worktrees"))?;
+    let shared = folder.parent()?;
+    let is_dot_git = shared.file_name().is_some_and(|n| n == ".git");
+    Some(if is_dot_git { shared.parent()? } else { shared }.to_path_buf())
+}
+
+/// Why a script cannot go by this name.
+fn name_problem(name: &str, taken: &[String]) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some(l("Name the script", "请填写名称"));
+    }
+    taken.iter().any(|t| t == name).then(|| l("There is already a script with this name", "已经有同名的脚本"))
+}
+
+/// What a new terminal tab runs for a script.
+#[derive(Clone, Debug, PartialEq)]
+struct Launch {
+    shell: Shell,
+    /// The arguments go on the command line as they are, for `cmd.exe`.
+    raw_args: bool,
+    /// The shell that comes after the script as the script's own child rather than in its place, by its process's name:
+    /// on its own it counts as no running program.
+    then: Option<String>,
+}
+
+impl Launch {
+    fn new(program: impl Into<String>, args: Vec<String>, kind: ShellKind) -> Launch {
+        Launch { shell: Shell { program: program.into(), args, kind }, raw_args: false, then: None }
+    }
+}
+
+/// What ▶ was clicked for, or a script of the list.
+#[derive(Clone, Debug)]
+enum Run {
+    Command(String),
+    File { path: String, first_line: String },
+}
+
+/// The terminal's program for `run` in `dir`: in a distro, over SSH and on Linux through `sh`, on Windows through the
+/// shell terminals here use. Err with what is missing.
+fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str) -> Result<Launch, String> {
+    let job = match run {
+        Run::Command(command) => Job::Command(command.clone()),
+        Run::File { path, first_line } if Place::of(dir) == Place::Unix => match script::file_line(path, first_line) {
+            Some(line) => Job::File(line),
+            None => return Err(l("This file is no script", "这个文件不是脚本")),
+        },
+        Run::File { path, first_line } => {
+            return match script::windows_file(path, first_line) {
+                Some(file) => windows_file(&file, usual, &WindowsPrograms::find(), banner),
+                None => Err(l("This file is no script", "这个文件不是脚本")),
+            }
+        }
+    };
+    if let Some(at) = ssh::location(dir) {
+        let mut args = ssh::config_arguments();
+        args.push("-t".into());
+        args.extend(at.target.arguments());
+        args.push(script::remote_command(&job, &at.path, banner));
+        return Ok(Launch::new(ssh::program().to_string_lossy(), args, ShellKind::Posix));
+    }
+    if let Some(at) = wsl::location(dir) {
+        let line = script::wsl_line(&job, ai::login_path(Some(&at.distro)).as_deref(), banner);
+        let args = ["-d", &at.distro, "--cd", &at.linux, "--exec", "sh", "-c", &line].iter().map(|s| s.to_string()).collect();
+        return Ok(Launch::new("wsl.exe", args, ShellKind::Posix));
+    }
+    match job {
+        Job::Command(command) if cfg!(windows) => Ok(windows_command(&command, usual, &WindowsPrograms::command_prompt(), banner)),
+        job => {
+            let shell: Vec<String> = std::iter::once(usual.program.clone()).chain(usual.args.iter().cloned()).collect();
+            let line = script::local_line(&job, &shell, ai::login_path(None).as_deref(), banner);
+            Ok(Launch::new("/bin/sh", vec!["-c".into(), line], ShellKind::Posix))
+        }
+    }
+}
+
+/// The programs of this Windows computer that run script files.
+struct WindowsPrograms {
+    cmd: String,
+    bash: Option<String>,
+    python: String,
+    powershell: String,
+}
+
+impl WindowsPrograms {
+    fn command_prompt() -> String {
+        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
+    }
+
+    fn find() -> WindowsPrograms {
+        let found = |exe: &str| crate::core::external_editor::locate(exe).map(|p| p.to_string_lossy().into_owned());
+        WindowsPrograms {
+            cmd: Self::command_prompt(),
+            bash: crate::terminal::git_bash().map(|p| p.to_string_lossy().into_owned()),
+            // The launcher comes with Python, and follows the file's `#!` line; a Python from elsewhere may have none.
+            python: found("py.exe").unwrap_or_else(|| "python".into()),
+            powershell: found("pwsh.exe").unwrap_or_else(|| "powershell.exe".into()),
+        }
+    }
+}
+
+/// A command typed for a script, on Windows: read by the shell terminals here use, which stays after it.
+fn windows_command(command: &str, usual: &Shell, cmd: &str, banner: &str) -> Launch {
+    let has = |words: &[&str]| usual.args.iter().any(|a| words.iter().any(|w| a.eq_ignore_ascii_case(w)));
+    let with = |more: Vec<String>| usual.args.iter().cloned().chain(more).collect::<Vec<_>>();
+    match usual.kind {
+        // Chosen with a command or a file of its own (a developer prompt, say), it cannot take another: the command prompt
+        // reads the script then.
+        ShellKind::PowerShell if !has(&["-c", "-command", "-f", "-file", "-e", "-ec", "-encodedcommand"]) => {
+            let args = with(vec!["-NoExit".into(), "-Command".into(), script::powershell_line(command, banner)]);
+            Launch::new(usual.program.clone(), args, ShellKind::PowerShell)
+        }
+        ShellKind::Cmd if !has(&["/k", "/c"]) => {
+            let args = with(vec!["/s".into(), "/k".into(), script::cmd_line(command, None, banner)]);
+            Launch { raw_args: true, ..Launch::new(usual.program.clone(), args, ShellKind::Cmd) }
+        }
+        ShellKind::Posix if usual.name().eq_ignore_ascii_case("bash") && !has(&["-c"]) => {
+            let shell: Vec<String> = std::iter::once(usual.program.clone()).chain(usual.args.iter().cloned()).collect();
+            let args = vec!["--login".into(), "-c".into(), script::bash_line(command, &shell, banner)];
+            Launch::new(usual.program.clone(), args, ShellKind::Posix)
+        }
+        _ => through_cmd(command, usual, true, cmd, banner),
+    }
+}
+
+/// `line` by the command prompt, then the usual shell.
+fn through_cmd(line: &str, usual: &Shell, tells_apart: bool, cmd: &str, banner: &str) -> Launch {
+    // The command prompt itself goes on; but with a command of its own it is started again for it.
+    let stays = usual.kind == ShellKind::Cmd && usual.args.is_empty();
+    let then = (!stays).then(|| std::iter::once(script::cmd_quote(&usual.program)).chain(usual.args.iter().map(|a| word(a))).collect::<Vec<_>>().join(" "));
+    let args = vec!["/d".into(), "/s".into(), "/k".into(), script::cmd_line(line, then.as_deref(), banner)];
+    Launch { raw_args: true, then: (then.is_some() && tells_apart).then(|| usual.name()), ..Launch::new(cmd, args, ShellKind::Cmd) }
+}
+
+/// An argument of the command prompt's line, quoted only if it has to be.
+fn word(text: &str) -> String {
+    if !text.is_empty() && !text.contains([' ', '\t', '&', '(', ')', '^', '|', '<', '>', '"', ';', ',', '=']) {
+        text.to_string()
+    } else {
+        script::cmd_quote(text)
+    }
+}
+
+/// A script file of a folder of this Windows computer.
+fn windows_file(file: &WindowsFile, usual: &Shell, programs: &WindowsPrograms, banner: &str) -> Result<Launch, String> {
+    let mut tells_apart = true;
+    let line = match file {
+        WindowsFile::Bash(args) => match &programs.bash {
+            Some(bash) => std::iter::once(bash).chain(args).map(|w| word(w)).collect::<Vec<_>>().join(" "),
+            None => {
+                return Err(l(
+                    "Running this script needs Git Bash, which comes with Git for Windows",
+                    "运行这个脚本需要 Git Bash，它随 Git for Windows 一起安装",
+                ))
+            }
+        },
+        WindowsFile::Python(file) => format!("{} {}", word(&programs.python), word(file)),
+        WindowsFile::PowerShell(file) => {
+            let program = if usual.kind == ShellKind::PowerShell { &usual.program } else { &programs.powershell };
+            // The shell after it is the same program: no telling which of the two runs.
+            tells_apart = usual.kind != ShellKind::PowerShell;
+            format!("{} -NoLogo -ExecutionPolicy RemoteSigned -File {}", word(program), word(file))
+        }
+        // In a command prompt of its own: an `exit` in it ends only that.
+        WindowsFile::Batch(file) => format!("{} /d /c call {}", word(&programs.cmd), script::cmd_quote(file)),
+    };
+    Ok(through_cmd(&line, usual, tells_apart, &programs.cmd, banner))
+}
+
+impl App {
+    /// Whether the project's menu offers scripts.
+    pub fn can_run_scripts(&self, id: ProjectId) -> bool {
+        self.has_terminal() && self.project(id).is_some_and(|p| can_run(&p.url))
+    }
+
+    /// Whose scripts a project has: its own, or for a worktree those of its repository, listed or not.
+    fn scripts_owner(&self, id: ProjectId) -> Option<PathBuf> {
+        let project = self.project(id)?;
+        if let Some(main) = project.worktree_of.and_then(|main| self.project(main)) {
+            return Some(main.url.clone());
+        }
+        Some(project.git_directory().and_then(main_repository).unwrap_or_else(|| project.url.clone()))
+    }
+
+    pub fn scripts(&self, id: ProjectId) -> Vec<ProjectScript> {
+        let owner = self.scripts_owner(id);
+        owner.and_then(|owner| self.settings.project_scripts.get(&project_tree::key(&owner)).cloned()).unwrap_or_default()
+    }
+
+    fn set_scripts(&mut self, scripts: Vec<ProjectScript>, owner: &Path) {
+        let key = project_tree::key(owner);
+        if scripts.is_empty() {
+            self.settings.project_scripts.remove(&key);
+        } else {
+            self.settings.project_scripts.insert(key, scripts);
+        }
+        self.settings.save();
+    }
+
+    // MARK: Running
+
+    /// Run Script ▸ in a project's menu: its scripts and Edit Scripts…, in a menu of their own at the same place. With no
+    /// scripts yet, Edit Scripts… itself.
+    pub fn run_script_item(&self, id: ProjectId, at: Point) -> Option<MenuItem> {
+        if !self.can_run_scripts(id) {
+            return None;
+        }
+        let edit = move || MenuItem::new(l("Edit Scripts…", "编辑脚本…"), move |app: &mut App| app.edit_scripts(id));
+        let scripts = self.scripts(id);
+        if scripts.is_empty() {
+            return Some(edit());
+        }
+        let open = move |app: &mut App| {
+            let mut items: Vec<MenuItem> =
+                scripts.into_iter().map(|s| MenuItem::new(s.name.clone(), move |app: &mut App| app.run_script(&s, id))).collect();
+            items.push(MenuItem::separator());
+            items.push(edit());
+            app.open_menu(at, items);
+        };
+        Some(MenuItem::new(l("Run Script", "运行脚本"), open).shortcut("›"))
+    }
+
+    /// Runs a script in a terminal tab of its own, named after it, in the project's folder.
+    pub fn run_script(&mut self, script: &ProjectScript, id: ProjectId) {
+        self.run(script.name.clone(), script.command.clone(), Run::Command(script.command.clone()), id);
+    }
+
+    /// ▶ beside the first line of a script: the file runs the same way, from the project's folder.
+    pub fn run_file(&mut self, path: String, first_line: String, id: ProjectId) {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        self.run(name, script::file_word(&path), Run::File { path, first_line }, id);
+    }
+
+    fn run(&mut self, name: String, shown: String, run: Run, id: ProjectId) {
+        // What was typed goes to the file first: it may be the script, or what the script builds.
+        if !self.can_run_scripts(id) || !self.viewer.save_edits() {
+            return;
+        }
+        self.run_once_saved(name, shown, run, id, Instant::now() + Duration::from_secs(10));
+    }
+
+    /// Over SSH the file may still be on its way there.
+    fn run_once_saved(&mut self, name: String, shown: String, run: Run, id: ProjectId, deadline: Instant) {
+        let waits = !self.viewer.remote_writes_on_their_way().is_empty() && Instant::now() < deadline;
+        let Some(dir) = self.project(id).map(|p| p.url.clone()) else { return };
+        let banner = format!("$ {shown}");
+        self.jobs.spawn(
+            move || {
+                if waits {
+                    std::thread::sleep(Duration::from_millis(50));
+                    return Err((name, shown, run));
+                }
+                // Asking for the login shell's PATH takes a moment, the first time.
+                Ok((launch(&run, &dir, &Shell::default_shell(), &banner), name))
+            },
+            move |app: &mut App, result| match result {
+                Err((name, shown, run)) => app.run_once_saved(name, shown, run, id, deadline),
+                Ok((Ok(launch), name)) => app.open_script_terminal(launch, name, id),
+                Ok((Err(missing), _)) => app.show_toast(missing),
+            },
+        );
+    }
+
+    fn open_script_terminal(&mut self, launch: Launch, name: String, id: ProjectId) {
+        if self.project(id).is_none() {
+            return;
+        }
+        if self.selected != Some(id) {
+            self.select(id);
+        }
+        let Some(tab) = self.open_terminal_running(id, launch.shell, launch.raw_args) else { return };
+        if let Some(session) = self.terminals.session_mut(tab) {
+            session.name = Some(name);
+            session.then = launch.then;
+        }
+    }
+
+    // MARK: Editing
+
+    fn is_showing_scripts(&self) -> bool {
+        self.popup == Some(Popup::Dialog) && self.dialog.as_ref().is_some_and(|d| d.tag == Some(SCRIPTS_DIALOG_TAG))
+    }
+
+    /// Edit Project Scripts…, in Find Action.
+    pub fn edit_current_scripts(&mut self) {
+        if let Some(id) = self.selected {
+            self.edit_scripts(id);
+        }
+    }
+
+    /// Edit Scripts…: the project's scripts, each with buttons to run it, move it, edit it and delete it.
+    pub fn edit_scripts(&mut self, id: ProjectId) {
+        let Some(owner) = self.scripts_owner(id).filter(|_| self.can_run_scripts(id)) else { return };
+        let scripts = self.scripts(id);
+        let of = owner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut request = DialogRequest::new(DialogStyle::Info, Icon::Play, lf!("Scripts of “{of}”", "“{of}”的脚本"), l("Done", "完成"))
+            .notice()
+            .message(if scripts.is_empty() {
+                l(
+                    "None yet. Add a command you run often, such as a build or a dev server, and run it from the project's right-click menu. Scripts are kept in DiffCode's settings, not in the repository.",
+                    "还没有脚本。把常用的命令（编译、启动开发服务器……）加进来，就能从项目的右键菜单运行。脚本保存在 DiffCode 的设置里，不会写进仓库。",
+                )
+            } else {
+                l(
+                    "Each runs in a new terminal tab, in the project's folder. They are kept in DiffCode's settings, not in the repository.",
+                    "每个脚本在新的终端标签里运行，位置是项目的文件夹。脚本保存在 DiffCode 的设置里，不会写进仓库。",
+                )
+            });
+        request.tag = Some(SCRIPTS_DIALOG_TAG);
+        request.width = Some(580.0);
+        let last = scripts.len().saturating_sub(1);
+        let button = |icon, help: String, enabled, destructive| DialogItemAction { icon, help, destructive, enabled };
+        request.items = scripts
+            .iter()
+            .enumerate()
+            .map(|(i, script)| DialogItem {
+                title: script.name.clone(),
+                detail: script.command.clone(),
+                icon: Some(Icon::WindowConsole),
+                actions: vec![
+                    button(Icon::Play, l("Run", "运行"), true, false),
+                    button(Icon::ArrowUp, l("Move Up", "上移"), i > 0, false),
+                    button(Icon::ArrowDown, l("Move Down", "下移"), i < last, false),
+                    button(Icon::Edit, l("Edit…", "编辑…"), true, false),
+                    button(Icon::SubtractCircle, l("Delete", "删除"), true, true),
+                ],
+                ..Default::default()
+            })
+            .collect();
+        request.alternate_title = Some(l("Add Script…", "添加脚本…"));
+        let of_owner = owner.clone();
+        request.on_alternate = Some(Box::new(move |app: &mut App| app.ask_script(None, of_owner, id)));
+        self.ask(request.item_action(move |app, index, action| {
+            let mut changed = scripts.clone();
+            match action {
+                0 => return app.run_script(&scripts[index], id),
+                1 if index > 0 => changed.swap(index, index - 1),
+                2 if index < last => changed.swap(index, index + 1),
+                3 => return app.ask_script(Some(index), owner, id),
+                4 => {
+                    let gone = changed.remove(index).name;
+                    let back = owner.clone();
+                    app.show_toast_action(lf!("Deleted the script {gone}", "已删除脚本 {gone}"), l("Undo", "撤销"), move |app| {
+                        app.set_scripts(scripts, &back);
+                        if app.is_showing_scripts() {
+                            app.edit_scripts(id);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            app.set_scripts(changed, &owner);
+            app.edit_scripts(id);
+        }));
+    }
+
+    /// The name and the command of a new script, or of the one at `index`; the list comes back after it.
+    fn ask_script(&mut self, index: Option<usize>, owner: PathBuf, id: ProjectId) {
+        let scripts = self.settings.project_scripts.get(&project_tree::key(&owner)).cloned().unwrap_or_default();
+        let script = index.and_then(|i| scripts.get(i)).cloned();
+        let taken: Vec<String> = scripts.iter().enumerate().filter(|(i, _)| Some(*i) != index).map(|(_, s)| s.name.clone()).collect();
+        let is_new = script.is_none();
+        let (name, command) = script.map(|s| (s.name, s.command)).unwrap_or_default();
+        let (icon, title, confirm) = if is_new {
+            (Icon::Add, l("Add a script", "添加脚本"), l("Add", "添加"))
+        } else {
+            (Icon::Edit, lf!("Edit the script “{name}”", "编辑脚本“{name}”"), l("Save", "保存"))
+        };
+        let message = if ssh::is_remote(&owner) {
+            l("The command is run on that computer, by your login shell there, in the project's folder.", "命令在那台电脑上由你的登录 shell 运行，位置是项目的文件夹。")
+        } else {
+            l("The command is run as if typed in a terminal, in the project's folder.", "命令就像在终端里输入一样运行，位置是项目的文件夹。")
+        };
+        let mut request = DialogRequest::new(DialogStyle::Info, icon, title, confirm)
+            .message(message)
+            .with_two_inputs(
+                (&l("Name", "名称"), &l("Dev server", "开发服务器"), &name),
+                (&l("Command", "命令"), "npm run dev", &command),
+                move |s| name_problem(s, &taken),
+                |s| s.trim().is_empty().then(|| l("Type the command", "请填写命令")),
+            )
+            .answer(move |app, answer| {
+                let new = ProjectScript::new(&answer.text, &answer.second_text);
+                let mut changed = app.settings.project_scripts.get(&project_tree::key(&owner)).cloned().unwrap_or_default();
+                match index.and_then(|i| changed.get_mut(i)) {
+                    Some(script) => *script = new,
+                    None => changed.push(new),
+                }
+                app.set_scripts(changed, &owner);
+                app.edit_scripts(id);
+            })
+            .cancel(move |app| app.edit_scripts(id));
+        request.width = Some(520.0);
+        self.ask(request);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::project::Project;
+    use crate::app::settings::Settings;
+
+    fn shell(program: &str, args: &[&str], kind: ShellKind) -> Shell {
+        Shell { program: program.into(), args: args.iter().map(|a| a.to_string()).collect(), kind }
+    }
+
+    fn app(dir: &Path) -> App {
+        let mut app = App::new(Settings::load(&dir.join("settings.ini")));
+        app.projects = vec![Project::new(1, dir.join("shop")), Project::new(2, dir.join("shop-night")), Project::new(3, dir.join("blog"))];
+        app.next_project_id = 4;
+        app.selected = Some(1);
+        app
+    }
+
+    #[test]
+    fn a_command_is_read_by_the_shell_terminals_use_on_windows() {
+        let run = |usual: &Shell| windows_command("npm run dev", usual, "C:\\Windows\\cmd.exe", "$ x");
+        let pwsh = run(&shell("C:\\PS 7\\pwsh.exe", &["-NoLogo"], ShellKind::PowerShell));
+        assert_eq!((pwsh.shell.program.as_str(), pwsh.raw_args, &pwsh.then), ("C:\\PS 7\\pwsh.exe", false, &None));
+        assert_eq!(pwsh.shell.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
+        assert!(pwsh.shell.args[3].ends_with("; npm run dev"));
+
+        let cmd = run(&shell("C:\\Windows\\cmd.exe", &[], ShellKind::Cmd));
+        assert_eq!((cmd.shell.args[..2].join(" "), cmd.raw_args, &cmd.then), ("/s /k".into(), true, &None));
+        assert!(cmd.shell.args[2].ends_with("& npm run dev\""));
+
+        let bash = run(&shell("C:\\Git\\bin\\bash.exe", &["--login", "-i"], ShellKind::Posix));
+        assert_eq!(bash.shell.args[..2], ["--login", "-c"]);
+        assert!(bash.shell.args[2].ends_with("(eval 'npm run dev'); trap - INT; exec 'C:\\Git\\bin\\bash.exe' --login -i"), "{:?}", bash.shell.args);
+
+        // Shells that cannot take it: the command prompt reads it, and they come after.
+        let developer = run(&shell("powershell.exe", &["-NoExit", "-File", "C:\\dev tools\\init.ps1"], ShellKind::PowerShell));
+        assert_eq!((developer.shell.program.as_str(), developer.raw_args, developer.then.as_deref()), ("C:\\Windows\\cmd.exe", true, Some("powershell")));
+        assert!(developer.shell.args[3].ends_with("npm run dev & \"powershell.exe\" -NoExit -File \"C:\\dev tools\\init.ps1\"\""), "{:?}", developer.shell.args);
+        let nu = run(&shell("C:\\nu.exe", &[], ShellKind::Posix));
+        assert!(nu.shell.args[3].ends_with("npm run dev & \"C:\\nu.exe\"\""));
+        let vcvars = run(&shell("cmd.exe", &["/k", "C:\\vcvars.bat"], ShellKind::Cmd));
+        assert!(vcvars.shell.args[3].ends_with("npm run dev & \"cmd.exe\" /k C:\\vcvars.bat\""), "{:?}", vcvars.shell.args);
+    }
+
+    #[test]
+    fn a_file_runs_by_its_program_on_windows_and_the_usual_shell_comes_after() {
+        let programs = |bash: Option<&str>| WindowsPrograms {
+            cmd: "C:\\Windows\\cmd.exe".into(),
+            bash: bash.map(str::to_string),
+            python: "C:\\py.exe".into(),
+            powershell: "pwsh.exe".into(),
+        };
+        let pwsh = shell("C:\\PS 7\\pwsh.exe", &["-NoLogo"], ShellKind::PowerShell);
+        let cmd = shell("cmd.exe", &[], ShellKind::Cmd);
+        let run = |path: &str, first: &str, usual: &Shell| {
+            let file = script::windows_file(path, first).unwrap();
+            let launch = windows_file(&file, usual, &programs(Some("C:\\Program Files\\Git\\bin\\bash.exe")), "$ x").unwrap();
+            assert_eq!((launch.shell.program.as_str(), launch.raw_args), ("C:\\Windows\\cmd.exe", true));
+            let line = launch.shell.args[3].split_once("& echo.& ").unwrap().1.to_string();
+            (line.strip_suffix('"').unwrap().to_string(), launch.then)
+        };
+        let after = " & \"C:\\PS 7\\pwsh.exe\" -NoLogo";
+        assert_eq!(
+            run("scripts/build map.sh", "#!/bin/sh", &pwsh),
+            (format!("\"C:\\Program Files\\Git\\bin\\bash.exe\" \"./scripts/build map.sh\"{after}"), Some("pwsh".into()))
+        );
+        assert_eq!(run("tools/报告.py", "", &cmd), ("C:\\py.exe .\\tools\\报告.py".into(), None));
+        assert_eq!(run("a & b.cmd", "", &cmd).0, "C:\\Windows\\cmd.exe /d /c call \".\\a & b.cmd\"");
+        // The same program runs the file and comes after it: they can't be told apart.
+        assert_eq!(
+            run("run it.ps1", "", &pwsh),
+            (format!("\"C:\\PS 7\\pwsh.exe\" -NoLogo -ExecutionPolicy RemoteSigned -File \".\\run it.ps1\"{after}"), None)
+        );
+        assert!(run("run.ps1", "", &cmd).0.starts_with("pwsh.exe -NoLogo"));
+        let bash = script::windows_file("build.sh", "").unwrap();
+        assert!(windows_file(&bash, &cmd, &programs(None), "$ x").unwrap_err().contains("Git"));
+    }
+
+    #[test]
+    fn over_ssh_the_line_goes_to_the_computer() {
+        let at = Path::new("ssh://tester@example.com:2222/srv/my app");
+        let run = Run::File { path: "build.sh".into(), first_line: String::new() };
+        let launch = launch(&run, at, &Shell::usual(), "$ x").unwrap();
+        let args = &launch.shell.args;
+        assert_eq!(args[args.len() - 4..args.len() - 1], ["-p", "2222", "tester@example.com"]);
+        assert!(args.contains(&"-t".to_string()) && args.last().unwrap().starts_with("exec sh -c '") && args.last().unwrap().contains("/srv/my app"));
+        assert_eq!(launch.shell.name(), "tester@example.com");
+        assert!(can_run(at) && !can_run(Path::new("ssh://tester@example.com/E:/work/app")), "no sh on a Windows computer");
+    }
+
+    #[test]
+    fn a_worktree_has_its_repositorys_scripts() {
+        let main = |p: &str| main_repository(Path::new(p));
+        assert_eq!(main("/w/shop/.git/worktrees/night"), Some("/w/shop".into()));
+        assert_eq!(main("/w/shop.git/worktrees/night"), Some("/w/shop.git".into()), "a bare repository");
+        assert_eq!(main("/w/shop/.git"), None);
+        assert_eq!(main("/w/shop/.git/modules/lib"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.projects[1].worktree_of = Some(1);
+        let dev = ProjectScript::new("Dev", "npm run dev");
+        app.set_scripts(vec![dev.clone()], &dir.path().join("shop"));
+        assert_eq!((app.scripts(1), app.scripts(2), app.scripts(3)), (vec![dev.clone()], vec![dev], vec![]));
+    }
+
+    #[test]
+    fn scripts_are_added_moved_edited_and_deleted_in_their_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let names = |app: &App| app.scripts(1).iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(",");
+        let fill = |app: &mut App, name: &str, command: &str| {
+            let dialog = app.dialog.as_mut().unwrap();
+            dialog.input.as_mut().unwrap().field.text = name.into();
+            dialog.second_input.as_mut().unwrap().field.text = command.into();
+            app.answer_dialog(true);
+        };
+        app.edit_scripts(1);
+        assert!(app.dialog.as_ref().unwrap().items.is_empty());
+        for (name, command) in [("Dev", "npm run dev"), ("Build", "npm run build -- --out 'a b'")] {
+            app.answer_dialog_alternate();
+            fill(&mut app, name, command);
+            assert!(app.is_showing_scripts(), "back to the list");
+        }
+        assert_eq!(names(&app), "Dev,Build");
+        // A name is used once; the question stays.
+        app.answer_dialog_alternate();
+        fill(&mut app, "Dev", "x");
+        assert!(!app.is_showing_scripts() && app.dialog.is_some());
+        app.answer_dialog(false);
+
+        let enabled = |app: &App, i: usize| app.dialog.as_ref().unwrap().items[i].actions.iter().map(|a| a.enabled).collect::<Vec<_>>();
+        assert_eq!((enabled(&app, 0), enabled(&app, 1)), (vec![true, false, true, true, true], vec![true, true, false, true, true]));
+        app.answer_dialog_item_action(0, 1);
+        assert!(app.is_showing_scripts(), "a dimmed button does nothing");
+        app.answer_dialog_item_action(1, 1);
+        assert_eq!(names(&app), "Build,Dev");
+        app.answer_dialog_item_action(1, 3);
+        fill(&mut app, "Dev server", "npm run dev");
+        assert_eq!(names(&app), "Build,Dev server");
+        // As another window, or the next launch, reads them.
+        assert_eq!(Settings::load(&dir.path().join("settings.ini")).project_scripts, app.settings.project_scripts);
+
+        app.answer_dialog_item_action(0, 4);
+        assert_eq!(names(&app), "Dev server");
+        let undo = app.toast.take().and_then(|t| t.action).unwrap();
+        (undo.handler)(&mut app);
+        assert_eq!(names(&app), "Build,Dev server");
+        assert_eq!(app.dialog.as_ref().unwrap().items.len(), 2, "the list follows");
+        app.answer_dialog(true);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn the_menu_offers_the_scripts_in_a_menu_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let at = Point::new(40.0, 60.0);
+        assert!(!app.run_script_item(1, at).unwrap().title.contains("Run"), "no scripts yet");
+        app.set_scripts(vec![ProjectScript::new("Dev", "npm run dev"), ProjectScript::new("Build", "make")], &dir.path().join("shop"));
+        let item = app.run_script_item(1, at).unwrap();
+        (item.action.unwrap())(&mut app);
+        let titles: Vec<String> = app.menu.as_ref().unwrap().items.iter().map(|i| i.title.clone()).collect();
+        assert_eq!(titles.len(), 4);
+        assert_eq!(titles[..2], ["Dev", "Build"]);
+        app.projects.push(Project::new(9, "ssh://tester@example.com/E:/work/app".into()));
+        assert!(app.run_script_item(9, at).is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_run_opens_a_tab_named_after_the_script_in_the_projects_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("blog")).unwrap();
+        let mut app = app(dir.path());
+        app.open_script_terminal(Launch::new("/bin/sh", vec!["-c".into(), "x".into()], ShellKind::Posix), "Dev".into(), 3);
+        assert_eq!(app.selected, Some(3));
+        let session = app.terminals.sessions.last().unwrap();
+        assert_eq!((session.display_title(), session.subtitle()), ("Dev", "Dev"));
+        assert_eq!((session.project, &session.directory), (Some(3), &dir.path().join("blog")));
+        app.open_script_terminal(Launch::new("/bin/sh", vec![], ShellKind::Posix), "Dev".into(), 77);
+        assert_eq!(app.terminals.sessions.len(), 1, "a project that has gone");
+    }
+}

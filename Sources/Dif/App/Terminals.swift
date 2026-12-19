@@ -537,12 +537,15 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
 
 // MARK: - Session
 
-/// A command a terminal runs first, before the user's shell takes over in the same pane (an AI review, #35).
+/// A command a terminal runs first, before the user's shell takes over in the same pane (an AI review, #35; a project's
+/// script, #121).
 struct TerminalStart {
     /// Run by `/bin/sh -c`; it ends by starting the user's shell in its place.
     var line: String
     /// Shown dimmed at the top, saying what is going on.
     var banner: String
+    /// What the tab goes by, whatever runs in it: the script's name.
+    var name: String?
 }
 
 /// One terminal tab: a shell running in a project directory (or, for a tab of no project, the home folder), and the
@@ -646,10 +649,11 @@ final class TerminalSession: Identifiable {
         MonospaceFonts.font(family: family, size: size)
     }
 
-    var displayTitle: String { title.isEmpty ? processName : title }
+    var displayTitle: String { start?.name ?? (title.isEmpty ? processName : title) }
 
-    /// What the program says it is doing, when that adds something to its name.
-    var subtitle: String { title == processName ? "" : title }
+    /// What the tab was opened for (a script's name), or what the program says it is doing, when that adds something to
+    /// its name.
+    var subtitle: String { start?.name ?? (title == processName ? "" : title) }
 
     /// Launches the shell. Called once the view has its real size, so the first prompt is laid out for it.
     func startIfNeeded() {

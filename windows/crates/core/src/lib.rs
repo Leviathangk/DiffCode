@@ -8,6 +8,7 @@ pub mod text_codec;
 pub mod git;
 pub mod proxy;
 pub mod wsl;
+pub mod script;
 pub mod ssh;
 pub mod host;
 pub mod remote;

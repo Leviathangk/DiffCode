@@ -521,6 +521,7 @@ impl CodeCanvas {
         }
         // Blocks of code are found again in the new text; those folded by hand move with the lines around them (#114).
         self.block_cache[Side::Right as usize] = Default::default();
+        self.update_run();
         if !self.folded_blocks.is_empty() {
             self.folded_blocks = std::mem::take(&mut self.folded_blocks)
                 .into_iter()

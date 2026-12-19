@@ -31,6 +31,7 @@ use crate::core::diff::{Content, DiffDocument, HunkKind, RowKind, Side};
 use crate::core::editor_session::EditorSession;
 use crate::core::lang::l;
 use crate::core::remote::{ConflictBlock, ConflictChoice};
+use crate::core::script::{self, Place};
 use crate::core::syntax::TokenKind;
 use crate::core::text_editing::{self, TextPosition};
 use crate::geom::{Color, Point, Rect, Size};
@@ -119,6 +120,8 @@ pub enum CanvasAction {
     AnnotationMenu { at: Point, line: Option<usize> },
     /// The text was changed here (typed, pasted, undone…).
     Edited,
+    /// ▶ beside the first line of a script was clicked (#121).
+    Run,
     /// Scrolled by hand, so keyboard navigation continues from what is on screen.
     UserScrolled,
     /// The wheel turned on past an end long enough (PR #50): to the next (1) or previous (-1) file.
@@ -159,6 +162,7 @@ enum Drag {
     Revert(usize),
     Tick(usize),
     Conflict(usize, ConflictChoice),
+    Run,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -196,6 +200,8 @@ const CONNECTOR: f32 = 44.0;
 const TEXT_INSET: f32 = 10.0;
 /// Room in each gutter for the fold arrows (#114), between the line numbers and the code.
 const ARROW_ROOM: f32 = 10.0;
+/// More room in the right side's gutter for ▶, between its numbers and its fold arrows, in a script (#121).
+const RUN_ROOM: f32 = 12.0;
 const MAX_DISPLAY_BYTES: usize = 6000;
 /// Height of the strip along the bottom the sideways thumb moves in: as thick as the ruler, so both thumbs are the
 /// same size to look at and to grab (#89).
@@ -216,6 +222,11 @@ pub struct CodeCanvas {
     pub focus_line: Option<(Side, usize)>,
     /// Every change gets a button that puts it back the way the left side has it.
     pub shows_revert_buttons: bool,
+    /// The file of the working tree on the right side and where it would run, when it may be run from here (#121).
+    runnable: Option<(String, Place)>,
+    /// ▶ shows beside the first line: the file is a script, by its name or by its `#!` line as it reads now.
+    shows_run: bool,
+    hovered_run: bool,
     /// Turning the wheel on past an end moves to the next or previous file (PR #50); off, the wheel just stops there.
     pulls_into_files: bool,
     /// The files beyond the top and the bottom, named by whoever shows the canvas as a turn of the wheel reaches an end.
@@ -316,6 +327,9 @@ impl CodeCanvas {
             focused_hunk: None,
             focus_line: None,
             shows_revert_buttons: false,
+            runnable: None,
+            shows_run: false,
+            hovered_run: false,
             pulls_into_files: false,
             neighbour_files: (None, None),
             overscroll: overscroll::OverscrollStep::default(),
@@ -405,6 +419,8 @@ impl CodeCanvas {
         self.block_cache = Default::default();
         self.hovered_fold = None;
         self.hovered_arrow = None;
+        self.hovered_run = false;
+        self.update_run();
         // Lines measured for wrapping are kept while the new text still has them (a reload, the next commit).
         if !self.wrap.measured.is_empty() {
             match &self.doc {
@@ -671,7 +687,8 @@ impl CodeCanvas {
 
     /// The text area of a pane, relative to the canvas.
     fn text_rect(&self, pane: Side) -> Rect {
-        let (w, h, g, a) = (self.bounds.w, self.bounds.h, self.gutter_width(), self.annotation_width());
+        let run = if self.shows_run { RUN_ROOM } else { 0.0 };
+        let (w, h, g, a) = (self.bounds.w, self.bounds.h, self.gutter_width(), self.annotation_width() + run);
         match self.mode() {
             Mode::SideBySide => {
                 let half = self.pane_width();
@@ -1386,6 +1403,59 @@ impl CodeCanvas {
             return None;
         }
         (!self.block_keys(pane, row).is_empty()).then_some((pane, row))
+    }
+
+    /// Which file of the working tree is on the right side and may be run from here (#121), and where it would run; None
+    /// for any other.
+    pub fn set_runnable(&mut self, file: Option<(String, Place)>) {
+        if file != self.runnable {
+            self.runnable = file;
+            self.update_run();
+        }
+    }
+
+    /// Whether ▶ shows, asked again when the file or its first line changes. The text moves over to make room for it.
+    fn update_run(&mut self) {
+        self.shows_run = self.is_text()
+            && self.runnable.as_ref().is_some_and(|(path, place)| {
+                let first = self.doc.as_ref().and_then(|d| d.right.lines().first());
+                script::is_script(path, first.map_or("", |l| l), *place)
+            });
+    }
+
+    /// Where ▶ is, relative to the canvas: between the first line's number and where its fold arrow would be. None while
+    /// that line is folded away or there is no ▶.
+    pub fn run_rect(&self) -> Option<Rect> {
+        if !self.shows_run {
+            return None;
+        }
+        let row = self.edit_row(0);
+        if self.wrapping().is_some_and(|w| w.is_folded(Side::Right, row)) {
+            return None;
+        }
+        let y = self.row_y(Side::Right, row) - self.resolve().right;
+        Some(Rect::new(self.text_rect(Side::Right).x - 31.0, y, 16.0, self.lh()))
+    }
+
+    fn run_hit(&self, p: Point) -> bool {
+        p.y >= 0.0 && p.y < self.bounds.h && p.x >= 0.0 && p.x < self.bounds.w - RULER && self.run_rect().is_some_and(|r| r.contains(p))
+    }
+
+    /// ▶, over the square that lights up under the pointer.
+    fn draw_run(&self, ui: &mut Ui, c: &CanvasColors) {
+        let Some(at) = self.run_rect().filter(|r| r.bottom() > 0.0 && r.y < self.bounds.h) else { return };
+        let (x, y) = ((self.bounds.x + at.x + 8.0).round(), self.bounds.y + at.y + at.h / 2.0);
+        if self.hovered_run {
+            let side = at.h.min(16.0);
+            ui.round(Rect::new(x - side / 2.0, y - side / 2.0, side, side), 4.0, c.text.with_alpha(0.14));
+        }
+        let r = 4.0;
+        let mut mark = VectorPath::new();
+        mark.move_to(x - r + 1.0, y - r - 0.5);
+        mark.line_to(x + r, y);
+        mark.line_to(x - r + 1.0, y + r + 0.5);
+        mark.close();
+        ui.painter.fill_path(&mark, crate::paint::Placement { offset: Point::default(), scale: 1.0 }, c.added_mark);
     }
 
     /// Where the arrow is for the block that starts on a line of a side, relative to the canvas, while that line is in
@@ -2309,6 +2379,7 @@ impl CodeCanvas {
             let nothing_else = self.hovered_revert.is_none() && self.hovered_tick.is_none() && self.hovered_conflict.is_none();
             self.gutter_hover = self.gutter_pane(mouse);
             self.hovered_arrow = if nothing_else { self.arrow_hit(mouse) } else { None };
+            self.hovered_run = nothing_else && self.run_hit(mouse);
             self.hovered_fold = if nothing_else && self.hovered_arrow.is_none() { self.fold_hit(mouse) } else { None };
             let in_annotations = self.annotation_width() > 0.0
                 && mouse.x >= self.annotation_x()
@@ -2321,6 +2392,7 @@ impl CodeCanvas {
                 || line.is_some()
                 || self.hovered_fold.is_some()
                 || self.hovered_arrow.is_some()
+                || self.hovered_run
             {
                 ui.set_cursor(CursorIcon::Hand);
             } else if !over_hscroll && self.divider_rect().is_some_and(|d| d.contains(mouse)) {
@@ -2337,6 +2409,7 @@ impl CodeCanvas {
             self.hovered_fold = None;
             self.gutter_hover = None;
             self.hovered_arrow = None;
+            self.hovered_run = false;
             if self.hovered_annotation.is_some() {
                 self.hovered_annotation = None;
                 self.annotation_hover = None;
@@ -2406,6 +2479,10 @@ impl CodeCanvas {
                 } else {
                     self.drag = Drag::Divider { grab: mouse.x - divider.x };
                 }
+                return;
+            }
+            if self.run_hit(mouse) {
+                self.drag = Drag::Run;
                 return;
             }
             if let Some((pane, row)) = self.arrow_hit(mouse) {
@@ -2503,6 +2580,11 @@ impl CodeCanvas {
                 Drag::Conflict(b, c) => {
                     if self.conflict_hit(at) == Some((b, c)) {
                         self.actions.push(CanvasAction::ResolveConflict(b, c));
+                    }
+                }
+                Drag::Run => {
+                    if self.run_hit(at) {
+                        self.actions.push(CanvasAction::Run);
                     }
                 }
                 Drag::Select => {
@@ -2756,6 +2838,9 @@ impl CodeCanvas {
         // Gutter: annotations, line numbers, unified signs, fold arrows.
         self.draw_gutter(ui, pane, &rows, top, band, c);
         self.draw_arrows(ui, pane, &rows, top, band, c);
+        if pane == Side::Right {
+            self.draw_run(ui, c);
+        }
 
         // Focus bars over the gutter edge.
         for (r, color) in words.iter().filter(|(r, _)| r.w == 2.5 && r.h >= lh - 0.5 && (r.x == band.x || r.x == band.right() - 2.5)) {
@@ -3531,6 +3616,44 @@ mod tests {
         assert!(canvas.divider_rect().unwrap().x <= room - least);
         canvas.set_mode(Mode::Unified);
         assert_eq!(canvas.divider_rect(), None);
+    }
+
+    /// ▶ beside a script's first line (#121): only in a file that may be run, where nothing else of the gutter is.
+    #[test]
+    fn a_script_has_its_mark_between_the_first_number_and_the_arrow() {
+        let left = TextBuffer::new(vec!["import sys".into(), "print(1)".into()]);
+        let right = TextBuffer::new(vec!["def main():".into(), "    a = 1".into(), "    print(a)".into(), "".into(), "main()".into()]);
+        let doc = DiffDocument::new(left, right, vec![Hunk::lines(0, 2, 0, 5)], crate::core::syntax::detect("main.py"));
+        let mut canvas = CodeCanvas::new();
+        canvas.bounds = Rect::new(0.0, 0.0, 1056.0, 400.0);
+        canvas.set_document(Some(doc), Mode::SideBySide, false);
+        let x = canvas.text_rect(Side::Right).x;
+        let left = canvas.text_rect(Side::Left);
+        assert_eq!(canvas.run_rect(), None, "an old revision, say");
+        canvas.set_runnable(Some(("notes.txt".into(), Place::Unix)));
+        assert_eq!(canvas.run_rect(), None, "no script");
+        canvas.set_runnable(Some(("src/main.py".into(), Place::Unix)));
+        for mode in [Mode::SideBySide, Mode::Unified] {
+            canvas.set_mode(mode);
+            let mark = canvas.run_rect().expect("▶");
+            let center = Point::new(mark.x + mark.w / 2.0, mark.y + mark.h / 2.0);
+            assert!(canvas.run_hit(center) && canvas.arrow_hit(center).is_none() && canvas.divider_rect().is_none_or(|d| !d.contains(center)));
+            let arrow = canvas.arrow_point(0, Side::Right).expect("main()'s arrow");
+            assert!(!canvas.run_hit(arrow) && canvas.arrow_hit(arrow).is_some());
+            assert!(!canvas.run_hit(Point::new(center.x, center.y + canvas.lh())), "only beside the first line");
+            assert!(mark.y == if mode == Mode::Unified { 2.0 * canvas.lh() } else { 0.0 }, "beside the new side's first line");
+            assert_eq!(canvas.gutter_pane(center), Some(Side::Right));
+        }
+        canvas.set_mode(Mode::SideBySide);
+        assert_eq!(canvas.text_rect(Side::Right).x, x + RUN_ROOM, "the code makes room");
+        assert_eq!(canvas.text_rect(Side::Left), left);
+        // A file that is a script by its first line only, as that line reads.
+        canvas.set_runnable(Some(("run".into(), Place::Unix)));
+        assert_eq!(canvas.run_rect(), None);
+        canvas.set_document(Some(DiffDocument::new(TextBuffer::new(vec![]), TextBuffer::new(vec!["#!/bin/sh".into()]), vec![], crate::core::syntax::detect("run"))), Mode::Unified, false);
+        assert!(canvas.run_rect().is_some());
+        canvas.set_document(None, Mode::Unified, false);
+        assert_eq!(canvas.run_rect(), None);
     }
 
     /// Folding unchanged code (#22): the canvas folds, passes over folds with the caret, and unfolds them.

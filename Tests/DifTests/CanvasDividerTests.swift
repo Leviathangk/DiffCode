@@ -8,6 +8,7 @@ final class CanvasDividerTests: XCTestCase {
     private final class Recorder: CodeCanvasDelegate {
         var moves: [CGFloat?] = []
         func canvasDidRequestExit(_ canvas: CodeCanvasView) {}
+        func canvasDidRequestRun(_ canvas: CodeCanvasView) {}
         func canvasContextMenu(_ canvas: CodeCanvasView) -> NSMenu? { nil }
         func canvasDidMagnify(_ canvas: CodeCanvasView, by delta: CGFloat) {}
         func canvas(_ canvas: CodeCanvasView, revertHunk index: Int) {}

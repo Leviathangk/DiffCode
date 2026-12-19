@@ -282,7 +282,7 @@ fn listed_shells(text: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
 
 /// Git for Windows' bash: where its installer puts it, for everyone or for one user, else beside the git on the PATH,
 /// for Git installed anywhere else (`D:\Git`).
-fn git_bash() -> Option<PathBuf> {
+pub fn git_bash() -> Option<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut tries: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().filter_map(|k| env(k)).map(|p| p.join(r"Git\bin\bash.exe")).collect();
     if let Some(local) = env("LOCALAPPDATA") {
@@ -354,6 +354,8 @@ pub struct Session {
     pub project: Option<ProjectId>,
     pub directory: PathBuf,
     pub shell: Shell,
+    /// What a tab opened for a script goes by (#121), whatever runs in it.
+    pub name: Option<String>,
     /// Set by the running program (OSC 0/2); empty until one does.
     pub title: String,
     /// The program in the foreground: the shell itself, or whatever it is running.
@@ -384,6 +386,9 @@ pub struct Session {
     pub mouse_cell: Option<(usize, usize)>,
     /// The arguments go on the command line as they are, for `cmd.exe /s /k "…"`, which reads its own quotes.
     pub raw_args: bool,
+    /// The shell that comes after a script as a child of what ran it (#121), by its process's name: it is no program the
+    /// shell is busy with.
+    pub then: Option<String>,
     notifier: Option<Notifier>,
     listener: Listener,
     started_at: Instant,
@@ -402,6 +407,7 @@ impl Session {
             directory,
             process_name: shell.name(),
             shell,
+            name: None,
             title: String::new(),
             is_busy: false,
             needs_attention: false,
@@ -418,6 +424,7 @@ impl Session {
             scrollbar_grab: None,
             mouse_cell: None,
             raw_args: false,
+            then: None,
             notifier: None,
             listener,
             started_at: Instant::now(),
@@ -444,16 +451,20 @@ impl Session {
     }
 
     pub fn display_title(&self) -> &str {
-        if self.title.is_empty() {
+        if let Some(name) = &self.name {
+            name
+        } else if self.title.is_empty() {
             &self.process_name
         } else {
             &self.title
         }
     }
 
-    /// What the program says it is doing, when that adds something to its name.
+    /// What the program says it is doing, when that adds something to its name; a script's tab keeps the script's name.
     pub fn subtitle(&self) -> &str {
-        if self.title == self.process_name {
+        if let Some(name) = &self.name {
+            name
+        } else if self.title == self.process_name {
             ""
         } else {
             &self.title

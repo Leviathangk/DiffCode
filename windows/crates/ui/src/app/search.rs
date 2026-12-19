@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::commands::commands;
 use super::project::ProjectId;
+use super::project_scripts::ProjectScript;
 use super::{App, Popup};
 use crate::canvas::{CodeCanvas, InitialPosition, Mode};
 use crate::core::diff::{self, Content, DiffRequest, Side, Source};
@@ -15,6 +16,7 @@ use crate::core::git::{self, CancelToken, ChangeKind, GrepHit, GrepOptions};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, StashEntry};
 use crate::core::lang::l;
+use crate::core::lf;
 use crate::icons::Icon;
 use crate::text_field::TextField;
 use crate::widgets::Scroll;
@@ -37,6 +39,8 @@ pub enum QuickOpenMode {
 pub enum QuickItem {
     File { project: ProjectId, path: String, positions: Vec<usize>, kind: Option<ChangeKind> },
     Action { id: &'static str, title: String, shortcut: String, icon: Icon },
+    /// A script of the current project, to run (#121).
+    Script { script: ProjectScript, title: String },
     /// A branch or tag to compare with; `positions` are the matched bytes of its short name.
     Ref { r: GitRef, positions: Vec<usize> },
     /// Whatever was typed, taken as a commit to compare with.
@@ -166,6 +170,13 @@ impl App {
                 .into_iter()
                 .map(|c| QuickItem::Action { id: c.id, title: c.title.clone(), shortcut: c.shortcut_label(), icon: c.icon })
                 .collect();
+            let id = current.filter(|id| self.can_run_scripts(*id));
+            actions.extend(id.map(|id| self.scripts(id)).unwrap_or_default().into_iter().filter_map(|script| {
+                let name = &script.name;
+                let title = lf!("Run Script: {name}", "运行脚本：{name}");
+                let shows = if needle.is_empty() { scope == QuickOpenMode::Actions } else { title.to_lowercase().contains(&needle) };
+                shows.then_some(QuickItem::Script { script, title })
+            }));
         }
         if scope == QuickOpenMode::Actions {
             self.set_quick_items(actions, 0);
@@ -363,6 +374,12 @@ impl App {
             QuickItem::Action { id, .. } => {
                 self.dismiss_popup(true);
                 self.run_command(id);
+            }
+            QuickItem::Script { script, .. } => {
+                self.dismiss_popup(true);
+                if let Some(id) = self.selected {
+                    self.run_script(&script, id);
+                }
             }
             QuickItem::Ref { r, .. } => {
                 // A branch is compared from where it and HEAD forked: what this side changed, not what the other did

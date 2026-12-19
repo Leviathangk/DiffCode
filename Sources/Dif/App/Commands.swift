@@ -424,6 +424,14 @@ extension AppStore {
             AppCommand(id: "term.focus", title: L("Focus Terminal", "聚焦终端"), symbol: "terminal", group: .terminal) { [weak self] in
                 self?.terminals.focusActive()
             },
+            AppCommand(id: "term.editScripts", title: L("Edit Project Scripts…", "编辑项目脚本…"), symbol: "play.rectangle", group: .terminal,
+                       isEnabled: { [weak self] in
+                guard let self, let project = self.currentProject else { return false }
+                return self.canRunScripts(in: project)
+            }) { [weak self] in
+                guard let self, let project = self.currentProject else { return }
+                self.editScripts(of: project)
+            },
             AppCommand(id: "term.insertPath", title: L("Insert File Path into Terminal", "把当前文件路径插入终端"), symbol: "text.insert", group: .terminal,
                        key: "t", modifiers: [.command, .option]) { [weak self] in self?.insertReferenceInTerminal() },
             // ⌘K belongs to Commit; with a terminal focused, Commit hands it to the terminal.
@@ -439,6 +447,18 @@ extension AppStore {
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
         + editionCommands
+    }
+
+    /// The current project's scripts (#121), for Find Action: not in the menu bar, nor given keys, as they come and go with
+    /// the project.
+    var scriptCommands: [AppCommand] {
+        guard let project = currentProject, canRunScripts(in: project) else { return [] }
+        return scripts(of: project).map { script in
+            AppCommand(id: "script." + script.name, title: L("Run Script: \(script.name)", "运行脚本：\(script.name)"), symbol: "play",
+                       group: .terminal) { [weak self, weak project] in
+                if let self, let project { self.runScript(script, in: project) }
+            }
+        }
     }
 
     /// The App Store edition reaches only the folders it was given.

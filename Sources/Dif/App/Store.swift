@@ -157,6 +157,14 @@ final class AppStore {
             guard let self, let root = self.viewer.request?.root, let project = self.projects.first(where: { $0.url == root }) else { return }
             self.openFile(in: project, path: path, line: nil)
         }
+        viewer.canRunFiles = { [weak self] root in
+            guard let self, let project = self.projects.first(where: { $0.url == root }) else { return false }
+            return self.canRunScripts(in: project)
+        }
+        viewer.onRunFile = { [weak self] root, path, firstLine in
+            guard let self, let project = self.projects.first(where: { $0.url == root }) else { return }
+            self.runFile(path, firstLine: firstLine, in: project)
+        }
         viewer.onShowOutline = { [weak self] in self?.present(.outline) }
         viewer.onExportMarkdown = { [weak self] format in self?.presentMarkdownExport(format) }
         // Typing in the preview tab keeps it open (#120); each tab comes back scrolled where it was left.

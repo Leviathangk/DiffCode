@@ -343,6 +343,7 @@ private struct ProjectTabItem: View {
             if AppEnvironment.hasTerminal && !project.needsAccess {
                 Divider()
                 Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
+                RunScriptMenu(project: project)
             }
             Divider()
             setAside

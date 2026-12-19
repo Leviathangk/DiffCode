@@ -38,6 +38,8 @@ struct DialogRequest {
         var symbol: String
         var help: String
         var destructive = false
+        /// Drawn faint and not clickable (moving the first line up).
+        var isEnabled = true
     }
 
     var style: Style
@@ -176,7 +178,8 @@ extension AppStore {
 
     /// One of an item's buttons: the dialog closes, and whoever asked hears which.
     func answerDialogItemAction(item: Int, action: Int) {
-        guard let request = dialog, request.items.indices.contains(item), request.items[item].actions.indices.contains(action) else { return }
+        guard let request = dialog, request.items.indices.contains(item), request.items[item].actions.indices.contains(action),
+              request.items[item].actions[action].isEnabled else { return }
         dialog = nil
         dismissPopup()
         request.onItemAction(item, action)

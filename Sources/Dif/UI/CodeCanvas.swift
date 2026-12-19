@@ -61,6 +61,8 @@ protocol CodeCanvasDelegate: AnyObject {
     /// The line between the two sides was dragged to `fraction` (of the room both have), or double-clicked back
     /// to the middle (nil).
     func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?)
+    /// ▶ beside the first line of a script was clicked (#121).
+    func canvasDidRequestRun(_ canvas: CodeCanvasView)
 }
 
 // MARK: - Layers
@@ -177,6 +179,9 @@ private final class Pane {
     let openArrows = CAShapeLayer()
     let shutArrows = CAShapeLayer()
     let hotArrow = CAShapeLayer()
+    /// ▶ beside a script's first line (#121), over the square that lights up under the pointer.
+    let runLight = StillShapeLayer()
+    let runMark = StillShapeLayer()
 
     var gutterTiles: [Int: TileLayer] = [:]
     var textTiles: [TileKey: TileLayer] = [:]
@@ -215,6 +220,10 @@ private final class Pane {
             arrows.actions = ["path": NSNull(), "strokeColor": NSNull(), "contentsScale": NSNull()]
             band.addSublayer(arrows)
         }
+        for layer in [runLight, runMark] {
+            layer.zPosition = 5.5
+            band.addSublayer(layer)
+        }
     }
 
     func dropTextTiles() {
@@ -236,7 +245,7 @@ private final class Pane {
 
     func clearDecor() {
         (lines + marks + bars + words + changeBars + [excluded, hits, currentHit, selection, foldBars, hoveredFoldBar]).forEach { $0.clear() }
-        [openArrows, shutArrows, hotArrow].forEach { $0.path = nil }
+        [openArrows, shutArrows, hotArrow, runLight, runMark].forEach { $0.path = nil }
         focus.isHidden = true
         decorRows = 0..<0
     }
@@ -350,6 +359,16 @@ final class CodeCanvasView: NSView {
     private var hoveredArrow: ArrowSpot? {
         didSet { if hoveredArrow != oldValue { invalidate(.decor) } }
     }
+    /// The file of the working tree on the right side, when it may be run from here (#121).
+    var runnablePath: String? {
+        didSet { if runnablePath != oldValue { updateRunMark() } }
+    }
+    /// ▶ shows beside the first line: the file is a script, by its name or by its `#!` line as it reads now.
+    private(set) var showsRun = false
+    private var hoveredRun = false {
+        didSet { if hoveredRun != oldValue { invalidate(.decor) } }
+    }
+    private var pressedRun = false
     private struct ArrowSpot: Equatable {
         var pane: Side
         var row: Int
@@ -710,6 +729,8 @@ final class CodeCanvasView: NSView {
         blockCache = [nil, nil]
         hoveredArrow = nil
         document = doc
+        hoveredRun = false
+        updateRunMark()
         editor = nil
         annotations = nil
         requestedMode = mode
@@ -1153,6 +1174,10 @@ final class CodeCanvasView: NSView {
     /// How much wider the gutter is for the fold arrows, beside the margin the numbers have anyway.
     static let arrowRoom: CGFloat = 10
 
+    /// How much wider still the right side's gutter is for ▶, between its numbers and its fold arrows, in a script.
+    static let runRoom: CGFloat = 12
+    private var runRoom: CGFloat { showsRun ? Self.runRoom : 0 }
+
     /// Where a pane's fold arrows are centred across, in the canvas's coordinates: between its numbers and its code
     /// (the left side's code runs right up to its gutter, so its arrows keep further from it).
     private func arrowX(_ pane: Side) -> CGFloat {
@@ -1179,7 +1204,7 @@ final class CodeCanvasView: NSView {
     }
 
     private func textRect(_ pane: Side) -> CGRect {
-        let h = bounds.height, g = gutterWidth, a = annotationWidth
+        let h = bounds.height, g = gutterWidth, a = annotationWidth + runRoom
         switch mode {
         case .sideBySide:
             let half = paneWidth
@@ -1205,9 +1230,9 @@ final class CodeCanvasView: NSView {
     /// Position and width of a pane's gutter, relative to its band.
     private func gutterSpan(_ pane: Side) -> (x: CGFloat, width: CGFloat) {
         switch mode {
-        case .sideBySide: return pane == .left ? (paneWidth - gutterWidth, gutterWidth) : (0, annotationWidth + gutterWidth)
-        case .unified: return (0, annotationWidth + unifiedGutterWidth)
-        case .single: return (0, annotationWidth + gutterWidth)
+        case .sideBySide: return pane == .left ? (paneWidth - gutterWidth, gutterWidth) : (0, annotationWidth + gutterWidth + runRoom)
+        case .unified: return (0, annotationWidth + unifiedGutterWidth + runRoom)
+        case .single: return (0, annotationWidth + gutterWidth + runRoom)
         }
     }
 
@@ -2071,6 +2096,7 @@ final class CodeCanvasView: NSView {
                 return line.isEmpty ? nil : CodeBlock.Key(side: .right, header: line.lowerBound)
             })
         }
+        updateRunMark()
         if wrapsLines {
             updateWrap(after: outcomes)
             // Rows below the edit move, and side by side the lines paired with the edited ones may change height.
@@ -2439,6 +2465,7 @@ final class CodeCanvasView: NSView {
         pane.hoveredFoldBar.set(hoveredBar, color: theme.text.copy(alpha: theme.isDark ? 0.14 : 0.1) ?? theme.separator)
         for k in 0..<3 { pane.changeBars[k].set(changeBars[k], color: theme.line(Self.kinds[k])) }
         updateArrows(pane, rows: rows, layout: layout)
+        updateRunMark(pane, layout: layout)
     }
 
     /// The runs of `rows` a pane shows lines of: all of them, less those folded away (bars and all).
@@ -2571,6 +2598,59 @@ final class CodeCanvasView: NSView {
         guard row >= 0, row < paneRowCount(pane), wrap?.isFolded(pane, row: row) != true,
               point.y + top < rowY(pane, row) + codeFont.lineHeight, !blockKeys(pane: pane, row: row).isEmpty else { return nil }
         return ArrowSpot(pane: pane, row: row)
+    }
+
+    // MARK: Running a script (#121)
+
+    /// Whether ▶ shows, asked again when the file or its first line changes. The text moves over to make room for it.
+    private func updateRunMark() {
+        var shows = false
+        if let runnablePath, let doc = document, case .text = doc.content {
+            shows = ScriptCommand.isScript(path: runnablePath, firstLine: doc.right.lines.first ?? "")
+        }
+        guard shows != showsRun else { return }
+        showsRun = shows
+        panes[1].dropGutterTiles()
+        wrapStale = true
+        container?.updateDocumentSize()
+        invalidate(.everything)
+    }
+
+    /// Where ▶ is, in the canvas's coordinates: between the first line's number and where its fold arrow would be. Nil
+    /// while that line is folded away or there is no ▶.
+    var runRect: CGRect? {
+        guard showsRun else { return nil }
+        let row = editRow(forLine: 0), lh = codeFont.lineHeight
+        guard wrap?.isFolded(.right, row: row) != true else { return nil }
+        let y = rowY(.right, row) - resolveScroll().right
+        return CGRect(x: textRect(.right).minX - 31, y: y, width: 16, height: lh)
+    }
+
+    private func runHit(at point: CGPoint) -> Bool {
+        guard bounds.contains(point), let rect = runRect else { return false }
+        return rect.contains(point)
+    }
+
+    private func updateRunMark(_ pane: Pane, layout: WrapLayout?) {
+        guard showsRun, pane.side == .right, layout?.isFolded(.right, row: editRow(forLine: 0)) != true else {
+            [pane.runLight, pane.runMark].forEach { $0.path = nil }
+            return
+        }
+        let side = min(16, codeFont.lineHeight), r: CGFloat = 4
+        let center = CGPoint(x: pixelRound(textRect(.right).minX - 23 - bandRect(.right).minX),
+                             y: rowY(.right, editRow(forLine: 0)) + codeFont.lineHeight / 2)
+        let mark = CGMutablePath()
+        mark.move(to: CGPoint(x: center.x - r + 1, y: center.y - r - 0.5))
+        mark.addLine(to: CGPoint(x: center.x + r, y: center.y))
+        mark.addLine(to: CGPoint(x: center.x - r + 1, y: center.y + r + 0.5))
+        mark.closeSubpath()
+        pane.runMark.contentsScale = backingScale
+        pane.runMark.fillColor = theme.addedMark
+        pane.runMark.path = mark
+        pane.runLight.contentsScale = backingScale
+        pane.runLight.fillColor = theme.text.copy(alpha: 0.14)
+        pane.runLight.path = hoveredRun ? CGPath(roundedRect: CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side),
+                                                 cornerWidth: 4, cornerHeight: 4, transform: nil) : nil
     }
 
     /// The pane whose gutter (its numbers, the Annotate column, the fold arrows) is under a point.
@@ -3215,6 +3295,8 @@ final class CodeCanvasView: NSView {
         if gutter != gutterHover { gutterHover = gutter }
         let arrow = hit == nil && tick == nil && conflict == nil ? point.flatMap(arrowHit(at:)) : nil
         if arrow != hoveredArrow { hoveredArrow = arrow }
+        let run = hit == nil && tick == nil && conflict == nil && point.map(runHit(at:)) == true
+        if run != hoveredRun { hoveredRun = run }
         let fold = hit == nil && tick == nil && conflict == nil && arrow == nil ? point.flatMap(foldHit(at:)) : nil
         if fold != hoveredFold { hoveredFold = fold }
         let sideways = point.map { inSidewaysBar($0, reach: 2) } ?? false
@@ -3228,7 +3310,7 @@ final class CodeCanvasView: NSView {
         }
         if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) {
             NSCursor.arrow.set()
-        } else if fold != nil || arrow != nil {
+        } else if fold != nil || arrow != nil || run {
             NSCursor.pointingHand.set()
         } else if let divider = dividerRect, divider.contains(point) {
             ResizeAxis.columns.cursor.set()
@@ -3464,6 +3546,10 @@ final class CodeCanvasView: NSView {
             }
             return
         }
+        if runHit(at: point) {
+            pressedRun = true
+            return
+        }
         if let arrow = arrowHit(at: point) {
             // An arrow beside the line numbers folds its block of code, or unfolds it (#114).
             toggleBlock(at: arrow.row, pane: arrow.pane)
@@ -3517,7 +3603,7 @@ final class CodeCanvasView: NSView {
             ResizeAxis.columns.cursor.set()
             return
         }
-        guard pressedRevert == nil, pressedTick == nil, pressedConflict == nil, dragSelecting, let current = selection else { return }
+        guard pressedRevert == nil, pressedTick == nil, pressedConflict == nil, !pressedRun, dragSelecting, let current = selection else { return }
         if point.y < 0 {
             container?.scrollBy(dx: 0, dy: max(-60, point.y))
         } else if point.y > bounds.height {
@@ -3554,6 +3640,11 @@ final class CodeCanvasView: NSView {
             if revertHit(at: convert(event.locationInWindow, from: nil)) == pressed {
                 delegate?.canvas(self, revertHunk: pressed)
             }
+            return
+        }
+        if pressedRun {
+            pressedRun = false
+            if runHit(at: convert(event.locationInWindow, from: nil)) { delegate?.canvasDidRequestRun(self) }
             return
         }
         if let pressed = pressedConflict {

@@ -18,6 +18,7 @@ use crate::core::host::{Expectation, WriteOutcome};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::{ConflictBlock, ConflictChoice};
+use crate::core::script::Place;
 use crate::core::text_codec;
 use crate::core::text_editing::{self, TextPosition};
 use crate::core::working_tree;
@@ -56,6 +57,8 @@ pub enum ViewerEvent {
     FileWritten(PathBuf),
     RevertHunk(usize),
     ToggleCommitHunk(usize),
+    /// ▶ beside the first line of a script of this repository: the file, and that line as it reads now (#121).
+    RunFile { root: PathBuf, path: String, first_line: String },
     OpenAnnotation(AnnotationEntry),
     ContextMenu { at: Point, hunk: Option<usize> },
     /// A right-click on the Annotate column (#119), at a line of the right side (None below the last line).
@@ -282,6 +285,14 @@ impl Viewer {
         matches!(request.kind, Some(ChangeKind::Modified) | Some(ChangeKind::Renamed))
     }
 
+    /// The file on the right side when ▶ may run it (#121), and where it would run: as the working tree has it, in a
+    /// repository scripts run in. Not a deleted file, one as a commit or the index has it, or one open on its own.
+    fn runnable(&self) -> Option<(String, Place)> {
+        let request = self.request.as_ref().filter(|r| r.kind != Some(ChangeKind::Deleted) && !self.loose)?;
+        let is_there = matches!(request.source, Source::Worktree { .. } | Source::File);
+        (is_there && super::project_scripts::can_run(&request.root)).then(|| (request.path.clone(), Place::of(&request.root)))
+    }
+
     /// Runs what finished in the background, and what is due. Returns when it next wants to run.
     pub fn tick(&mut self) -> Option<Instant> {
         Jobs::run(self, |v| &mut v.jobs);
@@ -334,6 +345,8 @@ impl Viewer {
                     if a == b && current.old_path == request.old_path && current.ignore_whitespace == request.ignore_whitespace {
                         self.request = Some(request.clone());
                         self.canvas.shows_revert_buttons = self.can_revert_hunks();
+                        let runnable = self.runnable();
+                        self.canvas.set_runnable(runnable);
                         self.events.push(ViewerEvent::DocumentChanged);
                     }
                 }
@@ -454,6 +467,7 @@ impl Viewer {
         self.loose = false;
         self.end_editing();
         self.is_loading = false;
+        self.canvas.set_runnable(None);
         self.canvas.set_document(None, self.mode(), false);
         self.canvas.shows_revert_buttons = false;
         self.canvas.conflicts.clear();
@@ -516,6 +530,8 @@ impl Viewer {
         self.load_milliseconds = doc.load_milliseconds;
         self.is_loading = false;
         self.armed = None;
+        let runnable = self.runnable();
+        self.canvas.set_runnable(runnable);
         self.canvas.set_document(Some(doc), self.mode(), preserve_scroll);
         self.canvas.shows_revert_buttons = self.can_revert_hunks();
         self.refresh_markdown();
@@ -990,6 +1006,12 @@ impl Viewer {
                 }
                 CanvasAction::ToggleCommitHunk(index) => self.events.push(ViewerEvent::ToggleCommitHunk(index)),
                 CanvasAction::ResolveConflict(index, choice) => self.resolve_conflict(index, choice),
+                CanvasAction::Run => {
+                    let first_line = self.document().and_then(|d| d.right.lines().first().cloned()).unwrap_or_default();
+                    if let (Some(request), Some((path, _)), false) = (&self.request, self.runnable(), self.is_loading) {
+                        self.events.push(ViewerEvent::RunFile { root: request.root.clone(), path, first_line });
+                    }
+                }
                 CanvasAction::OpenAnnotation(entry) => {
                     self.canvas.annotation_hover = None;
                     self.events.push(ViewerEvent::OpenAnnotation(entry));

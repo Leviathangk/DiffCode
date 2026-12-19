@@ -379,7 +379,9 @@ private struct ItemActionButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .disabled(!action.isEnabled)
+        .opacity(action.isEnabled ? 1 : 0.35)
+        .onHover { hovering = $0 && action.isEnabled }
         .help(action.help)
     }
 }

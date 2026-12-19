@@ -27,6 +27,7 @@ pub mod layout_actions;
 pub mod partial;
 pub mod project;
 pub mod project_picks;
+pub mod project_scripts;
 pub mod project_tabs;
 pub mod project_tree;
 pub mod push_review;
@@ -830,6 +831,11 @@ impl App {
             }
             ViewerEvent::RevertHunk(index) => self.rollback_hunk(index),
             ViewerEvent::ToggleCommitHunk(index) => self.toggle_commit_hunk(index),
+            ViewerEvent::RunFile { root, path, first_line } => {
+                if let Some(id) = self.projects.iter().find(|p| p.url == root).map(|p| p.id) {
+                    self.run_file(path, first_line, id);
+                }
+            }
             ViewerEvent::OpenAnnotation(entry) => self.open_annotation(entry),
             ViewerEvent::AnnotationMenu { at, line } => {
                 // The Annotate column has a menu of its own (#119).

@@ -109,6 +109,10 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var isSyncingMarkdown = false
     /// A link of the rendered view leads to a file of the repository (its path from the root).
     @ObservationIgnored var onOpenRepositoryFile: ((String) -> Void)?
+    /// Whether files of the repository at a folder can be run in a terminal, and ▶ clicked in one: its path and its first
+    /// line (#121).
+    @ObservationIgnored var canRunFiles: ((URL) -> Bool)?
+    @ObservationIgnored var onRunFile: ((_ root: URL, _ path: String, _ firstLine: String) -> Void)?
     /// The rendered view's context menu asked for the outline.
     @ObservationIgnored var onShowOutline: (() -> Void)?
     /// Export as HTML or PDF was picked on the Markdown page (#42).
@@ -148,6 +152,16 @@ final class ViewerModel: CodeCanvasDelegate {
         return document.changeText(index, request: request, rightFinalNewline: typed)
     }
 
+    /// The file on the right side when ▶ may run it (#121): as the working tree has it, in a project scripts run in. Not a
+    /// deleted file, one as a commit or the index has it, or one open on its own.
+    private var runnablePath: String? {
+        guard let request, request.kind != .deleted, !isStandalone, canRunFiles?(request.root) == true else { return nil }
+        switch request.source {
+        case .worktree, .file: return request.path
+        case .staged, .commit, .revision: return nil
+        }
+    }
+
     // MARK: Canvas attachment
 
     func attach(_ container: CodeScrollContainer) {
@@ -166,6 +180,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.onDividerPlaced = { [weak self] x in
             if let self, self.dividerX != x { self.dividerX = x }
         }
+        container.canvas.runnablePath = runnablePath
         container.show(document, mode: canvasMode, preserveScroll: false)
         container.canvas.showsRevertButtons = canRevertHunks
         container.canvas.editor = editor
@@ -280,6 +295,7 @@ final class ViewerModel: CodeCanvasDelegate {
         isLoading = false
         hunkCount = 0
         focusedHunk = nil
+        container?.canvas.runnablePath = nil
         container?.show(nil, mode: canvasMode, preserveScroll: false)
         container?.canvas.showsRevertButtons = false
         container?.canvas.conflicts = []
@@ -335,6 +351,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let previousFocus = focusedHunk
         focusedHunk = nil
         armed = nil
+        container?.canvas.runnablePath = runnablePath
         container?.show(doc, mode: canvasMode, preserveScroll: preserveScroll)
         container?.canvas.showsRevertButtons = canRevertHunks
         beginEditing(doc, caret: caret)
@@ -730,6 +747,11 @@ final class ViewerModel: CodeCanvasDelegate {
     func canvas(_ canvas: CodeCanvasView, openAnnotation entry: LineAnnotations.Entry) {
         annotationHover = nil
         onOpenAnnotation?(entry)
+    }
+
+    func canvasDidRequestRun(_ canvas: CodeCanvasView) {
+        guard let path = runnablePath, let request, let document, !isLoading else { return }
+        onRunFile?(request.root, path, document.right.lines.first ?? "")
     }
 
     func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?) {

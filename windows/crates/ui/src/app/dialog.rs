@@ -35,6 +35,8 @@ pub struct DialogItemAction {
     pub icon: Icon,
     pub help: String,
     pub destructive: bool,
+    /// A button that has nothing to do is dimmed (Move Up on the first line).
+    pub enabled: bool,
 }
 
 pub struct DialogInput {
@@ -328,7 +330,7 @@ impl App {
 
     /// One of an item's buttons: the dialog closes, and whoever asked hears which.
     pub fn answer_dialog_item_action(&mut self, item: usize, action: usize) {
-        let known = self.dialog.as_ref().and_then(|d| d.items.get(item)).is_some_and(|i| action < i.actions.len());
+        let known = self.dialog.as_ref().and_then(|d| d.items.get(item)).is_some_and(|i| i.actions.get(action).is_some_and(|a| a.enabled));
         if !known {
             return;
         }

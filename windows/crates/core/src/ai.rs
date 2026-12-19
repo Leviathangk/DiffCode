@@ -360,13 +360,18 @@ pub fn review_line_sh(command: &str, file: &str, path: Option<&str>, banner: &st
 }
 
 /// Sets `s` to the user's login shell, as the account database has it; `$SHELL`, or `sh`, where there is no `getent`.
-const LOGIN_SHELL: &str = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); s=${s:-${SHELL:-/bin/sh}}";
+pub const LOGIN_SHELL: &str = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); s=${s:-${SHELL:-/bin/sh}}";
 
 /// What `cmd.exe /d /s /k` runs in a terminal for a review on Windows: `banner` dimmed, `command` on the prompt in
 /// `file`, then the usual shell (`then`, already quoted) when it is not cmd itself, so the answer stays with a prompt
 /// under it; ⌃C leaves cmd's own prompt.
 pub fn review_line_cmd(command: &str, file: &str, then: Option<&str>, banner: &str) -> String {
     let then = then.map(|t| format!(" & {t}")).unwrap_or_default();
+    format!("\"{}{} < \"{file}\"{then}\"", banner_cmd(banner), command.trim())
+}
+
+/// Prints `banner` dimmed, for `cmd.exe`, before the command that follows.
+pub fn banner_cmd(banner: &str) -> String {
     // cmd's own characters escaped, so the banner is only ever echoed; a quote would end the escaping, so none.
     let mut echoed = String::new();
     for c in banner.chars().filter(|&c| c != '"') {
@@ -375,7 +380,7 @@ pub fn review_line_cmd(command: &str, file: &str, then: Option<&str>, banner: &s
         }
         echoed.push(c);
     }
-    format!("\"echo \x1b[2m{echoed}\x1b[0m& echo.& {} < \"{file}\"{then}\"", command.trim())
+    format!("echo \x1b[2m{echoed}\x1b[0m& echo.& ")
 }
 
 // MARK: - The login shell's PATH

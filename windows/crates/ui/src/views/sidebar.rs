@@ -823,6 +823,7 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
     items.push(MenuItem::separator());
     items.push(MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_project(id)));
+    items.extend(app.run_script_item(id, at));
     // Worktrees of a repository here (#104).
     if !remote {
         items.push(MenuItem::separator());

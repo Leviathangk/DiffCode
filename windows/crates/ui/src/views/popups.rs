@@ -341,6 +341,11 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
             let x = rect.x + slot + gap;
             ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, t.font(13.0), t.text);
         }
+        QuickItem::Script { title, .. } => {
+            small_icon(ui, Icon::Play, t.text2);
+            let x = rect.x + slot + gap;
+            ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, t.font(13.0), t.text);
+        }
         QuickItem::Ref { r, positions } => {
             let icon = match r.kind {
                 RefKind::Tag => Icon::Tag,

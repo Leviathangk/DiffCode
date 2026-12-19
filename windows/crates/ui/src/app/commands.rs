@@ -447,6 +447,7 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             })
             .label(if cfg!(target_os = "linux") { "Ctrl+PgUp" } else { "Ctrl+Shift+Tab" }),
             Command::new("term.focus", l("Focus Terminal", "聚焦终端"), Icon::WindowConsole, Terminal, |a| a.focus_terminal()),
+            Command::new("term.editScripts", l("Edit Project Scripts…", "编辑项目脚本…"), Icon::Play, Terminal, |a| a.edit_current_scripts()),
             Command::new("term.insertPath", l("Insert File Path into Terminal", "把当前文件路径插入终端"), Icon::TextExpand, Terminal, |a| {
                 a.insert_reference_in_terminal()
             })

@@ -1,9 +1,10 @@
 //! User preferences, kept in a small `key=value` file (on Windows, `%APPDATA%\DiffCode\settings.ini`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use super::project_scripts::ProjectScript;
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 use crate::layout::{Preset, SizeKey, Sizes};
@@ -241,6 +242,8 @@ pub struct Settings {
     pub log_details: LogDetails,
     /// Repository path → full ref name → explicit choice, including unstarred defaults.
     pub branch_favorites: HashMap<String, HashMap<String, bool>>,
+    /// Each project's scripts in their order (#121), by the project's folder (`project_tree::key`).
+    pub project_scripts: BTreeMap<String, Vec<ProjectScript>>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
@@ -397,6 +400,7 @@ impl Default for Settings {
             log_message_height: None,
             log_details: LogDetails::All,
             branch_favorites: HashMap::new(),
+            project_scripts: BTreeMap::new(),
             git_graph_maximized: false,
             git_graph_branches_width: None,
             git_graph_details: true,
@@ -485,6 +489,12 @@ impl Settings {
                         if let (Some(repo), Some(reference), Ok(choice)) = (decode_favorite_key(repo), decode_favorite_key(reference), v.parse::<bool>()) {
                             s.branch_favorites.entry(repo).or_default().insert(reference, choice);
                         }
+                    }
+                }
+                // One line a script: its name, a tab, its command.
+                _ if k.starts_with("script.") => {
+                    if let (Some(project), Some((name, command))) = (decode_favorite_key(&k[7..]), v.split_once('\t')) {
+                        s.project_scripts.entry(project).or_default().push(ProjectScript::new(name, command));
                     }
                 }
                 _ => {
@@ -666,6 +676,11 @@ impl Settings {
                 put(&format!("branchFavorite.{}.{}", encode_favorite_key(repo), encode_favorite_key(reference)), choice.to_string());
             }
         }
+        for (project, scripts) in &self.project_scripts {
+            for script in scripts {
+                put(&format!("script.{}", encode_favorite_key(project)), format!("{}\t{}", script.name, script.command));
+            }
+        }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
@@ -808,6 +823,27 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_keep_their_order_and_the_other_windows_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let script = ProjectScript::new;
+        let mut s = Settings::load(&file);
+        let shop = vec![script("Dev server", "npm run dev -- --port=3000"), script("编译", "printf '%s\\n' \"a\tb\" ; make #x"), script("A", "a")];
+        s.project_scripts.insert("/w/我的 shop=1".into(), shop.clone());
+        s.save();
+        let mut other = Settings::load(&file);
+        assert_eq!(other.project_scripts, s.project_scripts);
+        // Each window keeps the other's changes, and a project whose last script went has no line.
+        other.project_scripts.insert("/w/blog".into(), vec![script("Build", "make")]);
+        other.save();
+        s.project_scripts.clear();
+        s.save();
+        let read = Settings::load(&file).project_scripts;
+        assert_eq!(read.keys().collect::<Vec<_>>(), ["/w/blog"]);
+        assert_eq!(script(" a\tb\n", " make\nall "), ProjectScript { name: "a b".into(), command: "make all".into() });
+    }
 
     #[test]
     fn favorites_round_trip_per_repository_and_preserve_explicit_false() {

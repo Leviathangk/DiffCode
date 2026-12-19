@@ -232,14 +232,20 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                     for (k, action) in item.actions.iter().enumerate().rev() {
                         let b = Rect::new(right + t.s(6.0) - bw, row.y + (item_h - t.s(22.0)) / 2.0, bw, t.s(22.0));
                         let hit = ui.interact(Id::new("dialog-item-action").with(i).with(k), b);
-                        if hit.hovered {
+                        let lit = hit.hovered && action.enabled;
+                        if lit {
                             ui.round(b, t.s(5.0), t.text.alpha(0.1));
                         }
-                        let color = if hit.hovered && action.destructive { t.removed } else if hit.hovered { t.text } else { t.text2 };
+                        let color = match lit {
+                            _ if !action.enabled => t.text3.alpha(0.5),
+                            true if action.destructive => t.removed,
+                            true => t.text,
+                            false => t.text2,
+                        };
                         let s = t.s(13.0);
                         ui.icon(action.icon, Rect::new(b.center().x - s / 2.0, b.center().y - s / 2.0, s, s), color);
                         ui.tooltip(&hit, &action.help);
-                        if hit.clicked {
+                        if hit.clicked && action.enabled {
                             item_action = Some((i, k));
                         }
                         right -= bw + t.s(2.0);

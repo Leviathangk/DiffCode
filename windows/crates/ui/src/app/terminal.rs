@@ -141,7 +141,7 @@ fn check_foreground(s: &mut Session, platform: &mut dyn Platform) {
     let Some(pid) = s.pid else { return };
     match platform.foreground_process(pid) {
         Some(name) => {
-            s.is_busy = true;
+            s.is_busy = !s.then.as_ref().is_some_and(|then| then.eq_ignore_ascii_case(&name));
             s.process_name = name;
         }
         None => {

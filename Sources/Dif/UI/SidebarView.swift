@@ -782,6 +782,25 @@ private struct RemovePickedButton: View {
     }
 }
 
+/// Run Script ▸ in a project's right-click menu (#121): its scripts, and the window that edits them.
+struct RunScriptMenu: View {
+    let project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if store.canRunScripts(in: project) {
+            let scripts = store.scripts(of: project)
+            Menu(L("Run Script", "运行脚本")) {
+                ForEach(scripts, id: \.name) { script in
+                    Button(script.name) { store.runScript(script, in: project) }
+                }
+                if !scripts.isEmpty { Divider() }
+                Button(L("Edit Scripts…", "编辑脚本…")) { store.editScripts(of: project) }
+            }
+        }
+    }
+}
+
 private struct ProjectRow: View {
     let project: Project
     var isSelected: Bool
@@ -917,6 +936,7 @@ private struct ProjectRow: View {
         if AppEnvironment.hasTerminal && !project.needsAccess {
             Divider()
             Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
+            RunScriptMenu(project: project)
         }
         // Worktrees of a repository on this Mac (#104).
         if !project.isRemote && !project.needsAccess {

@@ -94,9 +94,9 @@ impl App {
     }
 
     fn remotes_request(&self, lists: Vec<(ProjectId, Vec<GitRemote>)>, view: RemotesView) -> DialogRequest {
-        let edit = DialogItemAction { icon: Icon::Edit, help: l("Edit…", "编辑…"), destructive: false };
-        let remove = DialogItemAction { icon: Icon::SubtractCircle, help: l("Remove…", "移除…"), destructive: true };
-        let add = DialogItemAction { icon: Icon::Add, help: l("Add Remote…", "添加远程仓库…"), destructive: false };
+        let edit = DialogItemAction { icon: Icon::Edit, help: l("Edit…", "编辑…"), destructive: false, enabled: true };
+        let remove = DialogItemAction { icon: Icon::SubtractCircle, help: l("Remove…", "移除…"), destructive: true, enabled: true };
+        let add = DialogItemAction { icon: Icon::Add, help: l("Add Remote…", "添加远程仓库…"), destructive: false, enabled: true };
 
         let mut request = DialogRequest::new(DialogStyle::Info, Icon::Globe, "", l("Done", "完成")).notice();
         request.tag = Some(REMOTES_DIALOG_TAG);

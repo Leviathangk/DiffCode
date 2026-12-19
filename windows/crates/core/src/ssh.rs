@@ -170,7 +170,7 @@ pub fn is_absolute_there(p: &str) -> bool {
 }
 
 /// `D:/code`, `d:\\code`: a path on a Windows drive.
-fn is_drive_path(p: &str) -> bool {
+pub fn is_drive_path(p: &str) -> bool {
     let bytes = p.as_bytes();
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
 }
