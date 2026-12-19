@@ -80,6 +80,8 @@ struct DialogRequest {
         var lines = 1
         /// Shown over the field, when there is more than one.
         var label: String?
+        /// The text is a secret: shown as dots, and never copied.
+        var isSecret = false
         /// The part of `text` picked when the field takes the keyboard (UTF-16 offsets); all of it when nil.
         var selection: NSRange?
         /// Why the text cannot be used yet, shown under the field; nil when it can.

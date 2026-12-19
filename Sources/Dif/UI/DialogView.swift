@@ -233,7 +233,9 @@ extension DialogView {
                 linesField(input, text: text)
             } else {
                 HStack(spacing: 8) {
-                    TextField(input.placeholder, text: text)
+                    Group {
+                        if input.isSecret { SecureField(input.placeholder, text: text) } else { TextField(input.placeholder, text: text) }
+                    }
                         .textFieldStyle(.plain)
                         .font(.ui(size: 13))
                         .padding(.horizontal, 10)

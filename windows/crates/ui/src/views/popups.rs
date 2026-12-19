@@ -6,7 +6,8 @@ use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, AuthorAvatars, Language, MessageStyle, SettingsSection, TerminalCursor};
+use crate::ai_api::KeyPlace;
+use crate::app::settings::{AiTool, Appearance, AuthorAvatars, Language, MessageStyle, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1470,8 +1471,12 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     app.open_choice_menu(at, items);
                 }
 
-                let r = row(ui, &mut y, &l("AI command", "AI 命令"));
-                let title = app.settings.ai_command.clone().unwrap_or_else(|| l("Not set", "未设置"));
+                let r = row(ui, &mut y, "AI");
+                let title = match app.settings.ai_tool() {
+                    Some(AiTool::Command(command)) => command,
+                    Some(AiTool::Api(api)) => api_title(&api),
+                    None => l("Not set", "未设置"),
+                };
                 if let Some(at) = dropdown_button(ui, Id::new("set-ai"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
                     // The tools on the PATH are looked for only now, on a thread of their own: on Linux that reads the login
                     // shell's PATH, once.
@@ -1485,10 +1490,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
                 ui.label_with(
                     line,
-                    &l(
-                        "Writes commit messages and reviews commits; DiffCode stores no keys",
-                        "生成提交说明、审查提交；DiffCode 不保存任何密钥",
-                    ),
+                    &ai_note(&app.settings),
                     t.font(11.5),
                     t.text3,
                     Align::Right,
@@ -1559,7 +1561,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // proxy's (#66), the AI command's (#35), the message format's (#123) and the terminal shell's (#92); the
+        // proxy's (#66), the AI's (#35), the message format's (#123) and the terminal shell's (#92); the
         // double-click's row (#104) has none.
         SettingsSection::Git => (9 + usize::from(app.has_terminal()), 7 + usize::from(app.has_terminal()), 0.0),
     };
@@ -1629,21 +1631,49 @@ fn installed_ai_tools() -> Vec<String> {
     crate::core::ai::installed(std::ffi::OsStr::new(&path))
 }
 
-/// "Not set", the tools found and the command in use, ticked, and a command of the user's own.
+/// A service in the menu and on its button: the model and where it is.
+fn api_title(api: &crate::ai_api::Endpoint) -> String {
+    let (model, host) = (&api.model, api.host());
+    lf!("{model} ({host})", "{model}（{host}）")
+}
+
+/// What the AI does, under the choice: for a service, what is sent where and when, and where the key is.
+fn ai_note(settings: &crate::app::settings::Settings) -> String {
+    let Some(AiTool::Api(api)) = settings.ai_tool() else {
+        return l("Writes commit messages and reviews commits, with a command on this computer or an API", "生成提交说明、审查提交，用本机的命令或 API");
+    };
+    let host = api.host();
+    match settings.ai_key_place {
+        None => lf!("Changes go to {host} only when you click ✨; no key is set", "只在点 ✨ 时把改动发给 {host}；没有设置密钥"),
+        Some(KeyPlace::File) => lf!(
+            "Changes go to {host} only when you click ✨; no keyring here, so the key is in a file only you can read",
+            "只在点 ✨ 时把改动发给 {host}；系统没有密钥环，密钥存在只有你能读的文件里"
+        ),
+        Some(KeyPlace::System) if cfg!(target_os = "linux") => {
+            lf!("Changes go to {host} only when you click ✨; the key is in your keyring", "只在点 ✨ 时把改动发给 {host}；密钥存在系统密钥环里")
+        }
+        Some(KeyPlace::System) => {
+            lf!("Changes go to {host} only when you click ✨; the key is in Credential Manager", "只在点 ✨ 时把改动发给 {host}；密钥存在凭据管理器里")
+        }
+    }
+}
+
+/// "Not set", the tools found and the command in use, a command of the user's own, then the service set up and its
+/// settings; the one in use is ticked.
 fn ai_menu(app: &App, tools: Vec<String>) -> Vec<MenuItem> {
-    let current = app.settings.ai_command.clone();
+    let current = app.settings.ai_tool();
     let mut items = vec![MenuItem::new(l("Not set", "未设置"), |app| app.set_ai_command(None)).checked(current.is_none()), MenuItem::separator()];
-    let typed = current.clone().filter(|c| !tools.contains(c));
+    let typed = app.settings.ai_command.clone().filter(|c| !tools.contains(c));
     for tool in tools.into_iter().chain(typed) {
-        let checked = current.as_deref() == Some(tool.as_str());
+        let checked = current == Some(AiTool::Command(tool.clone()));
         items.push(MenuItem::new(tool.clone(), move |app| app.set_ai_command(Some(tool))).checked(checked));
     }
-    if items.len() > 2 {
-        items.push(MenuItem::separator());
-    } else {
-        items.pop();
-    }
     items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_ai_command(None)));
+    items.push(MenuItem::separator());
+    if let Some(api) = &app.settings.ai_api {
+        items.push(MenuItem::new(api_title(api), |app| app.use_ai_api()).checked(app.settings.ai_uses_api));
+    }
+    items.push(MenuItem::new(l("OpenAI-Compatible API…", "OpenAI 兼容接口…"), |app| app.edit_ai_api(None)));
     items
 }
 

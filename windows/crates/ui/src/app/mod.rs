@@ -347,6 +347,8 @@ pub struct App {
     picture_fetcher: Option<Option<crate::platform::HttpBytes>>,
     /// What asks GitHub for authors' pictures (#82), and what to wake when one arrives; set at the first frame.
     pub avatar_web: Option<Option<(crate::platform::HttpBytes, crate::platform::Waker)>>,
+    /// What reaches the AI service (#123); set at the first frame.
+    pub ai_web: Option<ai_actions::AiWeb>,
     pub settings_open_section: usize,
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
@@ -480,6 +482,7 @@ impl App {
             outline: Default::default(),
             picture_fetcher: None,
             avatar_web: None,
+            ai_web: None,
             settings_open_section: 0,
             quick_open: Default::default(),
             find_in_path: Default::default(),

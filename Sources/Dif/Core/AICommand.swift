@@ -1,8 +1,9 @@
 import Foundation
 
-/// An AI tool the user runs on their own machine (#35): `claude -p`, `codex exec -`, `dsh headless -`, `gemini`, `llm`… DiffCode keeps no
-/// keys and talks to no service; it hands the command a prompt on standard input, in the repository, and reads what it
-/// prints. The same command writes commit messages and, in a terminal, reviews commits.
+/// An AI tool the user runs on their own machine (#35): `claude -p`, `codex exec -`, `dsh headless -`, `gemini`, `llm`… DiffCode
+/// hands the command a prompt on standard input, in the repository, and reads what it prints; what the command talks to,
+/// and with which key, is its own business. The same command writes commit messages and, in a terminal, reviews commits.
+/// The other way to write them is a service's API (`AIEndpoint`, #123), which gets the same prompt.
 enum AICommand {
     /// Tools people are likely to have, and the command line that runs each on a prompt read from standard input.
     static let known: [(program: String, command: String)] = [

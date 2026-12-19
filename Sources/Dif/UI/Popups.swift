@@ -1252,9 +1252,8 @@ struct SettingsView: View {
             }
             if AppEnvironment.canRunAI {
                 VStack(alignment: .trailing, spacing: 6) {
-                    row(L("AI command", "AI 命令")) { aiPicker(settings.aiCommand) }
-                    Text(L("Writes commit messages (✨ by Commit) and reviews commits (a commit's menu). It runs on this Mac; DiffCode stores no keys",
-                           "生成提交说明（提交按钮旁的 ✨）并审查提交（提交的右键菜单）。命令在本机运行，DiffCode 不保存任何密钥"))
+                    row("AI") { aiPicker }
+                    Text(Self.aiNote(settings.aiTool, hasKey: settings.aiHasKey))
                         .font(.ui(size: 11.5))
                         .foregroundStyle(Color.difText3)
                         .multilineTextAlignment(.trailing)
@@ -1392,26 +1391,53 @@ struct SettingsView: View {
         }
     }
 
-    private func aiPicker(_ current: String?) -> some View {
-        let custom = "\u{0}custom"
-        let typed = current.flatMap { aiTools.contains($0) ? nil : $0 }
-        return Picker("", selection: Binding(get: { current }, set: { command in
-            if command == custom {
-                store.editAICommand()
-            } else {
-                store.setAICommand(command)
+    /// What the AI picker offers: nothing, a command, the service set up, and the dialogs for either.
+    private enum AIChoice: Hashable {
+        case none, command(String), customCommand, endpoint, editEndpoint
+    }
+
+    private var aiPicker: some View {
+        let settings = store.settings
+        let typed = settings.aiCommand.flatMap { aiTools.contains($0) ? nil : $0 }
+        let current: AIChoice = switch settings.aiTool {
+        case .command(let command)?: .command(command)
+        case .endpoint?: .endpoint
+        case nil: .none
+        }
+        return Picker("", selection: Binding(get: { current }, set: { choice in
+            switch choice {
+            case .none: store.setAICommand(nil)
+            case .command(let command): store.setAICommand(command)
+            case .customCommand: store.editAICommand()
+            case .endpoint: store.useAIEndpoint()
+            case .editEndpoint: store.editAIEndpoint()
             }
         })) {
-            Text(L("Not set", "未设置")).tag(String?.none)
-            if !aiTools.isEmpty || typed != nil { Divider() }
-            ForEach(aiTools, id: \.self) { Text($0).tag(String?.some($0)) }
-            if let typed { Text(typed).tag(String?.some(typed)) }
+            Text(L("Not set", "未设置")).tag(AIChoice.none)
             Divider()
-            Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
+            ForEach(aiTools, id: \.self) { Text($0).tag(AIChoice.command($0)) }
+            if let typed { Text(typed).tag(AIChoice.command(typed)) }
+            Text(L("Custom Command…", "自定义命令…")).tag(AIChoice.customCommand)
+            Divider()
+            if let endpoint = settings.aiEndpoint {
+                Text(L("\(endpoint.model) (\(endpoint.host))", "\(endpoint.model)（\(endpoint.host)）")).tag(AIChoice.endpoint)
+            }
+            Text(L("OpenAI-Compatible API…", "OpenAI 兼容接口…")).tag(AIChoice.editEndpoint)
         }
         .pickerStyle(.menu)
         .labelsHidden()
         .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// What the AI does, under the choice: for a service, what is sent where and when, and where the key is.
+    static func aiNote(_ tool: AITool?, hasKey: Bool) -> String {
+        guard case .endpoint(let endpoint)? = tool else {
+            return L("Writes commit messages (✨ by Commit) and reviews commits (a commit's menu), with a command on this Mac or an API",
+                     "生成提交说明（提交按钮旁的 ✨）、审查提交（提交的右键菜单），用本机的命令或 API")
+        }
+        let host = endpoint.host
+        return hasKey ? L("Changes go to \(host) only when you click ✨; the key is in your Keychain", "只在点 ✨ 时把改动发给 \(host)；密钥存在钥匙串里")
+                      : L("Changes go to \(host) only when you click ✨; no key is set", "只在点 ✨ 时把改动发给 \(host)；没有设置密钥")
     }
 
     /// How generated commit messages are written, and a way to write requirements of one's own (#123).

@@ -1025,6 +1025,14 @@ impl Platform for LinuxPlatform {
         Some(Arc::new(move |url: &str| tool.picture(url)))
     }
 
+    fn http_post(&self) -> Option<diffcode_ui::ai_api::HttpPost> {
+        crate::linux_ai::http_post()
+    }
+
+    fn key_store(&self) -> Arc<dyn diffcode_ui::ai_api::KeyStore> {
+        crate::linux_ai::key_store(&config_dir())
+    }
+
     fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {
         let tool = web::WebTool::find()?;
         Some(Arc::new(move |url: &str, path: &Path, progress: &dyn Fn(u64, Option<u64>)| tool.download(url, path, progress)))

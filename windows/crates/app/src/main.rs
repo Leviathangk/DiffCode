@@ -52,6 +52,10 @@ mod win;
 mod linux;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod linux_update;
+#[cfg(unix)]
+mod linux_ai;
+#[cfg(test)]
+mod mock_service;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -753,6 +757,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                     Err(format!("curl failed: {}", out.status))
                 }
             }))
+        }
+        /// The AI service (#123) through curl, as on Linux; its key is kept for this run only.
+        fn http_post(&self) -> Option<diffcode_ui::ai_api::HttpPost> {
+            linux_ai::http_post()
         }
         fn http_get(&self) -> Option<diffcode_ui::platform::HttpGet> {
             let json = self.1.clone()?;

@@ -1,12 +1,15 @@
-//! An AI tool of the user's own (#35): it writes the commit message for the ticked files, and reviews a commit in a
-//! terminal. DiffCode keeps no keys and calls no service; the command does whatever it does.
+//! AI for commits (#35, #123), only ever at the user's click. A command of the user's own writes the commit message for
+//! the ticked files, and reviews a commit in a terminal; what it talks to is its own business. Or a service with an
+//! OpenAI-compatible API, which the user gave an address, a model and a key, writes the message.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::dialog::{DialogRequest, DialogStyle};
 use super::project::ProjectId;
-use super::settings::MessageStyle;
+use super::settings::{AiTool, MessageStyle};
 use super::{App, AppCallback, MenuItem};
+use crate::ai_api::{self, ApiKey, Endpoint, HttpPost, KeyPlace, KeyStore};
 use crate::core::ai::{self, RunError};
 use crate::core::commit::{self, PartialFile};
 use crate::core::git::{self, CancelToken, FileChange};
@@ -24,7 +27,13 @@ pub enum MessageTarget {
     Group(PathBuf),
 }
 
-/// The AI command writing a commit message: for which box, and how to stop it.
+/// What reaches an AI service: the platform's way to send a request, and the store its key is in.
+pub struct AiWeb {
+    pub post: Option<HttpPost>,
+    pub keys: Arc<dyn KeyStore>,
+}
+
+/// The AI writing a commit message: for which box, and how to stop it.
 pub struct MessageGeneration {
     pub target: MessageTarget,
     cancel: CancelToken,
@@ -33,6 +42,31 @@ pub struct MessageGeneration {
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The service's answer to `prompt`, with the key from the system's store when one was saved.
+fn ask_service(
+    api: &Endpoint,
+    has_key: bool,
+    web: Option<(Option<HttpPost>, Arc<dyn KeyStore>)>,
+    prompt: &str,
+    token: &CancelToken,
+) -> Result<String, RunError> {
+    let failed = |message: String, output: String| RunError::Failed { message, output };
+    let Some((Some(post), keys)) = web else {
+        return Err(failed(l("DiffCode needs the curl program to reach an API. Install it and try again.", "DiffCode 通过 curl 访问接口，请先安装 curl。"), String::new()));
+    };
+    let key = if has_key {
+        let account = api.account().map_err(|e| failed(e, String::new()))?;
+        let read = keys.read(&account).map_err(|e| failed(l("The saved key could not be read.", "没能读取保存的密钥。"), e))?;
+        Some(read.ok_or_else(|| failed(l("The saved key is gone. Enter it again in the API settings.", "保存的密钥不见了。请在接口设置里重新填写。"), String::new()))?)
+    } else {
+        None
+    };
+    if token.is_cancelled() {
+        return Err(RunError::Cancelled);
+    }
+    ai_api::ask(api, key, prompt, &post, token)
+}
 
 impl App {
     /// The box the commit message goes in right now: the group's when a group's changes are in view.
@@ -43,14 +77,15 @@ impl App {
         self.selected.map(MessageTarget::Project)
     }
 
-    /// Whether the commit box `target` is waiting for the AI command.
+    /// Whether the commit box `target` is waiting for the AI.
     pub fn is_generating_message(&self, target: &MessageTarget) -> bool {
         self.message_generation.as_ref().is_some_and(|g| &g.target == target)
     }
 
-    /// The name of the AI tool for the menus and the tooltips: "claude", or "AI" until one is chosen.
+    /// The name of what writes commit messages, for the tooltips: "claude", a service's model, or "AI" until one is
+    /// chosen.
     pub fn ai_name(&self) -> String {
-        self.settings.ai_command.as_deref().map(ai::name_of).unwrap_or_else(|| "AI".to_string())
+        self.settings.ai_tool().map_or_else(|| "AI".to_string(), |tool| tool.name())
     }
 
     /// The ticked files of project `id`: those with lines left out go in part, the rest as they are.
@@ -67,7 +102,7 @@ impl App {
         (whole, partial)
     }
 
-    /// Asks the AI command for a message for what would be committed, and puts it in the box. A second press while it
+    /// Asks the AI for a message for what would be committed, and puts it in the box. A second press while it
     /// runs stops it.
     pub fn generate_commit_message(&mut self) {
         let Some(target) = self.message_target() else { return };
@@ -77,8 +112,8 @@ impl App {
                 return;
             }
         }
-        let Some(command) = self.settings.ai_command.clone() else {
-            self.edit_ai_command(Some(Box::new(|app: &mut App| app.generate_commit_message())));
+        let Some(tool) = self.settings.ai_tool() else {
+            self.ask_for_ai();
             return;
         };
         let mut amend = false;
@@ -163,12 +198,12 @@ impl App {
                     return;
                 }
                 match result {
-                    Ok((diff, recent)) if diff.len() > ai::ASK_ABOVE => app.ask_to_send_diff(serial, command, root, diff, recent),
-                    Ok((diff, recent)) => app.write_message(serial, command, root, diff, recent, ai::DIFF_LIMIT),
+                    Ok((diff, recent)) if diff.len() > ai::ASK_ABOVE => app.ask_to_send_diff(serial, tool, root, diff, recent),
+                    Ok((diff, recent)) => app.write_message(serial, tool, root, diff, recent, ai::DIFF_LIMIT),
                     Err(RunError::Cancelled) => app.message_generation = None,
                     Err(RunError::Failed { message, output }) => {
                         app.message_generation = None;
-                        app.ai_failed(&command, message, output);
+                        app.ai_failed(&tool, message, output);
                     }
                 }
             },
@@ -178,8 +213,8 @@ impl App {
 
     /// A large diff (#54): asks whether to send all of it (up to `DIFF_LIMIT`) or only its start, which is quicker.
     /// The commit box keeps waiting meanwhile; Cancel ends the run.
-    fn ask_to_send_diff(&mut self, serial: u64, command: String, root: PathBuf, diff: String, recent: Vec<String>) {
-        let tool = ai::name_of(&command);
+    fn ask_to_send_diff(&mut self, serial: u64, tool: AiTool, root: PathBuf, diff: String, recent: Vec<String>) {
+        let name = tool.name();
         let size = ai::kilobytes(diff.len());
         let short = ai::kilobytes(ai::ASK_ABOVE);
         let most = ai::kilobytes(ai::DIFF_LIMIT);
@@ -187,7 +222,7 @@ impl App {
         let mut request = DialogRequest::new(
             DialogStyle::Info,
             Icon::TextGrammarWand,
-            lf!("Send {size} of changes to {tool}?", "要把 {size} 的改动交给 {tool} 吗？"),
+            lf!("Send {size} of changes to {name}?", "要把 {size} 的改动交给 {name} 吗？"),
             if whole { l("Send All", "全部发送") } else { lf!("Send the First {most}", "发送前 {most}") },
         );
         let mut message = lf!(
@@ -198,11 +233,11 @@ impl App {
             message = lf!("At most the first {most} is ever sent. ", "最多只会发送前 {most}。") + &message;
         }
         request.message = message;
-        let (alt_command, alt_root, alt_diff, alt_recent) = (command.clone(), root.clone(), diff.clone(), recent.clone());
-        request.on_confirm = Some(Box::new(move |app: &mut App| app.write_message(serial, command, root, diff, recent, ai::DIFF_LIMIT)));
+        let (alt_tool, alt_root, alt_diff, alt_recent) = (tool.clone(), root.clone(), diff.clone(), recent.clone());
+        request.on_confirm = Some(Box::new(move |app: &mut App| app.write_message(serial, tool, root, diff, recent, ai::DIFF_LIMIT)));
         request.alternate_title = Some(lf!("First {short} Only", "只发前 {short}"));
         request.on_alternate =
-            Some(Box::new(move |app: &mut App| app.write_message(serial, alt_command, alt_root, alt_diff, alt_recent, ai::ASK_ABOVE)));
+            Some(Box::new(move |app: &mut App| app.write_message(serial, alt_tool, alt_root, alt_diff, alt_recent, ai::ASK_ABOVE)));
         request.on_cancel = Some(Box::new(move |app: &mut App| {
             if app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
                 app.message_generation = None;
@@ -211,20 +246,27 @@ impl App {
         self.ask(request);
     }
 
-    /// Runs the AI command on the prompt for `diff`, cut past `limit`, and puts what it writes in the box.
-    fn write_message(&mut self, serial: u64, command: String, root: PathBuf, diff: String, recent: Vec<String>, limit: usize) {
+    /// Hands the AI the prompt for `diff`, cut past `limit`, and puts what it writes in the box. A command and a service
+    /// get the same prompt.
+    fn write_message(&mut self, serial: u64, tool: AiTool, root: PathBuf, diff: String, recent: Vec<String>, limit: usize) {
         let Some(generation) = self.message_generation.as_ref().filter(|g| g.serial == serial) else { return };
         let token = generation.cancel.clone();
         let done_target = generation.target.clone();
         let chinese = is_chinese();
         let format = self.settings.message_format();
-        let job_command = command.clone();
+        let job_tool = tool.clone();
+        // The key is fetched from its store only now, for this one request, and only when there is one.
+        let has_key = self.settings.ai_key_place.is_some();
+        let web = self.ai_web.as_ref().map(|w| (w.post.clone(), w.keys.clone()));
         self.jobs.spawn(
             move || -> Result<String, RunError> {
                 let prompt = ai::message_prompt(&diff, &recent, chinese, limit, &format);
-                let output = ai::run(&job_command, prompt.as_bytes(), &root, &token)?;
+                let output = match &job_tool {
+                    AiTool::Command(command) => ai::run(command, prompt.as_bytes(), &root, &token)?,
+                    AiTool::Api(api) => ask_service(api, has_key, web, &prompt, &token)?,
+                };
                 ai::message_from(&output).ok_or_else(|| {
-                    let tool = ai::name_of(&job_command);
+                    let tool = job_tool.name();
                     RunError::Failed { message: lf!("“{tool}” printed nothing.", "“{tool}”没有输出任何内容。"), output: String::new() }
                 })
             },
@@ -236,7 +278,7 @@ impl App {
                 match result {
                     Ok(message) => app.message_generated(message, done_target),
                     Err(RunError::Cancelled) => {}
-                    Err(RunError::Failed { message, output }) => app.ai_failed(&command, message, output),
+                    Err(RunError::Failed { message, output }) => app.ai_failed(&tool, message, output),
                 }
             },
         );
@@ -276,17 +318,18 @@ impl App {
         }
     }
 
-    /// The command failed or printed nothing useful: what it said, and a way to change it.
-    fn ai_failed(&mut self, command: &str, message: String, output: String) {
-        let tool = ai::name_of(command);
+    /// The AI failed or answered nothing useful: what it said, and a way to change it.
+    fn ai_failed(&mut self, tool: &AiTool, message: String, output: String) {
+        let is_api = matches!(tool, AiTool::Api(_));
+        let tool = tool.name();
         let mut request = DialogRequest::new(
             DialogStyle::Caution,
             Icon::Warning,
             lf!("{tool} could not write a commit message", "{tool} 没能写出提交说明"),
-            l("Change Command…", "更换命令…"),
+            if is_api { l("API Settings…", "接口设置…") } else { l("Change Command…", "更换命令…") },
         )
         .message(message)
-        .confirm(|app| app.edit_ai_command(None));
+        .confirm(move |app| if is_api { app.edit_ai_api(None) } else { app.edit_ai_command(None) });
         if !output.is_empty() {
             let start = output.len().saturating_sub(4000);
             let start = (start..output.len()).find(|&i| output.is_char_boundary(i)).unwrap_or(0);
@@ -296,16 +339,30 @@ impl App {
         self.ask(request);
     }
 
+    /// The first ✨: asks for a command, with a service's API as the other way, and then writes the message.
+    fn ask_for_ai(&mut self) {
+        let mut request = self.ai_command_request(Some(Box::new(|app: &mut App| app.generate_commit_message())));
+        request.alternate_title = Some(l("Use an API…", "改用 API…"));
+        request.on_alternate =
+            Some(Box::new(|app: &mut App| app.edit_ai_api(Some(Box::new(|app: &mut App| app.generate_commit_message())))));
+        self.ask(request);
+    }
+
     /// Asks for the AI command, starting from the one in use. An empty line turns the AI off.
     pub fn edit_ai_command(&mut self, then: Option<AppCallback>) {
+        let request = self.ai_command_request(then);
+        self.ask(request);
+    }
+
+    fn ai_command_request(&self, then: Option<AppCallback>) -> DialogRequest {
         let confirm = if then.is_some() { l("Continue", "继续") } else { l("Save", "保存") };
         let text = self.settings.ai_command.clone().unwrap_or_default();
-        let request = DialogRequest::new(DialogStyle::Info, Icon::TextGrammarWand, l("AI command", "AI 命令"), confirm)
+        DialogRequest::new(DialogStyle::Info, Icon::TextGrammarWand, l("AI command", "AI 命令"), confirm)
             .message(l(
                 "A command that reads a prompt on its input and prints the answer, such as claude -p or codex exec -. \
-                 It runs in the repository; DiffCode itself stores no keys and sends nothing anywhere.",
+                 It runs in the repository, only when you ask; it uses its own sign-in, and what it sends is up to it.",
                 "一条从标准输入读取提示词、输出回答的命令，例如 claude -p 或 codex exec -。\
-                 它在仓库目录中运行；DiffCode 本身不保存任何密钥，也不向任何地方发送数据。",
+                 它在仓库目录中运行，只在你点的时候运行；登录和发送到哪里由命令自己决定。",
             ))
             .with_input("claude -p", &text, |_| None)
             .answer(move |app, answer| {
@@ -315,14 +372,104 @@ impl App {
                         then(app);
                     }
                 }
-            });
-        self.ask(request);
+            })
     }
 
     pub fn set_ai_command(&mut self, command: Option<String>) {
         let line = command.map(|c| c.trim().to_string()).unwrap_or_default();
         self.settings.ai_command = (!line.is_empty()).then_some(line);
+        self.settings.ai_uses_api = false;
         self.settings.save();
+    }
+
+    /// Back to the service set up before.
+    pub fn use_ai_api(&mut self) {
+        self.settings.ai_uses_api = self.settings.ai_api.is_some();
+        self.settings.save();
+    }
+
+    /// Asks for a service with an OpenAI-compatible API (#123): its address, the model, and the key when it needs one.
+    /// A key saved before is not shown; left empty, it stays. An empty address removes the service and its key.
+    pub fn edit_ai_api(&mut self, then: Option<AppCallback>) {
+        let confirm = if then.is_some() { l("Continue", "继续") } else { l("Save", "保存") };
+        let current = self.settings.ai_api.clone();
+        let (address, model) = current.as_ref().map_or(("", ""), |api| (api.address.as_str(), api.model.as_str()));
+        let key_hint = match &current {
+            Some(api) if self.settings.ai_key_place.is_some() => {
+                let host = api.host();
+                lf!("Saved for {host}; leave empty to keep it", "已为 {host} 保存，留空则不变")
+            }
+            _ => l("Leave empty if the service needs none, as Ollama", "不需要密钥的服务（如 Ollama）可以留空"),
+        };
+        let mut request = DialogRequest::new(DialogStyle::Info, Icon::TextGrammarWand, l("AI service", "AI 接口"), confirm)
+            .message(l(
+                "A service with an OpenAI-compatible API, such as DeepSeek, Kimi, Qwen, OpenRouter, or Ollama on this computer. \
+                 Each time you click ✨, the changes to be committed are sent there, and nothing at any other time.",
+                "兼容 OpenAI 接口的服务，例如 DeepSeek、Kimi、通义千问、OpenRouter，或本机的 Ollama。\
+                 每次点 ✨ 时，把要提交的改动发给它；其他时候不发送任何内容。",
+            ))
+            .with_two_inputs(
+                (&l("Address", "地址"), "https://api.deepseek.com", address),
+                (&l("Model", "模型"), "deepseek-flash", model),
+                |text| if text.is_empty() { None } else { ai_api::chat_url(text).err() },
+                |text| text.is_empty().then(|| l("Enter the model's name", "填写模型名")),
+            )
+            .with_more_input((&l("Key", "密钥"), &key_hint, ""), ApiKey::problem)
+            .last_is_secret()
+            .answer(move |app, answer| {
+                let key = answer.more_texts.first().and_then(|text| ApiKey::new(text));
+                app.set_ai_api(&answer.text, &answer.second_text, key, then);
+            });
+        request.width = Some(480.0);
+        self.ask(request);
+    }
+
+    /// Saves the service, its key in the system's store first: settings.ini only says that there is one. A key belongs
+    /// to the address it was typed for: with another service's address it is deleted, never sent there.
+    pub fn set_ai_api(&mut self, address: &str, model: &str, key: Option<ApiKey>, then: Option<AppCallback>) {
+        let Some(keys) = self.ai_web.as_ref().map(|w| w.keys.clone()) else { return };
+        let saved = self.settings.ai_key_place;
+        let before = self.settings.ai_api.as_ref().and_then(|api| api.account().ok());
+        let next = (!address.trim().is_empty()).then(|| Endpoint { address: address.trim().to_string(), model: model.trim().to_string() });
+        let account = match next.as_ref().map(Endpoint::account) {
+            Some(Ok(account)) => Some(account),
+            Some(Err(problem)) => return self.show_toast(problem),
+            None => None,
+        };
+        let same = before == account;
+        let old = before.filter(|_| !same && saved.is_some());
+        if key.is_none() && old.is_none() {
+            return self.finish_ai_api(next, if same { saved } else { None }, then);
+        }
+        self.jobs.spawn(
+            move || -> Result<(Option<KeyPlace>, Option<String>), String> {
+                let place = match (&key, &account) {
+                    (Some(key), Some(account)) => Some(keys.save(account, key)?),
+                    _ => None,
+                };
+                let left = old.and_then(|old| keys.delete(&old).err());
+                Ok((if key.is_none() && same { saved } else { place }, left))
+            },
+            move |app: &mut App, result| match result {
+                Ok((place, left)) => {
+                    if let Some(e) = left {
+                        app.show_toast(lf!("The old key could not be deleted: {e}", "旧的密钥没能删除：{e}"));
+                    }
+                    app.finish_ai_api(next, place, then);
+                }
+                Err(e) => app.show_failure(l("The key could not be saved", "密钥没能保存"), &e, None),
+            },
+        );
+    }
+
+    fn finish_ai_api(&mut self, api: Option<Endpoint>, place: Option<KeyPlace>, then: Option<AppCallback>) {
+        self.settings.ai_uses_api = api.is_some();
+        self.settings.ai_key_place = place.filter(|_| api.is_some());
+        self.settings.ai_api = api;
+        self.settings.save();
+        if let (true, Some(then)) = (self.settings.ai_uses_api, then) {
+            then(self);
+        }
     }
 
     /// How generated commit messages are written (#123). Choosing the user's own requirements before any are written
@@ -364,11 +511,14 @@ impl App {
 
     // MARK: Review
 
-    /// "Review with claude" for a commit's menu.
-    pub fn review_item(&self, hash: &str, short: &str, id: ProjectId) -> MenuItem {
+    /// "Review with claude" for a commit's menu; None with only a service set up, which cannot look into the repository.
+    pub fn review_item(&self, hash: &str, short: &str, id: ProjectId) -> Option<MenuItem> {
+        if !self.settings.offers_review() {
+            return None;
+        }
         let (hash, short) = (hash.to_string(), short.to_string());
-        let name = self.ai_name();
-        MenuItem::new(lf!("Review with {name}", "用 {name} 审查"), move |app| app.review_commit(hash, short, id))
+        let name = self.settings.ai_command.as_deref().map_or_else(|| "AI".to_string(), ai::name_of);
+        Some(MenuItem::new(lf!("Review with {name}", "用 {name} 审查"), move |app| app.review_commit(hash, short, id)))
     }
 
     pub fn review_last_commit(&mut self) {
@@ -442,4 +592,110 @@ fn review_shell(command: &str, dir: &std::path::Path, file: &str, banner: &str) 
     }
     let line = ai::review_line_sh(command, file, ai::login_path(None).as_deref(), banner);
     (Shell { program: "/bin/sh".into(), args: vec!["-c".into(), line], kind: ShellKind::Posix }, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai_api::MemoryKeys;
+    use crate::app::project::Project;
+    use crate::app::settings::Settings;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn git(root: &Path, args: &[&str]) {
+        assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success(), "git {args:?}");
+    }
+
+    fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..500 {
+            app.tick();
+            app.drain_events();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out: {what}");
+    }
+
+    /// A service set up in the dialog (#123), then ✨: the message in the box is the service's, the prompt is the
+    /// command's, and the key is in its store alone.
+    #[test]
+    fn the_service_writes_the_message_for_what_is_ticked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test Author"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("notes.txt"), "one\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "Light the first lantern"]);
+        std::fs::write(root.join("notes.txt"), "two\n").unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut app = App::new(Settings::load(&file));
+        app.projects = vec![Project::new(1, root)];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        app.projects[0].refresh();
+        wait(&mut app, "the changes", |a| a.projects[0].included_changes().len() == 1);
+
+        // Each request: where to, its key, its body.
+        type Sent = (String, Option<String>, String);
+        let sent: Arc<Mutex<Vec<Sent>>> = Arc::default();
+        let log = sent.clone();
+        let post: HttpPost = Arc::new(move |request, _| {
+            let key = request.key.as_ref().map(|k| k.expose().to_string());
+            log.lock().unwrap().push((request.url.text(), key, String::from_utf8(request.body.clone()).unwrap()));
+            Ok((200, br#"{"choices":[{"message":{"content":"```\nAdd a lantern\n```"}}]}"#.to_vec()))
+        });
+        let keys = Arc::new(MemoryKeys::default());
+        app.ai_web = Some(AiWeb { post: Some(post), keys: keys.clone() });
+
+        // The first press asks for a command, or the other way, for a service.
+        app.generate_commit_message();
+        app.answer_dialog_alternate();
+        let dialog = app.dialog.as_mut().expect("the service's dialog");
+        dialog.input.as_mut().unwrap().field.set_text("https://api.example.com/v1");
+        dialog.second_input.as_mut().unwrap().field.set_text("small-1");
+        assert!(dialog.more_inputs[0].field.masked);
+        dialog.more_inputs[0].field.set_text("sk-test-1");
+        assert!(sent.lock().unwrap().is_empty(), "nothing is sent before it is set up");
+        app.answer_dialog(true);
+        wait(&mut app, "the message", |a| a.projects[0].commit_message.text == "Add a lantern");
+        {
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!((sent[0].0.as_str(), sent[0].1.as_deref()), ("https://api.example.com/v1/chat/completions", Some("sk-test-1")));
+            assert!(sent[0].2.contains("- Light the first lantern") && sent[0].2.contains("+two"), "{}", sent[0].2);
+        }
+
+        // The key is not in the settings; where it is, is.
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("aiKey=system") && saved.contains("aiModel=small-1") && !saved.contains("sk-test"), "{saved}");
+        assert_eq!(keys.read("https://api.example.com"), Ok(ApiKey::new("sk-test-1")));
+        // With only a service there is no review; a command chosen before brings it back.
+        assert!(app.review_item("abc", "abc", 1).is_none());
+        assert!(!crate::app::commands::commands(&app).iter().any(|c| c.id == "git.reviewHead"));
+        app.settings.ai_command = Some("claude -p".into());
+        assert!(app.review_item("abc", "abc", 1).is_some());
+        assert_eq!(app.ai_name(), "small-1");
+
+        // Another model at the same address keeps the key; another address does not get it.
+        app.set_ai_api("https://api.example.com/v1/", "small-2", None, None);
+        assert_eq!(app.settings.ai_key_place, Some(KeyPlace::System));
+        app.set_ai_api("https://api.example.org/v1", "small-2", None, None);
+        wait(&mut app, "the other service", |a| a.settings.ai_api.as_ref().is_some_and(|api| api.host() == "api.example.org"));
+        assert_eq!(app.settings.ai_key_place, None);
+        assert_eq!(keys.read("https://api.example.com"), Ok(None));
+        // Cleared: gone, and the command is used again.
+        app.set_ai_api("", "small-2", None, None);
+        assert_eq!(app.settings.ai_api, None);
+        assert_eq!(app.settings.ai_tool(), Some(AiTool::Command("claude -p".into())));
+        assert_eq!(sent.lock().unwrap().len(), 1, "nothing but the click sends anything");
+    }
 }

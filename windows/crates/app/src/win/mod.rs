@@ -5,6 +5,7 @@
 //! buttons in its top bar, and hit testing gives Windows the caption (to drag, snap and double-click), the top
 //! resize edge and the maximize button (for the Windows 11 snap layouts) back from what the last frame drew.
 
+mod ai;
 mod print;
 mod render;
 mod update;
@@ -1932,6 +1933,14 @@ impl Platform for WinPlatform {
 
     fn http_bytes(&self) -> Option<HttpBytes> {
         Some(Arc::new(web_picture))
+    }
+
+    fn http_post(&self) -> Option<diffcode_ui::ai_api::HttpPost> {
+        Some(ai::http_post())
+    }
+
+    fn key_store(&self) -> Arc<dyn diffcode_ui::ai_api::KeyStore> {
+        ai::key_store()
     }
 
     fn http_download(&self) -> Option<diffcode_ui::platform::HttpDownload> {

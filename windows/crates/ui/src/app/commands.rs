@@ -510,6 +510,9 @@ pub fn default_commands(app: &App) -> Vec<Command> {
     } else {
         list.retain(|c| c.id != "view.terminal");
     }
+    if !app.settings.offers_review() {
+        list.retain(|c| c.id != "git.reviewHead");
+    }
     list
 }
 

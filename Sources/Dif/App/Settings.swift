@@ -224,6 +224,20 @@ final class Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
     /// until one is chosen.
     var aiCommand: String?
+    /// A service with an OpenAI-compatible API (#123), kept while a command is used.
+    var aiEndpoint: AIEndpoint?
+    /// The service writes the commit messages, not the command.
+    var aiUsesEndpoint: Bool
+    /// The service's key is in the Keychain. The key itself is never in the settings.
+    var aiHasKey: Bool
+    /// What writes commit messages: the command or the service, whichever is in use.
+    var aiTool: AITool? {
+        if aiUsesEndpoint, let aiEndpoint { return .endpoint(aiEndpoint) }
+        return aiCommand.map(AITool.command)
+    }
+    /// Whether commits can be reviewed: that takes a command, in a terminal. With only a service there is no review;
+    /// with nothing chosen yet, the review asks for a command.
+    var offersReview: Bool { aiCommand != nil || !aiUsesEndpoint }
     /// How generated commit messages are written (#123).
     var messageStyle: MessageStyle
     /// The user's own requirements for them, kept while another style is chosen.
@@ -332,6 +346,11 @@ final class Settings {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
+        let address = defaults.string(forKey: "aiAddress") ?? "", model = defaults.string(forKey: "aiModel") ?? ""
+        let hasEndpoint = !address.isEmpty && !model.isEmpty
+        aiEndpoint = hasEndpoint ? AIEndpoint(address: address, model: model) : nil
+        aiUsesEndpoint = hasEndpoint && defaults.string(forKey: "aiSource") == "api"
+        aiHasKey = hasEndpoint && defaults.bool(forKey: "aiHasKey")
         messageStyle = defaults.string(forKey: "messageStyle").flatMap(MessageStyle.init(rawValue:)) ?? .recent
         messageRequirements = defaults.string(forKey: "messageRequirements") ?? ""
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
@@ -406,6 +425,10 @@ final class Settings {
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
+        defaults.set(aiEndpoint?.address, forKey: "aiAddress")
+        defaults.set(aiEndpoint?.model, forKey: "aiModel")
+        defaults.set(aiUsesEndpoint ? "api" : nil, forKey: "aiSource")
+        defaults.set(aiHasKey, forKey: "aiHasKey")  // whether there is one, not the key
         defaults.set(messageStyle.rawValue, forKey: "messageStyle")
         defaults.set(messageRequirements, forKey: "messageRequirements")
         defaults.set(networkProxy, forKey: "networkProxy")

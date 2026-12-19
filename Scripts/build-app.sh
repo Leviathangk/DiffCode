@@ -161,6 +161,15 @@ rm -rf "$(dirname "$ICONSET")"
 # for Finder, the Dock, `open` and the `dif` command, not for the binary run directly.
 EXTRA_KEYS="    <key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
 "
+# The AI service a user sets up for commit messages (#123) may be on this Mac or the local network (Ollama), where it
+# speaks plain http; everywhere else App Transport Security keeps asking for https (macOS 27 allows these addresses
+# without the key too). The other key is the reason macOS shows when it asks about the local network. Not in the App
+# Store edition, which has no AI.
+if [ "$EDITION" = direct ]; then
+    EXTRA_KEYS+="    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+    <key>NSLocalNetworkUsageDescription</key><string>For an AI service on your local network, if you set one up in Settings.</string>
+"
+fi
 # Keys that only one edition has.
 if [ -n "$FEED_URL" ] && [ -n "$PUBLIC_KEY" ]; then
     EXTRA_KEYS+="    <key>SUFeedURL</key><string>$FEED_URL</string>

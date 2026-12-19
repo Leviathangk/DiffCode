@@ -189,6 +189,14 @@ pub trait Platform {
     fn http_bytes(&self) -> Option<HttpBytes> {
         None
     }
+    /// Sending a commit message's prompt to the AI service the user set up (#123); None where the system has no way to.
+    fn http_post(&self) -> Option<crate::ai_api::HttpPost> {
+        None
+    }
+    /// Where that service's key is kept.
+    fn key_store(&self) -> Arc<dyn crate::ai_api::KeyStore> {
+        Arc::new(crate::ai_api::MemoryKeys::default())
+    }
     /// What makes the small pictures project icons are kept as (None: the files are drawn as they are).
     fn thumbnailer(&self) -> Option<Thumbnailer> {
         None

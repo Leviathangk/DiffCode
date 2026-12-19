@@ -293,7 +293,7 @@ struct GenerateMessageButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(running ? L("Stop \(name)", "停止 \(name)")
-                      : store.settings.aiCommand == nil ? L("Generate the commit message with AI: set up the command first", "用 AI 生成提交说明：先设置命令")
+                      : store.settings.aiTool == nil ? L("Generate the commit message with AI: set it up first", "用 AI 生成提交说明：先设置 AI")
                       : L("Generate the commit message with \(name)", "用 \(name) 生成提交说明"))
     }
 }

@@ -107,8 +107,10 @@ final class AppStore {
     var gitGraphAnchor: CGPoint?
     /// Bumped to put the keyboard in the commit message.
     var commitFocusToken = 0
-    /// The AI command writing a commit message (#35), while it runs.
+    /// The AI writing a commit message (#35), while it runs.
     var messageGeneration: MessageGeneration?
+    /// Where the AI service's key is kept (#123).
+    @ObservationIgnored var aiKeys: any AIKeyStore = KeychainKeys.standard
     @ObservationIgnored var commitFocusRequestedAt: CFTimeInterval = 0
 
     @ObservationIgnored var recent: [RecentFile] = []

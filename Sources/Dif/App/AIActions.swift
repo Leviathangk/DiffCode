@@ -1,6 +1,6 @@
 import AppKit
 
-/// The AI command writing a commit message: for which box, and the work, to stop it.
+/// The AI writing a commit message: for which box, and the work, to stop it.
 struct MessageGeneration {
     enum Target: Equatable {
         case project(UUID)
@@ -11,8 +11,9 @@ struct MessageGeneration {
     var task: Task<Void, Never>
 }
 
-/// An AI tool of the user's own (#35): it writes the commit message for the ticked files, and reviews a commit in a
-/// terminal. DiffCode keeps no keys and calls no service; the command does whatever it does.
+/// AI for commits (#35, #123), only ever at the user's click. A command of the user's own writes the commit message for
+/// the ticked files, and reviews a commit in a terminal; what it talks to is its own business. Or a service with an
+/// OpenAI-compatible API, which the user gave an address, a model and a key, writes the message.
 extension AppStore {
     /// The box the commit message goes in right now: the group's when a group's changes are in view.
     private var messageTarget: MessageGeneration.Target? {
@@ -20,17 +21,16 @@ extension AppStore {
         return currentProject.map { .project($0.id) }
     }
 
-    /// Whether the commit box `target` is waiting for the AI command.
+    /// Whether the commit box `target` is waiting for the AI.
     func isGeneratingMessage(for target: MessageGeneration.Target) -> Bool {
         messageGeneration?.target == target
     }
 
-    /// The name of the AI tool for the menus and the tooltips: "claude", or "AI" until one is chosen.
-    var aiName: String {
-        settings.aiCommand.map(AICommand.name(of:)) ?? "AI"
-    }
+    /// The name of what writes commit messages, for the tooltips: "claude", a service's model, or "AI" until one is
+    /// chosen.
+    var aiName: String { settings.aiTool?.name ?? "AI" }
 
-    /// Asks the AI command for a message for what would be committed, and puts it in the box. A second press while it
+    /// Asks the AI for a message for what would be committed, and puts it in the box. A second press while it
     /// runs stops it.
     func generateCommitMessage() {
         guard AppEnvironment.canRunAI, let target = messageTarget else { return }
@@ -39,10 +39,7 @@ extension AppStore {
             messageGeneration = nil
             if running.target == target { return }
         }
-        guard let command = settings.aiCommand else {
-            editAICommand { [weak self] in self?.generateCommitMessage() }
-            return
-        }
+        guard let tool = settings.aiTool else { return askForAI() }
         let projects: [Project]
         var amend = false
         switch target {
@@ -69,6 +66,7 @@ extension AppStore {
         if case .group(let folder) = target, projects.count > 1 { names = projects.map { groupTitle($0, in: folder) } }
         let root = projects[0].url
         let format = settings.messageFormat
+        let keys = aiKeys, hasKey = settings.aiHasKey
         let task = Task { @MainActor [weak self] in
             do {
                 var diffs: [String] = []
@@ -91,7 +89,7 @@ extension AppStore {
                 var limit = AICommand.diffLimit
                 if diff.utf8.count > AICommand.askAbove {
                     // A large diff (#54): all of it, or only its start, which is quicker. The box keeps waiting meanwhile.
-                    guard let self, let answer = await self.askToSend(size: diff.utf8.count, command: command) else {
+                    guard let self, let answer = await self.askToSend(size: diff.utf8.count, to: tool.name) else {
                         try Task.checkCancellation()
                         if let self, self.messageGeneration?.target == target { self.messageGeneration = nil }
                         return
@@ -101,10 +99,18 @@ extension AppStore {
                 }
                 let prompt = AICommand.messagePrompt(diff: diff, recent: recent.components(separatedBy: "\n"),
                                                      chinese: Localization.isChinese, limit: limit, format: format)
-                let output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
+                let output: String
+                switch tool {
+                case .command(let command): output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
+                case .endpoint(let endpoint):
+                    // The key is fetched from its store only now, for this one request, and only when there is one.
+                    let key = hasKey ? try await Self.savedKey(of: endpoint, in: keys) : nil
+                    try Task.checkCancellation()
+                    output = try await endpoint.ask(prompt, key: key)
+                }
                 try Task.checkCancellation()
                 guard let message = AICommand.message(from: output) else {
-                    throw AICommand.Failure(message: L("“\(AICommand.name(of: command))” printed nothing.", "“\(AICommand.name(of: command))”没有输出任何内容。"))
+                    throw AICommand.Failure(message: L("“\(tool.name)” printed nothing.", "“\(tool.name)”没有输出任何内容。"))
                 }
                 self?.messageGenerated(message, for: target)
             } catch is CancellationError {
@@ -112,7 +118,7 @@ extension AppStore {
             } catch {
                 guard let self, self.messageGeneration?.target == target else { return }
                 self.messageGeneration = nil
-                self.aiFailed(error, command: command)
+                self.aiFailed(error, tool: tool)
             }
         }
         messageGeneration = MessageGeneration(target: target, task: task)
@@ -120,8 +126,7 @@ extension AppStore {
 
     /// Asks whether to send all of a large diff (up to `diffLimit`) or only its first `askAbove`; nil for Cancel. A run
     /// stopped while it asks takes the question away.
-    private func askToSend(size: Int, command: String) async -> Int? {
-        let tool = AICommand.name(of: command)
+    private func askToSend(size: Int, to tool: String) async -> Int? {
         let total = AICommand.kilobytes(size), short = AICommand.kilobytes(AICommand.askAbove), most = AICommand.kilobytes(AICommand.diffLimit)
         let whole = size <= AICommand.diffLimit
         var request = DialogRequest(style: .info, symbol: "sparkles",
@@ -182,30 +187,57 @@ extension AppStore {
         }
     }
 
-    /// The command failed or printed nothing useful: what it said, and a way to change it.
-    private func aiFailed(_ error: Error, command: String) {
+    /// The key saved for `endpoint`. The Keychain may stop to ask the user, so not on the main thread.
+    private nonisolated static func savedKey(of endpoint: AIEndpoint, in keys: any AIKeyStore) async throws -> APIKey {
+        guard let account = endpoint.account else { throw AICommand.Failure(message: L("This is not a web address", "这不是一个网址")) }
+        let key: APIKey?
+        do { key = try await Task.detached { try keys.read(account) }.value } catch {
+            throw AICommand.Failure(message: L("The saved key could not be read.", "没能读取保存的密钥。"), output: error.localizedDescription)
+        }
+        guard let key else {
+            throw AICommand.Failure(message: L("The saved key is gone. Enter it again in the API settings.", "保存的密钥不见了。请在接口设置里重新填写。"))
+        }
+        return key
+    }
+
+    /// The AI failed or answered nothing useful: what it said, and a way to change it.
+    private func aiFailed(_ error: Error, tool: AITool) {
+        var isEndpoint = false
+        if case .endpoint = tool { isEndpoint = true }
         var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
-                                    title: L("\(AICommand.name(of: command)) could not write a commit message",
-                                             "\(AICommand.name(of: command)) 没能写出提交说明"),
+                                    title: L("\(tool.name) could not write a commit message", "\(tool.name) 没能写出提交说明"),
                                     message: error.localizedDescription,
-                                    confirmTitle: L("Change Command…", "更换命令…"))
+                                    confirmTitle: isEndpoint ? L("API Settings…", "接口设置…") : L("Change Command…", "更换命令…"))
         if let failure = error as? AICommand.Failure, !failure.output.isEmpty {
             request.output = String(failure.output.suffix(4000))
         }
         request.cancelTitle = L("Close", "关闭")
-        request.onConfirm = { [weak self] in self?.editAICommand() }
+        request.onConfirm = { [weak self] in isEndpoint ? self?.editAIEndpoint() : self?.editAICommand() }
+        ask(request)
+    }
+
+    /// The first ✨: asks for a command, with a service's API as the other way, and then writes the message.
+    private func askForAI() {
+        let generate = { [weak self] in self?.generateCommitMessage() }
+        var request = aiCommandRequest(then: { generate() })
+        request.alternateTitle = L("Use an API…", "改用 API…")
+        request.onAlternate = { [weak self] in self?.editAIEndpoint(then: { generate() }) }
         ask(request)
     }
 
     /// Asks for the AI command, starting from the one in use. An empty line turns the AI off.
     func editAICommand(then: (() -> Void)? = nil) {
+        ask(aiCommandRequest(then: then))
+    }
+
+    private func aiCommandRequest(then: (() -> Void)?) -> DialogRequest {
         var request = DialogRequest(
             style: .info, symbol: "sparkles",
             title: L("AI command", "AI 命令"),
             message: L("A command that reads a prompt on its input and prints the answer, such as claude -p or codex exec -. "
-                       + "It runs in the repository, with your shell's PATH; DiffCode itself stores no keys and sends nothing anywhere.",
+                       + "It runs in the repository, with your shell's PATH, only when you ask; it uses its own sign-in, and what it sends is up to it.",
                        "一条从标准输入读取提示词、输出回答的命令，例如 claude -p 或 codex exec -。"
-                       + "它在仓库目录中运行，使用你的 shell 的 PATH；DiffCode 本身不保存任何密钥，也不向任何地方发送数据。"),
+                       + "它在仓库目录中运行，使用你的 shell 的 PATH，只在你点的时候运行；登录和发送到哪里由命令自己决定。"),
             confirmTitle: then == nil ? L("Save", "保存") : L("Continue", "继续"))
         request.input = .init(placeholder: "claude -p", text: settings.aiCommand ?? "")
         request.onSubmit = { [weak self] command in
@@ -213,13 +245,84 @@ extension AppStore {
             self.setAICommand(command)
             if self.settings.aiCommand != nil { then?() }
         }
-        ask(request)
+        return request
     }
 
     func setAICommand(_ command: String?) {
         let line = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         settings.aiCommand = line.isEmpty ? nil : line
+        settings.aiUsesEndpoint = false
         settings.save()
+    }
+
+    /// Back to the service set up before.
+    func useAIEndpoint() {
+        settings.aiUsesEndpoint = settings.aiEndpoint != nil
+        settings.save()
+    }
+
+    /// Asks for a service with an OpenAI-compatible API (#123): its address, the model, and the key when it needs one.
+    /// A key saved before is not shown; left empty, it stays. An empty address removes the service and its key.
+    func editAIEndpoint(then: (() -> Void)? = nil) {
+        var request = DialogRequest(
+            style: .info, symbol: "sparkles",
+            title: L("AI service", "AI 接口"),
+            message: L("A service with an OpenAI-compatible API, such as DeepSeek, Kimi, Qwen, OpenRouter, or Ollama on this Mac. "
+                       + "Each time you click ✨, the changes to be committed are sent there, and nothing at any other time.",
+                       "兼容 OpenAI 接口的服务，例如 DeepSeek、Kimi、通义千问、OpenRouter，或本机的 Ollama。"
+                       + "每次点 ✨ 时，把要提交的改动发给它；其他时候不发送任何内容。"),
+            confirmTitle: then == nil ? L("Save", "保存") : L("Continue", "继续"))
+        let current = settings.aiEndpoint
+        request.input = .init(placeholder: "https://api.deepseek.com", text: current?.address ?? "", label: L("Address", "地址"), problem: { text in
+            guard !text.isEmpty else { return nil }
+            do { _ = try AIEndpoint.Address(text); return nil } catch { return error.localizedDescription }
+        })
+        request.secondInput = .init(placeholder: "deepseek-flash", text: current?.model ?? "", label: L("Model", "模型"),
+                                    problem: { $0.isEmpty ? L("Enter the model's name", "填写模型名") : nil })
+        let saved = settings.aiHasKey ? current?.host : nil
+        request.moreInputs = [.init(placeholder: saved.map { L("Saved for \($0); leave empty to keep it", "已为 \($0) 保存，留空则不变") }
+                                        ?? L("Leave empty if the service needs none, as Ollama", "不需要密钥的服务（如 Ollama）可以留空"),
+                                    label: L("Key", "密钥"), isSecret: true, problem: APIKey.problem)]
+        request.width = 480
+        request.onAnswer = { [weak self] answer in
+            self?.setAIEndpoint(address: answer.text, model: answer.secondText, key: answer.moreTexts.first.flatMap(APIKey.init), then: then)
+        }
+        ask(request)
+    }
+
+    /// Saves the service, its key in the Keychain first: the settings only say that there is one. A key belongs to the
+    /// address it was typed for: with another service's address it is deleted, never sent there.
+    func setAIEndpoint(address: String, model: String, key: APIKey?, then: (() -> Void)? = nil) {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = address.isEmpty ? nil : AIEndpoint(address: address, model: model.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let next, next.account == nil { return showToast(L("This is not a web address", "这不是一个网址")) }
+        let account = next?.account, before = settings.aiEndpoint?.account
+        let hadKey = settings.aiHasKey, same = account == before
+        let old = hadKey && !same ? before : nil
+        let finish = { [weak self] (hasKey: Bool) in
+            guard let self else { return }
+            self.settings.aiEndpoint = next
+            self.settings.aiUsesEndpoint = next != nil
+            self.settings.aiHasKey = hasKey && next != nil
+            self.settings.save()
+            if next != nil { then?() }
+        }
+        guard key != nil || old != nil else { return finish(hadKey && same) }
+        let keys = aiKeys
+        Task { @MainActor [weak self] in
+            do {
+                if let key, let account { try await Task.detached { try keys.save(key, for: account) }.value }
+            } catch {
+                self?.showFailure(L("The key could not be saved", "密钥没能保存"), error)
+                return
+            }
+            if let old {
+                do { try await Task.detached { try keys.delete(old) }.value } catch {
+                    self?.showToast(L("The old key could not be deleted: \(error.localizedDescription)", "旧的密钥没能删除：\(error.localizedDescription)"))
+                }
+            }
+            finish(key != nil || (hadKey && same))
+        }
     }
 
     /// How generated commit messages are written (#123). Choosing the user's own requirements before any are written
@@ -254,8 +357,10 @@ extension AppStore {
 
     /// "Review with AI" in a commit's menu, added only where the AI can run and a terminal can show it.
     func addReviewItem(to menu: NSMenu, hash: String, shortHash: String, in project: Project) {
-        guard AppEnvironment.canRunAI, AppEnvironment.hasTerminal else { return }
-        menu.addItem(ClosureMenuItem(L("Review with \(aiName)", "用 \(aiName) 审查")) { [weak self, weak project] in
+        // With only a service set up there is none: it cannot look into the repository, nor answer in a terminal.
+        guard AppEnvironment.canRunAI, AppEnvironment.hasTerminal, settings.offersReview else { return }
+        let name = settings.aiCommand.map(AICommand.name(of:)) ?? "AI"
+        menu.addItem(ClosureMenuItem(L("Review with \(name)", "用 \(name) 审查")) { [weak self, weak project] in
             guard let self, let project else { return }
             self.reviewCommit(hash, shortHash: shortHash, in: project)
         })

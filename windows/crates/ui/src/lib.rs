@@ -5,6 +5,7 @@
 // Callbacks are boxed closures throughout; naming each signature would not make them clearer.
 #![allow(clippy::type_complexity)]
 
+pub mod ai_api;
 pub mod app;
 pub mod avatars;
 pub mod canvas;

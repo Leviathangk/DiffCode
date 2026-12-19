@@ -25,6 +25,9 @@ pub trait Clipboard {
     }
 }
 
+/// Each character of a secret.
+const DOT: &str = "•";
+
 /// What a key press did to a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldOutcome {
@@ -47,6 +50,8 @@ pub struct TextField {
     pub multiline: bool,
     /// Text to read, select and copy, not to change: typing, pasting, cutting and undo do nothing, and no caret shows.
     pub read_only: bool,
+    /// A secret: shown as dots, and never copied or cut.
+    pub masked: bool,
     scroll_x: f32,
     scroll_y: f32,
     preedit: Option<(String, Option<usize>)>,
@@ -106,6 +111,24 @@ impl TextField {
 
     pub fn is_composing(&self) -> bool {
         self.preedit.is_some()
+    }
+
+    /// Where the byte offset `at` of `text` is in what is shown: for a secret, a dot for each character.
+    fn shown_offset(&self, text: &str, at: usize) -> usize {
+        if self.masked {
+            text[..at].chars().count() * DOT.len()
+        } else {
+            at
+        }
+    }
+
+    /// The offset in the text for one in what is shown.
+    fn text_offset(&self, shown: usize) -> usize {
+        if self.masked {
+            self.text.char_indices().nth(shown / DOT.len()).map_or(self.text.len(), |(at, _)| at)
+        } else {
+            shown.min(self.text.len())
+        }
     }
 
     fn touch(&mut self) {
@@ -176,6 +199,9 @@ impl TextField {
     pub fn command(&mut self, cmd: EditCommand, clipboard: &mut dyn Clipboard) -> FieldOutcome {
         use EditCommand::*;
         if self.read_only && matches!(cmd, Backspace { .. } | Delete { .. } | Cut | Paste | Undo | Redo | Newline) {
+            return FieldOutcome::Handled;
+        }
+        if self.masked && matches!(cmd, Copy | Cut) {
             return FieldOutcome::Handled;
         }
         let before = self.text.len();
@@ -384,23 +410,25 @@ impl TextField {
             }
             None => (self.text.clone(), None),
         };
+        let dots = self.masked.then(|| DOT.repeat(display.chars().count()));
+        let pre_range = pre_range.map(|r| self.shown_offset(&display, r.start)..self.shown_offset(&display, r.end));
         let mut style = TextStyle::new(font);
         if self.multiline {
             style.max_width = Some(inner.w.max(1.0));
             style.overflow = Overflow::Wrap;
         }
         let layout =
-            ui.layout(TextRequest { text: Arc::from(display.as_str()), style, runs: Vec::new(), bold_ranges: Vec::new() });
+            ui.layout(TextRequest { text: Arc::from(dots.as_deref().unwrap_or(&display)), style, runs: Vec::new(), bold_ranges: Vec::new() });
         if self.preedit.is_none() {
             self.layout = Some(layout.clone());
         }
         let size = layout.size();
         let caret_byte = match (&self.preedit, &pre_range) {
-            (Some((_, Some(c))), Some(range)) => range.start + c,
+            (Some((_, Some(c))), Some(range)) if !self.masked => range.start + c,
             (Some(_), Some(range)) => range.end,
-            _ => self.caret,
+            _ => self.shown_offset(&self.text, self.caret),
         };
-        let caret = layout.caret(caret_byte.min(display.len()));
+        let caret = layout.caret(caret_byte.min(dots.as_ref().unwrap_or(&display).len()));
 
         // Keep the caret in view.
         if self.multiline {
@@ -433,8 +461,8 @@ impl TextField {
         if self.preedit.is_none() {
             let local = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
             if r.pressed {
-                let at = layout.hit_test(local(ui.mouse())).min(self.text.len());
-                if r.triple_clicked {
+                let at = self.text_offset(layout.hit_test(local(ui.mouse())));
+                if r.triple_clicked || (self.masked && r.double_clicked) {
                     self.select_all();
                 } else if r.double_clicked {
                     self.anchor = word_boundary(&self.text, character_boundary(&self.text, at, true), false).min(at);
@@ -448,7 +476,7 @@ impl TextField {
                 }
                 self.touch();
             } else if r.dragging && self.dragging {
-                self.caret = layout.hit_test(local(ui.mouse())).min(self.text.len());
+                self.caret = self.text_offset(layout.hit_test(local(ui.mouse())));
             } else if !r.dragging {
                 self.dragging = false;
             }
@@ -460,6 +488,7 @@ impl TextField {
         }
         let sel = self.selection();
         if focused && !sel.is_empty() && self.preedit.is_none() {
+            let sel = self.shown_offset(&self.text, sel.start)..self.shown_offset(&self.text, sel.end);
             for rr in layout.range_rects(sel) {
                 ui.fill(rr.offset(origin.x, origin.y), t.canvas.selection);
             }
@@ -503,6 +532,23 @@ mod tests {
 
     fn key(k: Key, mods: Modifiers) -> Event {
         Event::Key { key: k, mods, repeat: false }
+    }
+
+    #[test]
+    fn a_secret_is_typed_and_pasted_but_never_copied() {
+        let mut board = Board(Some("sk-é1".into()));
+        let mut f = TextField { masked: true, ..Default::default() };
+        f.handle(&key(Key::Char('v'), Modifiers::CTRL), &mut board);
+        assert_eq!(f.text, "sk-é1");
+        board.0 = None;
+        f.select_all();
+        f.handle(&key(Key::Char('c'), Modifiers::CTRL), &mut board);
+        f.handle(&key(Key::Char('x'), Modifiers::CTRL), &mut board);
+        assert_eq!((f.text.as_str(), board.0.as_deref()), ("sk-é1", None));
+        // A dot for each character, whatever its size, both ways.
+        assert_eq!(f.shown_offset("sk-é1", 5), 4 * DOT.len());
+        assert_eq!(f.text_offset(4 * DOT.len()), 5);
+        assert_eq!(f.text_offset(99), f.text.len());
     }
 
     #[test]

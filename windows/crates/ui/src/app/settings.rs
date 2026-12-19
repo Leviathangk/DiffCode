@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::project_scripts::ProjectScript;
-use crate::core::ai::MessageFormat;
+use crate::ai_api::{Endpoint, KeyPlace};
+use crate::core::ai::{self, MessageFormat};
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 use crate::layout::{Preset, SizeKey, Sizes};
@@ -159,6 +160,25 @@ impl AuthorAvatars {
     /// Whether GitHub's picture may be asked for in a repository: the setting says so and GitHub hosts it.
     pub fn github(self, on_github: bool) -> bool {
         self == AuthorAvatars::GitHub && on_github
+    }
+}
+
+/// What writes commit messages (#35, #123).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AiTool {
+    /// A command line of the user's own.
+    Command(String),
+    /// A service with an OpenAI-compatible API.
+    Api(Endpoint),
+}
+
+impl AiTool {
+    /// For the menus and the tooltips: the command's program, or the service's model.
+    pub fn name(&self) -> String {
+        match self {
+            AiTool::Command(command) => ai::name_of(command),
+            AiTool::Api(api) => api.model.clone(),
+        }
     }
 }
 
@@ -381,6 +401,12 @@ pub struct Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; None
     /// until one is chosen.
     pub ai_command: Option<String>,
+    /// A service with an OpenAI-compatible API (#123), kept while a command is used.
+    pub ai_api: Option<Endpoint>,
+    /// The service writes the commit messages, not the command.
+    pub ai_uses_api: bool,
+    /// Where its key was put, when it has one. The key itself is never in the settings.
+    pub ai_key_place: Option<KeyPlace>,
     /// How generated commit messages are written (#123).
     pub message_style: MessageStyle,
     /// The user's own requirements for them, kept while another style is chosen.
@@ -543,6 +569,9 @@ impl Default for Settings {
             skipped_update: None,
             editor: None,
             ai_command: None,
+            ai_api: None,
+            ai_uses_api: false,
+            ai_key_place: None,
             message_style: MessageStyle::Recent,
             message_requirements: String::new(),
             auto_fetch_minutes: 10,
@@ -724,6 +753,13 @@ impl Settings {
             s.editor = Some(ExternalEditor { name, command });
         }
         s.ai_command = name("aiCommand");
+        s.ai_api = name("aiAddress").zip(name("aiModel")).map(|(address, model)| Endpoint { address, model });
+        s.ai_uses_api = s.ai_api.is_some() && map.get("aiSource").is_some_and(|v| *v == "api");
+        s.ai_key_place = match map.get("aiKey").map(|v| v.to_string()).as_deref() {
+            Some("system") => Some(KeyPlace::System),
+            Some("file") => Some(KeyPlace::File),
+            _ => None,
+        };
         s.message_style = map.get("messageStyle").and_then(|v| MessageStyle::from_key(v)).unwrap_or(MessageStyle::Recent);
         s.message_requirements = map.get("messageRequirements").map(|v| unescape_lines(v)).unwrap_or_default();
         s.auto_fetch_minutes = map
@@ -752,6 +788,21 @@ impl Settings {
         }
         *s.written.0.borrow_mut() = grouped(s.lines());
         s
+    }
+
+    /// What writes commit messages: the command or the service, whichever is in use.
+    pub fn ai_tool(&self) -> Option<AiTool> {
+        match (&self.ai_api, &self.ai_command) {
+            (Some(api), _) if self.ai_uses_api => Some(AiTool::Api(api.clone())),
+            (_, Some(command)) => Some(AiTool::Command(command.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether commits can be reviewed: that takes a command, in a terminal. With only a service there is no review;
+    /// with nothing chosen yet, the review asks for a command.
+    pub fn offers_review(&self) -> bool {
+        self.ai_command.is_some() || !self.ai_uses_api
     }
 
     /// What the prompt for a commit message asks for: requirements left empty ask for nothing of their own.
@@ -868,6 +919,15 @@ impl Settings {
         }
         if let Some(c) = &self.ai_command {
             put("aiCommand", c.clone());
+        }
+        if let Some(api) = &self.ai_api {
+            put("aiAddress", api.address.clone());
+            put("aiModel", api.model.clone());
+            put("aiSource", if self.ai_uses_api { "api" } else { "command" }.into());
+            // Where the key is, not the key.
+            if let Some(place) = self.ai_key_place {
+                put("aiKey", if place == KeyPlace::File { "file" } else { "system" }.into());
+            }
         }
         put("messageStyle", self.message_style.key().into());
         if !self.message_requirements.is_empty() {
@@ -1054,6 +1114,10 @@ mod tests {
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
         });
         s.ai_command = Some("codex exec -".into());
+        assert_eq!(s.ai_tool(), Some(AiTool::Command("codex exec -".into())));
+        s.ai_api = Some(Endpoint { address: "https://api.example.com/v1".into(), model: "small-1".into() });
+        s.ai_uses_api = true;
+        s.ai_key_place = Some(KeyPlace::File);
         assert_eq!(s.message_format(), MessageFormat::Recent);
         s.message_style = MessageStyle::Custom;
         assert_eq!(s.message_format(), MessageFormat::Recent, "nothing written yet");

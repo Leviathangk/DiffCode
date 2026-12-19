@@ -623,6 +623,11 @@ enum DebugHooks {
             }
         // AI command (#35)
         case "aicommand": store.setAICommand(argument)
+        case "aiendpoint":
+            // "aiendpoint:http://127.0.0.1:8000/v1|model|key": a service of the test's own. Nothing prints the key.
+            let bits = argument.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            store.setAIEndpoint(address: bits.first ?? "", model: bits.count > 1 ? bits[1] : "", key: bits.count > 2 ? APIKey(bits[2]) : nil)
+        case "aiendpointdialog": store.editAIEndpoint()
         case "aigenerate": store.generateCommitMessage()
         case "messagestyle":
             // "messagestyle:conventional", "messagestyle:custom" (the dialog), "messagestyle:custom=Start with…".
@@ -631,7 +636,7 @@ enum DebugHooks {
         case "aireview": store.reviewLastCommit()
         case "aistate":
             let target = store.messageGeneration.map { "\($0.target)" } ?? "-"
-            FileHandle.standardError.write(Data("ai: command=\(store.settings.aiCommand ?? "-") generating=\(target) message=\((store.groupInView.map { store.groupMessage($0) } ?? store.currentProject?.commitMessage ?? "").debugDescription) toast=\(store.toast ?? "-") dialog=\(store.dialog?.title ?? "-") output=\((store.dialog?.output ?? "").prefix(200).debugDescription) terminals=\(store.terminals.sessions.count)\n".utf8))
+            FileHandle.standardError.write(Data("ai: command=\(store.settings.aiCommand ?? "-") tool=\(store.settings.aiTool?.name ?? "-") hasKey=\(store.settings.aiHasKey) generating=\(target) message=\((store.groupInView.map { store.groupMessage($0) } ?? store.currentProject?.commitMessage ?? "").debugDescription) toast=\(store.toast ?? "-") dialog=\(store.dialog?.title ?? "-") output=\((store.dialog?.output ?? "").prefix(200).debugDescription) terminals=\(store.terminals.sessions.count)\n".utf8))
         case "termpixels":
             // "termpixels[:/abs/out.png]": the focused terminal's layer scale and where each view up the chain lands
             // on the screen's pixel grid; with a path, the layer's own pixels as Core Animation shows them.

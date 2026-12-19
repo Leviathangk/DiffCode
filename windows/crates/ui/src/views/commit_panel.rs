@@ -377,8 +377,8 @@ pub fn generate_button(ui: &mut Ui, app: &mut App, target: MessageTarget, button
     let name = app.ai_name();
     let tip = if running {
         lf!("Stop {name}", "停止 {name}")
-    } else if app.settings.ai_command.is_none() {
-        l("Generate the commit message with AI: set up the command first", "用 AI 生成提交说明：先设置命令")
+    } else if app.settings.ai_tool().is_none() {
+        l("Generate the commit message with AI: set it up first", "用 AI 生成提交说明：先设置 AI")
     } else {
         lf!("Generate the commit message with {name}", "用 {name} 生成提交说明")
     };

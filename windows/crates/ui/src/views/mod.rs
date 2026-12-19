@@ -37,6 +37,9 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     if app.avatar_web.is_none() {
         app.avatar_web = Some(platform.http_bytes().map(|fetch| (fetch, platform.waker())));
     }
+    if app.ai_web.is_none() {
+        app.ai_web = Some(crate::app::ai_actions::AiWeb { post: platform.http_post(), keys: platform.key_store() });
+    }
     let mut vs = std::mem::take(&mut app.views);
     layout_switches::picker_keys(app, ui);
     menu::menu_keys(app, ui);

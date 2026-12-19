@@ -156,7 +156,7 @@ extension AppStore {
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
     var defaultCommands: [AppCommand] {
         let viewer = self.viewer
-        return [
+        let all: [AppCommand] = [
             // File
             AppCommand(id: "project.add", title: L("Add Project…", "添加项目…"), symbol: "plus.rectangle.on.folder", group: .file,
                        key: "n", modifiers: .command) { [weak self] in self?.presentAddProject() },
@@ -475,11 +475,14 @@ extension AppStore {
                 _ = self?.terminals.closeFocused()
             },
         ]
+        // The whole list, not only the last part added to it.
+        return all
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
         // The sandbox runs no ssh.
         .filter { !AppEnvironment.isAppStore || $0.id != "project.addSSH" }
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
+        .filter { settings.offersReview || $0.id != "git.reviewHead" }
         + editionCommands
     }
 

@@ -234,6 +234,14 @@ impl DialogRequest {
         self
     }
 
+    /// The last of the labelled lines holds a secret: shown as dots, and never copied.
+    pub fn last_is_secret(mut self) -> Self {
+        if let Some(input) = self.more_inputs.last_mut() {
+            input.field.masked = true;
+        }
+        self
+    }
+
     /// The input at `index` in the order they are shown: the first, the second, then the others.
     pub fn input_at(&mut self, index: usize) -> Option<&mut DialogInput> {
         match index {
