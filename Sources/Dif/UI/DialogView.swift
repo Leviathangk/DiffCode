@@ -13,6 +13,7 @@ struct DialogView: View {
     /// The second line was typed in or picked: it no longer follows the first.
     @State private var secondEdited = false
     @FocusState private var focusedField: Field?
+    @State private var editingLines = false
 
     private enum Field: Hashable { case first, second, more(Int) }
 
@@ -102,6 +103,8 @@ struct DialogView: View {
                     .padding(.top, 14)
                     .onAppear {
                         text = input.text
+                        // A field of several lines takes the keyboard itself.
+                        guard input.lines == 1 else { return }
                         // After the dialog's own key catcher has taken the keyboard.
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                             focusedField = .first
@@ -178,7 +181,7 @@ struct DialogView: View {
                     || request.moreInputs.indices.contains { request.moreInputs[$0].problem(answeredMore[$0].trimmingCharacters(in: .whitespaces)) != nil }
                 let destructive = request.style == .destructive
                     || (request.choices.indices.contains(request.choice) && request.choices[request.choice].destructive)
-                DialogButton(title: request.confirmTitle, keys: "↩", style: destructive ? .destructive : .primary) {
+                DialogButton(title: request.confirmTitle, keys: (request.input?.lines ?? 1) > 1 ? "⌘↩" : "↩", style: destructive ? .destructive : .primary) {
                     store.answerDialog(confirmed: true, text: text, secondText: secondText, moreTexts: answeredMore)
                 }
                 .disabled(blocked)
@@ -226,21 +229,25 @@ extension DialogView {
                     .font(.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(Color.difText2)
             }
-            HStack(spacing: 8) {
-                TextField(input.placeholder, text: text)
-                    .textFieldStyle(.plain)
-                    .font(.ui(size: 13))
-                    .padding(.horizontal, 10)
-                    .frame(height: UI.s(30))
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(problem != nil ? Color.difRemoved.opacity(0.8) : Color.difAccent.opacity(focusedField == which ? 0.7 : 0),
-                                      lineWidth: 1.5))
-                    .focused($focusedField, equals: which)
-                    .onSubmit { submit(from: which) }
-                    .onExitCommand { store.answerDialog(confirmed: false) }
-                if let message = input.pickParent {
-                    DialogButton(title: L("Choose…", "选择…"), keys: "", style: .plain) { pickParent(message, text: text) }
+            if input.lines > 1 {
+                linesField(input, text: text)
+            } else {
+                HStack(spacing: 8) {
+                    TextField(input.placeholder, text: text)
+                        .textFieldStyle(.plain)
+                        .font(.ui(size: 13))
+                        .padding(.horizontal, 10)
+                        .frame(height: UI.s(30))
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(problem != nil ? Color.difRemoved.opacity(0.8) : Color.difAccent.opacity(focusedField == which ? 0.7 : 0),
+                                          lineWidth: 1.5))
+                        .focused($focusedField, equals: which)
+                        .onSubmit { submit(from: which) }
+                        .onExitCommand { store.answerDialog(confirmed: false) }
+                    if let message = input.pickParent {
+                        DialogButton(title: L("Choose…", "选择…"), keys: "", style: .plain) { pickParent(message, text: text) }
+                    }
                 }
             }
             Text(problem ?? " ")
@@ -248,6 +255,19 @@ extension DialogView {
                 .foregroundStyle(Color.difRemoved)
                 .lineLimit(1)
         }
+    }
+
+    /// A field of several lines, the editor the commit message is typed in: ↩ starts a line, ⌘↩ answers, Esc cancels.
+    private func linesField(_ input: DialogRequest.Input, text: Binding<String>) -> some View {
+        CommitMessageEditor(text: text, placeholder: input.placeholder, focusToken: 1, requestedAt: CACurrentMediaTime(),
+                            onSubmit: { submit(from: .first) }, onCancel: { store.answerDialog(confirmed: false) },
+                            onFocusChange: { editingLines = $0 }, identifier: "dialogLines")
+            .padding(.horizontal, 5)
+            .padding(.vertical, 5)
+            .frame(height: UI.s(12 + 17 * CGFloat(input.lines)))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.difChip))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.difAccent.opacity(editingLines ? 0.7 : 0), lineWidth: 1.5))
     }
 
     /// The folder a path's last part goes in, picked in a panel: the path becomes that folder and the same last part.

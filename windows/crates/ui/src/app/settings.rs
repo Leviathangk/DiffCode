@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::project_scripts::ProjectScript;
+use crate::core::ai::MessageFormat;
 use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 use crate::layout::{Preset, SizeKey, Sizes};
@@ -158,6 +159,40 @@ impl AuthorAvatars {
     /// Whether GitHub's picture may be asked for in a repository: the setting says so and GitHub hosts it.
     pub fn github(self, on_github: bool) -> bool {
         self == AuthorAvatars::GitHub && on_github
+    }
+}
+
+/// How generated commit messages are written (#123).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageStyle {
+    /// As the repository's recent commits are.
+    Recent,
+    Conventional,
+    /// To the user's own requirements (`Settings::message_requirements`).
+    Custom,
+}
+
+impl MessageStyle {
+    const ALL: [MessageStyle; 3] = [MessageStyle::Recent, MessageStyle::Conventional, MessageStyle::Custom];
+
+    pub fn title(self) -> String {
+        match self {
+            MessageStyle::Recent => l("Like recent commits", "跟随仓库最近的提交"),
+            MessageStyle::Conventional => "Conventional Commits".to_string(),
+            MessageStyle::Custom => l("Custom", "自定义"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            MessageStyle::Recent => "recent",
+            MessageStyle::Conventional => "conventional",
+            MessageStyle::Custom => "custom",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<MessageStyle> {
+        MessageStyle::ALL.into_iter().find(|s| s.key() == key)
     }
 }
 
@@ -346,6 +381,10 @@ pub struct Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; None
     /// until one is chosen.
     pub ai_command: Option<String>,
+    /// How generated commit messages are written (#123).
+    pub message_style: MessageStyle,
+    /// The user's own requirements for them, kept while another style is chosen.
+    pub message_requirements: String,
     /// How often, in minutes, the remotes of every project are fetched (#51); 0 never.
     pub auto_fetch_minutes: u32,
     /// How many levels down a chosen folder that is not a repository is searched for repositories (D#101).
@@ -504,6 +543,8 @@ impl Default for Settings {
             skipped_update: None,
             editor: None,
             ai_command: None,
+            message_style: MessageStyle::Recent,
+            message_requirements: String::new(),
             auto_fetch_minutes: 10,
             scan_depth: DEFAULT_SCAN_DEPTH,
             prominent_scrollbars: false,
@@ -517,6 +558,24 @@ impl Default for Settings {
 }
 
 // Encode both components so spaces, Unicode and '=' in repository paths round-trip through INI keys.
+/// Several lines of text on one line of the file, and back.
+fn escape_lines(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\n', "\\n")
+}
+
+fn unescape_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            (_, Some('n')) => out.push('\n'),
+            (_, Some(escaped)) => out.push(escaped),
+            (c, None) => out.push(c),
+        }
+    }
+    out
+}
+
 fn encode_favorite_key(text: &str) -> String {
     text.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -665,6 +724,8 @@ impl Settings {
             s.editor = Some(ExternalEditor { name, command });
         }
         s.ai_command = name("aiCommand");
+        s.message_style = map.get("messageStyle").and_then(|v| MessageStyle::from_key(v)).unwrap_or(MessageStyle::Recent);
+        s.message_requirements = map.get("messageRequirements").map(|v| unescape_lines(v)).unwrap_or_default();
         s.auto_fetch_minutes = map
             .get("autoFetchMinutes")
             .and_then(|v| v.parse::<u32>().ok())
@@ -691,6 +752,15 @@ impl Settings {
         }
         *s.written.0.borrow_mut() = grouped(s.lines());
         s
+    }
+
+    /// What the prompt for a commit message asks for: requirements left empty ask for nothing of their own.
+    pub fn message_format(&self) -> MessageFormat {
+        match self.message_style {
+            MessageStyle::Conventional => MessageFormat::Conventional,
+            MessageStyle::Custom if !self.message_requirements.is_empty() => MessageFormat::Custom(self.message_requirements.clone()),
+            MessageStyle::Recent | MessageStyle::Custom => MessageFormat::Recent,
+        }
     }
 
     /// Where imported theme files are kept: `themes` beside settings.ini.
@@ -798,6 +868,10 @@ impl Settings {
         }
         if let Some(c) = &self.ai_command {
             put("aiCommand", c.clone());
+        }
+        put("messageStyle", self.message_style.key().into());
+        if !self.message_requirements.is_empty() {
+            put("messageRequirements", escape_lines(&self.message_requirements));
         }
         put("autoFetchMinutes", self.auto_fetch_minutes.to_string());
         put("scanDepth", self.scan_depth.to_string());
@@ -980,6 +1054,10 @@ mod tests {
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
         });
         s.ai_command = Some("codex exec -".into());
+        assert_eq!(s.message_format(), MessageFormat::Recent);
+        s.message_style = MessageStyle::Custom;
+        assert_eq!(s.message_format(), MessageFormat::Recent, "nothing written yet");
+        s.message_requirements = "Start with the issue number\nand C:\\new = x".into();
         assert_eq!(s.terminal_shell, None);
         s.terminal_shell = Some(r#""D:\Git\bin\bash.exe" --login -i"#.into());
         s.tree_open_app = Some(PathBuf::from(r"C:\Program Files\Typora\Typora.exe"));
@@ -988,6 +1066,7 @@ mod tests {
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);
+        assert_eq!(t.message_format(), MessageFormat::Custom("Start with the issue number\nand C:\\new = x".into()));
         // A depth Settings does not offer is the usual one.
         std::fs::write(&file, "scanDepth=40\n").unwrap();
         assert_eq!(Settings::load(&file).scan_depth, 3);
@@ -997,6 +1076,16 @@ mod tests {
         // And a terminal cursor it does not offer (#121).
         std::fs::write(&file, "terminalCursor=star\n").unwrap();
         assert_eq!(Settings::load(&file).terminal_cursor, TerminalCursor::Block);
+    }
+
+    #[test]
+    fn requirements_of_several_lines_keep_to_one_line_of_the_file() {
+        for text in ["a\nb", "C:\\new\\n", "\\", "line\n\n\\n\n提交"] {
+            assert!(!escape_lines(text).contains('\n'));
+            assert_eq!(unescape_lines(&escape_lines(text)), text);
+        }
+        // As typed by hand in the file.
+        assert_eq!(unescape_lines("a\\"), "a\\");
     }
 
     /// GitHub is asked for authors' pictures only when the setting says so and the repository is there (#82).

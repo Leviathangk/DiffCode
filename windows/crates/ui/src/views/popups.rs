@@ -6,7 +6,7 @@ use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
-use crate::app::settings::{Appearance, AuthorAvatars, Language, SettingsSection, TerminalCursor};
+use crate::app::settings::{Appearance, AuthorAvatars, Language, MessageStyle, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1496,6 +1496,16 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 );
                 y += t.s(28.0);
 
+                let r = row(ui, &mut y, &l("Commit message format", "提交信息格式"));
+                let title = app.settings.message_style.title();
+                if let Some(at) = dropdown_button(ui, Id::new("set-message-style"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+                    let items = message_style_menu(app);
+                    app.open_choice_menu(at, items);
+                }
+                let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                ui.label_with(line, &message_style_note(&app.settings), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                y += t.s(28.0);
+
                 if app.has_terminal() {
                     let r = row(ui, &mut y, &l("Terminal shell", "终端 shell"));
                     let usual = crate::terminal::usual_name();
@@ -1549,8 +1559,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // proxy's (#66), the AI command's (#35) and the terminal shell's (#92); the double-click's row (#104) has none.
-        SettingsSection::Git => (8 + usize::from(app.has_terminal()), 6 + usize::from(app.has_terminal()), 0.0),
+        // proxy's (#66), the AI command's (#35), the message format's (#123) and the terminal shell's (#92); the
+        // double-click's row (#104) has none.
+        SettingsSection::Git => (9 + usize::from(app.has_terminal()), 7 + usize::from(app.has_terminal()), 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)
@@ -1634,6 +1645,30 @@ fn ai_menu(app: &App, tools: Vec<String>) -> Vec<MenuItem> {
     }
     items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_ai_command(None)));
     items
+}
+
+/// How generated commit messages are written, and a way to write requirements of one's own (#123).
+fn message_style_menu(app: &App) -> Vec<MenuItem> {
+    let current = app.settings.message_style;
+    let own = !app.settings.message_requirements.is_empty();
+    let mut items: Vec<MenuItem> = [Some(MessageStyle::Recent), Some(MessageStyle::Conventional), own.then_some(MessageStyle::Custom)]
+        .into_iter()
+        .flatten()
+        .map(|style| MenuItem::new(style.title(), move |app| app.set_message_style(style)).checked(style == current))
+        .collect();
+    items.push(MenuItem::separator());
+    let edit = if own { l("Edit Requirements…", "修改要求…") } else { l("Custom…", "自定义…") };
+    items.push(MenuItem::new(edit, |app| app.edit_message_requirements()));
+    items
+}
+
+/// What generated messages look like, under the choice: for requirements of one's own, those.
+fn message_style_note(settings: &crate::app::settings::Settings) -> String {
+    match settings.message_style {
+        MessageStyle::Recent => l("AI writes in the language and style of the repository's recent commits", "AI 照仓库最近几条提交的语言和写法来写"),
+        MessageStyle::Conventional => l("Such as feat(login): remember the last account", "例如 feat(login): 记住上次登录的账号"),
+        MessageStyle::Custom => settings.message_requirements.replace('\n', " "),
+    }
 }
 
 /// The usual shell, the shells installed and the command in use, ticked, and a command of the user's own (#92).

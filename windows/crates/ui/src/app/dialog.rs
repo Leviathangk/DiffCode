@@ -44,6 +44,8 @@ pub struct DialogInput {
     pub field: TextField,
     /// Shown over the field, when there is more than one.
     pub label: Option<String>,
+    /// Lines the field shows. With more than one, Enter starts a new line and Ctrl+Enter answers.
+    pub lines: usize,
     /// Why the text cannot be used yet, shown under the field; None when it can.
     pub problem: Box<dyn Fn(&str) -> Option<String>>,
     /// The second line made from the first, as long as it was not typed in itself (a worktree's folder from its
@@ -57,7 +59,7 @@ pub struct DialogInput {
 
 impl DialogInput {
     fn new(placeholder: String, field: TextField, label: Option<String>, problem: Box<dyn Fn(&str) -> Option<String>>) -> Self {
-        DialogInput { placeholder, field, label, problem, follows: None, followed: String::new(), pick_parent: None }
+        DialogInput { placeholder, field, label, lines: 1, problem, follows: None, followed: String::new(), pick_parent: None }
     }
 }
 
@@ -193,6 +195,16 @@ impl DialogRequest {
         let mut field = TextField::with_text(text);
         field.select_all();
         self.input = Some(DialogInput::new(placeholder.into(), field, None, Box::new(problem)));
+        self
+    }
+
+    /// A field of several lines to type, with the caret after `text`.
+    pub fn with_lines(mut self, placeholder: impl Into<String>, text: &str, lines: usize) -> Self {
+        let mut field = TextField::multiline();
+        field.set_text(text);
+        let mut input = DialogInput::new(placeholder.into(), field, None, Box::new(|_| None));
+        input.lines = lines;
+        self.input = Some(input);
         self
     }
 

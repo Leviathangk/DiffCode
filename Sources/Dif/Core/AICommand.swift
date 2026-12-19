@@ -38,21 +38,51 @@ enum AICommand {
     /// directory (as COMMIT_EDITMSG is).
     static let reviewFile = "DIFFCODE_REVIEW.md"
 
-    /// The prompt for a commit message for `diff`. It follows the language and style of `recent` (the repository's last
-    /// commit subjects); with none, it is written in the app's language. Past `limit` the diff is cut.
-    static func messagePrompt(diff: String, recent: [String], chinese: Bool, limit: Int = diffLimit) -> String {
+    /// How a generated commit message is written (Settings → Commit message format, #123).
+    enum MessageFormat: Equatable {
+        /// In the language and style of the repository's recent commits.
+        case recent
+        /// Conventional Commits: `feat(login): remember the last account`.
+        case conventional
+        /// The user's own requirements, a few lines of text.
+        case custom(String)
+    }
+
+    /// The prompt for a commit message for `diff`, written as `format` says. Its language is that of `recent` (the
+    /// repository's last commit subjects) unless the user's requirements name one; with no commits yet, the app's. Past
+    /// `limit` the diff is cut.
+    static func messagePrompt(diff: String, recent: [String], chinese: Bool, limit: Int = diffLimit, format: MessageFormat = .recent) -> String {
+        let subjects = recent.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let language = chinese ? "Chinese" : "English"
         var lines = [
             "Write a git commit message for the changes below.",
             "Reply with the commit message only: no introduction, no explanation, no code fences.",
-            "Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body.",
         ]
-        let subjects = recent.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if subjects.isEmpty {
-            lines.append("Write it in \(chinese ? "Chinese" : "English").")
-        } else {
-            lines.append("Write it in the language and style of the repository's recent commit messages:")
-            lines += subjects.map { "- " + $0 }
+        switch format {
+        case .recent:
+            lines.append("Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body.")
+            lines.append(subjects.isEmpty ? "Write it in \(language)."
+                                          : "Write it in the language and style of the repository's recent commit messages:")
+        case .conventional:
+            lines += [
+                "Follow the Conventional Commits specification. The first line is \"type: description\" or \"type(scope): description\", "
+                    + "at most 72 characters, with type one of feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert.",
+                "Only for a change that breaks compatibility, put ! before the colon and explain it in a footer starting with \"BREAKING CHANGE: \".",
+                "If the change needs more explanation, add a blank line and a short body.",
+            ]
+            lines.append(subjects.isEmpty ? "Write the description and the body in \(language)."
+                                          : "Write the description and the body in the language of the repository's recent commit messages, "
+                                              + "but in the format above even where they are not:")
+        case .custom(let requirements):
+            lines.append("These requirements come before everything after them:")
+            lines.append(requirements.trimmingCharacters(in: .whitespacesAndNewlines))
+            lines.append("")
+            lines.append("Where they say nothing else, start with a summary line of at most 72 characters, and if the change needs more "
+                + "explanation, add a blank line and a short body.")
+            lines.append(subjects.isEmpty ? "Where they name no language, write it in \(language)."
+                                          : "Where they say nothing else, write it in the language and style of the repository's recent commit messages:")
         }
+        lines += subjects.map { "- " + $0 }
         return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + truncated(diff, limit: limit)
     }
 

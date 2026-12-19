@@ -1260,6 +1260,14 @@ struct SettingsView: View {
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("Commit message format", "提交信息格式")) { messageStylePicker }
+                    Text(Self.messageStyleNote(settings.messageStyle, requirements: settings.messageRequirements))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.trailing)
+                }
             }
             if AppEnvironment.hasTerminal {
                 VStack(alignment: .trailing, spacing: 6) {
@@ -1404,6 +1412,45 @@ struct SettingsView: View {
         .pickerStyle(.menu)
         .labelsHidden()
         .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// How generated commit messages are written, and a way to write requirements of one's own (#123).
+    private var messageStylePicker: some View {
+        let edit = "edit"
+        let own = store.settings.messageRequirements
+        return Picker("", selection: Binding(get: { store.settings.messageStyle.rawValue }, set: { choice in
+            if choice == edit {
+                store.editMessageRequirements()
+            } else {
+                store.setMessageStyle(Settings.MessageStyle(rawValue: choice) ?? .recent)
+            }
+        })) {
+            Text(Self.messageStyleTitle(.recent)).tag(Settings.MessageStyle.recent.rawValue)
+            Text(Self.messageStyleTitle(.conventional)).tag(Settings.MessageStyle.conventional.rawValue)
+            if !own.isEmpty { Text(Self.messageStyleTitle(.custom)).tag(Settings.MessageStyle.custom.rawValue) }
+            Divider()
+            Text(own.isEmpty ? L("Custom…", "自定义…") : L("Edit Requirements…", "修改要求…")).tag(edit)
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    static func messageStyleTitle(_ style: Settings.MessageStyle) -> String {
+        switch style {
+        case .recent: L("Like recent commits", "跟随仓库最近的提交")
+        case .conventional: "Conventional Commits"
+        case .custom: L("Custom", "自定义")
+        }
+    }
+
+    /// What generated messages look like, under the choice: for requirements of one's own, those.
+    static func messageStyleNote(_ style: Settings.MessageStyle, requirements: String) -> String {
+        switch style {
+        case .recent: L("AI writes in the language and style of the repository's recent commits", "AI 照仓库最近几条提交的语言和写法来写")
+        case .conventional: L("Such as feat(login): remember the last account", "例如 feat(login): 记住上次登录的账号")
+        case .custom: requirements
+        }
     }
 
     /// The shells `/etc/shells` lists, read once.

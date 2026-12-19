@@ -68,6 +68,7 @@ extension AppStore {
         var names: [String] = []
         if case .group(let folder) = target, projects.count > 1 { names = projects.map { groupTitle($0, in: folder) } }
         let root = projects[0].url
+        let format = settings.messageFormat
         let task = Task { @MainActor [weak self] in
             do {
                 var diffs: [String] = []
@@ -99,7 +100,7 @@ extension AppStore {
                     limit = answer
                 }
                 let prompt = AICommand.messagePrompt(diff: diff, recent: recent.components(separatedBy: "\n"),
-                                                     chinese: Localization.isChinese, limit: limit)
+                                                     chinese: Localization.isChinese, limit: limit, format: format)
                 let output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
                 try Task.checkCancellation()
                 guard let message = AICommand.message(from: output) else {
@@ -218,6 +219,34 @@ extension AppStore {
     func setAICommand(_ command: String?) {
         let line = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         settings.aiCommand = line.isEmpty ? nil : line
+        settings.save()
+    }
+
+    /// How generated commit messages are written (#123). Choosing the user's own requirements before any are written
+    /// asks for them.
+    func setMessageStyle(_ style: Settings.MessageStyle) {
+        if style == .custom, settings.messageRequirements.isEmpty { return editMessageRequirements() }
+        settings.messageStyle = style
+        settings.save()
+    }
+
+    /// Asks for the user's requirements, a few lines of text. Left empty, messages follow the recent commits again.
+    func editMessageRequirements() {
+        var request = DialogRequest(
+            style: .info, symbol: "sparkles",
+            title: L("Commit message requirements", "提交信息要求"),
+            message: L("What generated messages have to follow, in your own words. Leave it empty to follow the repository's recent commits.",
+                       "生成的提交信息要遵守的规则，用你自己的话写。留空则照仓库最近的提交来写。"),
+            confirmTitle: L("Save", "保存"))
+        request.input = .init(placeholder: L("Start with the issue number, such as ABC-123", "开头带任务号，例如 ABC-123"),
+                              text: settings.messageRequirements, lines: 5)
+        request.onSubmit = { [weak self] text in self?.setMessageRequirements(text) }
+        ask(request)
+    }
+
+    func setMessageRequirements(_ text: String) {
+        settings.messageRequirements = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.messageStyle = settings.messageRequirements.isEmpty ? .recent : .custom
         settings.save()
     }
 

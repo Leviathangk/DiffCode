@@ -307,6 +307,7 @@ struct CommitMessageEditor: NSViewRepresentable {
     var onSubmit: () -> Void
     var onCancel: () -> Void
     var onFocusChange: (Bool) -> Void
+    var identifier = "commitMessage"
 
     final class TextView: NSTextView {
         var placeholder = "" { didSet { needsDisplay = true } }
@@ -406,7 +407,7 @@ struct CommitMessageEditor: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
 
         let view = TextView()
-        view.identifier = NSUserInterfaceItemIdentifier("commitMessage")
+        view.identifier = NSUserInterfaceItemIdentifier(identifier)
         view.delegate = context.coordinator
         view.drawsBackground = false
         view.isRichText = false

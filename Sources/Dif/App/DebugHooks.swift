@@ -624,6 +624,10 @@ enum DebugHooks {
         // AI command (#35)
         case "aicommand": store.setAICommand(argument)
         case "aigenerate": store.generateCommitMessage()
+        case "messagestyle":
+            // "messagestyle:conventional", "messagestyle:custom" (the dialog), "messagestyle:custom=Start with…".
+            let halves = argument.split(separator: "=", maxSplits: 1).map(String.init)
+            if halves.count > 1 { store.setMessageRequirements(halves[1]) } else { store.setMessageStyle(Settings.MessageStyle(rawValue: argument) ?? .recent) }
         case "aireview": store.reviewLastCommit()
         case "aistate":
             let target = store.messageGeneration.map { "\($0.target)" } ?? "-"

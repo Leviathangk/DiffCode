@@ -157,7 +157,9 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let field_h = t.s(30.0);
         let problem_h = t.s(15.0);
         let label_h = t.s(18.0);
-        let block_h = |i: &crate::app::dialog::DialogInput| if i.label.is_some() { label_h } else { 0.0 } + field_h + t.s(5.0) + problem_h;
+        // A field of several lines (#123) is as tall as they are.
+        let input_field_h = |lines: usize| if lines > 1 { t.s(12.0 + 17.0 * lines as f32) } else { field_h };
+        let block_h = |i: &crate::app::dialog::DialogInput| if i.label.is_some() { label_h } else { 0.0 } + input_field_h(i.lines) + t.s(5.0) + problem_h;
         let input_h = d.input.as_ref().map_or(0.0, |i| t.s(14.0) + block_h(i))
             + d.second_input.as_ref().map_or(0.0, |i| t.s(4.0) + block_h(i))
             + d.more_inputs.iter().map(|i| t.s(4.0) + block_h(i)).sum::<f32>();
@@ -374,7 +376,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                 ui.label_with(Rect::new(x, y, inner_w, label_h - t.s(4.0)), label, t.font_w(11.5, Weight::Medium), t.text2, Align::Left, Overflow::Ellipsis);
                 y += label_h;
             }
-            let mut field = Rect::new(x, y, inner_w, field_h);
+            let mut field = Rect::new(x, y, inner_w, input_field_h(input.lines));
             if let Some(title) = &input.pick_parent {
                 let label = l("Choose…", "选择…");
                 let bw = crate::widgets::button_width(ui, &label);
@@ -404,14 +406,14 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             if let Some(c) = border {
                 ui.painter.stroke_round_rect(field.inset_xy(0.75, 0.75), t.s(7.0), t.s(1.5), c);
             }
-            let inner = field.inset_xy(t.s(10.0), 0.0);
+            let inner = field.inset_xy(t.s(10.0), if input.lines > 1 { t.s(6.0) } else { 0.0 });
             let r = ui.interact(id, inner);
             if r.hovered {
                 ui.set_cursor(crate::paint::CursorIcon::Text);
             }
             let placeholder = input.placeholder.clone();
             input.field.draw_text(ui, id, inner, &placeholder, t.font(13.0), focused, &r);
-            y += field_h + t.s(5.0);
+            y += field.h + t.s(5.0);
             if let Some(p) = problem {
                 ui.label(Rect::new(x, y, inner_w, problem_h), &p, t.font(11.0), t.removed);
             }
@@ -484,7 +486,8 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let by = rect.bottom() - t.s(18.0) - button_h;
         let mut right = rect.right() - t.s(PAD);
         let destructive = d.is_destructive();
-        let (confirm_rect, confirm_w) = dialog_button_rect(ui, right, by, &d.confirm_title, "↵");
+        let confirm_keys = if d.input.as_ref().is_some_and(|i| i.lines > 1) { "Ctrl+↵" } else { "↵" };
+        let (confirm_rect, confirm_w) = dialog_button_rect(ui, right, by, &d.confirm_title, confirm_keys);
         right -= confirm_w + t.s(10.0);
         let alternate = d.alternate_title.clone().map(|a| {
             let (r, w) = dialog_button_rect(ui, right, by, &a, "");
@@ -497,7 +500,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         });
         let confirm_title = d.confirm_title.clone();
         let kind = if destructive { ButtonStyle::Destructive } else { ButtonStyle::Primary };
-        if dialog_button(ui, Id::new("dialog-confirm"), confirm_rect, &confirm_title, "↵", kind, !blocked) {
+        if dialog_button(ui, Id::new("dialog-confirm"), confirm_rect, &confirm_title, confirm_keys, kind, !blocked) {
             submit = true;
         }
         let mut alt = false;

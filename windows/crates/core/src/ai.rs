@@ -78,22 +78,73 @@ pub fn name_of(command: &str) -> String {
     file.to_string()
 }
 
-/// The prompt for a commit message for `diff`. It follows the language and style of `recent` (the repository's last
-/// commit subjects); with none, it is written in the app's language. Past `limit` the diff is cut.
-pub fn message_prompt(diff: &str, recent: &[String], chinese: bool, limit: usize) -> String {
+/// How a generated commit message is written (Settings → Commit message format, #123).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MessageFormat {
+    /// In the language and style of the repository's recent commits.
+    #[default]
+    Recent,
+    /// Conventional Commits: `feat(login): remember the last account`.
+    Conventional,
+    /// The user's own requirements, a few lines of text.
+    Custom(String),
+}
+
+/// The prompt for a commit message for `diff`, written as `format` says. Its language is that of `recent` (the
+/// repository's last commit subjects) unless the user's requirements name one; with no commits yet, the app's. Past
+/// `limit` the diff is cut.
+pub fn message_prompt(diff: &str, recent: &[String], chinese: bool, limit: usize, format: &MessageFormat) -> String {
+    let subjects: Vec<&str> = recent.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let language = if chinese { "Chinese" } else { "English" };
     let mut lines = vec![
         "Write a git commit message for the changes below.".to_string(),
         "Reply with the commit message only: no introduction, no explanation, no code fences.".to_string(),
-        "Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body."
-            .to_string(),
     ];
-    let subjects: Vec<&str> = recent.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-    if subjects.is_empty() {
-        lines.push(format!("Write it in {}.", if chinese { "Chinese" } else { "English" }));
-    } else {
-        lines.push("Write it in the language and style of the repository's recent commit messages:".to_string());
-        lines.extend(subjects.iter().map(|s| format!("- {s}")));
+    let either = |none: String, some: &str| if subjects.is_empty() { none } else { some.to_string() };
+    match format {
+        MessageFormat::Recent => {
+            lines.push(
+                "Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body."
+                    .to_string(),
+            );
+            lines.push(either(
+                format!("Write it in {language}."),
+                "Write it in the language and style of the repository's recent commit messages:",
+            ));
+        }
+        MessageFormat::Conventional => {
+            lines.push(
+                "Follow the Conventional Commits specification. The first line is \"type: description\" or \"type(scope): description\", \
+                 at most 72 characters, with type one of feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert."
+                    .to_string(),
+            );
+            lines.push(
+                "Only for a change that breaks compatibility, put ! before the colon and explain it in a footer starting with \"BREAKING CHANGE: \"."
+                    .to_string(),
+            );
+            lines.push("If the change needs more explanation, add a blank line and a short body.".to_string());
+            lines.push(either(
+                format!("Write the description and the body in {language}."),
+                "Write the description and the body in the language of the repository's recent commit messages, \
+                 but in the format above even where they are not:",
+            ));
+        }
+        MessageFormat::Custom(requirements) => {
+            lines.push("These requirements come before everything after them:".to_string());
+            lines.push(requirements.trim().to_string());
+            lines.push(String::new());
+            lines.push(
+                "Where they say nothing else, start with a summary line of at most 72 characters, and if the change needs more \
+                 explanation, add a blank line and a short body."
+                    .to_string(),
+            );
+            lines.push(either(
+                format!("Where they name no language, write it in {language}."),
+                "Where they say nothing else, write it in the language and style of the repository's recent commit messages:",
+            ));
+        }
     }
+    lines.extend(subjects.iter().map(|s| format!("- {s}")));
     format!("{}\n\nThe changes:\n\n{}", lines.join("\n"), truncated(diff, limit))
 }
 
@@ -476,19 +527,45 @@ mod tests {
 
     #[test]
     fn the_message_prompt_follows_the_repositorys_subjects_or_the_apps_language() {
-        let styled = message_prompt("diff --git a/x b/x\n", &["修复登录".into(), " ".into(), "Add search".into()], false, DIFF_LIMIT);
+        let styled = message_prompt("diff --git a/x b/x\n", &["修复登录".into(), " ".into(), "Add search".into()], false, DIFF_LIMIT, &MessageFormat::Recent);
         assert!(styled.contains("- 修复登录\n- Add search"));
         assert!(!styled.contains("Write it in English"));
         assert!(styled.ends_with("The changes:\n\ndiff --git a/x b/x\n"));
-        assert!(message_prompt("d", &[String::new()], true, DIFF_LIMIT).contains("Write it in Chinese."));
+        assert!(message_prompt("d", &[String::new()], true, DIFF_LIMIT, &MessageFormat::Recent).contains("Write it in Chinese."));
         assert!(review_prompt("commit 1", false).ends_with("Reply in English.\n\ncommit 1"));
+    }
+
+    #[test]
+    fn a_message_can_follow_conventional_commits_or_the_users_own_requirements() {
+        let recent = ["修复登录".to_string(), "Add search".to_string()];
+        // Follow the recent commits: the prompt as it has always been.
+        assert_eq!(
+            message_prompt("d\n", &recent, false, DIFF_LIMIT, &MessageFormat::Recent),
+            "Write a git commit message for the changes below.\n\
+             Reply with the commit message only: no introduction, no explanation, no code fences.\n\
+             Start with a summary line of at most 72 characters. If the change needs more explanation, add a blank line and a short body.\n\
+             Write it in the language and style of the repository's recent commit messages:\n- 修复登录\n- Add search\n\nThe changes:\n\nd\n"
+        );
+        let conventional = message_prompt("d\n", &recent, false, DIFF_LIMIT, &MessageFormat::Conventional);
+        assert!(conventional.contains("\"type(scope): description\", at most 72 characters, with type one of feat, fix,"), "{conventional}");
+        // The recent commits give the language, not the format.
+        assert!(conventional.contains("in the language of the repository's recent commit messages, but in the format above"));
+        assert!(conventional.contains("- 修复登录\n- Add search\n\nThe changes:\n\nd\n"));
+        assert!(!conventional.contains("style of the repository"));
+        let first = message_prompt("d\n", &[], true, DIFF_LIMIT, &MessageFormat::Conventional);
+        assert!(first.contains("Write the description and the body in Chinese."));
+        let custom = MessageFormat::Custom(" 开头带任务号\nUse the past tense \n".into());
+        let own = message_prompt("d\n", &recent, false, DIFF_LIMIT, &custom);
+        assert!(own.contains("These requirements come before everything after them:\n开头带任务号\nUse the past tense\n\nWhere they say nothing else"), "{own}");
+        assert!(own.contains("- 修复登录"));
+        assert!(message_prompt("d\n", &[], true, DIFF_LIMIT, &custom).contains("Where they name no language, write it in Chinese."));
     }
 
     #[test]
     fn a_large_diff_can_go_only_in_part() {
         let diff = "+line of the change\n".repeat(3_000);
-        let short = message_prompt(&diff, &[], false, ASK_ABOVE);
-        let whole = message_prompt(&diff, &[], false, DIFF_LIMIT);
+        let short = message_prompt(&diff, &[], false, ASK_ABOVE, &MessageFormat::Recent);
+        let whole = message_prompt(&diff, &[], false, DIFF_LIMIT, &MessageFormat::Recent);
         assert!(short.len() < ASK_ABOVE + 1_000, "{}", short.len());
         assert!(short.contains("more lines left out]"));
         assert!(whole.contains(&diff));

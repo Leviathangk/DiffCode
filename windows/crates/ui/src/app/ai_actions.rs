@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::dialog::{DialogRequest, DialogStyle};
 use super::project::ProjectId;
+use super::settings::MessageStyle;
 use super::{App, AppCallback, MenuItem};
 use crate::core::ai::{self, RunError};
 use crate::core::commit::{self, PartialFile};
@@ -216,10 +217,11 @@ impl App {
         let token = generation.cancel.clone();
         let done_target = generation.target.clone();
         let chinese = is_chinese();
+        let format = self.settings.message_format();
         let job_command = command.clone();
         self.jobs.spawn(
             move || -> Result<String, RunError> {
-                let prompt = ai::message_prompt(&diff, &recent, chinese, limit);
+                let prompt = ai::message_prompt(&diff, &recent, chinese, limit, &format);
                 let output = ai::run(&job_command, prompt.as_bytes(), &root, &token)?;
                 ai::message_from(&output).ok_or_else(|| {
                     let tool = ai::name_of(&job_command);
@@ -320,6 +322,43 @@ impl App {
     pub fn set_ai_command(&mut self, command: Option<String>) {
         let line = command.map(|c| c.trim().to_string()).unwrap_or_default();
         self.settings.ai_command = (!line.is_empty()).then_some(line);
+        self.settings.save();
+    }
+
+    /// How generated commit messages are written (#123). Choosing the user's own requirements before any are written
+    /// asks for them.
+    pub fn set_message_style(&mut self, style: MessageStyle) {
+        if style == MessageStyle::Custom && self.settings.message_requirements.is_empty() {
+            return self.edit_message_requirements();
+        }
+        self.settings.message_style = style;
+        self.settings.save();
+    }
+
+    /// Asks for the user's requirements, a few lines of text. Left empty, messages follow the recent commits again.
+    pub fn edit_message_requirements(&mut self) {
+        let request = DialogRequest::new(
+            DialogStyle::Info,
+            Icon::TextGrammarWand,
+            l("Commit message requirements", "提交信息要求"),
+            l("Save", "保存"),
+        )
+        .message(l(
+            "What generated messages have to follow, in your own words. Leave it empty to follow the repository's recent commits.",
+            "生成的提交信息要遵守的规则，用你自己的话写。留空则照仓库最近的提交来写。",
+        ))
+        .with_lines(
+            l("Start with the issue number, such as ABC-123", "开头带任务号，例如 ABC-123"),
+            &self.settings.message_requirements,
+            5,
+        )
+        .answer(|app, answer| app.set_message_requirements(&answer.text));
+        self.ask(request);
+    }
+
+    pub fn set_message_requirements(&mut self, text: &str) {
+        self.settings.message_requirements = text.trim().to_string();
+        self.settings.message_style = if self.settings.message_requirements.is_empty() { MessageStyle::Recent } else { MessageStyle::Custom };
         self.settings.save();
     }
 

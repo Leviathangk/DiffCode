@@ -224,6 +224,21 @@ final class Settings {
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
     /// until one is chosen.
     var aiCommand: String?
+    /// How generated commit messages are written (#123).
+    var messageStyle: MessageStyle
+    /// The user's own requirements for them, kept while another style is chosen.
+    var messageRequirements: String
+    /// What the prompt asks for: requirements left empty ask for nothing of their own.
+    var messageFormat: AICommand.MessageFormat {
+        switch messageStyle {
+        case .recent: .recent
+        case .conventional: .conventional
+        case .custom: messageRequirements.isEmpty ? .recent : .custom(messageRequirements)
+        }
+    }
+    enum MessageStyle: String {
+        case recent, conventional, custom
+    }
     /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); nil: git's own settings.
     var networkProxy: String?
     /// The command new terminals on this Mac run, such as `/opt/homebrew/bin/fish` (#92); nil: the login shell.
@@ -317,6 +332,8 @@ final class Settings {
             editor = ExternalEditor(name: defaults.string(forKey: "editorName") ?? "", command: command)
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
+        messageStyle = defaults.string(forKey: "messageStyle").flatMap(MessageStyle.init(rawValue:)) ?? .recent
+        messageRequirements = defaults.string(forKey: "messageRequirements") ?? ""
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
         terminalShell = defaults.string(forKey: "terminalShell").flatMap { $0.isEmpty ? nil : $0 }
         projectScripts = (defaults.dictionary(forKey: "projectScripts") as? [String: [[String: String]]] ?? [:])
@@ -389,6 +406,8 @@ final class Settings {
         defaults.set(editor?.name, forKey: "editorName")
         defaults.set(editor?.command, forKey: "editorCommand")
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
+        defaults.set(messageStyle.rawValue, forKey: "messageStyle")
+        defaults.set(messageRequirements, forKey: "messageRequirements")
         defaults.set(networkProxy, forKey: "networkProxy")
         defaults.set(terminalShell, forKey: "terminalShell")
         defaults.set(projectScripts.mapValues { $0.map(\.plist) }, forKey: "projectScripts")

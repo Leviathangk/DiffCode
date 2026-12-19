@@ -76,6 +76,8 @@ struct DialogRequest {
     struct Input {
         var placeholder: String
         var text = ""
+        /// Lines the field shows. With more than one, ↩ starts a new line and ⌘↩ answers; only for the first input.
+        var lines = 1
         /// Shown over the field, when there is more than one.
         var label: String?
         /// The part of `text` picked when the field takes the keyboard (UTF-16 offsets); all of it when nil.
