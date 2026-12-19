@@ -92,8 +92,9 @@ struct QuickOpenView: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                                // Known by its item alone: with its place in the list as another identity (`.id(index)`),
+                                // macOS 27 kept showing the row that was there before the query changed.
                                 QuickOpenRow(item: item, isSelected: index == model.selected)
-                                    .id(index)
                                     .contentShape(Rectangle())
                                     .onTapGesture { model.activate(index) }
                             }
@@ -102,7 +103,9 @@ struct QuickOpenView: View {
                     }
                     .frame(maxHeight: 440)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: model.selected) { _, index in proxy.scrollTo(index) }
+                    .onChange(of: model.selected) { _, index in
+                        if model.items.indices.contains(index) { proxy.scrollTo(model.items[index].id) }
+                    }
                 }
             }
 
@@ -607,7 +610,6 @@ struct OutlineView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(shown.enumerated()), id: \.element.line) { index, entry in
                                 OutlineRow(entry: entry, indent: query.isEmpty ? entry.level - top : 0, isSelected: index == selected)
-                                    .id(index)
                                     .contentShape(Rectangle())
                                     .onTapGesture { go(entry) }
                             }
@@ -616,8 +618,10 @@ struct OutlineView: View {
                     }
                     .frame(maxHeight: 440)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: selected) { _, index in proxy.scrollTo(index) }
-                    .onAppear { proxy.scrollTo(selected, anchor: .center) }
+                    .onChange(of: selected) { _, index in
+                        if shown.indices.contains(index) { proxy.scrollTo(shown[index].line) }
+                    }
+                    .onAppear { if shown.indices.contains(selected) { proxy.scrollTo(shown[selected].line, anchor: .center) } }
                 }
             }
 
