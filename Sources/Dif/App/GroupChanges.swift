@@ -149,6 +149,7 @@ extension AppStore {
     func selectGroup(_ folder: String) {
         let members = groupProjects(folder)
         guard !members.isEmpty else { return }
+        projectPicks.clear()
         if selectedGroup != folder {
             selectedGroup = folder
             groupSelection = nil

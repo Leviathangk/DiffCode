@@ -26,6 +26,7 @@ pub mod launch;
 pub mod layout_actions;
 pub mod partial;
 pub mod project;
+pub mod project_picks;
 pub mod project_tabs;
 pub mod project_tree;
 pub mod push_review;
@@ -398,6 +399,8 @@ pub struct App {
     pub reveal_selected_project: bool,
     /// A project or group being dragged in the sidebar's list (#64), once it has moved.
     pub project_drag: Option<ProjectDrag>,
+    /// Several rows of the list picked at once, to remove them together (#121).
+    pub project_picks: project_picks::ProjectPicks,
     /// The system's language is Chinese (for the Language setting's System choice).
     pub system_chinese: bool,
     /// The window has the keyboard (a bell elsewhere flashes the taskbar).
@@ -505,6 +508,7 @@ impl App {
             project_search: None,
             reveal_selected_project: false,
             project_drag: None,
+            project_picks: Default::default(),
             system_chinese: false,
             single: None,
             pending_folders: Vec::new(),
@@ -1682,6 +1686,7 @@ impl App {
             }
         }
         self.selected_group = None;
+        self.project_picks.clear();
         self.leave_loose_file();
         if self.selected != Some(id) {
             self.selected = Some(id);

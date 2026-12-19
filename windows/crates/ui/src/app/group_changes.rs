@@ -189,6 +189,7 @@ impl App {
         if members.is_empty() {
             return;
         }
+        self.project_picks.clear();
         if self.selected_group.as_ref().map(|g| project_tree::key(g)) != Some(project_tree::key(&folder)) {
             self.selected_group = Some(folder);
             self.group_selection = None;

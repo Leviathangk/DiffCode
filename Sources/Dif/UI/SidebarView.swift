@@ -159,6 +159,9 @@ struct SidebarView: View {
         var entries = parts.kept.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: false) }
         if !parts.aside.isEmpty || drag != nil { entries.append(.divider) }
         if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: true) } }
+        // The rows picked with ⌘ or ⇧ (#121), of those shown.
+        let shown = entries.compactMap { entry -> String? in if case .line(let item, _) = entry { return store.lineKey(item.line) } else { return nil } }
+        let picked = store.projectPicks.picked(in: shown)
         let layout = listLayout(entries, folded: folded, firstAside: parts.aside.first.flatMap { store.blockRoots($0).first })
         let target = drag.map { Self.dropTarget(at: $0.pointer.y + listScroll.offset, in: layout) }
         return ScrollViewReader { proxy in
@@ -174,7 +177,8 @@ struct SidebarView: View {
                             switch item.line {
                             case .group(let index, let members):
                                 // While searching nothing folds; the group is there for the projects found in it.
-                                GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty)
+                                GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty,
+                                         shown: shown, picked: picked)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
@@ -188,7 +192,8 @@ struct SidebarView: View {
                                            depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
                                            parent: row.parent.map { store.projects[$0] },
                                            groupFolder: group.map { store.projectGroups[$0] },
-                                           canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index))
+                                           canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index),
+                                           shown: shown, picked: picked)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
@@ -667,6 +672,9 @@ private struct GroupRow: View {
     let folder: String
     let members: [Int]
     var canFold = true
+    /// Every row of the list (their keys), and those picked together (#121).
+    var shown: [String] = []
+    var picked: Set<String> = []
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -724,29 +732,52 @@ private struct GroupRow: View {
         .padding(.horizontal, 8)
         .frame(maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
+            .fill((picked.isEmpty ? isSelected : picked.contains(folder)) ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
         .contentShape(Rectangle())
         // A click shows the changes of all its repositories; the arrow folds them away in the list.
-        .onTapGesture { store.selectGroup(folder) }
+        .onTapGesture { store.clickProjectRow(folder, shown: shown) }
         .onHover { hovering = $0 }
         .help(folder)
         .contextMenu {
-            Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
-            Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
-            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-            Button(L("Copy Path", "复制路径")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(folder, forType: .string)
+            if picked.contains(folder), !store.removableProjects(picked).isEmpty {
+                RemovePickedButton(picked: picked)
+            } else {
+                menu(collapsed: collapsed)
             }
-            Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
-            if AppEnvironment.hasTerminal {
-                Divider()
-                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
-            }
+        }
+    }
+
+    /// A group's right-click.
+    @ViewBuilder private func menu(collapsed: Bool) -> some View {
+        Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
+        Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
+        Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+        Button(L("Copy Path", "复制路径")) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(folder, forType: .string)
+        }
+        Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
+        if AppEnvironment.hasTerminal {
             Divider()
-            setAsideButton(store: store, key: folder)
-            Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }
-            Button(L("Remove from \(appName)…", "从 \(appName) 中移除…"), role: .destructive) { store.removeGroup(folder, members: members) }
+            Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
+        }
+        Divider()
+        setAsideButton(store: store, key: folder)
+        Button(L("Ungroup", "取消分组")) { store.ungroup(folder) }
+        Button(L("Remove from \(appName)…", "从 \(appName) 中移除…"), role: .destructive) { store.removeGroup(folder, members: members) }
+    }
+}
+
+/// All a right-click inside several picked rows offers (#121).
+private struct RemovePickedButton: View {
+    let picked: Set<String>
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let count = store.removableProjects(picked).count
+        Button(count == 1 ? L("Remove 1 Project from \(appName)…", "从 \(appName) 中移除 1 个项目…")
+               : L("Remove \(count) Projects from \(appName)…", "从 \(appName) 中移除 \(count) 个项目…"), role: .destructive) {
+            store.removePickedProjects(picked)
         }
     }
 }
@@ -763,6 +794,9 @@ private struct ProjectRow: View {
     var groupFolder: String?
     let canMoveUp: Bool
     let canMoveDown: Bool
+    /// Every row of the list (their keys), and those picked together (#121).
+    var shown: [String] = []
+    var picked: Set<String> = []
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -849,54 +883,63 @@ private struct ProjectRow: View {
         .frame(maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
+                .fill((picked.isEmpty ? isSelected : picked.contains(project.key)) ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
         )
         .contentShape(Rectangle())
-        .onTapGesture { store.select(project) }
+        .onTapGesture { store.clickProjectRow(project.key, shown: shown) }
         .onHover { hovering = $0 }
         .help(collapsed && changes > project.changedFiles.count
               ? project.url.displayPath + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
                                                     "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
               : (project.worktreeOf != nil ? L("Worktree", "Worktree") + " · " + project.url.displayPath : project.url.displayPath))
         .contextMenu {
-            if AppEnvironment.canOpenEditors && !project.isRemote {
-                Button(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
+            if picked.contains(project.key), !store.removableProjects(picked).isEmpty {
+                RemovePickedButton(picked: picked)
+            } else {
+                menu(collapsed: collapsed)
             }
-            if !project.isRemote {
-                Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([project.url]) }
-            }
-            Button(L("Copy Path", "复制路径")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(project.url.displayPath, forType: .string)
-            }
-            Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
-            if AppEnvironment.hasTerminal && !project.needsAccess {
-                Divider()
-                Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
-            }
-            // Worktrees of a repository on this Mac (#104).
-            if !project.isRemote && !project.needsAccess {
-                Divider()
-                Button(L("New Worktree…", "新建 worktree…")) { store.newWorktree(from: project) }
-                if project.worktreeOf != nil {
-                    Button(L("Remove Worktree", "删除 worktree"), role: .destructive) { store.removeWorktree(project) }
-                }
-            }
+        }
+    }
+
+    /// A project's right-click.
+    @ViewBuilder private func menu(collapsed: Bool) -> some View {
+        if AppEnvironment.canOpenEditors && !project.isRemote {
+            Button(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
+        }
+        if !project.isRemote {
+            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([project.url]) }
+        }
+        Button(L("Copy Path", "复制路径")) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(project.url.displayPath, forType: .string)
+        }
+        Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+        if AppEnvironment.hasTerminal && !project.needsAccess {
             Divider()
-            if hasChildren {
-                Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(project) }
+            Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
+        }
+        // Worktrees of a repository on this Mac (#104).
+        if !project.isRemote && !project.needsAccess {
+            Divider()
+            Button(L("New Worktree…", "新建 worktree…")) { store.newWorktree(from: project) }
+            if project.worktreeOf != nil {
+                Button(L("Remove Worktree", "删除 worktree"), role: .destructive) { store.removeWorktree(project) }
             }
-            // A work tree git lists follows git: nothing to order or to remove here.
-            if !project.isDerived {
-                Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!canMoveUp)
-                Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!canMoveDown)
-                // A top-level project, not one in a group: the group is set aside as a whole.
-                if depth == 0 { setAsideButton(store: store, key: project.key) }
-                Divider()
-            }
-            if !project.isDerived {
-                Button(L("Remove from \(appName)", "从 \(appName) 中移除"), role: .destructive) { store.remove(project) }
-            }
+        }
+        Divider()
+        if hasChildren {
+            Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(project) }
+        }
+        // A work tree git lists follows git: nothing to order or to remove here.
+        if !project.isDerived {
+            Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!canMoveUp)
+            Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!canMoveDown)
+            // A top-level project, not one in a group: the group is set aside as a whole.
+            if depth == 0 { setAsideButton(store: store, key: project.key) }
+            Divider()
+        }
+        if !project.isDerived {
+            Button(L("Remove from \(appName)", "从 \(appName) 中移除"), role: .destructive) { store.remove(project) }
         }
     }
 }

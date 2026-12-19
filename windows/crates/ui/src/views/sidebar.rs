@@ -235,15 +235,19 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                 Item::Project(id, *r, r.parent.map(|p| app.projects[p].id), group)
             }
         };
-        Shown { kind, aside, top }
+        Shown { kind, aside, top, key: app.line_key(line) }
     };
     let mut items: Vec<Shown> = kept.iter().map(|l| item(l, false)).collect();
     if divider {
-        items.push(Shown { kind: Item::Divider, aside: false, top: None });
+        items.push(Shown { kind: Item::Divider, aside: false, top: None, key: String::new() });
     }
     if !folded {
         items.extend(aside.iter().map(|l| item(l, true)));
     }
+    // The rows picked with Ctrl or Shift (#121), of those shown.
+    let shown_keys: Vec<String> = items.iter().filter(|s| !matches!(s.kind, Item::Divider)).map(|s| s.key.clone()).collect();
+    let picked = app.project_picks.picked(&shown_keys);
+    let picks = Picks { shown: &shown_keys, picked: &picked };
     // Each item's top in the list, and the list's height.
     let mut tops = Vec::with_capacity(items.len());
     let mut y = 0.0;
@@ -320,13 +324,13 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             }
             let r = match shown.kind {
                 // While searching nothing folds; the group is there for the projects found in it.
-                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, query.is_empty()),
+                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, query.is_empty(), picks),
                 Item::Project(id, tree, parent, group) => {
                     // While searching nothing folds, so there are no arrows; a project shown only because one found
                     // is inside it is dimmed.
                     let (tree, dim) =
                         if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
-                    project_row(app, ui, id, row, tree, nested, parent, group, dim)
+                    project_row(app, ui, id, row, tree, nested, parent, group, dim, picks)
                 }
                 Item::Divider => {
                     divider_row(app, ui, row, aside_count, folded, drop_on_divider, !searching);
@@ -375,6 +379,22 @@ struct Shown {
     kind: Item,
     aside: bool,
     top: Option<(Vec<ProjectId>, PathBuf)>,
+    /// What the row goes by among the rows picked (`App::line_key`).
+    key: String,
+}
+
+/// Every row of the list (their keys), and those picked together (#121).
+#[derive(Clone, Copy)]
+struct Picks<'a> {
+    shown: &'a [String],
+    picked: &'a HashSet<String>,
+}
+
+impl Picks<'_> {
+    /// Whether a row looks selected: one of those picked, or with none the one on screen.
+    fn lit(&self, key: &str, on_screen: bool) -> bool {
+        if self.picked.is_empty() { on_screen } else { self.picked.contains(key) }
+    }
 }
 
 /// The top-level projects a block moves with: the project, or its group's.
@@ -441,7 +461,7 @@ fn divider_row(app: &mut App, ui: &mut Ui, row: Rect, count: usize, folded: bool
 }
 
 /// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
-fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool) -> Response {
+fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool, picks: Picks) -> Response {
     let t = ui.theme;
     let collapsed = can_fold && app.is_group_collapsed(folder);
     let inside = app.projects_in_group(members);
@@ -450,7 +470,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
     let r = ui.interact(Id::new("group-row").with(&key), row);
-    if selected {
+    if picks.lit(&key, selected) {
         ui.round(row, t.s(8.0), t.selection);
     } else if r.hovered {
         ui.round(row, t.s(8.0), t.hover);
@@ -499,12 +519,32 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     // The release that ends a drag of it is not a click.
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
     if r.clicked && !arrow_hit && !dragged {
-        app.select_group(folder.to_path_buf());
+        app.click_project_row(&key, picks.shown, ui.mods());
     }
-    if r.secondary {
+    if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
         group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
     }
     r
+}
+
+/// A right-click inside several picked rows (#121): they go together. False when the row isn't one of them, or none of
+/// them can go: the row's own menu opens then.
+fn picked_menu(app: &mut App, key: &str, picks: Picks, at: Point) -> bool {
+    if !picks.picked.contains(key) {
+        return false;
+    }
+    let n = app.removable_projects(picks.picked).len();
+    if n == 0 {
+        return false;
+    }
+    let title = if n == 1 {
+        l("Remove 1 Project from DiffCode…", "从 DiffCode 中移除 1 个项目…")
+    } else {
+        lf!("Remove {n} Projects from DiffCode…", "从 DiffCode 中移除 {n} 个项目…")
+    };
+    let keys = picks.picked.clone();
+    app.open_menu(at, vec![MenuItem::new(title, move |app| app.remove_picked_projects(keys))]);
+    true
 }
 
 pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
@@ -541,6 +581,7 @@ fn project_row(
     parent: Option<ProjectId>,
     group: Option<PathBuf>,
     dim: bool,
+    picks: Picks,
 ) -> Response {
     let t = ui.theme;
     // While a group's changes are on screen the group is what is selected, not the repository the diff is from.
@@ -560,6 +601,7 @@ fn project_row(
     let Some(p) = app.project(id) else { return ui.interact(Id::new("project-row").with(id), Rect::default()) };
     let avatar_name = p.name.clone();
     let icon = p.icon.clone();
+    let url = p.url.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);
     // Under its parent a repository goes by its path from there ("services/core"); a work tree by its folder's
     // name, wherever that folder is.
@@ -582,7 +624,8 @@ fn project_row(
         path.push_str(&lf!("{hidden} changes folded away under it", "折叠起来的项目里有 {hidden} 处改动"));
     }
     let r = ui.interact(Id::new("project-row").with(id), row);
-    let fill = if selected {
+    let key = project_tree::key(&url);
+    let fill = if picks.lit(&key, selected) {
         t.selection
     } else if r.hovered {
         t.hover
@@ -674,9 +717,9 @@ fn project_row(
     // The release that ends a drag of it is not a click.
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
     if r.clicked && !label_hit && !arrow_hit && !dragged {
-        app.select(id);
+        app.click_project_row(&key, picks.shown, ui.mods());
     }
-    if r.secondary {
+    if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
         project_menu(app, id, ui.mouse(), tree.has_children, derived, tree.depth == 0);
     }
     r

@@ -1616,11 +1616,11 @@ enum DebugHooks {
             backdrop.backgroundColor = NSColor(hex: hex)
             backdrop.isReleasedWhenClosed = false
             backdrop.order(.below, relativeTo: window.windowNumber)
-        case "click", "doubleclick", "altclick", "popclick":
+        case "click", "doubleclick", "altclick", "cmdclick", "shiftclick", "popclick":
             // "click:x,y" in window points from the top-left: a real left click, queued as the mouse would queue it.
             // Only reaches a window that is key, which a launched test run is. "doubleclick:x,y" clicks twice;
-            // "altclick:x,y" holds ⌥ (a layout switch then shows its part alone, #43); "popclick:x,y" clicks in the
-            // popover that is open, from its top-left.
+            // "altclick:x,y" holds ⌥ (a layout switch then shows its part alone, #43), "cmdclick" ⌘ and "shiftclick" ⇧;
+            // "popclick:x,y" clicks in the popover that is open, from its top-left.
             let target = parts[0] == "popclick" ? NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } : store.window
             guard let window = target, let content = window.contentView else {
                 FileHandle.standardError.write(Data("\(parts[0]): no window\n".utf8))
@@ -1631,7 +1631,8 @@ enum DebugHooks {
             // A popover's points count from the top of its whole window, arrow included, as `popshot` draws it.
             let height = parts[0] == "popclick" ? window.frame.height : content.bounds.height
             let location = NSPoint(x: xy[0], y: height - xy[1])
-            let flags: NSEvent.ModifierFlags = parts[0] == "altclick" ? .option : []
+            let held: [String: NSEvent.ModifierFlags] = ["altclick": .option, "cmdclick": .command, "shiftclick": .shift]
+            let flags = held[String(parts[0])] ?? []
             for count in parts[0] == "doubleclick" ? [1, 2] : [1] {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
