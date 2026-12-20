@@ -28,6 +28,8 @@ pub struct DialogItem {
     pub actions: Vec<DialogItemAction>,
     /// A file's lines added and taken away, before its letter (#96).
     pub lines: Option<(usize, usize)>,
+    /// A file with no change (#124): its icon goes by its name, as a changed one's does.
+    pub is_file: bool,
 }
 
 #[derive(Clone, Debug)]

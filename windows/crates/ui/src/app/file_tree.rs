@@ -384,12 +384,43 @@ pub fn match_rows(matches: &[Ranked], changes: &[FileChange], ignored: impl Fn(&
         .collect()
 }
 
-/// A row of the file tree being dragged inside it, to move into the folder it is let go on (#81).
+/// Rows of the file tree being dragged inside it, to move into the folder they are let go on (#81, #124).
 #[derive(Clone, Debug)]
 pub struct TreeDrag {
     pub project: super::project::ProjectId,
+    pub rows: Vec<TreeRow>,
+}
+
+/// A file or folder of the tree going to another path in the same repository.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeMove {
     pub path: String,
+    pub destination: String,
     pub is_directory: bool,
+}
+
+/// What a right-click on `row`, a drag of it or a key acts on: every picked row when it is one of several (#124), in the
+/// order they are shown, else that row alone. A picked row that is not shown now (its folder was closed, the filter leaves
+/// it out) is not acted on.
+pub fn targets(row: &TreeRow, picked: &HashSet<String>, rows: &[TreeRow]) -> Vec<TreeRow> {
+    if picked.len() < 2 || !picked.contains(&row.id) {
+        return vec![row.clone()];
+    }
+    rows.iter().filter(|r| picked.contains(&r.id)).cloned().collect()
+}
+
+/// `rows` without those inside a folder that is also among them: moving or deleting the folder takes them along.
+pub fn outermost(rows: &[TreeRow]) -> Vec<TreeRow> {
+    let folders: HashSet<&str> = rows.iter().filter(|r| r.is_directory).map(|r| r.path.as_str()).collect();
+    rows.iter().filter(|r| !ancestors(&r.path).iter().any(|a| folders.contains(a.as_str()))).cloned().collect()
+}
+
+/// Where the dragged rows go when let go on `row`, those that would move.
+pub fn drop_moves(dragged: &[TreeRow], row: &TreeRow) -> Vec<TreeMove> {
+    let moves = dragged.iter().filter_map(|d| {
+        drop_destination(&d.path, row).map(|destination| TreeMove { path: d.path.clone(), destination, is_directory: d.is_directory })
+    });
+    moves.collect()
 }
 
 /// Where `dragged` goes when let go on `row`: into it when it is a folder, else into the folder it is in. None where

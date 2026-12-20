@@ -1586,7 +1586,11 @@ final class TerminalManager {
     }
 
     func insert(path: String, in project: Project) {
-        type(Shell.quote(path) + " ", in: project)
+        insert(paths: [path], in: project)
+    }
+
+    func insert(paths: [String], in project: Project) {
+        type(paths.map { Shell.quote($0) + " " }.joined(), in: project)
     }
 
     private func remove(_ session: TerminalSession) {

@@ -291,7 +291,7 @@ struct ChangesList: View {
                     NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
                 })
             }
-            menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
+            store.addCopyPathItems(to: menu, paths: [file.path], in: project.url)
             return menu
         }
         if let file = row.file {
@@ -311,7 +311,7 @@ struct ChangesList: View {
                     NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
                 })
             }
-            menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
+            store.addCopyPathItems(to: menu, paths: [file.path], in: project.url)
         } else {
             addEditItems(row, to: menu)
             addIgnoreItems(row, to: menu)
@@ -592,7 +592,7 @@ struct ComparisonList: View {
                 NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
             })
         }
-        menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
+        store.addCopyPathItems(to: menu, paths: [file.path], in: project.url)
         return menu
     }
 }

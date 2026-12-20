@@ -246,7 +246,14 @@ final class Project: Identifiable {
     }
 
     // Files
-    var treeSelectedID: String?
+    var treeSelectedID: String? {
+        didSet {
+            // Moved from elsewhere (another file opened, one located): the other picked rows go.
+            if treeSelectedID.map({ !treeSelectedIDs.contains($0) }) ?? true { treeSelectedIDs = treeSelectedID.map { [$0] } ?? [] }
+        }
+    }
+    /// Every row picked in the tree (⌘-click, ⇧-click, ⌘A; #124), `treeSelectedID` among them.
+    var treeSelectedIDs: Set<String> = []
     var treeExpanded: Set<String> = []
     var treeFilter = ""
     var treeMatches: [Fuzzy.Ranked] = []

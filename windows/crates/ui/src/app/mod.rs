@@ -188,6 +188,15 @@ impl Menu {
     }
 }
 
+/// "Copy Path" and "Copy Relative Path", as VS Code has them, for files of the repository at `root` (#124).
+pub fn copy_path_items(paths: Vec<String>, root: PathBuf) -> Vec<MenuItem> {
+    let relative = paths.clone();
+    vec![
+        MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_paths(&paths, Some(&root))),
+        MenuItem::new(l("Copy Relative Path", "复制相对路径"), move |app| app.copy_paths(&relative, None)),
+    ]
+}
+
 pub struct MenuItem {
     pub title: String,
     pub shortcut: String,
@@ -2693,6 +2702,31 @@ impl App {
         self.viewer.request.as_ref().map(|r| crate::core::diff::join_repo_path(&r.root, &r.path))
     }
 
+    /// The path of the file on screen from the root of the disk.
+    pub fn copy_whole_path(&mut self) {
+        if let Some((root, path)) = self.viewer.request.as_ref().map(|r| (r.root.clone(), r.path.clone())) {
+            self.copy_paths(&[path], Some(&root));
+        }
+    }
+
+    /// Copies paths, one on each line: the whole ones with `root` (`me@server:/srv/app/a.txt` for a file on another
+    /// computer, as Copy Path on a project has it), else those from the repository's folder.
+    pub fn copy_paths(&mut self, paths: &[String], root: Option<&Path>) {
+        let whole = |path: &String| root.map(|root| crate::core::ssh::display(&crate::core::diff::join_repo_path(root, path)));
+        let texts: Vec<String> = paths.iter().map(|path| whole(path).unwrap_or_else(|| path.clone())).collect();
+        let toast = match texts.as_slice() {
+            [] => return,
+            [text] => lf!("Copied {text}", "已复制 {text}"),
+            texts => {
+                let count = texts.len();
+                lf!("Copied {count} paths", "已复制 {count} 个路径")
+            }
+        };
+        self.requests.push(PlatformRequest::Copy(texts.join("\n")));
+        self.show_toast(toast);
+    }
+
+    /// The path of the file on screen in its repository, with the line at the caret if asked.
     pub fn copy_path(&mut self, with_line: bool) {
         let Some(request) = &self.viewer.request else { return };
         // A file opened on its own has no project to be relative to.
@@ -2909,7 +2943,8 @@ impl App {
             items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), |app| app.reveal_in_explorer()));
         }
         items.push(MenuItem::separator());
-        items.push(MenuItem::new(l("Copy Path", "复制路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
+        items.push(MenuItem::new(l("Copy Path", "复制路径"), |app| app.copy_whole_path()));
+        items.push(MenuItem::new(l("Copy Relative Path", "复制相对路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
         items.push(MenuItem::new(l("Copy Path with Line Number", "复制路径和行号"), |app| app.copy_path(true)).shortcut("Ctrl+Alt+Shift+C"));
     }
 
@@ -3423,6 +3458,107 @@ mod tests {
         app.sync_viewer();
         assert_eq!(app.viewer.request.as_ref().map(|r| r.path.as_str()), Some("app.txt"));
         assert!(app.projects[0].viewer_closed.is_none());
+    }
+
+    /// Several rows picked in the file tree (#124): what a menu acts on, the paths copied, and moving them and taking
+    /// that back as one step.
+    #[test]
+    fn several_rows_of_the_tree_go_together() {
+        fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+            for _ in 0..300 {
+                app.tick();
+                app.drain_events();
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timed out");
+        }
+        fn row(path: &str, is_directory: bool) -> TreeRow {
+            let id = if is_directory { TreeRow::directory_id(path) } else { TreeRow::file_id(path) };
+            let name = path.rsplit('/').next().unwrap().to_string();
+            TreeRow { id, path: path.into(), name, depth: 0, is_directory, expanded: false, change: None, changed_below: 0, positions: Vec::new(), ignored: false }
+        }
+        let ids = |rows: &[&str]| rows.iter().map(|r| r.to_string()).collect::<HashSet<String>>();
+        let paths = |rows: Vec<TreeRow>| rows.into_iter().map(|r| r.path).collect::<Vec<_>>();
+
+        // A menu acts on every picked row, as shown, when the row clicked is one of them; else on that row.
+        let rows = [row("cart", true), row("cart/Cart.kt", false), row("a.txt", false), row("b.txt", false)];
+        let picked = ids(&["f:b.txt", "f:cart/Cart.kt", "f:hidden.txt"]);
+        assert_eq!(paths(file_tree::targets(&rows[1], &picked, &rows)), ["cart/Cart.kt", "b.txt"]);
+        assert_eq!(paths(file_tree::targets(&rows[2], &picked, &rows)), ["a.txt"]);
+        assert_eq!(paths(file_tree::outermost(&[rows[0].clone(), rows[1].clone(), rows[3].clone(), row("cart2/x.kt", false)])), ["cart", "b.txt", "cart2/x.kt"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        for folder in ["cart", "order/old"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test Author"], &["config", "user.email", "test@example.com"],
+                     &["config", "commit.gpgsign", "false"]] {
+            git(&root, args);
+        }
+        for path in ["a.txt", "b.txt", "cart/Cart.kt", "order/Cart.kt", "order/old/First.kt"] {
+            std::fs::write(root.join(path), path).unwrap();
+        }
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "first"]);
+        std::fs::write(root.join("new.txt"), "new").unwrap();
+
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        let mut p = Project::new(1, root.clone());
+        p.refresh();
+        app.projects = vec![p];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        settle(&mut app, |a| a.projects[0].has_loaded && !a.projects[0].is_refreshing);
+
+        // The main row moved from elsewhere: the others no longer count.
+        app.projects[0].tree_selected_ids = ids(&["f:a.txt", "f:b.txt"]);
+        app.projects[0].tree_selected_id = Some("f:b.txt".into());
+        assert_eq!(app.projects[0].picked_in_tree().len(), 2);
+        app.projects[0].tree_selected_id = Some("f:cart/Cart.kt".into());
+        assert_eq!(app.projects[0].picked_in_tree(), ids(&["f:cart/Cart.kt"]));
+
+        let copied = |app: &mut App, paths: &[&str], root: Option<&Path>| {
+            app.requests.clear();
+            app.copy_paths(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(), root);
+            app.requests.iter().find_map(|r| if let PlatformRequest::Copy(text) = r { Some(text.clone()) } else { None }).unwrap()
+        };
+        assert_eq!(copied(&mut app, &["a.txt", "cart/Cart.kt"], None), "a.txt\ncart/Cart.kt");
+        let whole = format!("{}\n{}", root.join("a.txt").display(), root.join("cart").join("Cart.kt").display());
+        assert_eq!(copied(&mut app, &["a.txt", "cart/Cart.kt"], Some(&root)), whole);
+        assert_eq!(copied(&mut app, &["src/a b.txt"], Some(Path::new("ssh://me@server/srv/app"))), "me@server:/srv/app/src/a b.txt");
+
+        // Deleting asks once: a folder takes along what is also picked in it.
+        app.delete_from_tree(&[row("order/old", true), row("order/old/First.kt", false), row("a.txt", false)], 1);
+        let dialog = app.dialog.take().expect("it asks");
+        assert!(dialog.title.contains('2'), "{}", dialog.title);
+        assert_eq!(dialog.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["old/", "a.txt"]);
+
+        // Two files of the same name cannot both go there: neither does.
+        let old = row("order/old", true);
+        app.move_in_tree(file_tree::drop_moves(&[row("cart/Cart.kt", false), row("order/Cart.kt", false)], &old), 1);
+        assert!(!app.is_applying_edit && root.join("cart/Cart.kt").exists() && root.join("order/Cart.kt").exists());
+
+        let dragged = [row("a.txt", false), old, row("new.txt", false), row("cart/Cart.kt", false)];
+        let moves = file_tree::drop_moves(&dragged, &row("cart", true));
+        assert_eq!(moves.len(), 3, "the one already there stays");
+        app.browse("new.txt".into(), 1, None);
+        app.move_in_tree(moves, 1);
+        settle(&mut app, |a| a.can_undo_edit());
+        assert_eq!(app.viewer.request.as_ref().map(|r| r.path.as_str()), Some("cart/new.txt"), "the viewer follows it");
+        for path in ["cart/a.txt", "cart/old/First.kt", "cart/new.txt"] {
+            assert!(root.join(path).exists(), "{path}");
+        }
+        assert_eq!(app.projects[0].picked_in_tree(), ids(&["f:cart/a.txt", "d:cart/old", "f:cart/new.txt"]), "still picked where they are now");
+        app.undo_edit();
+        settle(&mut app, |a| !a.is_applying_edit);
+        for path in ["a.txt", "order/old/First.kt", "new.txt"] {
+            assert!(root.join(path).exists(), "{path}");
+        }
+        assert!(!root.join("cart/a.txt").exists());
     }
 
     /// A file dropped on the window never brings the repositories beside it. In a repository, that one is added, the

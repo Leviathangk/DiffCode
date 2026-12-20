@@ -831,16 +831,16 @@ impl App {
         self.ask(request);
     }
 
-    /// A path, quoted for the shell, typed into the terminal.
-    pub fn insert_path_in_terminal(&mut self, path: &str, project: ProjectId) {
-        let quoted = match self.active_terminal(project).and_then(|id| self.terminals.session(id)) {
-            Some(s) => s.shell.quote(&s.shell_path(path)),
+    /// Paths, quoted for the shell, typed into the terminal.
+    pub fn insert_paths_in_terminal(&mut self, paths: &[String], project: ProjectId) {
+        let text: String = match self.active_terminal(project).and_then(|id| self.terminals.session(id)) {
+            Some(s) => paths.iter().map(|path| s.shell.quote(&s.shell_path(path)) + " ").collect(),
             None => {
                 let shell = crate::terminal::Shell::default_shell();
-                shell.quote(&shell.native_path(path))
+                paths.iter().map(|path| shell.quote(&shell.native_path(path)) + " ").collect()
             }
         };
-        self.type_in_terminal(&format!("{quoted} "), project);
+        self.type_in_terminal(&text, project);
     }
 
     /// Ctrl+Alt+T: types the file on screen, with the selected lines if any, into the terminal, ready for an agent.

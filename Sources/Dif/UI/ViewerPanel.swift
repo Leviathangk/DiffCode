@@ -624,10 +624,8 @@ private struct ViewerTabItem: View {
             Button(L("Keep Open", "固定")) { store.pinTab(tab.id, in: project) }
         }
         Divider()
-        Button(L("Copy Path", "复制路径")) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(tab.request.path, forType: .string)
-        }
+        Button(L("Copy Path", "复制路径")) { store.copyPaths([tab.request.path], in: tab.request.root) }
+        Button(L("Copy Relative Path", "复制相对路径")) { store.copyPaths([tab.request.path]) }
         Button(L("Select in File Tree", "在文件树中定位")) { store.revealTabInTree(tab, in: project) }
     }
 }

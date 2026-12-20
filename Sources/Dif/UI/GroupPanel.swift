@@ -159,7 +159,7 @@ struct GroupPanel: View {
                     NSWorkspace.shared.activateFileViewerSelecting([project.url.appendingPathComponent(file.path)])
                 })
             }
-            menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { store.copyText(file.path) })
+            store.addCopyPathItems(to: menu, paths: [file.path], in: project.url)
             return menu
         }
         addEditItems(rollback: rollback, delete: delete, to: menu)

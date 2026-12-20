@@ -194,7 +194,11 @@ extension AppStore {
                        isEnabled: { [weak self] in self?.terminals.focusedID == nil && self?.currentProject != nil }) { [weak self] in
                 self?.openProjectInEditor()
             },
-            AppCommand(id: "file.copyPath", title: L("Copy Path", "复制路径"), symbol: "doc.on.doc", group: .file,
+            AppCommand(id: "file.copyWholePath", title: L("Copy Path", "复制路径"), symbol: "doc.on.doc", group: .file) { [weak self] in
+                self?.copyWholePath()
+            },
+            // Its name before there were two (#124) was Copy Path: the id and the keys stay.
+            AppCommand(id: "file.copyPath", title: L("Copy Relative Path", "复制相对路径"), symbol: "doc.on.doc", group: .file,
                        key: "c", modifiers: [.command, .shift]) { [weak self] in self?.copyPath() },
             AppCommand(id: "file.copyReference", title: L("Copy Path with Line Number", "复制路径和行号"), symbol: "number", group: .file,
                        key: "c", modifiers: [.command, .shift, .option]) { [weak self] in self?.copyPath(withLine: true) },

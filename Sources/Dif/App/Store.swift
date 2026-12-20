@@ -1598,6 +1598,13 @@ final class AppStore {
         viewer.request.map { $0.root.appendingPathComponent($0.path) }
     }
 
+    /// The path of the file on screen from the root of the disk.
+    func copyWholePath() {
+        guard let request = viewer.request else { return }
+        copyPaths([request.path], in: request.root)
+    }
+
+    /// The path of the file on screen in its repository, with the line at the caret if asked.
     func copyPath(withLine: Bool = false) {
         guard let request = viewer.request else { return }
         var text = request.path
@@ -1702,7 +1709,8 @@ final class AppStore {
         }
         menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) { [weak self] in self?.revealInFinder() })
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { [weak self] in self?.copyPath() })
+        menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { [weak self] in self?.copyWholePath() })
+        menu.addItem(ClosureMenuItem(L("Copy Relative Path", "复制相对路径")) { [weak self] in self?.copyPath() })
         menu.addItem(ClosureMenuItem(L("Copy Path with Line Number", "复制路径和行号")) { [weak self] in self?.copyPath(withLine: true) })
         return menu
     }

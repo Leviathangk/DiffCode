@@ -730,8 +730,7 @@ pub(super) fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec
         items.push(app.open_in_editor_item(&p.url, path));
         items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
     }
-    let path = path.to_string();
-    items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    items.extend(crate::app::copy_path_items(vec![path.to_string()], p.url.clone()));
 }
 
 fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {

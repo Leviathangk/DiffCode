@@ -68,8 +68,10 @@ struct FileTreePanel: View {
                 KeyboardList(rows: rows,
                              selection: Binding(get: { project.treeSelectedID }, set: { id in
                                  project.treeSelectedID = id
-                                 store.treeSelectionChanged(project)
+                                 // Picking several (#124) only picks; the viewer stays as it is.
+                                 if project.treeSelectedIDs.count < 2 { store.treeSelectionChanged(project) }
                              }),
+                             multiSelection: $project.treeSelectedIDs,
                              focusToken: store.treeFocusToken, name: KeyboardListName.tree,
                              rowHeight: Self.rowHeight,
                              onKey: { event, row in handleKey(event, row, rows) },
@@ -80,17 +82,20 @@ struct FileTreePanel: View {
                                  let index = max(0, Int((offset - 4) / UI.s(Self.rowHeight)))
                                  if scroll.topIndex != index { scroll.topIndex = index }
                              },
-                             menu: { row in menu(row) },
-                             dragURLs: { row in [project.url.appendingPathComponent(row.path)] },
+                             menu: { row in
+                                 let targets = FileTree.targets(row, picked: project.treeSelectedIDs, in: rows)
+                                 return targets.count > 1 ? menu(of: targets) : menu(row)
+                             },
+                             dragURLs: { row in
+                                 FileTree.outermost(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows))
+                                     .map { project.url.appendingPathComponent($0.path) }
+                             },
                              drop: ListDrop(outline: { row, urls in
                                  guard !moves(urls, onto: row).isEmpty else { return nil }
                                  let folder = dropFolder(row)
                                  return folder.isEmpty ? "" : TreeRow.directoryID(folder)
                              }, perform: { row, urls in
-                                 // The tree drags one row at a time.
-                                 if let move = moves(urls, onto: row).first {
-                                     store.move(move.path, isDirectory: move.isDirectory, to: move.destination, in: project)
-                                 }
+                                 store.move(moves(urls, onto: row), in: project)
                              })) { row, _, _ in
                     TreeRowView(row: row, indent: indent, filtering: filtering,
                                 guideLevel: guide.flatMap { row.depth > $0.level && row.path.hasPrefix($0.prefix) ? $0.level : nil },
@@ -158,12 +163,16 @@ struct FileTreePanel: View {
         case 36, 76: // ↩
             if let row, row.isDirectory { toggle(row) } else if let row { open(row) }
             return true
-        case 53: // Esc
+        case 53: // Esc: back to one row, then out of the filter
+            if project.treeSelectedIDs.count > 1 {
+                project.treeSelectedIDs = project.treeSelectedID.map { [$0] } ?? []
+                return true
+            }
             guard !project.treeFilter.isEmpty else { return false }
             project.treeFilter = ""
             return true
         case 51 where event.modifierFlags.contains(.command), 117: // ⌘⌫ or ⌦ deletes, as in Finder (#81)
-            if let row, row.change?.kind != .deleted { store.deleteFromTree(row.path, isDirectory: row.isDirectory, in: project) }
+            if let row { store.deleteFromTree(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows), in: project) }
             return true
         case 97 where event.modifierFlags.contains(.shift), 120: // ⇧F6 or F2 renames
             if let row, row.change?.kind != .deleted { store.rename(row.path, isDirectory: row.isDirectory, in: project) }
@@ -188,7 +197,7 @@ struct FileTreePanel: View {
             store.rename(row.path, isDirectory: row.isDirectory, in: project)
         }
         let delete = ClosureMenuItem(L("Delete…", "删除…"), key: "\u{8}", modifiers: .command) {
-            store.deleteFromTree(row.path, isDirectory: row.isDirectory, in: project)
+            store.deleteFromTree([row], in: project)
         }
         menu.addItem(rename)
         menu.addItem(delete)
@@ -201,7 +210,7 @@ struct FileTreePanel: View {
 
     /// The rows of this tree dragged onto `target`, moved into the folder it stands for. A drag onto where it already
     /// is, or of a folder into itself, does nothing.
-    private func moves(_ urls: [URL], onto target: TreeRow) -> [(path: String, destination: String, isDirectory: Bool)] {
+    private func moves(_ urls: [URL], onto target: TreeRow) -> [TreeMove] {
         let folder = dropFolder(target)
         let rootPath = project.url.standardizedFileURL.path
         return urls.compactMap { url in
@@ -212,7 +221,7 @@ struct FileTreePanel: View {
             let destination = folder.isEmpty ? name : folder + "/" + name
             guard destination != path, folder != path, !folder.hasPrefix(path + "/") else { return nil }
             let isDirectory = project.treeIndex.map { !$0.paths.contains(path) } ?? false
-            return (path, destination, isDirectory)
+            return TreeMove(path: path, destination: destination, isDirectory: isDirectory)
         }
     }
 
@@ -250,6 +259,22 @@ struct FileTreePanel: View {
         let prefix = row.path + "/"
         let new = Set(project.changes.lazy.filter { $0.kind == .untracked || $0.kind == .added }.map(\.path))
         return index.listedPaths.contains { $0.hasPrefix(prefix) && !new.contains($0) }
+    }
+
+    /// The menu of several picked rows (#124).
+    private func menu(of rows: [TreeRow]) -> NSMenu {
+        let menu = NSMenu()
+        let paths = rows.map(\.path)
+        if AppEnvironment.hasTerminal {
+            menu.addItem(ClosureMenuItem(L("Insert Paths into Terminal", "把路径插入终端")) { store.terminals.insert(paths: paths, in: project) })
+            menu.addItem(.separator())
+        }
+        if rows.contains(where: { $0.change?.kind != .deleted }) {
+            menu.addItem(ClosureMenuItem(L("Delete…", "删除…"), key: "\u{8}", modifiers: .command) { store.deleteFromTree(rows, in: project) })
+            menu.addItem(.separator())
+        }
+        store.addCopyPathItems(to: menu, paths: paths, in: project.url)
+        return menu
     }
 
     /// Built on the right-click, by the list's one AppKit view: a SwiftUI `.contextMenu` on every row kept some
@@ -303,7 +328,7 @@ struct FileTreePanel: View {
         if !project.isRemote {
             add(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
-        add(L("Copy Path", "复制路径")) { store.copyText(row.path) }
+        store.addCopyPathItems(to: menu, paths: [row.path], in: project.url)
         if AppEnvironment.canOpenEditors && !project.isRemote {
             // The whole project, whichever row was clicked.
             menu.addItem(.separator())

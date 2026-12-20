@@ -757,8 +757,7 @@ fn tab_menu(app: &App, id: ProjectId, tabs: &[crate::app::viewer_tabs::ViewerTab
         items.push(MenuItem::new(l("Keep Open", "固定"), move |app| app.pin_viewer_tab(id, key)));
     }
     items.push(MenuItem::separator());
-    let path = tab.request.path.clone();
-    items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    items.extend(crate::app::copy_path_items(vec![tab.request.path.clone()], tab.request.root.clone()));
     let path = tab.request.path.clone();
     items.push(MenuItem::new(l("Select in File Tree", "在文件树中定位"), move |app| app.reveal_viewer_tab_in_tree(id, &path)));
     items

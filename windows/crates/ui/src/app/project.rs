@@ -256,6 +256,8 @@ pub struct Project {
 
     // Files.
     pub tree_selected_id: Option<String>,
+    /// Every row picked in the tree (Ctrl+click, Shift+click, Ctrl+A; #124); the list keeps it in step with the main one.
+    pub tree_selected_ids: HashSet<String>,
     pub tree_expanded: HashSet<String>,
     pub tree_filter: crate::text_field::TextField,
     pub tree_matches: Vec<Ranked>,
@@ -402,6 +404,7 @@ impl Project {
             active_tab: None,
             follows_list: true,
             tree_selected_id: None,
+            tree_selected_ids: HashSet::new(),
             tree_expanded: HashSet::new(),
             tree_filter: Default::default(),
             tree_matches: Vec::new(),
@@ -1421,6 +1424,15 @@ impl Project {
                 p.tree_matches = ranked;
             },
         );
+    }
+
+    /// Every row picked in the tree: the main one alone when it was moved from elsewhere since the others were picked.
+    pub fn picked_in_tree(&self) -> HashSet<String> {
+        match &self.tree_selected_id {
+            Some(main) if !self.tree_selected_ids.contains(main) => HashSet::from([main.clone()]),
+            Some(_) => self.tree_selected_ids.clone(),
+            None => HashSet::new(),
+        }
     }
 
     /// Opens the directories above `path`, selects it and scrolls it into view. Returns false when the working tree

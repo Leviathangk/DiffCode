@@ -84,9 +84,8 @@ extension AppStore {
             return viewerChange(in: project).map { [$0] } ?? []
         }
         if focusedListName == KeyboardListName.tree {
-            guard let id = project.treeSelectedID, id.hasPrefix("f:") else { return [] }
-            let path = String(id.dropFirst(2))
-            return project.changes.filter { $0.path == path }
+            let picked = project.treeSelectedIDs
+            return project.changes.filter { picked.contains(TreeRow.fileID($0.path)) }
         }
         // While comparing with another commit, the list holds that comparison, not what rollback and delete act on.
         return project.tab == .changes && project.comparison == nil ? selectedChanges(in: project) : []
@@ -528,7 +527,7 @@ extension AppStore {
             var parts: [UndoItem.Part] = []
             var summaries: [String] = []
             var error: Error?
-            for (project, run) in work {
+            for (index, (project, run)) in work.enumerated() {
                 do {
                     let outcome = try await run()
                     parts.append(UndoItem.Part(record: outcome.record, projectID: project.id))
@@ -538,7 +537,8 @@ extension AppStore {
                 } catch let e {
                     if error == nil { error = e }
                 }
-                project.refresh()
+                // Once for a project with several in a row, not at each half-way state.
+                if index + 1 == work.count || work[index + 1].0 !== project { project.refresh() }
             }
             if !parts.isEmpty {
                 self.pushUndo(UndoItem(parts: parts, summary: parts.count == 1 ? summaries[0] : summary))
@@ -584,37 +584,56 @@ extension AppStore {
         request.onSubmit = { [weak self] text in
             let destination = WorkingTree.normalizedPath(text)
             guard destination != path else { return }
-            self?.move(path, isDirectory: isDirectory, to: destination, in: project)
+            self?.move([TreeMove(path: path, destination: destination, isDirectory: isDirectory)], in: project)
         }
         ask(request)
     }
 
-    /// Moves a file or folder of the tree to `destination` (`git mv` for what git tracks), then shows it there: in the
-    /// tree, and in the viewer when that showed it or something in it.
-    func move(_ path: String, isDirectory: Bool, to destination: String, in project: Project) {
-        guard !isApplyingEdit, viewer.saveEdits() else { return }
+    /// Moves files and folders of the tree (`git mv` for what git tracks), then shows them there: in the tree, and in the
+    /// viewer when that showed one or something in it. Several (#124) are one step to undo.
+    func move(_ moves: [TreeMove], in project: Project) {
+        guard !moves.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
+        func folder(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
+        func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+        // Two that would end up as one: nothing is moved, rather than part of it.
+        var places = Set<String>()
+        if let twice = moves.first(where: { !places.insert($0.destination.lowercased()).inserted }) {
+            return showToast(L("Not moved: two of them are called \(name(twice.destination))", "没有移动：其中有两个都叫 \(name(twice.destination))"))
+        }
         let root = project.url
-        let from = (path as NSString).deletingLastPathComponent, to = (destination as NSString).deletingLastPathComponent
-        let renamed = from == to
-        let name = (destination as NSString).lastPathComponent
-        perform([(project, {
-            let record = try await WorkingTree.move(path, to: destination, in: root)
-            return Outcome(record: record,
-                           summary: renamed ? L("Renamed to \(name)", "已重命名为 \(name)")
-                                            : L("Moved \(name) to \(to.isEmpty ? project.name : to)", "已把 \(name) 移到 \(to.isEmpty ? project.name : to)"),
-                           failure: nil)
-        })], failure: renamed ? L("Could not rename", "无法重命名") : L("Could not move", "无法移动"), summary: "", done: { [weak self] in
+        let renamed = moves.allSatisfy { folder($0.path) == folder($0.destination) }
+        let target = folder(moves[0].destination)
+        let place = target.isEmpty ? project.name : target
+        // A refresh on the way (the files changed on disk) can let go of it before all of them are there.
+        let shown = project.browsedPath
+        perform(moves.map { move in
+            (project, {
+                let record = try await WorkingTree.move(move.path, to: move.destination, in: root)
+                let name = name(move.destination)
+                return Outcome(record: record, summary: renamed ? L("Renamed to \(name)", "已重命名为 \(name)") : L("Moved \(name) to \(place)", "已把 \(name) 移到 \(place)"),
+                               failure: nil)
+            })
+        }, failure: renamed ? L("Could not rename", "无法重命名") : L("Could not move", "无法移动"),
+        summary: L("Moved \(moves.count) items to \(place)", "已把 \(moves.count) 项移到 \(place)"), done: { [weak self] in
             guard let self else { return }
             func moved(_ old: String) -> String? {
-                old == path ? destination : old.hasPrefix(path + "/") ? destination + old.dropFirst(path.count) : nil
+                for move in moves {
+                    if old == move.path { return move.destination }
+                    if old.hasPrefix(move.path + "/") { return move.destination + old.dropFirst(move.path.count) }
+                }
+                return nil
             }
             project.treeExpanded = Set(project.treeExpanded.map { moved($0) ?? $0 })
-            for folder in FileTree.ancestors(of: destination) { project.treeExpanded.insert(folder) }
-            project.treeSelectedID = isDirectory ? TreeRow.directoryID(destination) : TreeRow.fileID(destination)
+            for move in moves {
+                for folder in FileTree.ancestors(of: move.destination) { project.treeExpanded.insert(folder) }
+            }
+            let ids = moves.map { $0.isDirectory ? TreeRow.directoryID($0.destination) : TreeRow.fileID($0.destination) }
+            project.treeSelectedIDs = Set(ids)
+            project.treeSelectedID = ids.last
             project.treeRevealToken += 1
             // The tabs of what moved follow it (#120).
             project.moveTabs(moved)
-            if project.followsList, let shown = project.browsedPath, let now = moved(shown) {
+            if project.followsList, let path = project.browsedPath ?? shown, let now = moved(path) {
                 self.browse(now, in: project, line: nil)
             } else if !project.followsList, project.id == self.selectedProjectID {
                 self.syncViewer()
@@ -622,34 +641,63 @@ extension AppStore {
         })
     }
 
-    /// Asks, then moves a file or folder of the tree to the Trash (on another computer: aside, while it can be undone).
-    func deleteFromTree(_ path: String, isDirectory: Bool, in project: Project) {
-        let name = (path as NSString).lastPathComponent
-        let inside = isDirectory ? (project.treeIndex?.paths.filter { $0.hasPrefix(path + "/") }.count ?? 0) : 0
+    /// Asks, then moves files and folders of the tree to the Trash (on another computer: aside, while it can be undone).
+    /// What is already deleted is left out, as is what a folder among them takes along.
+    func deleteFromTree(_ rows: [TreeRow], in project: Project) {
+        let rows = FileTree.outermost(rows.filter { $0.change?.kind != .deleted })
+        guard let first = rows.first else { return }
+        let name = (first.path as NSString).lastPathComponent
+        let several = rows.count > 1
+        let folders = rows.filter(\.isDirectory).map { $0.path + "/" }
+        let inside = folders.isEmpty ? 0 : (project.treeIndex?.paths.filter { path in folders.contains { path.hasPrefix($0) } }.count ?? 0)
         let host = project.url.sshTarget?.label
-        var message = isDirectory && inside > 0 ? L("The \(inside) files in it go too. ", "里面的 \(inside) 个文件也会一起移走。") : ""
-        message += host == nil ? L("It can be taken out of the Trash, or brought back with ⌘Z.", "可以从废纸篓里找回，也可以用 ⌘Z 撤销。")
-                               : L("There is no Trash over SSH: ⌘Z brings it back while DiffCode stays open.", "SSH 上没有废纸篓：DiffCode 退出之前，可以用 ⌘Z 恢复。")
-        let title = host.map { L("Delete “\(name)” on \($0)?", "删除 \($0) 上的“\(name)”？") }
-            ?? L("Move “\(name)” to the Trash?", "把“\(name)”移到废纸篓？")
+        var message = ""
+        if inside > 0 {
+            message = several ? L("The \(inside) files in the folders go too. ", "文件夹里的 \(inside) 个文件也会一起移走。")
+                              : L("The \(inside) files in it go too. ", "里面的 \(inside) 个文件也会一起移走。")
+        }
+        switch (host == nil, several) {
+        case (true, false): message += L("It can be taken out of the Trash, or brought back with ⌘Z.", "可以从废纸篓里找回，也可以用 ⌘Z 撤销。")
+        case (true, true): message += L("They can be taken out of the Trash, or brought back with ⌘Z.", "可以从废纸篓里找回，也可以用 ⌘Z 撤销。")
+        case (false, false): message += L("There is no Trash over SSH: ⌘Z brings it back while DiffCode stays open.", "SSH 上没有废纸篓：DiffCode 退出之前，可以用 ⌘Z 恢复。")
+        case (false, true): message += L("There is no Trash over SSH: ⌘Z brings them back while DiffCode stays open.", "SSH 上没有废纸篓：DiffCode 退出之前，可以用 ⌘Z 恢复。")
+        }
+        let title: String
+        if several {
+            title = host.map { L("Delete \(rows.count) items on \($0)?", "删除 \($0) 上的 \(rows.count) 项？") }
+                ?? L("Move \(rows.count) items to the Trash?", "把 \(rows.count) 项移到废纸篓？")
+        } else {
+            title = host.map { L("Delete “\(name)” on \($0)?", "删除 \($0) 上的“\(name)”？") } ?? L("Move “\(name)” to the Trash?", "把“\(name)”移到废纸篓？")
+        }
+        let shown = several ? rows.prefix(6) : []
+        let paths = rows.map(\.path)
         ask(DialogRequest(style: .destructive, symbol: "trash", title: title, message: message,
+                          items: shown.map { row in
+                              DialogRequest.Item(title: (row.path as NSString).lastPathComponent + (row.isDirectory ? "/" : ""),
+                                                 detail: (row.path as NSString).deletingLastPathComponent, path: row.isDirectory ? nil : row.path,
+                                                 kind: row.change?.kind, symbol: "folder")
+                          }, hiddenCount: several ? rows.count - shown.count : 0,
                           confirmTitle: host == nil ? L("Move to Trash", "移到废纸篓") : L("Delete", "删除"),
-                          onConfirm: { [weak self] in self?.deleteFromTreeNow(path, in: project) }))
+                          onConfirm: { [weak self] in self?.deleteFromTreeNow(paths, in: project) }))
     }
 
-    func deleteFromTreeNow(_ path: String, in project: Project) {
-        guard !isApplyingEdit, viewer.saveEdits() else { return }
+    func deleteFromTreeNow(_ paths: [String], in project: Project) {
+        guard !paths.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
         let root = project.url
         let remote = project.isRemote
-        let name = (path as NSString).lastPathComponent
+        func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+        func notDone(_ path: String) -> WorkingTree.Failure {
+            .init(message: remote ? L("“\(name(path))” could not be deleted.", "无法删除“\(name(path))”。")
+                                  : L("“\(name(path))” could not be moved to the Trash.", "“\(name(path))”无法移到废纸篓。"))
+        }
         perform([(project, {
-            let (record, _) = try await WorkingTree.trashPaths([path], in: root)
-            guard !record.entries.isEmpty else {
-                throw WorkingTree.Failure(message: remote ? L("“\(name)” could not be deleted.", "无法删除“\(name)”。")
-                                                          : L("“\(name)” could not be moved to the Trash.", "“\(name)”无法移到废纸篓。"))
-            }
-            return Outcome(record: record, summary: remote ? L("Deleted \(name)", "已删除 \(name)") : L("Moved \(name) to the Trash", "已把 \(name) 移到废纸篓"),
-                           failure: nil)
+            let (record, failed) = try await WorkingTree.trashPaths(paths, in: root)
+            guard let first = record.entries.first else { throw notDone(failed.first ?? paths[0]) }
+            let count = record.entries.count
+            let summary = count == 1
+                ? (remote ? L("Deleted \(name(first.path))", "已删除 \(name(first.path))") : L("Moved \(name(first.path)) to the Trash", "已把 \(name(first.path)) 移到废纸篓"))
+                : (remote ? L("Deleted \(count) items", "已删除 \(count) 项") : L("Moved \(count) items to the Trash", "已把 \(count) 项移到废纸篓"))
+            return Outcome(record: record, summary: summary, failure: failed.first.map(notDone))
         })], failure: L("Could not delete", "删除失败"), summary: "")
     }
 

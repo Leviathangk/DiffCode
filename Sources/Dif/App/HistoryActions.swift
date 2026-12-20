@@ -402,7 +402,7 @@ extension AppStore {
         history.isEnabled = historyFilter(for: request, lines: nil, in: project) != nil
         menu.addItem(history)
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { [weak self] in self?.copyText(change.path) })
+        addCopyPathItems(to: menu, paths: [change.path], in: project.url)
         return menu
     }
 

@@ -955,7 +955,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         .filter(|w| {
             matches!(
                 w[0].as_str(),
-                "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait" | "--ctrlmouse" | "--drop" | "--open" | "--open-keep"
+                "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--shiftclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait" | "--ctrlmouse" | "--drop" | "--open" | "--open-keep"
             )
         })
         .map(|w| (w[0].clone(), w[1].clone()))
@@ -1032,14 +1032,15 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);
                 settle(&mut app, &mut st, &mut run, 300);
             }
-            "--click" | "--altclick" | "--ctrlclick" | "--dclick" | "--rclick" => {
+            "--click" | "--altclick" | "--ctrlclick" | "--shiftclick" | "--dclick" | "--rclick" => {
                 let Some(pos) = point(value) else { continue };
                 let button = if kind == "--rclick" { MouseButton::Right } else { MouseButton::Left };
                 // `--altclick` / `--ctrlclick`: a click with Alt or Ctrl held, as a layout switch takes it to show its
-                // part alone (#43; Ctrl is the one named on Linux).
+                // part alone (#43; Ctrl is the one named on Linux). `--shiftclick` takes a list's rows up to there (#124).
                 let mods = match kind.as_str() {
                     "--altclick" => Modifiers::ALT,
                     "--ctrlclick" => Modifiers::CTRL,
+                    "--shiftclick" => Modifiers::SHIFT,
                     _ => Modifiers::NONE,
                 };
                 run(&mut app, &mut st, Some(Event::MouseMove(pos)), false);

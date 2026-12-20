@@ -258,7 +258,9 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         // The whole project, as an IDE opens it; Shift+F4 too is a focused terminal's.
         Command::new("project.openInEditor", l("Open Project in Editor", "在编辑器中打开项目"), Icon::Open, File, |a| a.open_project_in_editor())
             .key(F(4), SHIFT),
-        Command::new("file.copyPath", l("Copy Path", "复制路径"), Icon::Copy, File, |a| a.copy_path(false)).key(Char('c'), CTRL_SHIFT),
+        Command::new("file.copyWholePath", l("Copy Path", "复制路径"), Icon::Copy, File, |a| a.copy_whole_path()),
+        // Its name before there were two (#124) was Copy Path: the id and the keys stay.
+        Command::new("file.copyPath", l("Copy Relative Path", "复制相对路径"), Icon::Copy, File, |a| a.copy_path(false)).key(Char('c'), CTRL_SHIFT),
         Command::new("file.copyReference", l("Copy Path with Line Number", "复制路径和行号"), Icon::Copy, File, |a| a.copy_path(true))
             .key(Char('c'), CTRL_ALT_SHIFT),
         // #115: as `git diff` writes it, for a chat with an AI. No key of its own; one can be given in Settings (#74).
@@ -603,10 +605,9 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
             app.undo_in_context();
             return;
         }
-        // Delete acts on files only where files are selected.
+        // Delete acts on files only where files are selected. The file tree has a Delete of its own, for any file (#81).
         (Key::Delete, NONE) => {
-            let in_list = app.focus == Some(ids::list()) || app.focus == Some(ids::tree());
-            if in_list && !in_text {
+            if app.focus == Some(ids::list()) && !in_text {
                 ui.consume();
                 app.delete_in_context();
             }

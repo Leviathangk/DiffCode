@@ -359,12 +359,12 @@ enum DebugHooks {
             let isDirectory = !(project.treeIndex?.paths.contains(halves[0]) ?? true)
             switch parts[0] {
             case "treerename": store.rename(halves[0], isDirectory: isDirectory, in: project)
-            case "treedelete": store.deleteFromTree(halves[0], isDirectory: isDirectory, in: project)
-            default: if halves.count == 2 { store.move(halves[0], isDirectory: isDirectory, to: halves[1], in: project) }
+            case "treedelete": store.deleteFromTree([TreeRow(id: argument, path: halves[0], name: halves[0], depth: 0, isDirectory: isDirectory)], in: project)
+            default: if halves.count == 2 { store.move([TreeMove(path: halves[0], destination: halves[1], isDirectory: isDirectory)], in: project) }
             }
         case "treestate":
             if let project = store.currentProject {
-                let line = "tree: selected=\(project.treeSelectedID ?? "-") browsed=\(project.browsedPath ?? "-") expanded=\(project.treeExpanded.sorted()) "
+                let line = "tree: selected=\(project.treeSelectedID ?? "-") picked=\(project.treeSelectedIDs.sorted()) key=\(store.window?.isKeyWindow ?? false) browsed=\(project.browsedPath ?? "-") expanded=\(project.treeExpanded.sorted()) "
                     + "changes=\(project.changes.map { "\($0.kind.letter) \($0.oldPath.map { $0 + "→" } ?? "")\($0.path)" }) toast=\(store.toast ?? "-")\n"
                 FileHandle.standardError.write(Data(line.utf8))
             }

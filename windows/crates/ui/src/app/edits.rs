@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::change_tree::{self, ChangeRow};
-use super::dialog::{DialogRequest, DialogStyle};
+use super::dialog::{DialogItem, DialogRequest, DialogStyle};
+use super::file_tree::{TreeMove, TreeRow};
 use super::project::{ProjectId, ProjectTab};
 use super::{ids, App, UndoItem, UndoPart};
 use crate::core::diff::Source;
@@ -144,8 +145,8 @@ impl App {
         }
         let Some(p) = self.project(id) else { return Vec::new() };
         if self.focus == Some(ids::tree()) {
-            let Some(path) = p.tree_selected_id.as_deref().and_then(|s| s.strip_prefix("f:")) else { return Vec::new() };
-            return p.changes().iter().filter(|c| c.path == path).cloned().collect();
+            let picked = p.picked_in_tree();
+            return p.changes().iter().filter(|c| picked.contains(&TreeRow::file_id(&c.path))).cloned().collect();
         }
         // While comparing with another commit, the list holds that comparison, not what rollback and delete act on.
         if p.tab == ProjectTab::Changes && p.comparison.is_none() {
@@ -470,109 +471,160 @@ impl App {
         let request = request.answer(move |app, answer| {
             let destination = working_tree::normalized_path(&answer.text);
             if destination != path {
-                app.move_in_tree(path, is_directory, destination, id);
+                app.move_in_tree(vec![TreeMove { path, destination, is_directory }], id);
             }
         });
         self.ask(request);
     }
 
-    /// Moves a file or folder of the tree to `destination` (`git mv` for what git tracks), then shows it there: in the
-    /// tree, and in the viewer when that showed it or something in it.
-    pub fn move_in_tree(&mut self, path: String, is_directory: bool, destination: String, id: ProjectId) {
-        if self.is_applying_edit || !self.viewer.save_edits() {
+    /// Moves files and folders of the tree (`git mv` for what git tracks), then shows them there: in the tree, and in the
+    /// viewer when that showed one or something in it. Several (#124) are one step to undo.
+    pub fn move_in_tree(&mut self, moves: Vec<TreeMove>, id: ProjectId) {
+        if moves.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        // Two that would end up as one: nothing is moved, rather than part of it.
+        let mut places = HashSet::new();
+        if let Some(twice) = moves.iter().find(|m| !places.insert(m.destination.to_lowercase())) {
+            let name = file_name(&twice.destination);
+            self.show_toast(lf!("Not moved: two of them are called {name}", "没有移动：其中有两个都叫 {name}"));
             return;
         }
         let Some(p) = self.project(id) else { return };
         let root = p.url.clone();
-        let project_name = p.name.clone();
-        let from = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        let to = destination.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        let renamed = from == to;
-        let name = file_name(&destination).to_string();
-        let work: Work = {
-            let (path, destination) = (path.clone(), destination.clone());
-            Box::new(move || {
-                let record = working_tree::move_path(&path, &destination, &root)?;
-                let folder = if to.is_empty() { project_name } else { to };
-                let summary = if renamed { lf!("Renamed to {name}", "已重命名为 {name}") } else { lf!("Moved {name} to {folder}", "已把 {name} 移到 {folder}") };
-                Ok(Outcome { record, summary, failure: None })
+        let folder = |path: &str| path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+        let renamed = moves.iter().all(|m| folder(&m.path) == folder(&m.destination));
+        let place = Some(folder(&moves[0].destination)).filter(|f| !f.is_empty()).unwrap_or_else(|| p.name.clone());
+        // A refresh on the way (the files changed on disk) can let go of it before all of them are there.
+        let shown = p.browsed_path.clone();
+        let work = moves
+            .iter()
+            .cloned()
+            .map(|m| {
+                let (root, place) = (root.clone(), place.clone());
+                let work: Work = Box::new(move || {
+                    let record = working_tree::move_path(&m.path, &m.destination, &root)?;
+                    let name = file_name(&m.destination);
+                    let summary = if renamed { lf!("Renamed to {name}", "已重命名为 {name}") } else { lf!("Moved {name} to {place}", "已把 {name} 移到 {place}") };
+                    Ok(Outcome { record, summary, failure: None })
+                });
+                (id, work)
             })
-        };
+            .collect();
         let failure = if renamed { l("Could not rename", "无法重命名") } else { l("Could not move", "无法移动") };
+        let count = moves.len();
+        let summary = lf!("Moved {count} items to {place}", "已把 {count} 项移到 {place}");
         let done = move |app: &mut App| {
             let moved = |old: &str| -> Option<String> {
-                if old == path {
-                    Some(destination.clone())
-                } else {
-                    old.strip_prefix(&format!("{path}/")).map(|rest| format!("{destination}/{rest}"))
-                }
+                moves.iter().find_map(|m| {
+                    if old == m.path {
+                        Some(m.destination.clone())
+                    } else {
+                        old.strip_prefix(&format!("{}/", m.path)).map(|rest| format!("{}/{rest}", m.destination))
+                    }
+                })
             };
             let Some(p) = app.project_mut(id) else { return };
             p.tree_expanded = p.tree_expanded.iter().map(|e| moved(e).unwrap_or_else(|| e.clone())).collect();
-            for folder in super::file_tree::ancestors(&destination) {
-                p.tree_expanded.insert(folder);
+            for m in &moves {
+                p.tree_expanded.extend(super::file_tree::ancestors(&m.destination));
             }
-            p.tree_selected_id =
-                Some(if is_directory { super::file_tree::TreeRow::directory_id(&destination) } else { super::file_tree::TreeRow::file_id(&destination) });
+            let ids: Vec<String> =
+                moves.iter().map(|m| if m.is_directory { TreeRow::directory_id(&m.destination) } else { TreeRow::file_id(&m.destination) }).collect();
+            p.tree_selected_id = ids.last().cloned();
+            p.tree_selected_ids = ids.into_iter().collect();
             p.tree_reveal = true;
             // The tabs of what moved follow it (#120).
             p.move_tabs(moved);
-            if let Some(now) = p.browsed_path.clone().filter(|_| p.follows_list).and_then(|shown| moved(&shown)) {
+            if let Some(now) = p.browsed_path.clone().or(shown).filter(|_| p.follows_list).and_then(|path| moved(&path)) {
                 app.browse(now, id, None);
             } else if !p.follows_list && app.selected == Some(id) {
                 app.sync_viewer();
             }
         };
-        self.perform_then(failure, String::new(), vec![(id, work)], Some(Box::new(done)));
+        self.perform_then(failure, summary, work, Some(Box::new(done)));
     }
 
-    /// Asks, then moves a file or folder of the tree to the Recycle Bin (on another computer: aside, while it can be
-    /// undone).
-    pub fn delete_from_tree(&mut self, path: String, is_directory: bool, id: ProjectId) {
+    /// Asks, then moves files and folders of the tree to the Recycle Bin (on another computer: aside, while it can be
+    /// undone). What is already deleted is left out, as is what a folder among them takes along.
+    pub fn delete_from_tree(&mut self, rows: &[TreeRow], id: ProjectId) {
         let Some(p) = self.project(id) else { return };
-        let name = file_name(&path).to_string();
-        let inside = if is_directory {
-            let prefix = format!("{path}/");
-            p.tree_index().map_or(0, |index| index.all_paths().iter().filter(|f| f.starts_with(&prefix)).count())
-        } else {
+        let there: Vec<TreeRow> = rows.iter().filter(|r| !matches!(r.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted))).cloned().collect();
+        let rows = super::file_tree::outermost(&there);
+        let Some(first) = rows.first() else { return };
+        let name = file_name(&first.path).to_string();
+        let (several, count) = (rows.len() > 1, rows.len());
+        let folders: Vec<String> = rows.iter().filter(|r| r.is_directory).map(|r| format!("{}/", r.path)).collect();
+        let inside = if folders.is_empty() {
             0
+        } else {
+            p.tree_index().map_or(0, |index| index.all_paths().iter().filter(|f| folders.iter().any(|d| f.starts_with(d))).count())
         };
         let host = crate::core::ssh::location(&p.url).map(|at| at.target.label());
-        let mut message = if inside > 0 { lf!("The {inside} files in it go too. ", "里面的 {inside} 个文件也会一起移走。") } else { String::new() };
-        message += &if host.is_none() {
-            l("It can be taken out of the Recycle Bin, or brought back with Ctrl+Z.", "可以从回收站里找回，也可以用 Ctrl+Z 撤销。")
-        } else {
-            l("There is no Recycle Bin over SSH: Ctrl+Z brings it back while DiffCode stays open.", "SSH 上没有回收站：DiffCode 退出之前，可以用 Ctrl+Z 恢复。")
+        let mut message = match (inside, several) {
+            (0, _) => String::new(),
+            (_, true) => lf!("The {inside} files in the folders go too. ", "文件夹里的 {inside} 个文件也会一起移走。"),
+            (_, false) => lf!("The {inside} files in it go too. ", "里面的 {inside} 个文件也会一起移走。"),
         };
-        let (title, confirm) = match &host {
-            Some(host) => (lf!("Delete “{name}” on {host}?", "删除 {host} 上的“{name}”？"), l("Delete", "删除")),
-            None => (lf!("Move “{name}” to the Recycle Bin?", "把“{name}”移到回收站？"), l("Move to Recycle Bin", "移到回收站")),
+        message += &match (host.is_none(), several) {
+            (true, false) => l("It can be taken out of the Recycle Bin, or brought back with Ctrl+Z.", "可以从回收站里找回，也可以用 Ctrl+Z 撤销。"),
+            (true, true) => l("They can be taken out of the Recycle Bin, or brought back with Ctrl+Z.", "可以从回收站里找回，也可以用 Ctrl+Z 撤销。"),
+            (false, false) => l("There is no Recycle Bin over SSH: Ctrl+Z brings it back while DiffCode stays open.", "SSH 上没有回收站：DiffCode 退出之前，可以用 Ctrl+Z 恢复。"),
+            (false, true) => l("There is no Recycle Bin over SSH: Ctrl+Z brings them back while DiffCode stays open.", "SSH 上没有回收站：DiffCode 退出之前，可以用 Ctrl+Z 恢复。"),
         };
-        self.ask(
-            DialogRequest::new(DialogStyle::Destructive, Icon::Delete, title, confirm)
-                .message(message)
-                .confirm(move |app| app.delete_from_tree_now(path, id)),
-        );
+        let title = match (&host, several) {
+            (Some(host), false) => lf!("Delete “{name}” on {host}?", "删除 {host} 上的“{name}”？"),
+            (Some(host), true) => lf!("Delete {count} items on {host}?", "删除 {host} 上的 {count} 项？"),
+            (None, false) => lf!("Move “{name}” to the Recycle Bin?", "把“{name}”移到回收站？"),
+            (None, true) => lf!("Move {count} items to the Recycle Bin?", "把 {count} 项移到回收站？"),
+        };
+        let confirm = if host.is_some() { l("Delete", "删除") } else { l("Move to Recycle Bin", "移到回收站") };
+        let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+        let mut request = DialogRequest::new(DialogStyle::Destructive, Icon::Delete, title, confirm)
+            .message(message)
+            .confirm(move |app| app.delete_from_tree_now(paths, id));
+        if several {
+            let shown = rows.iter().take(6);
+            request.items = shown
+                .map(|r| DialogItem {
+                    title: format!("{}{}", file_name(&r.path), if r.is_directory { "/" } else { "" }),
+                    detail: r.path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(),
+                    kind: r.change.as_ref().map(|c| c.kind),
+                    icon: r.is_directory.then_some(Icon::Folder),
+                    is_file: !r.is_directory,
+                    ..Default::default()
+                })
+                .collect();
+            request.hidden_count = count - request.items.len();
+        }
+        self.ask(request);
     }
 
-    pub fn delete_from_tree_now(&mut self, path: String, id: ProjectId) {
-        if self.is_applying_edit || !self.viewer.save_edits() {
+    pub fn delete_from_tree_now(&mut self, paths: Vec<String>, id: ProjectId) {
+        if paths.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
             return;
         }
         let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
         let remote = crate::core::ssh::is_remote(&root);
-        let name = file_name(&path).to_string();
+        let not_done = move |path: &str| {
+            let name = file_name(path);
+            Failure::new(if remote {
+                lf!("“{name}” could not be deleted.", "无法删除“{name}”。")
+            } else {
+                lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")
+            })
+        };
         let work: Work = Box::new(move || {
-            let (record, _) = working_tree::trash_paths(std::slice::from_ref(&path), &root)?;
-            if record.entries.is_empty() {
-                return Err(Failure::new(if remote {
-                    lf!("“{name}” could not be deleted.", "无法删除“{name}”。")
-                } else {
-                    lf!("“{name}” could not be moved to the Recycle Bin.", "“{name}”无法移到回收站。")
-                }));
-            }
-            let summary = if remote { lf!("Deleted {name}", "已删除 {name}") } else { lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站") };
-            Ok(Outcome { record, summary, failure: None })
+            let (record, failed) = working_tree::trash_paths(&paths, &root)?;
+            let Some(first) = record.entries.first() else { return Err(not_done(failed.first().unwrap_or(&paths[0]))) };
+            let (name, count) = (file_name(&first.path), record.entries.len());
+            let summary = match (remote, count) {
+                (true, 1) => lf!("Deleted {name}", "已删除 {name}"),
+                (true, _) => lf!("Deleted {count} items", "已删除 {count} 项"),
+                (false, 1) => lf!("Moved {name} to the Recycle Bin", "已把 {name} 移到回收站"),
+                (false, _) => lf!("Moved {count} items to the Recycle Bin", "已把 {count} 项移到回收站"),
+            };
+            Ok(Outcome { record, summary, failure: failed.first().map(|path| not_done(path)) })
         });
         self.perform(l("Could not delete", "删除失败"), String::new(), vec![(id, work)]);
     }

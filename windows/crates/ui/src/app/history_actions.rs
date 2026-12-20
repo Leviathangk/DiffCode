@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::change_tree::{self, ChangeRow};
 use super::project::{Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
-use super::{App, MenuItem, PlatformRequest, Popup};
+use super::{copy_path_items, App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
 use crate::core::diff::{join_repo_path, DiffRequest, Side, Source};
 use crate::core::git::{ChangeKind, Commit, FileChange, EMPTY_TREE, INDEX_REV};
@@ -560,8 +560,8 @@ impl App {
         let request = p.request_in_commit(change, commit, self.settings.ignore_whitespace);
         let filter = self.history_filter(&request, None, id);
         let enabled = filter.is_some();
-        let path = change.path.clone();
-        vec![
+        let copy = copy_path_items(vec![change.path.clone()], p.url.clone());
+        let mut items = vec![
             MenuItem::new(l("Show History", "查看历史"), move |app| {
                 if let Some(filter) = filter {
                     app.show_history(filter, id, None);
@@ -569,8 +569,9 @@ impl App {
             })
             .disabled(!enabled),
             MenuItem::separator(),
-            MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
-        ]
+        ];
+        items.extend(copy);
+        items
     }
 
     pub fn copy_text(&mut self, text: String) {

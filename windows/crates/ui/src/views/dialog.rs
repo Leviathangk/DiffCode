@@ -259,8 +259,8 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                                 let s = t.s(12.0);
                                 ui.icon(icon, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
                             }
-                            (None, Some(_)) => components::file_icon(ui, slot, &item.title, 12.0),
-                            (None, None) => {
+                            (None, kind) if kind.is_some() || item.is_file => components::file_icon(ui, slot, &item.title, 12.0),
+                            (None, _) => {
                                 let s = t.s(12.0);
                                 ui.icon(crate::icons::Icon::Document, Rect::new(slot.center().x - s / 2.0, slot.center().y - s / 2.0, s, s), t.text2);
                             }
@@ -295,7 +295,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                     }
                     // The line's own tip, over the part its buttons leave.
                     let hit = ui.interact(Id::new("dialog-item").with(i), Rect::new(row.x, row.y, right - row.x, row.h));
-                    let tip = if item.kind.is_some() && !item.detail.is_empty() { format!("{}/{}", item.detail, item.title) } else if item.detail.is_empty() { item.title.clone() } else { item.detail.clone() };
+                    let tip = if (item.kind.is_some() || item.is_file) && !item.detail.is_empty() { format!("{}/{}", item.detail, item.title) } else if item.detail.is_empty() { item.title.clone() } else { item.detail.clone() };
                     ui.tooltip(&hit, &tip);
                 }
             });

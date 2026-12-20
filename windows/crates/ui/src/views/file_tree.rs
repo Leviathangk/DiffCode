@@ -6,7 +6,7 @@ use super::components::{self, ListView, ViewState, LIST_PAD};
 use crate::app::edits::can_rollback;
 use crate::app::file_tree::{self, TreeRow};
 use crate::app::project::ProjectId;
-use crate::app::{ids, App, MenuItem, PlatformRequest};
+use crate::app::{copy_path_items, ids, App, MenuItem, PlatformRequest};
 use crate::core::git::ChangeKind;
 use crate::core::lang::l;
 use crate::geom::Rect;
@@ -123,6 +123,15 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let focused = ui.has_focus(ids::tree());
 
+    // Esc: back to one row, then out of the filter.
+    let escape = matches!(&ui.event, Some(crate::input::Event::Key { key: Key::Escape, mods, .. }) if mods.none());
+    if focused && escape && !ui.is_consumed() {
+        if let Some(p) = app.project_mut(id).filter(|p| p.picked_in_tree().len() > 1) {
+            p.tree_selected_ids = p.tree_selected_id.iter().cloned().collect();
+            ui.consume();
+        }
+    }
+
     // Typing in the tree filters it (speed search).
     let mut filter_text_changed = false;
     if let Some(p) = app.project_mut(id) {
@@ -133,7 +142,8 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         return;
     }
 
-    let view = ListView::new(ids::tree(), area, row_h, &row_ids, selected.as_deref()).center(center).draggable();
+    let picked = app.project(id).map(|p| p.tree_selected_ids.clone()).unwrap_or_default();
+    let view = ListView::new(ids::tree(), area, row_h, &row_ids, selected.as_deref()).multi(&picked).center(center).draggable();
     let result = components::list(ui, vs.list(list_key), view, |ui, i, rect, _selected, _focused| {
         let row = &rows[i];
         let guide_level = guide.as_ref().and_then(|(level, prefix)| (row.depth > *level && row.path.starts_with(prefix.as_str())).then_some(*level));
@@ -149,21 +159,31 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         }
     }
 
-    if let Some(Some(sel)) = result.select.clone() {
-        if let Some(p) = app.project_mut(id) {
-            p.tree_selected_id = Some(sel);
+    let mut picked_one = result.select.is_some();
+    if let Some(p) = app.project_mut(id) {
+        if let Some(set) = result.multi.clone() {
+            p.tree_selected_ids = set;
         }
+        if let Some(sel) = result.select.clone() {
+            p.tree_selected_id = sel;
+        }
+        // Picking several (#124) only picks; the viewer stays as it is.
+        picked_one &= p.tree_selected_ids.len() < 2;
+    }
+    if picked_one {
         app.tree_selection_changed(id);
     }
+    let picked = app.project(id).map(|p| p.picked_in_tree()).unwrap_or_default();
     if let Some(i) = result.clicked {
         if rows[i].is_directory {
             toggle(app, id, &rows[i]);
         }
     }
-    // A drag starts inside the tree, where it moves the row into the folder it is let go on (#81); once it leaves the
-    // tree it goes on to other apps as the file.
+    // A drag starts inside the tree, where it moves the rows into the folder they are let go on (#81); once it leaves the
+    // tree it goes on to other apps as the files.
     if let Some(i) = result.drag {
-        app.tree_drag = Some(file_tree::TreeDrag { project: id, path: rows[i].path.clone(), is_directory: rows[i].is_directory });
+        let dragged = file_tree::outermost(&file_tree::targets(&rows[i], &picked, &rows));
+        app.tree_drag = Some(file_tree::TreeDrag { project: id, rows: dragged });
     }
     if let Some(drag) = app.tree_drag.clone().filter(|d| d.project == id) {
         let mouse = ui.mouse();
@@ -176,10 +196,10 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         let over = if area.contains(mouse) { row_at(mouse.y) } else { None };
         if result.dragging.is_some() && !area.contains(mouse) {
             app.tree_drag = None;
-            app.drag_out(id, vec![drag.path.clone()]);
+            app.drag_out(id, drag.rows.iter().map(|r| r.path.clone()).collect());
         } else if result.dragging.is_some() {
             // The folder it would land in, lit up.
-            if let Some(row) = over.map(|i| &rows[i]).filter(|row| file_tree::drop_destination(&drag.path, row).is_some()) {
+            if let Some(row) = over.map(|i| &rows[i]).filter(|row| !file_tree::drop_moves(&drag.rows, row).is_empty()) {
                 let folder = if row.is_directory { row.path.clone() } else { row.parent_path().to_string() };
                 if let Some(at) = rows.iter().position(|r| r.is_directory && r.path == folder) {
                     let rect = Rect::new(area.x, area.y + pad + at as f32 * row_h - offset, area.w, row_h).inset_xy(t.s(6.0), 0.0);
@@ -189,8 +209,8 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         } else {
             app.tree_drag = None;
             let released = matches!(ui.event, Some(crate::input::Event::MouseUp { button: crate::input::MouseButton::Left, .. }));
-            if let Some(destination) = over.filter(|_| released).and_then(|i| file_tree::drop_destination(&drag.path, &rows[i])) {
-                app.move_in_tree(drag.path, drag.is_directory, destination, id);
+            if let Some(i) = over.filter(|_| released) {
+                app.move_in_tree(file_tree::drop_moves(&drag.rows, &rows[i]), id);
             }
         }
     }
@@ -201,19 +221,20 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         }
     }
     if let Some((i, at)) = result.menu {
-        let items = row_menu(app, id, &rows[i]);
+        let targets = file_tree::targets(&rows[i], &picked, &rows);
+        let items = if targets.len() > 1 { rows_menu(app, id, targets) } else { row_menu(app, id, &rows[i]) };
         app.open_menu(at, items);
     }
     if let Some((key, mods, index)) = result.key {
         // F2 or Shift+F6 renames, Delete deletes (#81).
-        let row = index.map(|i| &rows[i]).filter(|r| !matches!(r.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)));
+        let row = index.map(|i| &rows[i]);
         let rename = (key == Key::F(2) && mods.none()) || (key == Key::F(6) && mods.shift && !mods.ctrl && !mods.alt);
         if rename || (key == Key::Delete && mods.none()) {
             if let Some(row) = row {
-                if rename {
+                if !rename {
+                    app.delete_from_tree(&file_tree::targets(row, &picked, &rows), id);
+                } else if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)) {
                     app.rename_in_tree(row.path.clone(), row.is_directory, id);
-                } else {
-                    app.delete_from_tree(row.path.clone(), row.is_directory, id);
                 }
             }
             ui.consume();
@@ -362,16 +383,35 @@ fn folder_has_history(app: &App, id: ProjectId, row: &TreeRow) -> bool {
     p.tree_index().is_some_and(|index| index.holds_other_than(&row.path, &new))
 }
 
+/// The menu of several picked rows (#124).
+fn rows_menu(app: &App, id: ProjectId, rows: Vec<TreeRow>) -> Vec<MenuItem> {
+    let Some(p) = app.project(id) else { return Vec::new() };
+    let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
+    let copy = copy_path_items(paths.clone(), p.url.clone());
+    let mut items = Vec::new();
+    if app.has_terminal() {
+        items.push(MenuItem::new(l("Insert Paths into Terminal", "把路径插入终端"), move |app| app.insert_paths_in_terminal(&paths, id)));
+        items.push(MenuItem::separator());
+    }
+    if rows.iter().any(|r| !matches!(r.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted))) {
+        items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete_from_tree(&rows, id)).shortcut("Delete"));
+        items.push(MenuItem::separator());
+    }
+    items.extend(copy);
+    items
+}
+
 fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
     let full = crate::core::diff::join_repo_path(&p.url, &row.path);
+    let copy = copy_path_items(vec![row.path.clone()], p.url.clone());
     let mut items = Vec::new();
     let file_items = |items: &mut Vec<MenuItem>| {
         items.push(MenuItem::separator());
         let (path, dir) = (row.path.clone(), row.is_directory);
         items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.rename_in_tree(path, dir, id)).shortcut("F2"));
-        let path = row.path.clone();
-        items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete_from_tree(path, dir, id)).shortcut("Delete"));
+        let rows = [row.clone()];
+        items.push(MenuItem::new(l("Delete…", "删除…"), move |app| app.delete_from_tree(&rows, id)).shortcut("Delete"));
     };
     if row.is_directory {
         let r = row.clone();
@@ -409,8 +449,8 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
         if app.has_terminal() {
-            let path = row.path.clone();
-            items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), move |app| app.insert_path_in_terminal(&path, id)));
+            let paths = [row.path.clone()];
+            items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), move |app| app.insert_paths_in_terminal(&paths, id)));
         }
         if let Some(change) = row.change.as_ref().filter(|c| !remote && can_rollback(c)) {
             items.push(MenuItem::separator());
@@ -435,8 +475,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     if !remote {
         items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(full))));
     }
-    let path = row.path.clone();
-    items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    items.extend(copy);
     // The whole project, whichever row was clicked.
     if !remote {
         items.push(MenuItem::separator());
