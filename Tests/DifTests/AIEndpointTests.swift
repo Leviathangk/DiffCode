@@ -147,6 +147,8 @@ final class AIEndpointTests: XCTestCase {
         for (status, body, said) in [
             (404, #"{"error":{"message":"model 'small-1' not found","type":"not_found_error","param":null,"code":null}}"#, "model 'small-1' not found"),
             (400, #"{"error":{"message":"Model Not Exist","type":"invalid_request_error","code":"invalid_request_error"}}"#, "Model Not Exist"),
+            (400, #"{"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed m.","type":"invalid_request_error","code":"invalid_request_error"}}"#,
+             "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed m."),
             (400, #"{"error":{"message":"small-1 is not a valid model ID","code":400}}"#, "small-1 is not a valid model ID"),
             (404, #"{"error":{"message":"No access.","code":"model_not_found"}}"#, "No access."),
             (400, #"{"error":{"code":"1211","message":"模型不存在，请检查模型代码。"}}"#, "模型不存在，请检查模型代码。"),

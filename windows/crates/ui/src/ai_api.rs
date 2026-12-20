@@ -395,7 +395,8 @@ fn service_error(json: &Json) -> (String, String) {
 /// Whether the error is about the model's name, for which services use 400 and 404 alike.
 fn names_unknown_model(words: &str, code: &str) -> bool {
     let (words, code) = (words.to_lowercase(), code.to_lowercase());
-    let unknown = ["not found", "not exist", "not a valid model", "invalid model", "unknown model", "no such model", "not supported"];
+    let unknown = ["not found", "not exist", "not a valid model", "invalid model", "unknown model", "no such model", "not supported",
+        "supported api model names"];
     code.contains("model_not_found")
         || code.contains("model_not_exist")
         || (words.contains("model") && unknown.iter().any(|u| words.contains(u)))
@@ -529,6 +530,8 @@ mod tests {
         for (status, body, said) in [
             (404, r#"{"error":{"message":"model 'small-1' not found","type":"not_found_error","param":null,"code":null}}"#, "model 'small-1' not found"),
             (400, r#"{"error":{"message":"Model Not Exist","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}"#, "Model Not Exist"),
+            (400, r#"{"error":{"message":"The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed m.","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}"#,
+                "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed m."),
             (400, r#"{"error":{"message":"small-1 is not a valid model ID","code":400}}"#, "small-1 is not a valid model ID"),
             (404, r#"{"error":{"message":"No access.","code":"model_not_found"}}"#, "No access."),
             (400, r#"{"error":{"code":"1211","message":"模型不存在，请检查模型代码。"}}"#, "模型不存在，请检查模型代码。"),

@@ -292,7 +292,8 @@ struct AIEndpoint: Equatable, Sendable {
     /// Whether the error is about the model's name, for which services use 400 and 404 alike.
     private static func namesUnknownModel(_ words: String, code: String) -> Bool {
         let words = words.lowercased(), code = code.lowercased()
-        let unknown = ["not found", "not exist", "not a valid model", "invalid model", "unknown model", "no such model", "not supported"]
+        let unknown = ["not found", "not exist", "not a valid model", "invalid model", "unknown model", "no such model", "not supported",
+                       "supported api model names"]
         return code.contains("model_not_found") || code.contains("model_not_exist")
             || (words.contains("model") && unknown.contains(where: words.contains)) || words.contains("模型不存在")
     }
