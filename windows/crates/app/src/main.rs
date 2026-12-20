@@ -553,6 +553,7 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
         None => canvas.position_when_laid_out(InitialPosition::Change { last: false }),
     }
     canvas.set_wraps_lines(has("--wrap"));
+    canvas.set_shows_minimap(has("--minimap"));
     if let Some(context) = flag("--fold").and_then(|n| n.parse().ok()) {
         canvas.set_fold_context(context);
         canvas.set_folds_unchanged(true);

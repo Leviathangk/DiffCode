@@ -319,6 +319,16 @@ final class CodeCanvasView: NSView {
             invalidate(.everything)
         }
     }
+    /// The file in miniature beside the ruler (#126).
+    var showsMinimap = false {
+        didSet {
+            guard showsMinimap != oldValue else { return }
+            wrapStale = true
+            invalidate(.everything)
+            container?.updateDocumentSize()
+            container?.dividerMoved()
+        }
+    }
     private let wrapStore = WrapLayout()
     /// Something the wrapping depends on may have changed (size, mode, document, hunks…): check before use.
     private var wrapStale = true
@@ -574,6 +584,12 @@ final class CodeCanvasView: NSView {
     let connectorWidth: CGFloat = 44
     let textInset: CGFloat = 10
     var bottomPadding: CGFloat { codeFont.lineHeight * 3 }
+    /// What is kept at the right edge, beside the code: the ruler, and the minimap when it shows.
+    private var edgeWidth: CGFloat { rulerWidth + minimapWidth }
+    private var minimapWidth: CGFloat {
+        guard showsMinimap, bounds.width >= Minimap.leastCanvas, let document, case .text = document.content else { return 0 }
+        return Minimap.width
+    }
 
     private static let tileRows = 8
     /// Rows beyond the viewport that overlays are prepared for, so they are rebuilt only now and then.
@@ -588,6 +604,12 @@ final class CodeCanvasView: NSView {
     /// Virtual row at which each hunk starts, in the current mode.
     private var hunkRows: [Int] = []
     private var draggingRuler = false
+    /// While the minimap's block is dragged: where the pointer took it, and how far the code was scrolled then.
+    private var draggingMinimap: (y: CGFloat, scroll: CGFloat)?
+    /// The pointer over the minimap, whose block then shows stronger.
+    private var minimapHot = false {
+        didSet { if minimapHot != oldValue { invalidate(.scroll) } }
+    }
     /// While the sideways thumb is dragged: how far into it the pointer took it.
     private var draggingSideways: CGFloat?
     /// The pointer near the sideways thumb, which then shows stronger.
@@ -617,6 +639,10 @@ final class CodeCanvasView: NSView {
     private let ribbonOutline = StillShapeLayer()
     private let ruler = StillLayer()
     private let rulerThumb = StillLayer()
+    private let minimap = StillLayer()
+    private let minimapBlock = StillLayer()
+    /// What the minimap's picture was made of.
+    private var minimapContent: Minimap.Content?
     /// The sideways scroll bar's thumb, drawn by the canvas so it shows whenever lines run past the side (#56): the
     /// system's overlay scroller came only while scrolling.
     private let sidewaysThumb = StillLayer()
@@ -688,6 +714,15 @@ final class CodeCanvasView: NSView {
             rulerMarks.append(mark)
         }
         root.addSublayer(ruler)
+        minimap.anchorPoint = .zero
+        minimap.contentsGravity = .topLeft
+        minimap.magnificationFilter = .nearest
+        minimap.minificationFilter = .nearest
+        minimap.isOpaque = true
+        minimap.isHidden = true
+        minimapBlock.anchorPoint = .zero
+        minimap.addSublayer(minimapBlock)
+        root.addSublayer(minimap)
         sidewaysThumb.anchorPoint = .zero
         sidewaysThumb.zPosition = 8
         root.addSublayer(sidewaysThumb)
@@ -1185,7 +1220,7 @@ final class CodeCanvasView: NSView {
     }
 
     private var paneWidth: CGFloat {
-        let room = max(0, bounds.width - rulerWidth - connectorWidth)
+        let room = max(0, bounds.width - edgeWidth - connectorWidth)
         let least = min(floor(room / 2), gutterWidth + 80)
         return floor(min(max(room * splitFraction, least), room - least))
     }
@@ -1198,7 +1233,7 @@ final class CodeCanvasView: NSView {
 
     /// The share of the room that puts the line between the sides at `x` (where the left side ends).
     private func splitFraction(endingLeftAt x: CGFloat) -> CGFloat {
-        let room = bounds.width - rulerWidth - connectorWidth
+        let room = bounds.width - edgeWidth - connectorWidth
         guard room > 0 else { return 0.5 }
         return min(0.95, max(0.05, x / room))
     }
@@ -1210,21 +1245,21 @@ final class CodeCanvasView: NSView {
             let half = paneWidth
             if pane == .left { return CGRect(x: 0, y: 0, width: max(0, half - g), height: h) }
             let x = half + connectorWidth + a + g
-            return CGRect(x: x, y: 0, width: max(0, bounds.width - rulerWidth - x), height: h)
+            return CGRect(x: x, y: 0, width: max(0, bounds.width - edgeWidth - x), height: h)
         case .unified:
             let x = a + unifiedGutterWidth
-            return CGRect(x: x, y: 0, width: max(0, bounds.width - rulerWidth - x), height: h)
+            return CGRect(x: x, y: 0, width: max(0, bounds.width - edgeWidth - x), height: h)
         case .single:
-            return CGRect(x: a + g, y: 0, width: max(0, bounds.width - rulerWidth - a - g), height: h)
+            return CGRect(x: a + g, y: 0, width: max(0, bounds.width - edgeWidth - a - g), height: h)
         }
     }
 
     private func bandRect(_ pane: Side) -> CGRect {
         let h = bounds.height
-        guard mode == .sideBySide else { return CGRect(x: 0, y: 0, width: max(0, bounds.width - rulerWidth), height: h) }
+        guard mode == .sideBySide else { return CGRect(x: 0, y: 0, width: max(0, bounds.width - edgeWidth), height: h) }
         let half = paneWidth
         if pane == .left { return CGRect(x: 0, y: 0, width: half, height: h) }
-        return CGRect(x: half + connectorWidth, y: 0, width: max(0, bounds.width - rulerWidth - half - connectorWidth), height: h)
+        return CGRect(x: half + connectorWidth, y: 0, width: max(0, bounds.width - edgeWidth - half - connectorWidth), height: h)
     }
 
     /// Position and width of a pane's gutter, relative to its band.
@@ -1855,6 +1890,7 @@ final class CodeCanvasView: NSView {
             }
             connector.isHidden = true
             ruler.isHidden = true
+            minimap.isHidden = true
             sidewaysThumb.isHidden = true
             revertHits.removeAll()
             revertLayers.forEach { $0.isHidden = true }
@@ -1920,6 +1956,7 @@ final class CodeCanvasView: NSView {
 
         if currentMode == .sideBySide { updateConnectors(doc, scroll) }
         updateRuler(doc, scroll, marks: redecorate)
+        updateMinimap(doc, scroll)
         updateSidewaysThumb(scroll)
         updateRevertButtons(doc, scroll)
         updateConflictButtons(doc, scroll)
@@ -2587,7 +2624,7 @@ final class CodeCanvasView: NSView {
     /// The fold arrow under a point, if there is one there.
     private func arrowHit(at point: CGPoint) -> ArrowSpot? {
         guard let doc = document, case .text = doc.content, point.y >= 0, point.y < bounds.height,
-              point.x >= 0, point.x < bounds.width - rulerWidth else { return nil }
+              point.x >= 0, point.x < bounds.width - edgeWidth else { return nil }
         let pane = pane(at: point)
         // The arrow's column, from the code to nearly the numbers.
         let x = arrowX(pane)
@@ -2934,8 +2971,8 @@ final class CodeCanvasView: NSView {
             x = pixelRound(reverts && ticks ? paneWidth + connectorWidth - size - 4 : paneWidth + (connectorWidth - size) / 2)
             tickX = pixelRound(reverts && ticks ? paneWidth + 4 : paneWidth + (connectorWidth - box) / 2)
         } else {
-            x = pixelRound(bounds.width - rulerWidth - size - 10)
-            tickX = pixelRound(reverts ? x - box - 6 : bounds.width - rulerWidth - box - 10)
+            x = pixelRound(bounds.width - edgeWidth - size - 10)
+            tickX = pixelRound(reverts ? x - box - 6 : bounds.width - edgeWidth - box - 10)
         }
         let states = ticks ? tickStates(doc) : []
         var index = 0
@@ -3103,7 +3140,7 @@ final class CodeCanvasView: NSView {
             return
         }
         let lh = codeFont.lineHeight, h = bounds.height, scale = backingScale
-        let right = bounds.width - rulerWidth - 10
+        let right = bounds.width - edgeWidth - 10
         var used = 0
         for (index, block) in conflicts.enumerated() {
             let row = mode == .unified ? doc.unifiedRow(ofLine: block.start, side: .right) : block.start
@@ -3205,7 +3242,7 @@ final class CodeCanvasView: NSView {
 
     /// The change shown at `point`, if there is one there.
     func hunkIndex(at point: CGPoint) -> Int? {
-        guard let doc = document, case .text = doc.content, point.x < bounds.width - rulerWidth else { return nil }
+        guard let doc = document, case .text = doc.content, point.x < bounds.width - edgeWidth else { return nil }
         if let hit = revertHit(at: point) ?? tickHit(at: point) { return hit }
         let side = pane(at: point)
         let scroll = resolveScroll()
@@ -3267,7 +3304,7 @@ final class CodeCanvasView: NSView {
 
     /// Where F4 would open the file for the place under `point` (see `editorLocation()`).
     private func editorLocation(at point: CGPoint) -> (line: Int, column: Int)? {
-        guard let doc = document, case .text = doc.content, point.x < bounds.width - rulerWidth else { return nil }
+        guard let doc = document, case .text = doc.content, point.x < bounds.width - edgeWidth else { return nil }
         let side = pane(at: point)
         guard let position = position(at: point, pane: side), let src = source(pane: side, row: position.row) else { return nil }
         if src.side == .right { return (src.line + 1, position.column + 1) }
@@ -3301,6 +3338,8 @@ final class CodeCanvasView: NSView {
         if fold != hoveredFold { hoveredFold = fold }
         let sideways = point.map { inSidewaysBar($0, reach: 2) } ?? false
         if sideways != sidewaysHot { sidewaysHot = sideways }
+        let overMinimap = point.map { minimapRect?.contains($0) == true } ?? false
+        minimapHot = overMinimap
         // The canvas is one big text cursor rectangle; over a button or a commit it should look clickable.
         guard let point, visibleRect.contains(point) else {
             // Left or covered: the pointers only the canvas sets go with it. Kept, the I-beam stayed on over the
@@ -3308,7 +3347,7 @@ final class CodeCanvasView: NSView {
             if NSCursor.current === NSCursor.iBeam || NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
             return
         }
-        if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) {
+        if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) || overMinimap {
             NSCursor.arrow.set()
         } else if fold != nil || arrow != nil || run {
             NSCursor.pointingHand.set()
@@ -3349,7 +3388,7 @@ final class CodeCanvasView: NSView {
         let range = sidewaysRange
         guard range.max > 0.5 else { return nil }
         let h = Self.sidewaysBarHeight
-        let track = CGRect(x: 0, y: bounds.height - h, width: max(0, bounds.width - rulerWidth), height: h)
+        let track = CGRect(x: 0, y: bounds.height - h, width: max(0, bounds.width - edgeWidth), height: h)
         let width = min(track.width, max(24, track.width * range.view / (range.view + range.max)))
         let x = (track.width - width) * min(1, max(0, scrollOrigin.x / range.max))
         let inset: CGFloat = prominentScrollbar ? 0 : 1
@@ -3424,6 +3463,133 @@ final class CodeCanvasView: NSView {
         }
     }
 
+    // MARK: Minimap
+
+    /// Where the minimap is; nil when it does not show.
+    var minimapRect: CGRect? {
+        let width = minimapWidth
+        return width > 0 ? CGRect(x: bounds.width - rulerWidth - width, y: 0, width: width, height: bounds.height) : nil
+    }
+
+    /// Where things are in the minimap as the code is scrolled now.
+    var minimapPlace: Minimap.Place { minimapPlace(resolveScroll()) }
+
+    private func minimapPlace(_ scroll: Scroll) -> Minimap.Place {
+        let lh = codeFont.lineHeight
+        return Minimap.place(units: CGFloat(paneUnits(.right)) + bottomPadding / lh, lineHeight: lh, height: bounds.height,
+                             top: scroll.right, scale: backingScale)
+    }
+
+    private func updateMinimap(_ doc: DiffDocument, _ scroll: Scroll) {
+        guard let rect = minimapRect, rowCount > 0 else {
+            minimap.isHidden = true
+            minimap.contents = nil
+            minimapContent = nil
+            return
+        }
+        minimap.isHidden = false
+        place(minimap, rect)
+        let place = minimapPlace(scroll)
+        let height = Int((rect.height * backingScale).rounded(.up))
+        let content = Minimap.Content(rows: minimapRows(doc, place, height: height), place: place, width: Int(rect.width * backingScale),
+                                      height: height, scale: backingScale, colors: Minimap.Colors(theme))
+        if content != minimapContent {
+            minimapContent = content
+            minimap.contentsScale = backingScale
+            minimap.contents = Minimap.image(content)
+        }
+        minimapBlock.isHidden = place.slider == nil
+        if let block = place.slider {
+            let hot = minimapHot || draggingMinimap != nil
+            minimapBlock.backgroundColor = hot ? theme.rulerThumb.copy(alpha: min(1, theme.rulerThumb.alpha * 1.6)) : theme.rulerThumb
+            self.place(minimapBlock, CGRect(x: 0, y: block.top, width: rect.width, height: block.height))
+        }
+    }
+
+    /// The rows the miniature shows from `place.start` on, in `height` device pixels.
+    private func minimapRows(_ doc: DiffDocument, _ place: Minimap.Place, height: Int) -> [Minimap.Row] {
+        let first = place.start / place.pitch
+        let last = min(paneUnits(.right), first + height / place.pitch + 2)
+        guard first < last else { return [] }
+        let wrap = self.wrap, unified = mode == .unified, columns = Int(Minimap.width * backingScale)
+        // The changes by line of the new version; the unified rows know their own.
+        let hunks = unified ? [] : doc.hunks
+        var next: Int?
+        var rows: [Minimap.Row] = []
+        rows.reserveCapacity(last - first)
+        for unit in first..<last {
+            let row = wrap?.row(.right, atUnit: unit) ?? unit
+            let sub = wrap.map { unit - $0.top(.right, row) } ?? 0
+            guard let src = source(pane: .right, row: row) else { break }
+            var made = Minimap.Row(fold: wrap?.foldBar(.right, row: row) != nil)
+            if unified {
+                switch doc.unifiedRows[row].kind {
+                case .added: made.change = .added
+                case .removed: made.change = .deleted
+                case .context: break
+                }
+            } else {
+                func isBefore(_ hunk: Hunk) -> Bool { hunk.rightStart + max(1, hunk.rightCount) <= src.line }
+                var at = next ?? {
+                    var lo = 0, hi = hunks.count
+                    while lo < hi {
+                        let mid = (lo + hi) / 2
+                        if isBefore(hunks[mid]) { lo = mid + 1 } else { hi = mid }
+                    }
+                    return lo
+                }()
+                while at < hunks.count, isBefore(hunks[at]) { at += 1 }
+                next = at
+                if at < hunks.count, hunks[at].rightStart <= src.line {
+                    if hunks[at].rightCount == 0 { made.cut = sub == 0 } else { made.change = hunks[at].kind }
+                }
+            }
+            if !made.fold {
+                let buffer = doc.buffer(src.side)
+                let text = buffer.lines[src.line]
+                made.spans = buffer.spans(at: src.line)
+                if let wrap, wrap.rows(src.side, src.line) > 1 {
+                    made.text = text
+                    made.span = wrap.span(src.side, src.line, sub: sub)
+                    if sub > 0 {
+                        let indent = WrapLayout.indent(of: text, width: wrapStore.widths[src.side.rawValue], charWidth: codeFont.charWidth)
+                        made.indent = Int((indent / codeFont.charWidth).rounded())
+                    }
+                } else {
+                    // No more of a long line than fits.
+                    made.text = text.utf8.count > columns * 4 ? String(text.prefix(columns)) : text
+                }
+            }
+            rows.append(made)
+        }
+        return rows
+    }
+
+    /// The button went down in the minimap: on the block, it is taken as it is; elsewhere the code there comes to the
+    /// middle first.
+    private func pressMinimap(at y: CGFloat) {
+        let place = minimapPlace(resolveScroll())
+        let onBlock = place.slider.map { y >= $0.top && y < $0.top + $0.height } ?? false
+        if !onBlock, paneRowCount(.right) > 0 {
+            let unit = (y * backingScale + CGFloat(place.start)) / CGFloat(place.pitch)
+            let row = min(max(0, rowAt(.right, y: unit * codeFont.lineHeight)), paneRowCount(.right) - 1)
+            if let src = source(pane: .right, row: row) {
+                container?.scroll(toRow: self.row(forLine: src.line, side: src.side), fraction: 0.5, animated: false)
+            }
+        }
+        draggingMinimap = (y, scrollOrigin.y)
+        invalidate(.scroll)
+    }
+
+    /// The block follows the pointer, over the whole file from one end of the minimap to the other.
+    private func dragMinimap(to y: CGFloat) {
+        guard let from = draggingMinimap else { return }
+        let travel = minimapPlace(resolveScroll()).travel
+        guard travel > 0 else { return }
+        let furthest = max(0, CGFloat(scrollUnits) * codeFont.lineHeight + bottomPadding - bounds.height)
+        container?.scroll(toY: from.scroll + (y - from.y) / travel * furthest, animated: false)
+    }
+
     /// Points per row on the overview ruler.
     private var rulerScale: CGFloat {
         let total = CGFloat(scrollUnits) + bottomPadding / codeFont.lineHeight
@@ -3434,7 +3600,7 @@ final class CodeCanvasView: NSView {
 
     /// The fold whose bar is under a point, if one is.
     func foldHit(at point: CGPoint) -> Int? {
-        guard let wrap, !wrap.folds.isEmpty, point.x >= 0, point.x < bounds.width - rulerWidth,
+        guard let wrap, !wrap.folds.isEmpty, point.x >= 0, point.x < bounds.width - edgeWidth,
               dividerRect?.contains(point) != true else { return nil }
         let side = pane(at: point)
         let scroll = resolveScroll()
@@ -3522,6 +3688,10 @@ final class CodeCanvasView: NSView {
             scrollRuler(to: point)
             return
         }
+        if minimapRect?.contains(point) == true {
+            pressMinimap(at: point.y)
+            return
+        }
         if let hunk = tickHit(at: point) {
             pressedTick = hunk
             return
@@ -3598,6 +3768,10 @@ final class CodeCanvasView: NSView {
             scrollRuler(to: point)
             return
         }
+        if draggingMinimap != nil {
+            dragMinimap(to: point.y)
+            return
+        }
         if let grab = draggingDivider {
             splitFraction = splitFraction(endingLeftAt: point.x - grab)
             ResizeAxis.columns.cursor.set()
@@ -3616,6 +3790,11 @@ final class CodeCanvasView: NSView {
 
     func handleMouseUp(_ event: NSEvent) {
         draggingRuler = false
+        if draggingMinimap != nil {
+            draggingMinimap = nil
+            invalidate(.scroll)
+            return
+        }
         if draggingSideways != nil {
             draggingSideways = nil
             invalidate(.scroll)

@@ -62,6 +62,9 @@ pub struct CTParagraphStyleSetting {
 
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCGImageAlphaPremultipliedLast: u32 = 1;
+pub const kCGImageAlphaNoneSkipFirst: u32 = 6;
+pub const kCGBitmapByteOrder32Little: u32 = 2 << 12;
+pub const kCGInterpolationNone: i32 = 1;
 pub const kCGBitmapByteOrderDefault: u32 = 0;
 pub const kCTParagraphStyleSpecifierTabStops: u32 = 4;
 pub const kCTParagraphStyleSpecifierDefaultTabInterval: u32 = 5;
@@ -164,6 +167,21 @@ extern "C" {
     pub fn CGContextSetAllowsFontSmoothing(ctx: CFTypeRef, v: bool);
     pub fn CGContextSetShouldAntialias(ctx: CFTypeRef, v: bool);
     pub fn CGContextDrawImage(ctx: CFTypeRef, r: CGRect, image: CFTypeRef);
+    pub fn CGContextSetInterpolationQuality(ctx: CFTypeRef, quality: i32);
+    pub fn CGDataProviderCreateWithCFData(data: CFTypeRef) -> CFTypeRef;
+    pub fn CGImageCreate(
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bits_per_pixel: usize,
+        bytes_per_row: usize,
+        space: CFTypeRef,
+        info: u32,
+        provider: CFTypeRef,
+        decode: *const f64,
+        interpolate: bool,
+        intent: i32,
+    ) -> CFTypeRef;
     pub fn CGImageGetWidth(image: CFTypeRef) -> usize;
     pub fn CGImageGetHeight(image: CFTypeRef) -> usize;
 }

@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use diffcode_ui::geom::{Color, Point, Rect, Size};
 use diffcode_ui::paint::{
-    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, PathCmd, Placement, Painter, TextLayout,
+    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, PathCmd, Placement, Painter, Pixels, TextLayout,
     TextRequest, VectorPath, Weight,
 };
 use ffi::*;
@@ -699,6 +699,31 @@ impl Painter for MacPainter<'_> {
         unsafe {
             CGContextSaveGState(self.ctx.ptr());
             // Images draw bottom-up; flip locally.
+            CGContextTranslateCTM(self.ctx.ptr(), rect.x as f64, rect.bottom() as f64);
+            CGContextScaleCTM(self.ctx.ptr(), 1.0, -1.0);
+            CGContextDrawImage(self.ctx.ptr(), CGRect::new(0.0, 0.0, rect.w as f64, rect.h as f64), img.ptr());
+            CGContextRestoreGState(self.ctx.ptr());
+        }
+    }
+
+    fn pixels(&mut self, pixels: &Pixels, rect: Rect) {
+        let bytes: Vec<u8> = pixels.data.iter().flat_map(|p| p.to_le_bytes()).collect();
+        if bytes.is_empty() {
+            return;
+        }
+        unsafe {
+            let data = Cf(CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as CFIndex));
+            let provider = Cf(CGDataProviderCreateWithCFData(data.ptr()));
+            let space = Cf(CGColorSpaceCreateDeviceRGB());
+            let (w, h) = (pixels.width as usize, pixels.height as usize);
+            let info = kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little;
+            let img = CGImageCreate(w, h, 8, 32, w * 4, space.ptr(), info, provider.ptr(), std::ptr::null(), false, 0);
+            if img.is_null() {
+                return;
+            }
+            let img = Cf(img);
+            CGContextSaveGState(self.ctx.ptr());
+            CGContextSetInterpolationQuality(self.ctx.ptr(), kCGInterpolationNone);
             CGContextTranslateCTM(self.ctx.ptr(), rect.x as f64, rect.bottom() as f64);
             CGContextScaleCTM(self.ctx.ptr(), 1.0, -1.0);
             CGContextDrawImage(self.ctx.ptr(), CGRect::new(0.0, 0.0, rect.w as f64, rect.h as f64), img.ptr());

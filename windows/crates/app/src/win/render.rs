@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use diffcode_ui::geom::{Color, Point, Rect, Size};
 use diffcode_ui::paint::{
-    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, PathCmd, Placement, Painter, TextLayout,
+    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, PathCmd, Placement, Painter, Pixels, TextLayout,
     TextRequest, VectorPath,
 };
 use windows::core::{Interface, BOOL, HSTRING, PCWSTR};
@@ -758,6 +758,8 @@ pub struct DxPainter {
     brushes: HashMap<u32, ID2D1SolidColorBrush>,
     bitmaps: HashMap<u64, ID2D1Bitmap>,
     small_bitmaps: HashMap<u64, ID2D1Bitmap>,
+    /// Pictures made of pixels by the interface (`Pixels`), by their id: the version each bitmap shows.
+    pixels: HashMap<u64, (u64, ID2D1Bitmap)>,
     round: Option<ID2D1StrokeStyle>,
     dashes: HashMap<u32, ID2D1StrokeStyle>,
     scale: f32,
@@ -805,6 +807,7 @@ impl DxPainter {
             brushes: HashMap::new(),
             bitmaps: HashMap::new(),
             small_bitmaps: HashMap::new(),
+            pixels: HashMap::new(),
             round,
             dashes: HashMap::new(),
             scale: 1.0,
@@ -872,6 +875,7 @@ impl DxPainter {
                     self.brushes.clear();
                     self.bitmaps.clear();
                     self.small_bitmaps.clear();
+                    self.pixels.clear();
                 }
             }
         }
@@ -883,6 +887,7 @@ impl DxPainter {
         self.brushes.clear();
         self.bitmaps.clear();
         self.small_bitmaps.clear();
+        self.pixels.clear();
         self.generation = next_generation();
     }
 
@@ -1052,6 +1057,44 @@ impl Painter for DxPainter {
         let Some(bitmap) = self.bitmap(image) else { return };
         if let Some(t) = self.rt() {
             unsafe { t.DrawBitmap(&bitmap, Some(&rf(rect)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) }
+        }
+    }
+
+    fn pixels(&mut self, pixels: &Pixels, rect: Rect) {
+        if pixels.data.is_empty() || pixels.data.len() != pixels.width as usize * pixels.height as usize {
+            return;
+        }
+        let (data, stride) = (pixels.data.as_ptr().cast::<core::ffi::c_void>(), pixels.width * 4);
+        let kept = self.pixels.get(&pixels.id).cloned();
+        let bitmap = match kept {
+            Some((version, bitmap)) if version == pixels.version => bitmap,
+            kept => {
+                let same_size = kept.map(|(_, bitmap)| bitmap).filter(|b| {
+                    let size = unsafe { b.GetPixelSize() };
+                    (size.width, size.height) == (pixels.width, pixels.height)
+                });
+                let made = match same_size {
+                    Some(bitmap) => unsafe { bitmap.CopyFromMemory(None, data, stride) }.ok().map(|()| bitmap),
+                    None => self.target().and_then(|t| {
+                        let properties = D2D1_BITMAP_PROPERTIES {
+                            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                            dpiX: 96.0,
+                            dpiY: 96.0,
+                        };
+                        unsafe { t.CreateBitmap(D2D_SIZE_U { width: pixels.width, height: pixels.height }, Some(data), stride, &properties) }.ok()
+                    }),
+                };
+                let Some(made) = made else { return };
+                // One for each canvas that shows a minimap; those of closed ones go when there are too many.
+                if self.pixels.len() > 8 {
+                    self.pixels.clear();
+                }
+                self.pixels.insert(pixels.id, (pixels.version, made.clone()));
+                made
+            }
+        };
+        if let Some(t) = self.rt() {
+            unsafe { t.DrawBitmap(&bitmap, Some(&rf(rect)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None) }
         }
     }
 

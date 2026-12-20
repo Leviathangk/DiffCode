@@ -219,6 +219,8 @@ final class Settings {
     var confirmCommitPush: Bool
     /// The code view's scroll bar drawn wide and strong, as VS Code draws it, so it is easy to find and to grab.
     var prominentScrollbars: Bool
+    /// The file in miniature beside the code (#126).
+    var showMinimap: Bool
     /// The editor F4 opens the file in, at the line; nil until one is chosen.
     var editor: ExternalEditor?
     /// The AI tool that writes commit messages and reviews commits (#35), a command line such as `claude -p`; nil
@@ -326,6 +328,7 @@ final class Settings {
         useStagingArea = defaults.bool(forKey: "useStagingArea")
         confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
         prominentScrollbars = defaults.bool(forKey: "prominentScrollbars")
+        showMinimap = defaults.bool(forKey: "showMinimap")
         let autoFetch = defaults.object(forKey: "autoFetchMinutes") as? Int ?? 10
         autoFetchMinutes = Self.autoFetchChoices.contains(autoFetch) ? autoFetch : 10
         let depth = defaults.object(forKey: "scanDepth") as? Int ?? Self.defaultScanDepth
@@ -406,6 +409,7 @@ final class Settings {
         defaults.set(useStagingArea, forKey: "useStagingArea")
         defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")
+        defaults.set(showMinimap, forKey: "showMinimap")
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(scanDepth, forKey: "scanDepth")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key

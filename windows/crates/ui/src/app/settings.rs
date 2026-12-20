@@ -417,6 +417,8 @@ pub struct Settings {
     pub scan_depth: u32,
     /// Scroll bars drawn wide and strong, as VS Code draws them, so they are easy to find and to grab.
     pub prominent_scrollbars: bool,
+    /// The file in miniature beside the code (#126).
+    pub show_minimap: bool,
     /// Turning the wheel on past the end of a diff moves to the next or previous file (PR #50); off, it just stops.
     pub scroll_into_next_file: bool,
     /// What was last typed to add a repository over SSH (#13): `me@server:/srv/app`.
@@ -577,6 +579,7 @@ impl Default for Settings {
             auto_fetch_minutes: 10,
             scan_depth: DEFAULT_SCAN_DEPTH,
             prominent_scrollbars: false,
+            show_minimap: false,
             scroll_into_next_file: false,
             last_ssh_location: None,
             single_repository: false,
@@ -741,6 +744,7 @@ impl Settings {
         s.terminal_shell = name("terminalShell");
         s.tree_open_app = name("treeOpenApp").map(PathBuf::from);
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
+        s.show_minimap = b("showMinimap").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
@@ -901,6 +905,7 @@ impl Settings {
             put("terminalShell", shell.clone());
         }
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
+        put("showMinimap", self.show_minimap.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         if let Some(tabs) = &self.terminal_tabs {
@@ -1312,6 +1317,15 @@ mod tests {
         assert!(!app.settings.prominent_scrollbars);
         app.set_prominent_scrollbars(true);
         assert!(Settings::load(&dir.path().join("settings.ini")).prominent_scrollbars);
+    }
+
+    #[test]
+    fn the_minimap_is_off_by_default_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::App::new(Settings::load(&dir.path().join("settings.ini")));
+        assert!(!app.settings.show_minimap);
+        app.toggle_minimap();
+        assert!(Settings::load(&dir.path().join("settings.ini")).show_minimap);
     }
 
     #[test]

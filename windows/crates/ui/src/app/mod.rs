@@ -433,6 +433,7 @@ impl App {
         viewer.unified = settings.unified;
         viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
+        viewer.canvas.set_shows_minimap(settings.show_minimap);
         viewer.canvas.set_fold_context(settings.fold_context);
         viewer.canvas.set_folds_unchanged(settings.fold_unchanged);
         viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
@@ -2390,6 +2391,13 @@ impl App {
         self.settings.wrap_lines = !self.settings.wrap_lines;
         self.settings.save();
         self.viewer.canvas.set_wraps_lines(self.settings.wrap_lines);
+    }
+
+    /// Shows or hides the file in miniature beside the code (#126).
+    pub fn toggle_minimap(&mut self) {
+        self.settings.show_minimap = !self.settings.show_minimap;
+        self.settings.save();
+        self.viewer.canvas.set_shows_minimap(self.settings.show_minimap);
     }
 
     /// Folds unchanged code away, or shows it all again (#22); the line being looked at stays in view.

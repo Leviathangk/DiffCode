@@ -292,6 +292,17 @@ impl ImageSource {
     }
 }
 
+/// A picture made of pixels here, that changes as it is drawn (the minimap): painters keep the last one of each `id`
+/// and make it again when `version` is another. Opaque, 0xAARRGGBB, row by row from the top.
+#[derive(Clone, Debug, Default)]
+pub struct Pixels {
+    pub id: u64,
+    pub version: u64,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u32>,
+}
+
 // MARK: - Backend
 
 /// Mouse cursor shapes the interface asks for.
@@ -339,6 +350,10 @@ pub trait Painter {
     fn image_round(&mut self, image: &ImageSource, rect: Rect, radius: f32) {
         let _ = radius;
         self.image(image, rect);
+    }
+    /// Pixels made here, one for one where `rect` is as many device pixels.
+    fn pixels(&mut self, pixels: &Pixels, rect: Rect) {
+        let _ = (pixels, rect);
     }
     /// A soft drop shadow under a rounded rectangle (popups, menus).
     fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color);

@@ -1147,6 +1147,7 @@ enum DebugHooks {
                 let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
                 FileHandle.standardError.write(Data("  dividers: \(lines) key=\(key)\n".utf8))
             }
+        case "minimap": if store.settings.showMinimap != (argument != "off") { store.viewer.toggleMinimap() } // "minimap:on|off" (#126)
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
         case "foldlines": if store.settings.foldUnchanged != (argument != "off") { store.viewer.toggleFolding() } // "foldlines:on|off" (#22)
         case "foldcontext":

@@ -172,6 +172,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.wrapsLines = settings.wrapLines
         container.canvas.foldContext = settings.foldContext
         container.canvas.prominentScrollbar = settings.prominentScrollbars
+        container.canvas.showsMinimap = settings.showMinimap
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
@@ -572,6 +573,13 @@ final class ViewerModel: CodeCanvasDelegate {
         change(container.canvas)
         container.updateDocumentSize()
         container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+    }
+
+    /// Shows or hides the file in miniature beside the code (#126).
+    func toggleMinimap() {
+        settings.showMinimap.toggle()
+        settings.save()
+        container?.canvas.showsMinimap = settings.showMinimap
     }
 
     /// Settings → Scroll bars: prominent, as VS Code draws them, or the standard thin ones.

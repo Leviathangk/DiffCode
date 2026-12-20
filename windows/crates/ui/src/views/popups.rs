@@ -1342,6 +1342,15 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     app.set_prominent_scrollbars(i == 1);
                 }
 
+                let r = row(ui, &mut y, &l("Minimap", "代码缩略图"));
+                let titles = vec![l("Off", "关"), l("On", "开")];
+                let current = usize::from(app.settings.show_minimap);
+                if let Some(i) = segmented(ui, Id::new("set-minimap"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    if (i == 1) != app.settings.show_minimap {
+                        app.toggle_minimap();
+                    }
+                }
+
                 let r = row(ui, &mut y, &l("Scroll into the next file", "滚到底时打开下一个文件"));
                 let titles = vec![l("Off", "关"), l("On", "开")];
                 let current = usize::from(app.settings.scroll_into_next_file);

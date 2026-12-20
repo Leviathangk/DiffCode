@@ -14,6 +14,7 @@
 
 mod edit;
 mod fold;
+mod minimap;
 pub mod overscroll;
 mod wrap;
 
@@ -155,6 +156,8 @@ impl CodeFont {
 enum Drag {
     None,
     Ruler,
+    /// The minimap's block, taken at this height with the code scrolled this far.
+    Minimap { y: f32, origin: f32 },
     Select,
     HScroll { grab: f32 },
     /// The line between the sides, grabbed this far right of where the left side ends.
@@ -290,6 +293,9 @@ pub struct CodeCanvas {
     wrap_anchor: Option<(usize, f32)>,
     /// How much of the room the two sides share the left one takes, side by side.
     split: f32,
+    /// The file in miniature beside the ruler (#126).
+    shows_minimap: bool,
+    minimap: minimap::Minimap,
     /// Unchanged code more than `fold_context` lines from a change is folded away behind a bar that unfolds it (#22).
     folds_unchanged: bool,
     fold_context: usize,
@@ -372,6 +378,8 @@ impl CodeCanvas {
             pending_scroll: None,
             wrap_anchor: None,
             split: 0.5,
+            shows_minimap: false,
+            minimap: minimap::Minimap::default(),
             folds_unchanged: false,
             fold_context: 3,
             fold_expansions: Vec::new(),
@@ -633,6 +641,15 @@ impl CodeCanvas {
         }
     }
 
+    /// What is kept at the right edge, beside the code: the ruler, and the minimap when it shows.
+    fn edge(&self) -> f32 {
+        self.edge_in(self.bounds.w)
+    }
+
+    fn edge_in(&self, width: f32) -> f32 {
+        RULER + self.minimap_width_in(width)
+    }
+
     /// Each side keeps room for its line numbers and a few characters.
     fn pane_width(&self) -> f32 {
         self.pane_width_in(self.bounds.w)
@@ -640,7 +657,7 @@ impl CodeCanvas {
 
     /// Where the left side ends in a canvas `width` wide, side by side: the titles above the sides follow it.
     pub fn pane_width_in(&self, width: f32) -> f32 {
-        let room = (width - RULER - CONNECTOR).max(0.0);
+        let room = (width - self.edge_in(width) - CONNECTOR).max(0.0);
         let least = (room / 2.0).floor().min(self.gutter_width() + 80.0);
         (room * self.split).max(least).min(room - least).floor()
     }
@@ -653,7 +670,7 @@ impl CodeCanvas {
 
     /// The share of the room that puts the line between the sides at `x` (where the left side ends).
     fn split_ending_left_at(&self, x: f32) -> f32 {
-        let room = self.bounds.w - RULER - CONNECTOR;
+        let room = self.bounds.w - self.edge() - CONNECTOR;
         if room <= 0.0 {
             0.5
         } else {
@@ -689,6 +706,7 @@ impl CodeCanvas {
     fn text_rect(&self, pane: Side) -> Rect {
         let run = if self.shows_run { RUN_ROOM } else { 0.0 };
         let (w, h, g, a) = (self.bounds.w, self.bounds.h, self.gutter_width(), self.annotation_width() + run);
+        let edge = self.edge();
         match self.mode() {
             Mode::SideBySide => {
                 let half = self.pane_width();
@@ -696,28 +714,28 @@ impl CodeCanvas {
                     Rect::new(0.0, 0.0, (half - g).max(0.0), h)
                 } else {
                     let x = half + CONNECTOR + a + g;
-                    Rect::new(x, 0.0, (w - RULER - x).max(0.0), h)
+                    Rect::new(x, 0.0, (w - edge - x).max(0.0), h)
                 }
             }
             Mode::Unified => {
                 let x = a + self.unified_gutter_width();
-                Rect::new(x, 0.0, (w - RULER - x).max(0.0), h)
+                Rect::new(x, 0.0, (w - edge - x).max(0.0), h)
             }
-            Mode::Single => Rect::new(a + g, 0.0, (w - RULER - a - g).max(0.0), h),
+            Mode::Single => Rect::new(a + g, 0.0, (w - edge - a - g).max(0.0), h),
         }
     }
 
     /// A pane including its gutter, relative to the canvas.
     fn band_rect(&self, pane: Side) -> Rect {
-        let (w, h) = (self.bounds.w, self.bounds.h);
+        let (w, h, edge) = (self.bounds.w, self.bounds.h, self.edge());
         if self.mode() != Mode::SideBySide {
-            return Rect::new(0.0, 0.0, (w - RULER).max(0.0), h);
+            return Rect::new(0.0, 0.0, (w - edge).max(0.0), h);
         }
         let half = self.pane_width();
         if pane == Side::Left {
             Rect::new(0.0, 0.0, half, h)
         } else {
-            Rect::new(half + CONNECTOR, 0.0, (w - RULER - half - CONNECTOR).max(0.0), h)
+            Rect::new(half + CONNECTOR, 0.0, (w - edge - half - CONNECTOR).max(0.0), h)
         }
     }
 
@@ -1365,7 +1383,7 @@ impl CodeCanvas {
     /// The fold whose bar is under a point (relative to the canvas), if one is.
     fn fold_hit(&self, p: Point) -> Option<usize> {
         let w = self.wrapping().filter(|w| !w.folds().is_empty())?;
-        if p.x < 0.0 || p.x >= self.bounds.w - RULER || self.divider_rect().is_some_and(|d| d.contains(p)) {
+        if p.x < 0.0 || p.x >= self.bounds.w - self.edge() || self.divider_rect().is_some_and(|d| d.contains(p)) {
             return None;
         }
         if self.max_x() > 0.0 && p.y >= self.bounds.h - HSCROLL {
@@ -1379,7 +1397,7 @@ impl CodeCanvas {
 
     /// The fold arrow under a point (relative to the canvas), if there is one there: its pane and row.
     fn arrow_hit(&self, p: Point) -> Option<(Side, usize)> {
-        if !self.is_text() || p.y < 0.0 || p.y >= self.bounds.h || p.x < 0.0 || p.x >= self.bounds.w - RULER {
+        if !self.is_text() || p.y < 0.0 || p.y >= self.bounds.h || p.x < 0.0 || p.x >= self.bounds.w - self.edge() {
             return None;
         }
         if self.max_x() > 0.0 && p.y >= self.bounds.h - HSCROLL {
@@ -1438,7 +1456,7 @@ impl CodeCanvas {
     }
 
     fn run_hit(&self, p: Point) -> bool {
-        p.y >= 0.0 && p.y < self.bounds.h && p.x >= 0.0 && p.x < self.bounds.w - RULER && self.run_rect().is_some_and(|r| r.contains(p))
+        p.y >= 0.0 && p.y < self.bounds.h && p.x >= 0.0 && p.x < self.bounds.w - self.edge() && self.run_rect().is_some_and(|r| r.contains(p))
     }
 
     /// ▶, over the square that lights up under the pointer.
@@ -1930,7 +1948,7 @@ impl CodeCanvas {
     /// The change shown at `p` (relative to the canvas), if there is one there.
     fn hunk_at(&self, p: Point) -> Option<usize> {
         let doc = self.doc.as_ref()?;
-        if !matches!(doc.content, Content::Text) || p.x >= self.bounds.w - RULER {
+        if !matches!(doc.content, Content::Text) || p.x >= self.bounds.w - self.edge() {
             return None;
         }
         if let Some(h) = self.revert_hit(p).or(self.tick_hit(p)) {
@@ -2109,8 +2127,8 @@ impl CodeCanvas {
                         if reverts && ticks { pw + 4.0 } else { pw + (CONNECTOR - boxs) / 2.0 },
                     )
                 } else {
-                    let x = self.bounds.w - RULER - size - 10.0;
-                    (x, if reverts { x - boxs - 6.0 } else { self.bounds.w - RULER - boxs - 10.0 })
+                    let x = self.bounds.w - self.edge() - size - 10.0;
+                    (x, if reverts { x - boxs - 6.0 } else { self.bounds.w - self.edge() - boxs - 10.0 })
                 };
                 let (x, tick_x) = (x.round(), tick_x.round());
                 let mut index = if mode == Mode::SideBySide {
@@ -2170,7 +2188,7 @@ impl CodeCanvas {
             // Three buttons on each conflict's `<<<<<<<` line, at the right edge.
             if !self.conflicts.is_empty() && (mode != Mode::Single || doc.is_plain_file) {
                 let font = Font::ui((self.font().font.size - 1.0).clamp(10.0, 13.0)).weight(Weight::Semibold);
-                let right = self.bounds.w - RULER - 10.0;
+                let right = self.bounds.w - self.edge() - 10.0;
                 for (index, block) in self.conflicts.iter().enumerate() {
                     let row = if mode == Mode::Unified { doc.unified_row_of_line(block.start, Side::Right) } else { block.start };
                     let top = self.row_y(Side::Right, row) - scroll.right;
@@ -2384,7 +2402,7 @@ impl CodeCanvas {
             let in_annotations = self.annotation_width() > 0.0
                 && mouse.x >= self.annotation_x()
                 && mouse.x < self.annotation_x() + self.annotation_width();
-            let over_ruler = mouse.x >= self.bounds.w - RULER;
+            let over_ruler = mouse.x >= self.bounds.w - self.edge();
             let over_hscroll = self.max_x() > 0.0 && mouse.y >= self.bounds.h - HSCROLL;
             if self.hovered_revert.is_some()
                 || self.hovered_tick.is_some()
@@ -2449,6 +2467,10 @@ impl CodeCanvas {
             if mouse.x >= self.bounds.w - RULER {
                 self.drag = Drag::Ruler;
                 self.scroll_ruler(mouse.y);
+                return;
+            }
+            if self.minimap_rect().is_some_and(|m| m.contains(mouse)) {
+                self.press_minimap(mouse.y);
                 return;
             }
             if self.max_x() > 0.0 && mouse.y >= self.bounds.h - HSCROLL {
@@ -2535,6 +2557,7 @@ impl CodeCanvas {
         if r.dragging {
             match self.drag {
                 Drag::Ruler => self.scroll_ruler(mouse.y),
+                Drag::Minimap { .. } => self.drag_minimap(mouse.y),
                 Drag::HScroll { .. } => self.drag_hscroll(mouse.x),
                 Drag::Divider { grab } => {
                     self.set_split(self.split_ending_left_at(mouse.x - grab));
@@ -2619,7 +2642,7 @@ impl CodeCanvas {
 
     /// The horizontal scrollbar's thumb and track, relative to the canvas.
     fn hscroll_thumb(&self) -> (Rect, Rect) {
-        let track = Rect::new(0.0, self.bounds.h - HSCROLL, self.bounds.w - RULER, HSCROLL);
+        let track = Rect::new(0.0, self.bounds.h - HSCROLL, self.bounds.w - self.edge(), HSCROLL);
         let max = self.max_x();
         let view = self.text_rect(Side::Right).w.max(1.0);
         let total = view + max;
@@ -2653,6 +2676,7 @@ impl CodeCanvas {
         if mode == Mode::SideBySide {
             self.draw_connectors(ui, scroll, c);
         }
+        self.draw_minimap(ui, scroll, c);
         self.draw_ruler(ui, scroll, c);
         self.draw_buttons(ui, c);
         if self.max_x() > 0.0 {

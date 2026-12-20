@@ -246,6 +246,7 @@ extension AppStore {
             AppCommand(id: "view.unfoldAll", title: L("Expand All Blocks", "全部展开"), symbol: "chevron.down.2", group: .view,
                        key: "=", modifiers: [.command, .shift], isEnabled: { viewer.canFoldCode }) { viewer.unfoldAllBlocks() },
             AppCommand(id: "view.wrap", title: L("Soft-Wrap Lines", "自动换行"), symbol: "arrow.turn.down.left", group: .view) { viewer.toggleWrap() },
+            AppCommand(id: "view.minimap", title: L("Show or Hide the Minimap", "显示 / 隐藏代码缩略图"), symbol: "sidebar.right", group: .view) { viewer.toggleMinimap() },
             AppCommand(id: "view.markdown", title: L("Switch Markdown View: Rendered / Side by Side / Source", "切换 Markdown 视图：渲染 / 并排 / 源码"),
                        symbol: "doc.richtext", group: .view, key: "m", modifiers: [.command, .shift],
                        isEnabled: { viewer.markdownMode != nil }) { viewer.cycleMarkdownMode() },

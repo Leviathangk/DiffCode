@@ -301,6 +301,7 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         )
         .key(Char('m'), CTRL_SHIFT),
         Command::new("view.wrap", l("Soft-Wrap Lines", "自动换行"), Icon::TextWrap, View, |a| a.toggle_wrap()),
+        Command::new("view.minimap", l("Show or Hide the Minimap", "显示 / 隐藏代码缩略图"), Icon::DocumentText, View, |a| a.toggle_minimap()),
         Command::new("view.fold", l("Collapse Unchanged Lines", "折叠未变更的行"), Icon::ArrowMinimizeVertical, View, |a| a.toggle_folding()),
         // Blocks of code (#114), with the IDE's keys. Where Shift+= types "+" and Shift+- "_" (Linux), those come too,
         // and so does the keypad's plus.

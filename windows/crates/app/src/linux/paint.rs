@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use diffcode_ui::geom::{Color, Point, Rect, Size};
 use diffcode_ui::paint::{
-    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, Painter, PathCmd, Placement, TextLayout,
+    Backend, Caret, Font, FontKind, FontMetrics, ImageSource, Overflow, Painter, Pixels, PathCmd, Placement, TextLayout,
     TextRequest, VectorPath, Weight,
 };
 use gtk::cairo;
@@ -31,6 +31,8 @@ pub struct LinuxBackend {
     context: pango::Context,
     fonts: RefCell<HashMap<Font, FontEntry>>,
     images: RefCell<HashMap<u64, Option<Rc<Image>>>>,
+    /// Pictures made of pixels by the interface (`Pixels`), by their id: the version each surface shows.
+    pixels: RefCell<HashMap<u64, (u64, cairo::ImageSurface)>>,
     /// The families picked in Settings for code and for terminals; None: the default monospace face.
     families: RefCell<(Option<String>, Option<String>)>,
     default_mono: String,
@@ -98,6 +100,7 @@ impl LinuxBackend {
             context,
             fonts: RefCell::new(HashMap::new()),
             images: RefCell::new(HashMap::new()),
+            pixels: RefCell::new(HashMap::new()),
             families: RefCell::new((None, None)),
             default_mono,
             mono_families: mono,
@@ -699,6 +702,36 @@ impl Painter for LinuxPainter<'_> {
         self.cr.translate(rect.x as f64, rect.y as f64);
         self.cr.scale(rect.w as f64 / w, rect.h as f64 / h);
         self.cr.set_source_surface(&img.surface, 0.0, 0.0).ok();
+        self.cr.paint().ok();
+        self.cr.restore().ok();
+    }
+
+    fn pixels(&mut self, pixels: &Pixels, rect: Rect) {
+        let (w, h) = (pixels.width as i32, pixels.height as i32);
+        if pixels.data.is_empty() || pixels.data.len() != pixels.width as usize * pixels.height as usize {
+            return;
+        }
+        let kept = self.backend.pixels.borrow().get(&pixels.id).filter(|(version, _)| *version == pixels.version).map(|(_, s)| s.clone());
+        let surface = match kept {
+            Some(surface) => surface,
+            None => {
+                let data: Vec<u8> = pixels.data.iter().flat_map(|p| p.to_ne_bytes()).collect();
+                let Ok(made) = cairo::ImageSurface::create_for_data(data, cairo::Format::Rgb24, w, h, w * 4) else { return };
+                let mut all = self.backend.pixels.borrow_mut();
+                // One for each canvas that shows a minimap; those of closed ones go when there are too many.
+                if all.len() > 8 {
+                    all.clear();
+                }
+                all.insert(pixels.id, (pixels.version, made.clone()));
+                made
+            }
+        };
+        self.cr.save().ok();
+        self.cr.translate(rect.x as f64, rect.y as f64);
+        self.cr.scale(rect.w as f64 / w as f64, rect.h as f64 / h as f64);
+        let pattern = cairo::SurfacePattern::create(&surface);
+        pattern.set_filter(cairo::Filter::Nearest);
+        self.cr.set_source(&pattern).ok();
         self.cr.paint().ok();
         self.cr.restore().ok();
     }
