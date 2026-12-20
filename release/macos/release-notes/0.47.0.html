@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.47.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.47.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>在文件树里选中几个文件。</b>按住 ⌘（Windows 和 Linux 上是 Ctrl）点、按住 ⇧ 点、⇧ 加方向键，或 ⌘A。右键其中一个，可以一起复制路径、插入终端、删除，也可以一起拖到别的文件夹或别的应用里。一起移动或删除的，撤销一次就全部恢复；按 Esc 回到只选一个。</li>
+  <li><b>「复制路径」和「复制相对路径」。</b>「复制路径」现在复制完整路径，和其他编辑器一样；旁边新增的「复制相对路径」复制从仓库文件夹算起的路径。快捷键 ⇧⌘C（Ctrl+Shift+C）和以前一样，复制相对路径。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>通过 SSH 打开 Windows 电脑上的仓库，那台电脑的 Git 低于 2.50。</b>刷新可能卡住，那台电脑的一个 CPU 核心一直被占满：这些版本自带的 Git Bash 在连接空闲几秒后会卡死。DiffCode 现在不再让连接空等，用完就关。那台电脑上的 Git for Windows 升级到 2.50 或更新版本后，连接会一直保持，刷新更快。</li>
+  <li><b>Windows 和 Linux 上文件树里的 Delete 键。</b>现在和右键菜单里的「删除」一样，任何文件或文件夹都能删；以前只对新增的文件有效。</li>
+  <li><b>写提交说明时模型名填错。</b>用 DeepSeek 时，✨ 现在会直接说明这个服务没有这个模型，而不是只说服务返回了错误。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Pick several files in the file tree.</b> ⌘-click (Ctrl-click on Windows and Linux), ⇧-click, ⇧ with the arrow keys, or ⌘A. Right-click one of them to copy all their paths, type them into the terminal or delete them, or drag them together into another folder or another app. Moving or deleting several is one step to undo, and Esc goes back to one.</li>
+  <li><b>Copy Path and Copy Relative Path.</b> Copy Path now copies the whole path, as other editors do, and Copy Relative Path beside it copies the path from the repository's folder. ⇧⌘C (Ctrl+Shift+C) copies the relative one, as it always did.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>Repositories on Windows computers with Git older than 2.50, over SSH.</b> Refreshing could stop, with a processor core busy on that computer: the Git Bash of those versions hangs when a connection waits a few seconds. DiffCode now closes the connection instead of leaving it waiting. With Git for Windows 2.50 or later there, the connection stays open and refreshing is faster.</li>
+  <li><b>The Delete key in the file tree on Windows and Linux.</b> It deletes any file or folder, as Delete in the menu does; it only worked for new files.</li>
+  <li><b>A wrong model name for commit messages.</b> With DeepSeek, ✨ now says that the service has no such model, instead of only that it answered with an error.</li>
+</ul>
+</body>
+</html>
