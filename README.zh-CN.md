@@ -94,6 +94,12 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 
 **[下载 DiffCode](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg)**（经过 Apple 签名和公证，会自动更新），打开安装包按提示安装即可。官网：[ihou.github.io/DiffCode](https://ihou.github.io/DiffCode/zh/)。
 
+也可以用 [Homebrew](https://brew.sh/zh-cn/) 安装，Apple Silicon 和 Intel 的 Mac 都是这一条，还会顺便链接好 `dif` 和 `diffcode` 命令：
+
+```bash
+brew install --cask diffcode
+```
+
 需要 macOS 14 Sonoma 及以上。上面的安装包适用于 Apple Silicon 的 Mac；Intel 处理器的 Mac 请改下 [`DiffCode-Intel.pkg`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg)（苹果菜单 →「关于本机」可以看到是哪种）。想在终端里打开仓库，先链接一次 `dif` 命令：
 
 ```bash

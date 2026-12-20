@@ -95,7 +95,13 @@ The repositories in the screenshots are made up for the purpose.
 
 **[Download DiffCode](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode.pkg)** (signed and notarized by Apple, updates itself) and open the installer. The website is at [ihou.github.io/DiffCode](https://ihou.github.io/DiffCode/).
 
-It needs macOS 14 Sonoma or later. That download is for Macs with Apple Silicon; on an Intel Mac, download [`DiffCode-Intel.pkg`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg) instead (Apple menu → About This Mac shows which you have). To open repositories from the terminal, link the `dif` command once:
+Or install it with [Homebrew](https://brew.sh), on Apple Silicon and Intel alike; this links the `dif` and `diffcode` commands too:
+
+```bash
+brew install --cask diffcode
+```
+
+It needs macOS 14 Sonoma or later. The download above is for Macs with Apple Silicon; on an Intel Mac, download [`DiffCode-Intel.pkg`](https://github.com/ihou/DiffCode/releases/latest/download/DiffCode-Intel.pkg) instead (Apple menu → About This Mac shows which you have). To open repositories from the terminal, link the `dif` command once:
 
 ```bash
 sudo ln -sf /Applications/DiffCode.app/Contents/Resources/dif /usr/local/bin/dif
