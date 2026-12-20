@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.48.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.48.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>代码缩略图。</b>在「设置 › 代码视图」里打开「代码缩略图」，代码右边会多出窄窄的一条，显示整个文件的缩影，带语法颜色和改动标记。点一下就跳到那里，拖动盖在当前几行上的滑块可以快速滚动。并排时显示新版本。默认关闭。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>通过 SSH 添加的仓库里面的仓库。</b>工作区本身是一个仓库、里面还放着别的独立仓库时，里面的仓库现在会列在它下面，和本机一样，被它的 <code>.gitignore</code> 忽略的也算，子模块也会列出来。已经添加过的工作区，右键它点「刷新」就会出现。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>The file in miniature beside the code.</b> Turn on Minimap in Settings › Code View, and a narrow strip at the right of the code shows the whole file, with its syntax colours and changes. Click anywhere in it to go there, or drag the block over the lines in view to scroll quickly. Side by side it shows the new version. It is off unless you turn it on.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>Repositories inside a repository added over SSH.</b> Independent repositories in a workspace that is a repository itself are now listed below it, as they are on this computer, also when its <code>.gitignore</code> leaves them out, and so are its submodules. For a workspace you have added already, right-click it and choose Refresh.</li>
+</ul>
+</body>
+</html>
