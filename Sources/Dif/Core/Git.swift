@@ -465,23 +465,26 @@ enum Git {
     /// `repositories(for:)`, and whether the folder holds more than `most`, so some were left out.
     static func discover(for directory: URL, depth: Int = Settings.defaultScanDepth,
                          most: Int = discoveryLimit) async -> (repositories: [URL], cut: Bool) {
-        // On another computer (#13): the repository named, or the repositories in a plain folder, found by one command
-        // there; nothing is looked for inside a repository, which would cost a round trip per folder.
-        if directory.isSSH {
-            if let root = await repositoryRoot(for: directory) { return ([root], false) }
-            return (await SSH.nestedRepositories(in: directory, maxDepth: depth), false)
-        }
         var found: [URL] = []
         var seen = Set<String>()
         var cut = false
         func add(_ repository: URL) async {
-            guard !seen.contains(repository.standardizedFileURL.path) else { return }
+            let key = repository.isSSH ? repository.projectKey : repository.standardizedFileURL.path
+            guard !seen.contains(key) else { return }
             guard found.count < most else { cut = true; return }
-            seen.insert(repository.standardizedFileURL.path)
+            seen.insert(key)
             found.append(repository)
             for inner in await repositories(inside: repository) { await add(inner) }
         }
-        if let root = await chosenRepository(for: directory, depth: depth) {
+        if directory.isSSH {
+            // On another computer (#13): the repository named, or the repositories in a plain folder, found by one command
+            // there. Each with those inside it (#125), as here.
+            if let root = await repositoryRoot(for: directory) {
+                await add(root)
+            } else {
+                for repository in await SSH.nestedRepositories(in: directory, maxDepth: depth) { await add(repository) }
+            }
+        } else if let root = await chosenRepository(for: directory, depth: depth) {
             await add(root)
         } else {
             // A folder inside a repository (#111): the linked work trees in it belong to that one.
@@ -499,6 +502,7 @@ enum Git {
     /// names them. Not hidden folders git does not track, and not linked work trees, which belong to a repository
     /// rather than stand beside it.
     static func repositories(inside repository: URL) async -> [URL] {
+        if repository.isSSH { return await SSH.repositories(inside: repository) }
         let list = ["ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory"]
         async let untrackedOutput = try? run(list, in: repository)
         async let ignoredOutput = try? run(list + ["--ignored"], in: repository)

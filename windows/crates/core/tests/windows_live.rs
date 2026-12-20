@@ -58,3 +58,27 @@ fn a_workspace_there_offers_the_repositories_inside_it() {
         assert_eq!(reply.status, 0, "{repository:?}: {}", reply.error_text());
     }
 }
+
+/// A folder there that is a repository itself brings the repositories in its work tree (#125).
+///
+/// `DIF_SSH_TEST_WINDOWS_NESTED` names one (`me@server:E:/work`) with at least one repository in it, ignored or not
+/// tracked.
+#[test]
+fn a_repository_there_brings_the_repositories_inside_it() {
+    if target().is_none() {
+        return;
+    }
+    let Ok(folder) = std::env::var("DIF_SSH_TEST_WINDOWS_NESTED") else { return };
+    let Some(typed) = ssh::Typed::parse(&folder) else { panic!("not a folder: {folder}") };
+    let at = ssh::Location { target: typed.target.clone(), path: typed.path.clone() };
+    let started = std::time::Instant::now();
+    let found = diffcode_core::git::repositories_for(&at.to_path(), 3);
+    println!("{} repositories in {:?}", found.len(), started.elapsed());
+    assert!(found.len() > 1, "nothing found inside {folder}");
+    for repository in &found {
+        let at = ssh::location(repository).unwrap_or_else(|| panic!("{repository:?}"));
+        println!("  {}", at.path);
+        // Git there names the same folder, so the project it becomes is the one adding it by itself would make.
+        assert_eq!(diffcode_core::git::repository_root(repository).as_ref(), Some(repository));
+    }
+}

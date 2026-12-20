@@ -88,6 +88,8 @@ impl App {
         if let Some(existing) = self.projects.iter().find(|p| ssh::location(&p.url) == ssh::location(&root)).map(|p| p.id) {
             self.select(existing);
             self.show_toast(l("Already in the list", "已经在列表里了"));
+            // One added before may hold repositories that are not listed yet (#125).
+            self.look_inside(vec![existing]);
             return;
         }
         let id = self.install(root.clone());
@@ -98,6 +100,9 @@ impl App {
         self.persist_projects();
         let shown = ssh::display(&root);
         self.show_toast(lf!("Added {shown}", "已添加 {shown}"));
+        // The repositories inside it (#125), as for one on this computer: they come a moment later, since the network
+        // may be slow and the repository asked for is here already.
+        self.look_inside(vec![id]);
     }
 
     /// The folder the person typed, as a place there: None when it is the home folder, whose path the shell knows.
@@ -120,12 +125,15 @@ impl App {
         }
         let mut added = 0;
         let mut landed = None;
+        let mut listed = Vec::new();
         for root in inside {
             if let Some(existing) = self.projects.iter().find(|p| ssh::location(&p.url) == ssh::location(&root)).map(|p| p.id) {
                 landed = landed.or(Some(existing));
+                listed.push(existing);
                 continue;
             }
             let id = self.install(root);
+            listed.push(id);
             if let Some(p) = self.project_mut(id) {
                 p.refresh();
             }
@@ -136,6 +144,7 @@ impl App {
             self.select(id);
         }
         self.persist_projects();
+        self.look_inside(listed);
         if added == 0 {
             self.show_toast(l("Already in the list", "已经在列表里了"));
             return;

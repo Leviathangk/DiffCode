@@ -555,9 +555,17 @@ final class AppStore {
         project.refresh()
         project.lookForIcon(again: true)
         if project.gitDirectory != nil { syncWorktrees(of: project, force: true) }
+        lookInside([project])
+    }
+
+    /// Looks for repositories inside projects and lists those that are not yet, each right below the project it is in.
+    func lookInside(_ looked: [Project]) {
         Task { @MainActor in
-            let found = await Git.repositories(for: project.url, depth: self.settings.scanDepth)
-            let added = self.listInside(project, found)
+            var added = 0
+            for project in looked {
+                let found = await Git.repositories(for: project.url, depth: self.settings.scanDepth)
+                added += self.listInside(project, found)
+            }
             guard added > 0 else { return }
             self.persistProjects()
             self.showToast(added == 1 ? L("Added 1 repository found inside", "已添加新发现的 1 个子仓库")

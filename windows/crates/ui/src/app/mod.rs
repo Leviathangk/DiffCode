@@ -1113,24 +1113,27 @@ impl App {
         let thumbnailer = self.icon_thumbnailer.clone().flatten();
         let Some(p) = self.project_mut(id) else { return };
         if let Some(at) = crate::core::ssh::location(&p.url) {
-            // On another computer (#13): asked for now, so a login that failed is tried again; nothing is looked for
-            // inside it.
+            // On another computer (#13): asked for now, so a login that failed is tried again.
             crate::core::ssh::retry(&at.target);
             p.refresh();
+            self.look_inside(vec![id]);
             return;
         }
         p.refresh();
         p.look_for_icon(thumbnailer, true);
-        let url = p.url.clone();
         self.sync_worktrees(id, true);
+        self.look_inside(vec![id]);
+    }
+
+    /// Looks for repositories inside projects, in the background, and lists those that are not yet, each right below
+    /// the project it is in.
+    pub(crate) fn look_inside(&mut self, ids: Vec<ProjectId>) {
+        let projects: Vec<(ProjectId, PathBuf)> = ids.iter().filter_map(|id| Some((*id, self.project(*id)?.url.clone()))).collect();
         let depth = self.settings.scan_depth as usize;
         self.jobs.spawn(
-            {
-                let url = url.clone();
-                move || git::repositories_for(&url, depth)
-            },
-            move |app: &mut App, found: Vec<PathBuf>| {
-                let added = app.list_inside(id, &url, found);
+            move || projects.into_iter().map(|(id, url)| (id, git::repositories_for(&url, depth), url)).collect(),
+            move |app: &mut App, found: Vec<(ProjectId, Vec<PathBuf>, PathBuf)>| {
+                let added: usize = found.into_iter().map(|(id, inside, url)| app.list_inside(id, &url, inside)).sum();
                 if added == 0 {
                     return;
                 }

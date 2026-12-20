@@ -1125,6 +1125,64 @@ fn repositories_found(at: &Location, said: &str) -> Vec<PathBuf> {
     found
 }
 
+/// What `git::repositories_inside` does on this computer, asked of the shell there (#125): the folders git does not
+/// track, looked in two levels down, the ignored ones that are repositories themselves, and the submodules checked out.
+/// One command answers for the whole work tree, since a round trip for each folder would add up.
+///
+/// It prints `+` before a repository of its own and `-` before a linked work tree, whose `.git` file points into its
+/// repository's `worktrees`: one is not listed, and neither is what is inside it.
+const LOOK_INSIDE: &str = r#"say() {
+  if [ -f "$1/.git" ]; then
+    g=
+    IFS= read -r g <"$1/.git"
+    case $g in *[/\\]worktrees[/\\]*) printf '%s\n' "-$1"; return;; esac
+  elif [ ! -d "$1/.git" ]; then
+    return
+  fi
+  printf '%s\n' "+$1"
+}
+list() { git ls-files -z --others --exclude-standard --directory --no-empty-directory "$@" 2>/dev/null | tr '\000' '\n'; }
+look() { [ $# -eq 0 ] || find "$@" -maxdepth 3 -name .git -prune -print 2>/dev/null; }
+list | {
+  set --
+  while IFS= read -r f; do
+    case $f in
+      .*|*/.*) ;;
+      */) set -- "$@" "./${f%/}"; if [ $# -ge 50 ]; then look "$@"; set --; fi;;
+    esac
+  done
+  look "$@"
+} | while IFS= read -r f; do
+  f=${f#./}; f=${f%/.git}
+  case $f in .*|*/.*) ;; *) say "$f";; esac
+done
+list --ignored | while IFS= read -r f; do
+  case $f in .*|*/.*) ;; */) say "${f%/}";; esac
+done
+[ ! -f .gitmodules ] || git config -z --file .gitmodules --get-regexp '^submodule\..*\.path$' | tr '\n\000' '\t\n' | while IFS= read -r f; do
+  f=${f#*"$(printf '\t')"}; say "${f%/}"
+done
+exit 0"#;
+
+/// The independent repositories in the work tree of the one at `at`, as `git::repositories_inside` finds them here.
+pub fn repositories_inside(at: &Location) -> Vec<PathBuf> {
+    let script = format!("cd -- {} || exit 1\n{LOOK_INSIDE}", quote(&at.path));
+    match run(&at.target, &script, None) {
+        Ok(reply) if reply.status == 0 => repositories_said(at, &reply.output_text()),
+        _ => Vec::new(),
+    }
+}
+
+/// The repositories `LOOK_INSIDE` printed in `at`, without those inside another it found: they are that one's.
+fn repositories_said(at: &Location, said: &str) -> Vec<PathBuf> {
+    let folders: std::collections::BTreeSet<&str> = said.lines().filter_map(|line| line.get(1..)).collect();
+    let mut found: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix('+')).filter(|folder| !folder.is_empty()).collect();
+    found.retain(|folder| !folder.match_indices('/').any(|(end, _)| folders.contains(&folder[..end])));
+    found.sort_by(|a, b| crate::util::natural_cmp(a, b));
+    found.dedup();
+    found.into_iter().map(|folder| at.sibling(&format!("{}/{folder}", at.path.trim_end_matches('/')))).collect()
+}
+
 /// `git <args>` in `directory` there, with `env` added to git's own. Blocks.
 pub fn git(target: &Target, directory: &str, args: &[String], env: &[(String, String)], input: Option<&[u8]>) -> Result<Reply, Error> {
     let mut line = format!("cd -- {} && ", quote(directory));
@@ -1521,7 +1579,7 @@ pub(crate) mod tests {
 
         let target = Target::parse("test@stand-in-git").unwrap();
         let root = Location { target, path: local.to_string_lossy().into_owned() }.to_path();
-        // From a folder inside it: the repository's own address, and nothing looked for inside it.
+        // From a folder inside it: the repository's own address.
         assert_eq!(crate::git::repository_root(&root.join("src")), Some(root.clone()));
         assert_eq!(crate::git::repositories_for(&root.join("src"), 3), vec![root.clone()]);
         let git_directory = crate::remote::git_directory(&root).unwrap();

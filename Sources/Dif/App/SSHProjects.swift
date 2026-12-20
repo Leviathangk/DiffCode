@@ -58,6 +58,8 @@ extension AppStore {
                 if let existing = self.projects.first(where: { $0.key == url.projectKey }) {
                     self.select(existing)
                     self.showToast(L("Already in the list", "已经在列表里了"))
+                    // One added before may hold repositories that are not listed yet (#125).
+                    self.lookInside([existing])
                     return
                 }
                 let project = Project(url: url)
@@ -65,6 +67,9 @@ extension AppStore {
                 self.select(project)
                 self.persistProjects()
                 self.showToast(L("Added \(url.displayPath)", "已添加 \(url.displayPath)"))
+                // The repositories inside it (#125), as for one on this Mac: they come a moment later, since the network
+                // may be slow and the repository asked for is here already.
+                self.lookInside([project])
             } catch {
                 self.showSSHProblem(error.localizedDescription, detail: "", target: location.target)
             }
@@ -77,18 +82,22 @@ extension AppStore {
         if single == nil, !projectGroups.contains(folder.projectKey) { projectGroups.append(folder.projectKey) }
         var added = 0
         var landed: Project?
+        var listed: [Project] = []
         for root in repositories {
             if let existing = projects.first(where: { $0.key == root.projectKey }) {
                 landed = landed ?? existing
+                listed.append(existing)
                 continue
             }
             let project = Project(url: root)
             addInstalled(project)
+            listed.append(project)
             landed = landed ?? project
             added += 1
         }
         if let landed { select(landed) }
         persistProjects()
+        lookInside(listed)
         showToast(added == 0 ? L("Already in the list", "已经在列表里了")
                              : L("Added \(added) repositories in \(label)", "已添加 \(label) 里的 \(added) 个仓库"))
     }

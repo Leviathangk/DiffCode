@@ -166,6 +166,51 @@ final class SSHTests: XCTestCase {
         XCTAssertTrue(found.allSatisfy { $0.isSSH })
     }
 
+    /// #125: a workspace there that is a repository itself brings those inside it, the same ones as on this Mac.
+    func testARepositoryThereBringsTheRepositoriesInsideIt() async throws {
+        let base = URL(fileURLWithPath: root.path + "-base")
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let workspace = base.appendingPathComponent("workspace")
+        func git(_ folder: String, _ arguments: String...) throws {
+            let at = folder.isEmpty ? workspace : workspace.appendingPathComponent(folder)
+            try fm.createDirectory(at: at, withIntermediateDirectories: true)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: Git.executable)
+            process.arguments = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                                 "-c", "protocol.file.allow=always"] + arguments
+            process.currentDirectoryURL = at
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, "\(folder): git \(arguments.joined(separator: " "))")
+        }
+        // Ignored ones, one below an untracked folder, one in another, and a submodule; not those below an ignored folder
+        // that is no repository, in a hidden folder, or in a linked work tree.
+        try git("", "init", "-q", "-b", "main")
+        try Data("api/\nweb/\nnode_modules/\n".utf8).write(to: workspace.appendingPathComponent(".gitignore"))
+        try git("", "add", "-A")
+        try git("", "commit", "-q", "-m", "Workspace")
+        for folder in ["api", "api/services/core", "web", "tools/it's (new)/x y", "node_modules/package", ".cache/clone"] {
+            try git(folder, "init", "-q", "-b", "main")
+        }
+        try git("web", "commit", "-q", "--allow-empty", "-m", "Web")
+        try git("", "submodule", "--quiet", "add", workspace.appendingPathComponent("web").path, "libs/shared kit")
+        try git("", "worktree", "add", "-q", "linked", "-b", "linked")
+        try git("linked/inner", "init", "-q", "-b", "main")
+
+        let expected = ["", "/api", "/api/services/core", "/libs/shared kit", "/tools/it's (new)/x y", "/web"].map { workspace.path + $0 }
+        let here = await Git.repositories(for: workspace)
+        XCTAssertEqual(here.map(\.path), expected, "on this Mac")
+        let there = await Git.repositories(for: .ssh(target, path: workspace.path))
+        XCTAssertEqual(there.map(\.remotePath), expected, "over SSH")
+        XCTAssertTrue(there.allSatisfy { $0.sshTarget == target })
+        // A plain folder there also lists the linked work trees in it, as it did.
+        let all = await Git.repositories(for: .ssh(target, path: base.path)).map(\.remotePath)
+        XCTAssertEqual(Array(all.prefix(expected.count)), expected)
+        XCTAssertTrue(all.contains(workspace.path + "/linked"))
+    }
+
     func testRepliesComeBackByteForByteWithStatusErrorsAndInput() async throws {
         let binary = try await SSH.run("printf 'a\\000b\\n\\377'", on: target)
         XCTAssertEqual(binary.status, 0)

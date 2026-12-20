@@ -341,6 +341,66 @@ enum SSH {
         return Array(found.sorted { $0.projectKey < $1.projectKey }.prefix(Git.discoveryLimit))
     }
 
+    /// What `Git.repositories(inside:)` does on this Mac, asked of the shell there (#125): the folders git does not track,
+    /// looked in two levels down, the ignored ones that are repositories themselves, and the submodules checked out.
+    /// One command answers for the whole work tree, since a round trip for each folder would add up.
+    ///
+    /// It prints `+` before a repository of its own and `-` before a linked work tree, whose `.git` file points into its
+    /// repository's `worktrees`: one is not listed, and neither is what is inside it.
+    private static let lookInside = #"""
+        say() {
+          if [ -f "$1/.git" ]; then
+            g=
+            IFS= read -r g <"$1/.git"
+            case $g in *[/\\]worktrees[/\\]*) printf '%s\n' "-$1"; return;; esac
+          elif [ ! -d "$1/.git" ]; then
+            return
+          fi
+          printf '%s\n' "+$1"
+        }
+        list() { git ls-files -z --others --exclude-standard --directory --no-empty-directory "$@" 2>/dev/null | tr '\000' '\n'; }
+        look() { [ $# -eq 0 ] || find "$@" -maxdepth 3 -name .git -prune -print 2>/dev/null; }
+        list | {
+          set --
+          while IFS= read -r f; do
+            case $f in
+              .*|*/.*) ;;
+              */) set -- "$@" "./${f%/}"; if [ $# -ge 50 ]; then look "$@"; set --; fi;;
+            esac
+          done
+          look "$@"
+        } | while IFS= read -r f; do
+          f=${f#./}; f=${f%/.git}
+          case $f in .*|*/.*) ;; *) say "$f";; esac
+        done
+        list --ignored | while IFS= read -r f; do
+          case $f in .*|*/.*) ;; */) say "${f%/}";; esac
+        done
+        [ ! -f .gitmodules ] || git config -z --file .gitmodules --get-regexp '^submodule\..*\.path$' | tr '\n\000' '\t\n' | while IFS= read -r f; do
+          f=${f#*"$(printf '\t')"}; say "${f%/}"
+        done
+        exit 0
+        """#
+
+    /// The independent repositories in the work tree of a repository there, as `Git.repositories(inside:)` finds them
+    /// on this Mac.
+    static func repositories(inside repository: URL) async -> [URL] {
+        guard let target = repository.sshTarget else { return [] }
+        let script = "cd -- \(quote(repository.remotePath)) || exit 1\n" + lookInside
+        guard let reply = try? await run(script, on: target), reply.status == 0 else { return [] }
+        // Without those inside another it found: they are that one's.
+        let lines = String(decoding: reply.output, as: UTF8.self).split(separator: "\n")
+        let folders = Set(lines.map { $0.dropFirst() })
+        let base = repository.remotePath.hasSuffix("/") ? String(repository.remotePath.dropLast()) : repository.remotePath
+        var found: Set<Substring> = []
+        for line in lines where line.first == "+" && line.count > 1 {
+            let folder = line.dropFirst()
+            let isInside = folder.indices.contains { folder[$0] == "/" && folders.contains(folder[..<$0]) }
+            if !isInside { found.insert(folder) }
+        }
+        return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { URL.ssh(target, path: base + "/" + $0) }
+    }
+
     /// `-F file` when `DIF_SSH_CONFIG` names an ssh configuration to use in place of `~/.ssh/config` (tests against a
     /// server of their own, leaving the user's files alone).
     static var configArguments: [String] {

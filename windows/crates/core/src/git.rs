@@ -789,17 +789,18 @@ fn discover_up_to(directory: &Path, max_depth: usize, most: usize) -> (Vec<PathB
             add(inner, found, cut, most);
         }
     }
+    let mut found = Vec::new();
+    let mut cut = false;
     if let Some(at) = ssh::location(directory) {
         // On another computer (#13): the repository there, or — when the folder is a plain one holding several, as a
         // workspace usually is — the repositories inside it, found by asking the shell there rather than by reading a
-        // disk this computer does not have.
-        return match repository_root(directory) {
-            Some(root) => (vec![root], false),
-            None => (ssh::nested_repositories(&at, max_depth), false),
-        };
+        // disk this computer does not have. Each with those inside it (#125), as here.
+        let roots = repository_root(directory).map_or_else(|| ssh::nested_repositories(&at, max_depth), |root| vec![root]);
+        for repository in roots {
+            add(repository, &mut found, &mut cut, most);
+        }
+        return (found, cut);
     }
-    let mut found = Vec::new();
-    let mut cut = false;
     match chosen_repository(directory, max_depth) {
         Some(root) => add(root, &mut found, &mut cut, most),
         None => {
@@ -821,6 +822,9 @@ fn discover_up_to(directory: &Path, max_depth: usize, most: usize) -> (Vec<PathB
 /// them. Not hidden folders found by looking, and not linked work trees, which belong to a repository rather than
 /// stand beside it.
 pub fn repositories_inside(repository: &Path) -> Vec<PathBuf> {
+    if let Some(at) = ssh::location(repository) {
+        return ssh::repositories_inside(&at);
+    }
     let folders = |ignored: bool| -> Vec<PathBuf> {
         let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory"];
         if ignored {
@@ -2027,6 +2031,25 @@ worktree /w/gone\nHEAD 4d15\ndetached\nprunable gitdir file points to non-existe
         assert_eq!(names(repositories_for(&workspace.join("docs"), 3)), ["workspace/docs/handbook"]);
         assert_eq!(names(repositories_for(&base, 3)), expected);
         assert_eq!(names(repositories_for(&workspace.join("web"), 3)), ["workspace/web"]);
+
+        // On another computer (#125) the same ones, looked for there.
+        #[cfg(unix)]
+        {
+            crate::ssh::tests::stand_in();
+            repository("tools/it's (new)/x y");
+            let target = crate::ssh::Target::parse("test@stand-in-inside").unwrap();
+            let there = |path: &Path| ssh::Location { target: target.clone(), path: path.to_string_lossy().into_owned() }.to_path();
+            let found = |path: &Path| names(repositories_for(&there(path), 3).iter().map(|p| PathBuf::from(ssh::location(p).unwrap().path)).collect());
+            let mut expected = expected.to_vec();
+            expected.insert(6, "workspace/tools/it's (new)/x y");
+            assert_eq!(found(&workspace), expected);
+            assert_eq!(names(repositories_for(&workspace, 3)), expected);
+            // A plain folder there also lists the linked work trees in it, which nothing else lists there.
+            let all = found(&base);
+            assert!(expected.iter().all(|path| all.contains(&path.to_string())), "{all:?}");
+            assert!(all.contains(&"workspace/linked".to_string()), "{all:?}");
+            assert_eq!(found(&workspace.join("web")), ["workspace/web"]);
+        }
     }
 
     /// Issue #111: a folder inside a repository, not its top, that holds repositories of its own stands for those, as
@@ -2119,6 +2142,12 @@ worktree /w/gone\nHEAD 4d15\ndetached\nprunable gitdir file points to non-existe
         assert_eq!(parse_submodule_paths(b"submodule.x.path\nlibs/x\0submodule.y.path\nlibs/y\0"), ["libs/x", "libs/y"]);
         let found: Vec<PathBuf> = repositories_inside(&app).iter().map(|p| p.canonicalize().unwrap()).collect();
         assert_eq!(found, [app.join("libs").join("x")]);
+        #[cfg(unix)]
+        {
+            crate::ssh::tests::stand_in();
+            let at = ssh::Location { target: crate::ssh::Target::parse("test@stand-in-inside").unwrap(), path: app.to_string_lossy().into_owned() };
+            assert_eq!(repositories_inside(&at.to_path()), [at.sibling(&format!("{}/libs/x", app.display()))]);
+        }
         let all: Vec<PathBuf> = repositories_for(&app, 3).iter().map(|p| p.canonicalize().unwrap()).collect();
         assert_eq!(all, [app.clone(), app.join("libs").join("x")]);
     }
