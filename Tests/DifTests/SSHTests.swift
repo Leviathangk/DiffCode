@@ -328,11 +328,49 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(String(decoding: afterDrop.output, as: UTF8.self), "fine\n")
     }
 
+    func testGitBashBefore36WaitsBadly() {
+        for old in ["3.4.10-bc1f6498.x86_64", "3.5.4-395fda67.x86_64", "3.5.7-463ebcdc.x86_64", "2.11.2(0.329/5/3)"] {
+            XCTAssertTrue(SSH.waitsBadly(runtime: old), old)
+        }
+        for fine in ["3.6.3-086201ea.x86_64", "3.6.5-22c95533.x86_64", "3.10.0-1.x86_64", "4.0.1", "", "3", "unknown"] {
+            XCTAssertFalse(SSH.waitsBadly(runtime: fine), fine)
+        }
+    }
+
+    /// The Git Bash of Git for Windows before 2.50 hangs while it waits for a command (PR #122), so a connection to one
+    /// is closed soon after its last; any other stays open.
+    func testAShellThatWaitsBadlyIsNotLeftWaiting() async throws {
+        let bin = root.appendingPathComponent("old-bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho 3.5.4-395fda67.x86_64\n".utf8).write(to: bin.appendingPathComponent("uname"))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("uname").path)
+        let old = SSHTarget(host: "old-git-bash-\(UUID().uuidString.prefix(8))")
+        SSH.launcher = { target, _ in
+            ("/bin/sh", ["-c", target == old ? "export OSTYPE=msys PATH=\"\(bin.path):$PATH\"; exec /bin/sh" : "exec /bin/sh"])
+        }
+        func shell(_ target: SSHTarget) async throws -> String {
+            String(decoding: try await SSH.run("echo $$", on: target).output, as: UTF8.self)
+        }
+        let kept = try await shell(target)
+        // Commands right after each other share a connection, as those of a refresh do.
+        let first = try await shell(old), second = try await shell(old)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(SSHConnection.shared(old).openCount, 1)
+        // Left alone it is closed, and the next command makes another.
+        let start = Date()
+        while SSHConnection.shared(old).openCount > 0, Date().timeIntervalSince(start) < 10 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(SSHConnection.shared(old).openCount, 0)
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), SSH.closeAfter / 2)
+        let next = try await shell(old), still = try await shell(target)
+        XCTAssertNotEqual(next, first)
+        XCTAssertEqual(still, kept)
+    }
+
     /// On Unix a connection takes the PATH its login shell has, from `~/.profile` and the interactive `~/.bashrc` both
     /// (where nvm and `~/.local/bin` go); a Windows computer's Git Bash keeps its own, so its `~/.bashrc` is not run for
     /// every connection (#97).
     func testTheLoginShellsPathIsTakenExceptOnGitBash() throws {
-        XCTAssertTrue(SSH.prelude.contains("case ${OSTYPE-} in\n  msys*|cygwin*) ;;\n  *) ( \"${SHELL:-/bin/sh}\" -ilc 'printenv PATH'"))
+        XCTAssertTrue(SSH.prelude.contains("case ${OSTYPE-} in\n  msys*|cygwin*) __dc_v=$(uname -r);;\n  *) ( \"${SHELL:-/bin/sh}\" -ilc 'printenv PATH'"))
         let home = root.appendingPathComponent("home")
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         try Data(". ~/.profile\n. ~/.bashrc\n".utf8).write(to: home.appendingPathComponent(".bash_profile"))

@@ -368,7 +368,7 @@ enum SSH {
     trap 'rm -rf "$__dc_d"' EXIT
     trap 'exit 1' HUP INT TERM PIPE
     case ${OSTYPE-} in
-      msys*|cygwin*) ;;
+      msys*|cygwin*) __dc_v=$(uname -r);;
       *) ( "${SHELL:-/bin/sh}" -ilc 'printenv PATH' </dev/null >"$__dc_d/p" 2>/dev/null & __dc_k=$!; ( sleep 6; kill $__dc_k ) >/dev/null 2>&1 & wait $__dc_k ) >/dev/null 2>&1
          __dc_p=$(tail -n 1 "$__dc_d/p" 2>/dev/null)
          case $__dc_p in */*) PATH=$__dc_p; export PATH;; esac;;
@@ -376,9 +376,24 @@ enum SSH {
     if [ "$(printf eA== | base64 -d 2>/dev/null)" = x ]; then __dc_b='base64 -d'; else __dc_b='base64 -D'; fi
     if stat -c %Y / >/dev/null 2>&1; then __dc_m='stat -c %Y'; else __dc_m='stat -f %m'; fi
     __dc_end() { __dc_s=$?; printf '\\n@@DC %s %s %s\\n' "$__dc_s" "$(wc -c <"$__dc_d/o" | tr -d ' ')" "$(wc -c <"$__dc_d/e" | tr -d ' ')"; cat "$__dc_d/o" "$__dc_d/e"; }
-    printf '\\n@@DC-READY\\n'
+    printf '\\n@@DC-READY %s\\n' "${__dc_v-}"
 
     """
+
+    /// Whether Git Bash, with this version of the runtime it is built on (what `uname -r` says there:
+    /// `3.5.4-395fda67.x86_64`, nothing on Unix), waits for its next command badly. Before 3.6, so in Git for Windows
+    /// before 2.50, a shell that has waited a few seconds on the pipe `sshd` gives it uses up a processor core and never
+    /// sees what is sent to it (PR #122; tried there with 2.46.2 to 2.49.0, which all do it, and 2.50.0 to 2.56.1, which
+    /// do not).
+    static func waitsBadly(runtime: String) -> Bool {
+        let parts = runtime.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(2).map { Int($0) }
+        guard parts.count == 2, let major = parts[0], let minor = parts[1] else { return false }
+        return (major, minor) < (3, 6)
+    }
+
+    /// How long a connection to such a shell may go unused before it is closed. The commands of a refresh follow each
+    /// other faster than this, so they still share a connection.
+    static let closeAfter: TimeInterval = 0.5
 
     /// One request: `command` (a shell command line) with `input` on its standard input, both outputs kept apart.
     static func request(_ command: String, input: Data?) -> String {
@@ -484,6 +499,16 @@ final class SSHSession: @unchecked Sendable {
     private let errorLock = NSLock()
     private var errorTail = Data()
     private(set) var isAlive = false
+    /// The shell there must not be left waiting for long (`SSH.waitsBadly`).
+    private(set) var waitsBadly = false
+    private var lastUsed = Date()
+
+    /// Worth using for the next command.
+    var isFresh: Bool { isAlive && !(waitsBadly && isUnused) }
+
+    /// No command used it for `SSH.closeAfter`: a little early, for the timer and the clock to agree; a clock set back
+    /// counts as unused.
+    var isUnused: Bool { !(0..<SSH.closeAfter * 0.9).contains(Date().timeIntervalSince(lastUsed)) }
 
     init(target: SSHTarget, shell: SSHShell = .posix) {
         self.target = target
@@ -563,7 +588,10 @@ final class SSHSession: @unchecked Sendable {
         defer { ready.signal() }
         do {
             try send(SSH.pad + SSH.prelude)
-            while try readLine() != "@@DC-READY" {}
+            let ready = "@@DC-READY"
+            var line = try readLine()
+            while !line.hasPrefix(ready) { line = try readLine() }
+            waitsBadly = SSH.waitsBadly(runtime: line.dropFirst(ready.count).trimmingCharacters(in: .whitespaces))
         } catch {
             // ssh ends by itself once the shell there has, with that shell's status: give it a moment to, rather than
             // end it at once, which would make every such end ssh's own 255 (a computer without `/bin/sh`, #70, would
@@ -591,6 +619,7 @@ final class SSHSession: @unchecked Sendable {
 
     /// Sends one request and reads its reply. Blocks.
     func execute(_ request: String) throws -> SSHReply {
+        defer { lastUsed = Date() }
         do {
             try send(request)
             var line = try readLine()
@@ -725,6 +754,9 @@ final class SSHConnection: @unchecked Sendable {
         all.forEach { $0.dropIdle() }
     }
 
+    /// Connections open or being opened, for the tests.
+    var openCount: Int { lock.withLock { count } }
+
     func forgetFailure() {
         lock.withLock { failure = nil }
     }
@@ -810,7 +842,8 @@ final class SSHConnection: @unchecked Sendable {
         while true {
             switch nextStep() {
             case .use(let session):
-                if session.isAlive { return session }
+                if session.isFresh { return session }
+                session.close()
                 lock.withLock { count -= 1 }
             case .fail(let error):
                 throw error
@@ -839,5 +872,19 @@ final class SSHConnection: @unchecked Sendable {
             return waiters.isEmpty ? nil : waiters.removeFirst()
         }
         woken?.resume()
+        if session.isAlive, session.waitsBadly {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + SSH.closeAfter) { [weak self] in self?.closeUnused() }
+        }
+    }
+
+    /// Closes the connections to a shell that waits badly which no command used for `SSH.closeAfter`.
+    private func closeUnused() {
+        let closing = lock.withLock {
+            let closing = idle.filter { $0.waitsBadly && $0.isUnused }
+            idle.removeAll { session in closing.contains { $0 === session } }
+            count -= closing.count
+            return closing
+        }
+        closing.forEach { $0.close() }
     }
 }

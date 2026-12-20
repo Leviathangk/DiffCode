@@ -580,7 +580,7 @@ __dc_d=$(mktemp -d "${TMPDIR:-/tmp}/diffcode.XXXXXX" 2>/dev/null || mktemp -d) |
 trap 'rm -rf "$__dc_d"' EXIT
 trap 'exit 1' HUP INT TERM PIPE
 case ${OSTYPE-} in
-  msys*|cygwin*) ;;
+  msys*|cygwin*) __dc_v=$(uname -r);;
   *) ( "${SHELL:-/bin/sh}" -ilc 'printenv PATH' </dev/null >"$__dc_d/p" 2>/dev/null & __dc_k=$!; ( sleep 6; kill $__dc_k ) >/dev/null 2>&1 & wait $__dc_k ) >/dev/null 2>&1
      __dc_p=$(tail -n 1 "$__dc_d/p" 2>/dev/null)
      case $__dc_p in */*) PATH=$__dc_p; export PATH;; esac;;
@@ -588,8 +588,17 @@ esac
 if [ "$(printf eA== | base64 -d 2>/dev/null)" = x ]; then __dc_b='base64 -d'; else __dc_b='base64 -D'; fi
 if stat -c %Y / >/dev/null 2>&1; then __dc_m='stat -c %Y'; else __dc_m='stat -f %m'; fi
 __dc_end() { __dc_s=$?; printf '\n@@DC %s %s %s\n' "$__dc_s" "$(wc -c <"$__dc_d/o" | tr -d ' ')" "$(wc -c <"$__dc_d/e" | tr -d ' ')"; cat "$__dc_d/o" "$__dc_d/e"; }
-printf '\n@@DC-READY\n'
+printf '\n@@DC-READY %s\n' "${__dc_v-}"
 "#;
+
+/// Whether Git Bash, with this version of the runtime it is built on (what `uname -r` says there: `3.5.4-395fda67.x86_64`,
+/// nothing on Unix), waits for its next command badly. Before 3.6, so in Git for Windows before 2.50, a shell that has
+/// waited a few seconds on the pipe `sshd` gives it uses up a processor core and never sees what is sent to it
+/// (PR #122; tried there with 2.46.2 to 2.49.0, which all do it, and 2.50.0 to 2.56.1, which do not).
+fn waits_badly(runtime: &str) -> bool {
+    let mut parts = runtime.split(['.', '-']).map(|part| part.parse::<u32>().ok());
+    matches!((parts.next().flatten(), parts.next().flatten()), (Some(major), Some(minor)) if (major, minor) < (3, 6))
+}
 
 /// One request: `command` (a shell command line) with `input` on its standard input, both outputs kept apart.
 pub fn request(command: &str, input: Option<&[u8]>) -> String {
@@ -632,6 +641,10 @@ fn base64_lines(data: &[u8]) -> String {
 /// A connection unused this long is not used again: it may have died with the network while the computer slept.
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
+/// And on a computer whose shell waits badly (`waits_badly`), one unused this long is closed. The commands of a refresh
+/// follow each other faster than this, so they still share a connection.
+const CLOSE_AFTER: Duration = Duration::from_millis(500);
+
 /// One ssh process and the shell it runs there. Used by one command at a time.
 struct Session {
     target: Target,
@@ -643,6 +656,8 @@ struct Session {
     alive: bool,
     /// By the wall clock, which counts the time the computer slept.
     last_used: std::time::SystemTime,
+    /// How long it may wait for the next command: `STALE_AFTER`, or `CLOSE_AFTER`.
+    patience: Duration,
 }
 
 impl Session {
@@ -723,6 +738,7 @@ impl Session {
             errors,
             alive: true,
             last_used: std::time::SystemTime::now(),
+            patience: STALE_AFTER,
         };
         // A login that never finishes (a prompt nobody sees, a shell profile that hangs) is given up.
         let (done, watched) = std::sync::mpsc::channel::<()>();
@@ -738,7 +754,10 @@ impl Session {
         // `PAD` first: on Windows the shell there loses the first two characters of the first line it reads.
         // A Unix shell runs the comment and loses nothing, so both take the same opening.
         let ready = session.send(PAD).and_then(|_| session.send(PRELUDE)).and_then(|_| loop {
-            if session.read_line()? == "@@DC-READY" {
+            if let Some(runtime) = session.read_line()?.strip_prefix("@@DC-READY") {
+                if waits_badly(runtime.trim()) {
+                    session.patience = CLOSE_AFTER;
+                }
                 break Ok(());
             }
         });
@@ -772,7 +791,7 @@ impl Session {
 
     /// Worth using for the next command: ssh is still running, and the connection was used lately.
     fn is_fresh(&mut self) -> bool {
-        let recent = self.last_used.elapsed().is_ok_and(|idle| idle < STALE_AFTER);
+        let recent = self.last_used.elapsed().is_ok_and(|idle| idle < self.patience);
         self.alive && recent && matches!(self.child.try_wait(), Ok(None))
     }
 
@@ -946,11 +965,31 @@ impl Connection {
     fn release(&self, session: Session) {
         let mut state = self.state.lock().unwrap();
         if session.alive {
+            if session.patience == CLOSE_AFTER {
+                let target = self.target.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(CLOSE_AFTER);
+                    connection(&target).close_unused();
+                });
+            }
             state.idle.push(session);
         } else {
             state.count -= 1;
         }
         self.changed.notify_one();
+    }
+
+    /// Closes the connections to a shell that waits badly which no command used for `CLOSE_AFTER`.
+    fn close_unused(&self) {
+        let mut state = self.state.lock().unwrap();
+        // A little early, for the timer and the clock to agree; a clock set back counts as unused.
+        let unused = |s: &Session| s.patience == CLOSE_AFTER && s.last_used.elapsed().map_or(true, |idle| idle + CLOSE_AFTER / 10 >= CLOSE_AFTER);
+        let (closing, kept): (Vec<Session>, Vec<Session>) = std::mem::take(&mut state.idle).into_iter().partition(unused);
+        state.idle = kept;
+        state.count -= closing.len();
+        drop(state);
+        self.changed.notify_all();
+        drop(closing);
     }
 
     fn run(&self, request: &str) -> Result<Reply, Error> {
@@ -1152,12 +1191,60 @@ pub(crate) mod tests {
                 return None;
             }
             let script = if target.host.starts_with("refused") && REFUSE.load(Ordering::SeqCst) {
-                "echo 'me@host: Permission denied (publickey).' >&2; exit 255"
+                "echo 'me@host: Permission denied (publickey).' >&2; exit 255".to_string()
+            } else if target.host.starts_with("old-git-bash") {
+                // A Git Bash by its `$OSTYPE`, with a `uname` of the test's own.
+                format!("export OSTYPE=msys PATH=\"{}:$PATH\"; exec /bin/sh", old_uname().display())
             } else {
-                "exec /bin/sh"
+                "exec /bin/sh".to_string()
             };
-            Some((PathBuf::from("/bin/sh"), vec!["-c".to_string(), script.to_string()]))
+            Some((PathBuf::from("/bin/sh"), vec!["-c".to_string(), script]))
         })));
+    }
+
+    /// The folder of a `uname` that answers as the one of Git for Windows 2.47 does.
+    #[cfg(unix)]
+    fn old_uname() -> PathBuf {
+        std::env::temp_dir().join(format!("diffcode-old-uname-{}", std::process::id()))
+    }
+
+    #[test]
+    fn git_bash_before_3_6_waits_badly() {
+        for old in ["3.4.10-bc1f6498.x86_64", "3.5.4-395fda67.x86_64", "3.5.7-463ebcdc.x86_64", "2.11.2(0.329/5/3)"] {
+            assert!(waits_badly(old), "{old}");
+        }
+        for fine in ["3.6.3-086201ea.x86_64", "3.6.5-22c95533.x86_64", "3.10.0-1.x86_64", "4.0.1", "", "3", "unknown"] {
+            assert!(!waits_badly(fine), "{fine}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_waits_badly_is_not_left_waiting() {
+        use std::os::unix::fs::PermissionsExt;
+        stand_in();
+        let folder = old_uname();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("uname"), "#!/bin/sh\necho 3.5.4-395fda67.x86_64\n").unwrap();
+        std::fs::set_permissions(folder.join("uname"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (old, new) = (Target::parse("old-git-bash-stand-in").unwrap(), Target::parse("unused-stand-in").unwrap());
+        let shell = |target: &Target| run(target, "echo $$", None).unwrap().output_text().trim().to_string();
+        let open = |target: &Target| connection(target).state.lock().unwrap().count;
+        let kept = shell(&new);
+        // Commands right after each other share a connection, as those of a refresh do.
+        let first = shell(&old);
+        assert_eq!(shell(&old), first);
+        assert_eq!(open(&old), 1);
+        // Left alone it is closed, and the next command makes another; one to any other computer stays open.
+        let start = Instant::now();
+        while open(&old) > 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "still open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start.elapsed() > CLOSE_AFTER / 2, "closed at once");
+        assert_ne!(shell(&old), first);
+        assert_eq!((open(&new), shell(&new)), (1, kept));
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -1329,7 +1416,7 @@ pub(crate) mod tests {
     /// completion may start) is not run for every connection (#97); a Unix computer still gets its login shell's PATH.
     #[test]
     fn the_login_path_is_asked_for_except_on_git_bash() {
-        assert!(PRELUDE.contains("case ${OSTYPE-} in\n  msys*|cygwin*) ;;\n  *) ( \"${SHELL:-/bin/sh}\" -ilc 'printenv PATH'"), "{PRELUDE}");
+        assert!(PRELUDE.contains("case ${OSTYPE-} in\n  msys*|cygwin*) __dc_v=$(uname -r);;\n  *) ( \"${SHELL:-/bin/sh}\" -ilc 'printenv PATH'"), "{PRELUDE}");
     }
 
     /// On Unix the PATH comes from the login shell's startup files, `~/.profile` and the interactive `~/.bashrc` both
