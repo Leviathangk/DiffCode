@@ -1568,7 +1568,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
         SettingsSection::Fonts => (if app.has_terminal() { 6 } else { 3 }, 0, 0.0),
         // The web pictures' line.
-        SettingsSection::Viewer => (5, 1, 0.0),
+        SettingsSection::Viewer => (6, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
         // proxy's (#66), the AI's (#35), the message format's (#123) and the terminal shell's (#92); the
         // double-click's row (#104) has none.
