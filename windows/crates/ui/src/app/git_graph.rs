@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use super::change_tree::ChangeRow;
 use super::project::{ProjectId, ProjectTab};
+use super::settings::{BranchDoubleClick, BranchFolds};
 use super::{App, MenuItem, Popup};
 use crate::core::git::{self, Commit, FileChange, LogAuthor};
 use crate::core::history::{self, GitRef, GraphRow, RefKind, RefLabel};
@@ -113,6 +114,9 @@ pub struct GitGraph {
     pub favorite_overrides: HashMap<String, bool>,
     pub expanded_paths: HashSet<String>,
     revealed_head: Option<String>,
+    /// The folds were the user's own, kept from before (#131): the branch first seen checked out does not open its
+    /// folder; only a later checkout does.
+    keep_folds: bool,
     /// Where the dropdown hangs from (the branch label); None for the top left corner.
     pub anchor: Option<Point>,
     pub graph_scroll: Scroll,
@@ -178,6 +182,7 @@ impl Default for GitGraph {
             favorite_overrides: HashMap::new(),
             expanded_paths: ["remote:origin".to_string()].into_iter().collect(),
             revealed_head: None,
+            keep_folds: false,
             anchor: None,
             graph_scroll: Scroll::default(),
             branch_scroll: Scroll::default(),
@@ -204,6 +209,9 @@ impl Default for GitGraph {
         }
     }
 }
+
+/// The branch list's sections, by the keys their folds are kept by.
+const SECTION_KEYS: [&str; 4] = ["recent", "local", "remote", "tags"];
 
 impl GitGraph {
     pub fn scope_title(&self) -> String {
@@ -232,6 +240,12 @@ impl GitGraph {
     fn reveal_head_path(&mut self) {
         let head = self.refs.iter().find(|r| r.kind == RefKind::Local && r.is_head);
         let name = head.map(|r| r.name.clone());
+        // The first branches read with kept folds (#131): whatever is checked out, a branch or none, leaves them be.
+        if self.keep_folds && !self.refs.is_empty() {
+            self.keep_folds = false;
+            self.revealed_head = name;
+            return;
+        }
         if name == self.revealed_head { return; }
         self.revealed_head = name;
         if let Some(head) = head {
@@ -240,6 +254,22 @@ impl GitGraph {
                 self.expanded_paths.insert(format!("local:{}", parts[..depth].join("/")));
             }
         }
+    }
+
+    /// How the branch list is folded now, to keep for this repository (#131).
+    pub fn folds(&self) -> BranchFolds {
+        BranchFolds {
+            closed_sections: self.collapsed_sections.iter().map(|k| k.to_string()).collect(),
+            open_folders: self.expanded_paths.iter().cloned().collect(),
+        }
+    }
+
+    /// Folds the branch list as it was kept for the repository (#131), instead of the usual first look.
+    pub fn restore_folds(&mut self, folds: &BranchFolds) {
+        self.collapsed_sections =
+            folds.closed_sections.iter().filter_map(|k| SECTION_KEYS.into_iter().find(|known| known == k)).collect();
+        self.expanded_paths = folds.open_folders.iter().cloned().collect();
+        self.keep_folds = true;
     }
 
     fn path_rows(&self, refs: &[&GitRef], section: &str, depth: usize, filtering: bool, rows: &mut Vec<BranchRow>) {
@@ -457,12 +487,17 @@ impl App {
     /// Called as the dropdown opens: reloads, since commits and branches may have moved since last time.
     fn prepare_git_graph(&mut self, id: ProjectId) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
-        let favorites = self.settings.branch_favorites.get(&url.to_string_lossy().into_owned()).cloned().unwrap_or_default();
+        let key = url.to_string_lossy().into_owned();
+        let favorites = self.settings.branch_favorites.get(&key).cloned().unwrap_or_default();
+        let folds = self.settings.branch_folds.get(&key).cloned();
         let g = &mut self.git_graph;
         if g.project != Some(id) {
             *g = GitGraph { anchor: g.anchor, ..GitGraph::default() };
             g.project = Some(id);
             g.root = Some(url);
+            if let Some(folds) = folds {
+                g.restore_folds(&folds);
+            }
         }
         g.favorite_overrides = favorites;
         g.drop_search();
@@ -747,11 +782,13 @@ impl App {
                 if !c.remove(key) {
                     c.insert(key);
                 }
+                self.keep_graph_folds();
             }
             BranchRowKind::Group { key, .. } => {
                 if !self.git_graph.branch_filter.text.trim().is_empty() { return; }
                 let paths = &mut self.git_graph.expanded_paths;
                 if !paths.remove(key) { paths.insert(key.clone()); }
+                self.keep_graph_folds();
             }
             BranchRowKind::Scope { scope, .. } => self.set_graph_scope(scope.clone(), row.id.clone()),
             BranchRowKind::Ref(r) => self.set_graph_scope(GraphScope::Refs(vec![r.name.clone()]), row.id.clone()),
@@ -853,6 +890,17 @@ impl App {
         items
     }
 
+    /// The branch list was folded or unfolded: kept for the repository, for the next time and the next launch (#131).
+    fn keep_graph_folds(&mut self) {
+        let Some(root) = &self.git_graph.root else { return };
+        let folds = self.git_graph.folds();
+        let key = root.to_string_lossy().into_owned();
+        if self.settings.branch_folds.get(&key) != Some(&folds) {
+            self.settings.branch_folds.insert(key, folds);
+            self.settings.save();
+        }
+    }
+
     pub fn toggle_graph_favorite(&mut self, r: &GitRef) {
         let choice = !self.git_graph.is_favorite(r);
         self.git_graph.favorite_overrides.insert(r.name.clone(), choice);
@@ -886,16 +934,20 @@ impl App {
             .collect()
     }
 
-    /// A double-click on a branch, in the list or on a commit, checks it out; on a tag, it asks first, as Checkout Tag…
-    /// does.
-    pub fn graph_checkout_label(&mut self, label: &RefLabel) {
+    /// A double-click on a branch, in the list or on a commit: checks it out, or with Settings saying so (#131) shows
+    /// the changes since forking from it; on a tag, it asks first, as Checkout Tag… does.
+    pub fn graph_open_label(&mut self, label: &RefLabel) {
         if let Some(r) = self.graph_ref(label) {
-            self.graph_checkout(r);
+            self.graph_open(r);
         }
     }
 
-    pub fn graph_checkout(&mut self, r: GitRef) {
-        if let Some(id) = self.git_graph.project {
+    pub fn graph_open(&mut self, r: GitRef) {
+        let Some(id) = self.git_graph.project else { return };
+        let compare = self.settings.branch_double_click == BranchDoubleClick::Compare && r.kind != RefKind::Tag;
+        if compare && !(r.kind == RefKind::Local && r.is_head) {
+            self.compare_in(r.name.clone(), r.short_name.clone(), true, id);
+        } else {
             self.checkout(r, id);
         }
     }
@@ -1195,6 +1247,62 @@ mod tests {
         // Remote branches and tags are not updated this way.
         let remote = GitRef { name: "refs/remotes/origin/feature".into(), short_name: "origin/feature".into(), kind: RefKind::Remote, upstream: None, ..feature };
         assert_eq!(updatable_upstream(&remote, &none), None);
+    }
+
+    #[test]
+    fn kept_folds_replace_the_first_look_and_a_later_checkout_still_opens_its_folder() {
+        let refs = vec![GitRef { is_head: true, ..branch("feature/team/alpha", None) }, branch("release/v1", None), branch("main", None)];
+        // Nothing kept: tags closed, origin open, the current branch's folders open.
+        let mut g = GitGraph { refs: refs.clone(), ..GitGraph::default() };
+        g.reveal_head_path();
+        assert!(g.collapsed_sections.contains("tags"));
+        assert!(g.expanded_paths.contains("remote:origin") && g.expanded_paths.contains("local:feature/team"));
+        // Kept: exactly what was kept, the current branch's folder too.
+        let kept = BranchFolds { closed_sections: vec!["local".into(), "nonsense".into()], open_folders: vec!["remote:origin/release".into()] };
+        let mut g = GitGraph::default();
+        g.restore_folds(&kept);
+        g.refs = refs;
+        g.reveal_head_path();
+        assert_eq!(g.collapsed_sections, ["local"].into_iter().collect());
+        assert_eq!(g.expanded_paths, ["remote:origin/release".to_string()].into_iter().collect());
+        assert!(!g.branch_rows().iter().any(|r| r.id == "ref:refs/heads/main"), "the local section stays closed");
+        let mut again = g.folds();
+        again.closed_sections.push("nonsense".into());
+        assert_eq!(again, kept);
+        // A checkout made afterwards opens the new branch's folders, as it always did.
+        g.refs = vec![branch("feature/team/alpha", None), GitRef { is_head: true, ..branch("release/v1", None) }];
+        g.reveal_head_path();
+        assert!(g.expanded_paths.contains("local:release"));
+        // Kept, with nothing checked out at first (a detached HEAD): the branch checked out next still opens its folder.
+        let mut g = GitGraph::default();
+        g.restore_folds(&kept);
+        g.refs = vec![branch("feature/team/alpha", None), branch("release/v1", None)];
+        g.reveal_head_path();
+        assert_eq!(g.expanded_paths, ["remote:origin/release".to_string()].into_iter().collect());
+        g.refs = vec![GitRef { is_head: true, ..branch("feature/team/alpha", None) }, branch("release/v1", None)];
+        g.reveal_head_path();
+        assert!(g.expanded_paths.contains("local:feature/team"));
+    }
+
+    #[test]
+    fn folding_the_branch_list_is_kept_for_its_repository_across_launches() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut app = App::new(super::super::settings::Settings::load(&file));
+        app.git_graph.root = Some(PathBuf::from("/w/shop"));
+        let section = |key: &'static str| BranchRow { id: format!("section:{key}"), depth: 0, full_name: false, kind: BranchRowKind::Section { key, title: key.into(), count: 1, expanded: true } };
+        let folder = |key: &str| BranchRow { id: format!("group:{key}"), depth: 1, full_name: false, kind: BranchRowKind::Group { key: key.into(), title: key.into(), count: 1, expanded: false } };
+        app.pick_branch_row(&section("local"));
+        app.pick_branch_row(&folder("remote:origin/release"));
+        let kept = super::super::settings::Settings::load(&file).branch_folds;
+        assert_eq!(kept.len(), 1);
+        let folds = &kept["/w/shop"];
+        assert_eq!(folds.closed_sections.iter().collect::<HashSet<_>>(), ["local", "tags"].iter().map(|s| s.to_string()).collect::<Vec<_>>().iter().collect());
+        assert_eq!(folds.open_folders.iter().collect::<HashSet<_>>(), ["remote:origin", "remote:origin/release"].iter().map(|s| s.to_string()).collect::<Vec<_>>().iter().collect());
+        // Folded again as it was: the same line, nothing to write.
+        app.pick_branch_row(&folder("remote:origin/release"));
+        app.pick_branch_row(&folder("remote:origin/release"));
+        assert_eq!(super::super::settings::Settings::load(&file).branch_folds, kept);
     }
 
     #[test]

@@ -281,7 +281,7 @@ private struct BranchList: View {
                              }
                          },
                          onClick: { row in if !row.isSelectable { model.pick(row) } },
-                         onDoubleClick: { row in if case .ref(let ref) = row.kind { model.checkout(ref) } },
+                         onDoubleClick: { row in if case .ref(let ref) = row.kind { model.open(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
                 BranchRowView(row: row, neverPushed: model.isNeverPushed(row), favorite: model.isFavorite(row), showDate: showDate)
@@ -584,10 +584,10 @@ private struct CommitGraphList: View {
                                  return false
                              }
                          },
-                         // On a label, the branch is checked out (#36); elsewhere the commit shows in the Log.
+                         // On a label, the branch is checked out (#36) or compared (#131); elsewhere the commit shows in the Log.
                          onDoubleClick: { row in
                              if let label = GraphLanes.label(under: NSApp.currentEvent) {
-                                 model.checkout(label)
+                                 model.open(label)
                              } else {
                                  store.showCommitInLog(row.id)
                              }

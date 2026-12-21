@@ -84,6 +84,8 @@ final class GitGraphModel {
     var favoriteOverrides: [String: Bool] = [:]
     var expandedPaths: Set<String> = ["remote:origin"]
     private var revealedHead: String?
+    /// The folds came from what was kept for the repository (#131): the branch first seen checked out leaves them be.
+    @ObservationIgnored private var keepFolds = false
     var graphFocusToken = 2_000_000
     var branchFocusToken = 3_000_000
 
@@ -160,6 +162,8 @@ final class GitGraphModel {
             authorsKey = nil
             identity = nil
             details = nil
+            keepFolds = false
+            if let folds = (store?.settings ?? Settings.shared).branchFolds[project.key] { restoreFolds(folds) }
         }
         favoriteOverrides = (store?.settings ?? Settings.shared).branchFavorites[project.key] ?? [:]
         dropSearch()
@@ -202,9 +206,11 @@ final class GitGraphModel {
         switch row.kind {
         case .section(let key, _, _, _):
             if collapsedSections.contains(key) { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
+            saveFolds()
         case .group(let key, _, _, _):
             guard branchFilter.trimmingCharacters(in: .whitespaces).isEmpty else { return }
             if expandedPaths.contains(key) { expandedPaths.remove(key) } else { expandedPaths.insert(key) }
+            saveFolds()
         case .scope(let scope, _, _):
             setScope(scope, branchID: row.id)
         case .ref(let ref):
@@ -548,11 +554,21 @@ final class GitGraphModel {
         return menu
     }
 
-    /// A double-click on a branch, in the list or on a commit, checks it out; on a tag, it asks first, as Checkout Tag…
-    /// does.
-    func checkout(_ label: RefLabel) {
+    /// A double-click on a branch, in the list or on a commit: checks it out, or with Settings › 双击分支 on 查看变更
+    /// (#131) lists what the current branch changed since it forked from it. On a tag it asks first, as Checkout Tag…
+    /// does; on the current branch, which has nothing to compare, it says so.
+    func open(_ label: RefLabel) {
         guard let ref = ref(for: label) else { return }
-        checkout(ref)
+        open(ref)
+    }
+
+    func open(_ ref: GitRef) {
+        let compare = (store?.settings ?? Settings.shared).branchDoubleClick == .compare
+        if compare, ref.kind != .tag, !(ref.kind == .local && ref.isHead), let store {
+            store.compare(with: ref.name, title: ref.shortName, forkPoint: true, in: projectID.flatMap { store.project($0) })
+        } else {
+            checkout(ref)
+        }
     }
 
     func checkout(_ ref: GitRef) {
@@ -664,9 +680,37 @@ final class GitGraphModel {
         return ref.name.hasPrefix(prefix) ? String(ref.name.dropFirst(prefix.count)) : ref.shortName
     }
 
-    /// Only a new checkout opens its ancestors; refreshing respects manual collapses.
+    /// How the branch list is folded, as kept for the repository (#131).
+    var folds: [String] {
+        (collapsedSections.map { "s:" + $0 } + expandedPaths.map { "p:" + $0 }).sorted()
+    }
+
+    /// Folds the branch list as it was kept, in place of the first look.
+    func restoreFolds(_ folds: [String]) {
+        collapsedSections = Set(folds.filter { $0.hasPrefix("s:") }.map { String($0.dropFirst(2)) })
+        expandedPaths = Set(folds.filter { $0.hasPrefix("p:") }.map { String($0.dropFirst(2)) })
+        keepFolds = true
+    }
+
+    /// Keeps how the branch list is folded for the repository, for the next time and the next launch (#131).
+    private func saveFolds() {
+        guard let store, let root else { return }
+        let folds = folds
+        guard store.settings.branchFolds[root.projectKey] != folds else { return }
+        store.settings.branchFolds[root.projectKey] = folds
+        store.settings.save()
+    }
+
+    /// Only a new checkout opens its ancestors; refreshing respects manual collapses, and the branch first seen checked
+    /// out leaves kept folds be (#131).
     private func revealHeadPath() {
         let head = refs.first { $0.kind == .local && $0.isHead }
+        // The first branches read with kept folds: whatever is checked out, a branch or none, leaves them be.
+        if keepFolds, !refs.isEmpty {
+            keepFolds = false
+            revealedHead = head?.name
+            return
+        }
         guard head?.name != revealedHead else { return }
         revealedHead = head?.name
         guard let head else { return }

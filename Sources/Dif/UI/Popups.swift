@@ -1184,6 +1184,16 @@ struct SettingsView: View {
         }
     }
 
+    /// Under the branch double-click's choice (#131).
+    static func branchDoubleClickNote(_ choice: Settings.BranchDoubleClick) -> String {
+        switch choice {
+        case .checkout: return L("Checks it out; one checked out in another work tree opens that one",
+                                 "在 Git 树里双击检出分支；已在别的 worktree 里检出的，切换到那个 worktree")
+        case .compare: return L("Lists what the current branch changed since it forked from that one",
+                                "在 Git 树里双击列出当前分支自与它分叉以来的变更，检出在右键菜单里")
+        }
+    }
+
     private var gitPage: some View {
         @Bindable var settings = store.settings
         return VStack(alignment: .leading, spacing: 16) {
@@ -1253,6 +1263,21 @@ struct SettingsView: View {
                     .frame(width: UI.s(240), alignment: .trailing)
                 }
                 Text(Self.authorAvatarsNote(settings.authorAvatars))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Double-click a branch", "双击分支")) {
+                    Picker("", selection: Binding(get: { settings.branchDoubleClick }, set: { settings.branchDoubleClick = $0; settings.save() })) {
+                        ForEach(Settings.BranchDoubleClick.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(Self.branchDoubleClickNote(settings.branchDoubleClick))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)

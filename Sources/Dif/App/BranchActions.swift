@@ -74,17 +74,29 @@ extension AppStore {
                 showToast(L("\(ref.shortName) is already checked out", "已经在 \(ref.shortName) 上"))
                 return
             }
-            switchTo(ref.shortName, in: project) { try await Git.switchBranch(ref.shortName, in: project.url) }
+            Task { @MainActor [weak self] in
+                let worktrees = await Git.worktrees(in: project.url)
+                guard let self else { return }
+                // Git checks a branch out in one work tree at a time (#131): there, it is the other one.
+                if let there = Git.worktree(holding: ref.name, in: worktrees, except: project.url) {
+                    self.goToWorktree(there, branch: ref.shortName)
+                    return
+                }
+                self.switchTo(ref.shortName, in: project) { try await Git.switchBranch(ref.shortName, in: project.url) }
+            }
         case .remote:
             // "origin/feature/x" becomes "feature/x".
             let local = ref.shortName.split(separator: "/", maxSplits: 1).dropFirst().first.map(String.init) ?? ref.shortName
             Task { @MainActor [weak self] in
                 let refs = (try? await Git.refs(in: project.url)) ?? []
+                let worktrees = await Git.worktrees(in: project.url)
                 guard let self else { return }
                 if let existing = refs.first(where: { $0.kind == .local && $0.shortName == local }) {
                     if existing.upstream == ref.shortName {
                         if existing.isHead {
                             self.showToast(L("\(local) is already checked out", "已经在 \(local) 上"))
+                        } else if let there = Git.worktree(holding: existing.name, in: worktrees, except: project.url) {
+                            self.goToWorktree(there, branch: local)
                         } else {
                             self.switchTo(local, in: project) { try await Git.switchBranch(local, in: project.url) }
                         }
@@ -99,6 +111,28 @@ extension AppStore {
         case .tag:
             checkoutRevision(ref.target, title: ref.shortName, in: project)
         }
+    }
+
+    /// A branch to check out is checked out in another work tree of the repository, which git refuses (#131): that
+    /// work tree's project is shown instead, added to the list if it was not there.
+    func goToWorktree(_ url: URL, branch: String) {
+        closeGitGraph()
+        if let found = projects.first(where: { Git.sameFolder($0.url, url) }) {
+            select(found)
+            showToast(L("\(branch) is checked out in the work tree \(found.name): here it is", "\(branch) 已在 worktree「\(found.name)」里检出，已切换过去"))
+            return
+        }
+        let name = url.lastPathComponent
+        if url.isSSH {
+            let project = Project(url: url)
+            addInstalled(project)
+            select(project)
+            persistProjects()
+            lookInside([project])
+        } else {
+            addProjects([url])
+        }
+        showToast(L("\(branch) is checked out in the work tree \(name): added and opened", "\(branch) 已在 worktree「\(name)」里检出，已添加并切换过去"))
     }
 
     /// Checks out a commit without a branch, after saying what that means.

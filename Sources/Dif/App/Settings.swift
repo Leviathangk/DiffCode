@@ -46,6 +46,22 @@ final class Settings {
         }
     }
 
+    /// What a double-click on a branch does in the Git graph (#131), in its list or on a commit; tags keep asking to
+    /// check out.
+    enum BranchDoubleClick: String, CaseIterable {
+        /// Checks it out; one checked out in another work tree brings that one up.
+        case checkout
+        /// Lists what the current branch changed since it forked from that one.
+        case compare
+
+        var title: String {
+            switch self {
+            case .checkout: return L("Check out", "检出")
+            case .compare: return L("Show changes", "查看变更")
+            }
+        }
+    }
+
     enum Appearance: String, CaseIterable {
         case system, light, dark
 
@@ -200,6 +216,12 @@ final class Settings {
     var treeOpenApp: String?
     /// Repository key → full ref name → explicit favorite choice (including unstarred defaults).
     var branchFavorites: [String: [String: Bool]] = [:]
+    /// Repository key → how the Git graph's branch list was last folded (#131): "s:<section>" for each closed section,
+    /// "p:<folder>" for each open folder. A repository not here gets the first look: its current branch's folder
+    /// and origin open.
+    var branchFolds: [String: [String]] = [:]
+    /// What a double-click on a branch does in the Git graph (#131).
+    var branchDoubleClick: BranchDoubleClick
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
@@ -341,6 +363,7 @@ final class Settings {
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         projectTabs = defaults.bool(forKey: "projectTabs")
         authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
+        branchDoubleClick = BranchDoubleClick(rawValue: defaults.string(forKey: "branchDoubleClick") ?? "") ?? .checkout
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         logDetails = LogDetails(rawValue: defaults.string(forKey: "logDetails") ?? "") ?? .all
@@ -367,6 +390,7 @@ final class Settings {
             .mapValues { $0.compactMap(ProjectScript.init(plist:)) }
         projectNames = (defaults.dictionary(forKey: "projectNames") as? [String: String] ?? [:]).filter { !$0.value.isEmpty }
         branchFavorites = defaults.dictionary(forKey: "branchFavorites") as? [String: [String: Bool]] ?? [:]
+        branchFolds = defaults.dictionary(forKey: "branchFolds") as? [String: [String]] ?? [:]
         terminalTabs = (defaults.array(forKey: "terminalTabs") as? [[String: Any]])?.compactMap(SavedTerminalTab.init(plist:))
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
     }
@@ -422,11 +446,13 @@ final class Settings {
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(projectTabs, forKey: "projectTabs")
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
+        defaults.set(branchDoubleClick.rawValue, forKey: "branchDoubleClick")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(logDetails.rawValue, forKey: "logDetails")
         defaults.set(treeOpenApp, forKey: "treeOpenApp")  // nil removes the key
         defaults.set(branchFavorites, forKey: "branchFavorites")
+        defaults.set(branchFolds, forKey: "branchFolds")
         if let terminalTabs { defaults.set(terminalTabs.map(\.plist), forKey: "terminalTabs") }
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key

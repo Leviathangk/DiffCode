@@ -38,6 +38,21 @@ fn behind_count(out: &str) -> usize {
     out.split_whitespace().last().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
+/// The work tree other than `here` that has `branch` ("refs/heads/x") checked out, as `git worktree list` says; one
+/// whose folder is gone is left to git to explain.
+pub fn worktree_holding<'a>(worktrees: &'a [git::Worktree], branch: &str, here: &std::path::Path) -> Option<&'a git::Worktree> {
+    worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && !w.is_prunable && !same_folder(&w.path, here))
+}
+
+/// Git prints a work tree's real path; the project may have been added by a link to it.
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if super::same_path(a, b) {
+        return true;
+    }
+    let local = !crate::core::ssh::is_remote(a) && !crate::core::ssh::is_remote(b);
+    local && matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
 impl App {
     // MARK: Running
 
@@ -132,21 +147,35 @@ impl App {
                     self.show_toast(lf!("{name} is already checked out", "已经在 {name} 上"));
                     return;
                 }
-                let name = r.short_name.clone();
-                let branch = name.clone();
-                self.switch_to(name, id, std::sync::Arc::new(move |dir| remote::switch_branch(&branch, dir).map_err(|e| e.message())));
+                let here = url.clone();
+                self.jobs.spawn(
+                    move || git::worktrees(&url),
+                    move |app: &mut App, worktrees: Vec<git::Worktree>| {
+                        let name = r.short_name.clone();
+                        // Git checks a branch out in one work tree at a time (#131): there, it is the other one.
+                        if let Some(there) = worktree_holding(&worktrees, &r.name, &here) {
+                            app.go_to_worktree(there.path.clone(), name);
+                            return;
+                        }
+                        let branch = name.clone();
+                        app.switch_to(name, id, std::sync::Arc::new(move |dir| remote::switch_branch(&branch, dir).map_err(|e| e.message())));
+                    },
+                );
             }
             RefKind::Remote => {
                 // "origin/feature/x" becomes "feature/x".
                 let local = r.short_name.split_once('/').map(|(_, rest)| rest.to_string()).unwrap_or(r.short_name.clone());
+                let here = url.clone();
                 self.jobs.spawn(
-                    move || history::refs(&url).unwrap_or_default(),
-                    move |app: &mut App, refs: Vec<GitRef>| {
+                    move || (history::refs(&url).unwrap_or_default(), git::worktrees(&url)),
+                    move |app: &mut App, (refs, worktrees): (Vec<GitRef>, Vec<git::Worktree>)| {
                         let remote_name = r.short_name.clone();
                         if let Some(existing) = refs.iter().find(|e| e.kind == RefKind::Local && e.short_name == local) {
                             if existing.upstream.as_deref() == Some(remote_name.as_str()) {
                                 if existing.is_head {
                                     app.show_toast(lf!("{local} is already checked out", "已经在 {local} 上"));
+                                } else if let Some(there) = worktree_holding(&worktrees, &existing.name, &here) {
+                                    app.go_to_worktree(there.path.clone(), local);
                                 } else {
                                     let branch = local.clone();
                                     app.switch_to(local, id, std::sync::Arc::new(move |dir| remote::switch_branch(&branch, dir).map_err(|e| e.message())));
@@ -167,6 +196,20 @@ impl App {
                 );
             }
             RefKind::Tag => self.checkout_revision(r.target.clone(), r.short_name.clone(), id),
+        }
+    }
+
+    /// A branch to check out is checked out in another work tree of the repository, which git refuses (#131): that
+    /// work tree's project is shown instead, added to the list if it was not there.
+    pub fn go_to_worktree(&mut self, path: PathBuf, branch: String) {
+        self.close_git_graph();
+        if let Some((found, name)) = self.projects.iter().find(|p| same_folder(&p.url, &path)).map(|p| (p.id, p.name.clone())) {
+            self.select(found);
+            self.show_toast(lf!("{branch} is checked out in the work tree {name}: here it is", "{branch} 已在 worktree「{name}」里检出，已切换过去"));
+        } else {
+            let name = file_name(&path.to_string_lossy()).to_string();
+            self.add_projects(vec![path]);
+            self.show_toast(lf!("{branch} is checked out in the work tree {name}: added and opened", "{branch} 已在 worktree「{name}」里检出，已添加并切换过去"));
         }
     }
 
@@ -974,5 +1017,111 @@ impl App {
             );
         });
         self.ask(request);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::project::Project;
+    use crate::app::settings::Settings;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn git(dir: &Path, args: &[&str]) {
+        assert!(Command::new("git").args(args).current_dir(dir).status().unwrap().success(), "git {args:?}");
+    }
+
+    fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..300 {
+            app.tick();
+            app.drain_events();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out");
+    }
+
+    fn worktree(path: &str, branch: Option<&str>) -> git::Worktree {
+        git::Worktree { path: PathBuf::from(path), branch: branch.map(str::to_string), ..git::Worktree::default() }
+    }
+
+    #[test]
+    fn the_work_tree_holding_a_branch_is_another_one_with_its_folder_there() {
+        let list = vec![
+            worktree("/w/shop", Some("refs/heads/master")),
+            worktree("/w/shop-fix", Some("refs/heads/fix")),
+            git::Worktree { is_prunable: true, ..worktree("/w/gone", Some("refs/heads/old")) },
+            worktree("/w/detached", None),
+        ];
+        assert_eq!(worktree_holding(&list, "refs/heads/master", Path::new("/w/shop-fix")).map(|w| w.path.clone()), Some(PathBuf::from("/w/shop")));
+        // Checked out here: nothing to switch to.
+        assert!(worktree_holding(&list, "refs/heads/master", Path::new("/w/shop/")).is_none());
+        // A folder git still notes but which is gone: git's own refusal says so.
+        assert!(worktree_holding(&list, "refs/heads/old", Path::new("/w/shop")).is_none());
+        assert!(worktree_holding(&list, "refs/heads/nowhere", Path::new("/w/shop")).is_none());
+    }
+
+    /// A clone of a bare origin on master, pushed, and a linked work tree on fix-errors beside it.
+    fn repositories(dir: &Path) -> (PathBuf, PathBuf) {
+        git(dir, &["init", "-q", "--bare", "origin.git"]);
+        git(dir, &["clone", "-q", "origin.git", "shop"]);
+        let shop = dir.join("shop");
+        for args in [&["config", "user.name", "Test Author"][..], &["config", "user.email", "test@example.com"], &["config", "commit.gpgsign", "false"],
+                     &["checkout", "-q", "-b", "master"]] {
+            git(&shop, args);
+        }
+        std::fs::write(shop.join("a.txt"), "a\n").unwrap();
+        git(&shop, &["add", "-A"]);
+        git(&shop, &["commit", "-q", "-m", "Start the shop"]);
+        git(&shop, &["push", "-q", "-u", "origin", "master"]);
+        git(&shop, &["worktree", "add", "-q", "-b", "fix-errors", "../shop-fix"]);
+        (shop, dir.join("shop-fix"))
+    }
+
+    fn branch_ref(root: &Path, name: &str) -> GitRef {
+        history::refs(root).unwrap().into_iter().find(|r| r.short_name == name).unwrap()
+    }
+
+    #[test]
+    fn a_branch_checked_out_in_another_work_tree_brings_that_one_up_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (shop, fix) = repositories(&dir);
+        let mut app = App::new(Settings::load(&dir.join("settings.ini")));
+        let mut p = Project::new(1, fix.clone());
+        p.refresh();
+        app.projects = vec![p];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        settle(&mut app, |app| app.projects[0].has_loaded && !app.projects[0].is_refreshing);
+        // From the linked work tree, master (checked out in the main one, which is not listed): it is added and shown.
+        app.checkout(branch_ref(&fix, "master"), 1);
+        settle(&mut app, |app| app.selected.and_then(|id| app.project(id)).is_some_and(|p| same_folder(&p.url, &shop)));
+        assert_eq!(crate::core::history_edits::current_branch(&fix).as_deref(), Some("fix-errors"), "nothing was checked out");
+        let main = app.selected.unwrap();
+        // Back in the linked one, origin/master, whose local branch is master: the main work tree, already listed.
+        app.select(1);
+        app.checkout(branch_ref(&fix, "origin/master"), 1);
+        settle(&mut app, |app| app.selected == Some(main));
+        assert_eq!(app.projects.iter().filter(|p| same_folder(&p.url, &shop)).count(), 1, "not added twice");
+        assert_eq!(crate::core::history_edits::current_branch(&fix).as_deref(), Some("fix-errors"));
+        assert_eq!(crate::core::history_edits::current_branch(&shop).as_deref(), Some("master"));
+        // Set to show changes, a double-click on master in the linked one's graph compares, and stays there.
+        app.settings.branch_double_click = crate::app::settings::BranchDoubleClick::Compare;
+        app.select(1);
+        app.git_graph.project = Some(1);
+        app.graph_open(branch_ref(&fix, "master"));
+        settle(&mut app, |app| app.project(1).is_some_and(|p| p.comparison.is_some()));
+        let comparison = app.project(1).unwrap().comparison.clone().unwrap();
+        assert!(comparison.fork_point && comparison.title == "master");
+        assert_eq!(app.selected, Some(1));
+        // The branch checked out here is not compared with itself: it says so, as a checkout does.
+        app.project_mut(1).unwrap().comparison = None;
+        app.graph_open(branch_ref(&fix, "fix-errors"));
+        assert!(app.project(1).unwrap().comparison.is_none());
     }
 }

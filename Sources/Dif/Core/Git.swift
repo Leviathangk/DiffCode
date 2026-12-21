@@ -429,6 +429,22 @@ enum Git {
         _ = try await run(["worktree", "remove"] + (force ? ["--force"] : []) + ["--", path], in: dir)
     }
 
+    /// The work tree other than `here` that has `branch` ("refs/heads/x") checked out (#131), as a URL like `here`'s;
+    /// one whose folder is gone is left to git to explain.
+    static func worktree(holding branch: String, in list: [Worktree], except here: URL) -> URL? {
+        list.lazy.filter { $0.branch == branch && !$0.isPrunable }
+            .map { here.sibling(atPath: $0.path) }
+            .first { !sameFolder($0, here) }
+    }
+
+    /// Whether two folders are one: git prints a work tree's real path, and a project may have been added by a link to
+    /// it.
+    static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        if a.isSSH || b.isSSH { return a.projectKey == b.projectKey }
+        func real(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        return real(a) == real(b)
+    }
+
     static func parseWorktrees(_ text: String) -> [Worktree] {
         var list: [Worktree] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {

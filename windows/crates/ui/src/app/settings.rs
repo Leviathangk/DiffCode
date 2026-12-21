@@ -204,6 +204,70 @@ impl AuthorAvatars {
     }
 }
 
+/// What a double-click on a branch in the Git graph does (#131): check it out, as it always did, or list what the
+/// current branch changed since it forked from that one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchDoubleClick {
+    Checkout,
+    Compare,
+}
+
+impl BranchDoubleClick {
+    pub const ALL: [BranchDoubleClick; 2] = [BranchDoubleClick::Checkout, BranchDoubleClick::Compare];
+
+    pub fn title(self) -> String {
+        match self {
+            BranchDoubleClick::Checkout => l("Check out", "检出"),
+            BranchDoubleClick::Compare => l("Show changes", "查看变更"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            BranchDoubleClick::Checkout => "checkout",
+            BranchDoubleClick::Compare => "compare",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<BranchDoubleClick> {
+        BranchDoubleClick::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
+/// How the Git graph's branch list of one repository was folded (#131): the sections closed and the folders open.
+/// Kept once the user folds or unfolds anything there; until then the list opens as it always did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchFolds {
+    /// "local", "remote", "tags", "recent".
+    pub closed_sections: Vec<String>,
+    /// "local:feature", "remote:origin", "remote:origin/release".
+    pub open_folders: Vec<String>,
+}
+
+impl BranchFolds {
+    /// One line of the file: `s:tags p:remote:origin`. Neither can hold a space: section keys are ours, and folder
+    /// keys are made of branch and remote names, which git never lets have one.
+    fn to_line(&self) -> String {
+        let mut sections = self.closed_sections.clone();
+        sections.sort();
+        let mut folders = self.open_folders.clone();
+        folders.sort();
+        sections.iter().map(|k| format!("s:{k}")).chain(folders.iter().map(|k| format!("p:{k}"))).collect::<Vec<_>>().join(" ")
+    }
+
+    fn from_line(line: &str) -> BranchFolds {
+        let mut folds = BranchFolds::default();
+        for word in line.split_whitespace() {
+            if let Some(k) = word.strip_prefix("s:") {
+                folds.closed_sections.push(k.to_string());
+            } else if let Some(k) = word.strip_prefix("p:") {
+                folds.open_folders.push(k.to_string());
+            }
+        }
+        folds
+    }
+}
+
 /// What writes commit messages (#35, #123).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AiTool {
@@ -432,6 +496,10 @@ pub struct Settings {
     pub project_tabs: bool,
     /// What stands for a commit's author in the Log and the Git graph (#82).
     pub author_avatars: AuthorAvatars,
+    /// What a double-click on a branch in the Git graph does (#131).
+    pub branch_double_click: BranchDoubleClick,
+    /// How each repository's branch list in the Git graph was last folded (#131), by the repository's folder.
+    pub branch_folds: HashMap<String, BranchFolds>,
     /// The window's place when it last closed.
     pub window: Option<WindowPlace>,
     pub recent_actions: Vec<String>,
@@ -608,6 +676,8 @@ impl Default for Settings {
             inactive_folded: false,
             project_tabs: false,
             author_avatars: AuthorAvatars::GitHub,
+            branch_double_click: BranchDoubleClick::Checkout,
+            branch_folds: HashMap::new(),
             projects: Vec::new(),
             selected_project: None,
             collapsed: Vec::new(),
@@ -694,6 +764,11 @@ impl Settings {
                 "shortcut" => {
                     let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
                     s.shortcuts.push((id.to_string(), keys.trim().to_string()));
+                }
+                _ if k.starts_with("branchFolds.") => {
+                    if let Some(repo) = decode_favorite_key(&k[12..]) {
+                        s.branch_folds.insert(repo, BranchFolds::from_line(v));
+                    }
                 }
                 _ if k.starts_with("branchFavorite.") => {
                     if let Some((repo, reference)) = k[15..].split_once('.') {
@@ -804,6 +879,7 @@ impl Settings {
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
         s.project_tabs = b("projectTabs").unwrap_or(false);
         s.author_avatars = map.get("authorAvatars").and_then(|v| AuthorAvatars::from_key(v)).unwrap_or(AuthorAvatars::GitHub);
+        s.branch_double_click = map.get("branchDoubleClick").and_then(|v| BranchDoubleClick::from_key(v)).unwrap_or(BranchDoubleClick::Checkout);
         s.check_updates = b("checkUpdates").unwrap_or(true);
         s.skipped_update = map.get("skippedUpdate").filter(|v| !v.is_empty()).map(|v| v.to_string());
         if let Some(command) = name("editorCommand") {
@@ -930,6 +1006,9 @@ impl Settings {
                 put(&format!("branchFavorite.{}.{}", encode_favorite_key(repo), encode_favorite_key(reference)), choice.to_string());
             }
         }
+        for (repo, folds) in &self.branch_folds {
+            put(&format!("branchFolds.{}", encode_favorite_key(repo)), folds.to_line());
+        }
         for (project, scripts) in &self.project_scripts {
             for script in scripts {
                 put(&format!("script.{}", encode_favorite_key(project)), format!("{}\t{}", script.name, script.command));
@@ -1023,6 +1102,7 @@ impl Settings {
         put("inactiveFolded", self.inactive_folded.to_string());
         put("projectTabs", self.project_tabs.to_string());
         put("authorAvatars", self.author_avatars.key().into());
+        put("branchDoubleClick", self.branch_double_click.key().into());
         for a in &self.recent_actions {
             put("recentAction", a.clone());
         }
@@ -1136,6 +1216,32 @@ mod tests {
         let merged = Settings::load(&file);
         assert!(merged.branch_favorites["other"]["refs/tags/v1"]);
         assert!(merged.branch_favorites[&repo]["refs/heads/main"]);
+    }
+
+    #[test]
+    fn branch_folds_and_the_branch_double_click_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        assert_eq!(s.branch_double_click, BranchDoubleClick::Checkout);
+        assert!(s.branch_folds.is_empty());
+        s.branch_double_click = BranchDoubleClick::Compare;
+        let shop = BranchFolds { closed_sections: vec!["local".into(), "tags".into()], open_folders: vec!["remote:origin/release".into(), "local:feature".into()] };
+        s.branch_folds.insert("/w/项目 = shop".into(), shop.clone());
+        // Everything open and nothing kept closed is something kept too: not the first look.
+        s.branch_folds.insert("ssh://me@host/srv/app".into(), BranchFolds::default());
+        s.save();
+        let t = Settings::load(&file);
+        assert_eq!(t.branch_double_click, BranchDoubleClick::Compare);
+        let mut kept = t.branch_folds["/w/项目 = shop"].clone();
+        kept.closed_sections.sort();
+        kept.open_folders.sort();
+        let mut want = shop;
+        want.open_folders.sort();
+        assert_eq!(kept, want);
+        assert_eq!(t.branch_folds["ssh://me@host/srv/app"], BranchFolds::default());
+        std::fs::write(&file, "branchDoubleClick=twice\n").unwrap();
+        assert_eq!(Settings::load(&file).branch_double_click, BranchDoubleClick::Checkout);
     }
 
     #[test]

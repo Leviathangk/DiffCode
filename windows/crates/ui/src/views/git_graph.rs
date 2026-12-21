@@ -230,10 +230,10 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
             app.pick_branch_row(&rows[i].clone());
         }
     }
-    // A double-click on a branch checks it out (#36).
+    // A double-click on a branch checks it out (#36), or shows what changed since it as Settings says (#131).
     if let Some(i) = result.double_clicked {
         if let BranchRowKind::Ref(r) = &rows[i].kind {
-            app.graph_checkout(r.clone());
+            app.graph_open(r.clone());
         }
     }
     if let Some((i, at)) = result.menu {
@@ -709,9 +709,9 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         app.load_git_graph(false);
     }
     if let Some(i) = result.double_clicked {
-        // On a label, the branch is checked out; elsewhere the commit shows in the Log.
+        // On a label, the branch is checked out (or compared, #131); elsewhere the commit shows in the Log.
         match chip_at(ui.mouse()) {
-            Some(labels) if labels.len() == 1 => app.graph_checkout_label(&labels[0]),
+            Some(labels) if labels.len() == 1 => app.graph_open_label(&labels[0]),
             _ => {
                 let hash = app.git_graph.rows[i].commit.hash.clone();
                 app.show_commit_in_log(hash);

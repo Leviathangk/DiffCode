@@ -7,7 +7,7 @@ use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
-use crate::app::settings::{AiTool, Appearance, AuthorAvatars, CodeCursor, Language, MessageStyle, SettingsSection, TerminalCursor};
+use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1439,6 +1439,18 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &author_avatars_note(app.settings.author_avatars), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
+                // What a double-click on a branch in the Git graph does (#131).
+                let r = row(ui, &mut y, &l("Double-click a branch", "双击分支"));
+                let titles: Vec<String> = BranchDoubleClick::ALL.iter().map(|c| c.title()).collect();
+                let current = BranchDoubleClick::ALL.iter().position(|c| *c == app.settings.branch_double_click).unwrap_or(0);
+                if let Some(i) = segmented(ui, Id::new("set-branch-double-click"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.settings.branch_double_click = BranchDoubleClick::ALL[i];
+                    app.settings.save();
+                }
+                let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                ui.label_with(line, &branch_double_click_note(app.settings.branch_double_click), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                y += t.s(28.0);
+
                 let r = row(ui, &mut y, &l("Network proxy", "网络代理"));
                 let title = app.settings.network_proxy.clone().unwrap_or_else(|| l("Not set", "未设置"));
                 if dropdown_button(ui, Id::new("set-proxy"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title).is_some() {
@@ -1554,6 +1566,20 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
 }
 
 /// How tall a group of Settings is: its rows, the lines under some of them, and the margins.
+/// What a double-click on a branch does (#131), under its setting.
+pub fn branch_double_click_note(choice: BranchDoubleClick) -> String {
+    match choice {
+        BranchDoubleClick::Checkout => l(
+            "Checks it out; one checked out in another work tree opens that one",
+            "在 Git 树里双击检出分支；已在别的 worktree 里检出的，切换到那个 worktree",
+        ),
+        BranchDoubleClick::Compare => l(
+            "Lists what the current branch changed since it forked from that one",
+            "在 Git 树里双击列出当前分支自与它分叉以来的变更，检出在右键菜单里",
+        ),
+    }
+}
+
 /// What the author pictures setting does (#82), under it.
 pub fn author_avatars_note(choice: AuthorAvatars) -> String {
     match choice {
@@ -1577,9 +1603,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The web pictures' line.
         SettingsSection::Viewer => (6, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // proxy's (#66), the AI's (#35), the message format's (#123) and the terminal shell's (#92); the
-        // double-click's row (#104) has none.
-        SettingsSection::Git => (9 + usize::from(app.has_terminal()), 7 + usize::from(app.has_terminal()), 0.0),
+        // branch double-click's (#131), the proxy's (#66), the AI's (#35), the message format's (#123) and the
+        // terminal shell's (#92); the file tree double-click's row (#104) has none.
+        SettingsSection::Git => (10 + usize::from(app.has_terminal()), 8 + usize::from(app.has_terminal()), 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)
