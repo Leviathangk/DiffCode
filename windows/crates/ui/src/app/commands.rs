@@ -413,6 +413,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("git.remotes", l("Manage Remotes…", "管理远程仓库…"), Icon::Globe, Git, |a| a.manage_remotes()),
         Command::new("git.newBranch", l("New Branch…", "新建分支…"), Icon::Branch, Git, |a| a.new_branch()),
         Command::new("git.renameBranch", l("Rename Current Branch…", "重命名当前分支…"), Icon::Edit, Git, |a| a.rename_current_branch()),
+        // As the IDE's Git ▸ Merge… (#133): pick a branch, tick git's options.
+        Command::new("git.merge", l("Merge…", "合并…"), Icon::Merge, Git, |a| a.show_merge_picker()),
         // Git Flow (#116): no menu bar here, so Find Action and the keymap list them under one prefix.
         Command::new("git.flow.init", flow_title(l("Initialize…", "初始化…")), Icon::BranchFork, Git, |a| a.init_git_flow()).sep(),
         Command::new("git.flow.start.feature", flow_title(start_title(Kind::Feature)), Icon::BranchFork, Git, |a| a.start_flow(Kind::Feature)),

@@ -165,18 +165,69 @@ extension Git {
 
     // MARK: Merge and rebase
 
-    enum MergeOutcome: Equatable { case upToDate, fastForward, merged }
+    enum MergeOutcome: Equatable {
+        case upToDate, fastForward, merged
+        /// It stopped before committing, as asked (squash, no commit): the changes are staged, the commit is the
+        /// user's to make.
+        case staged(StagedMerge)
+    }
+
+    /// How Git ▸ Merge… merges (#133), as git's own options.
+    struct MergeOptions: Equatable {
+        /// A merge commit even where the branch could just move forward (`--no-ff`).
+        var noFastForward = false
+        /// The branch's changes as one set of staged changes, with no merge recorded (`--squash`).
+        var squash = false
+        /// Stop before the merge commit, its changes staged (`--no-commit`).
+        var noCommit = false
+
+        /// What git is told. A squash never commits and cannot be told not to fast-forward; without committing, git
+        /// would still fast-forward (it says so itself), so no commit means no fast-forward too.
+        var arguments: [String] {
+            if squash { return ["--squash"] }
+            if noCommit { return ["--no-commit", "--no-ff"] }
+            return noFastForward ? ["--no-ff"] : []
+        }
+
+        /// The merge ends in a commit of its own.
+        var commits: Bool { !squash && !noCommit }
+
+        /// What the boxes show: the ones the others decide are ticked or not and cannot be changed.
+        var showsNoFastForward: Bool { !squash && (noFastForward || noCommit) }
+        var showsNoCommit: Bool { squash || noCommit }
+        var noFastForwardApplies: Bool { !squash && !noCommit }
+        var noCommitApplies: Bool { !squash }
+    }
+
+    /// What a merge that stopped before committing left, to take it back while nothing else changed.
+    struct StagedMerge: Equatable {
+        var head: String
+        /// The staged files as a tree (`write-tree`), to see that nothing else was staged since.
+        var tree: String
+        var squash: Bool
+    }
 
     /// Merges `ref` into the current branch with git's own message. Stops at conflicts (an error, with the merge in
     /// progress). With `autostash`, local changes in the way are put aside and back.
-    static func merge(_ ref: String, autostash: Bool, in dir: URL) async throws -> (outcome: MergeOutcome, move: HeadMove) {
+    static func merge(_ ref: String, options: MergeOptions = MergeOptions(), autostash: Bool, in dir: URL) async throws -> (outcome: MergeOutcome, move: HeadMove) {
         let (branch, before) = try await position(in: dir)
-        var args = ["merge", "--no-edit"]
+        var args = ["merge", "--no-edit"] + options.arguments
         if autostash { args.append("--autostash") }
         // git's message names the branch as given: "Merge branch 'feature'", not 'refs/heads/feature'.
         let name = await shortestName(ref, in: dir)
         _ = try await run(args + [name], in: dir, environment: ["GIT_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"])
         let after = try await head(in: dir)
+        if !options.commits {
+            // A squash leaves no trace but the staged changes; a merge without its commit leaves MERGE_HEAD.
+            let staged = options.squash
+                ? (try? await run(["diff", "--cached", "--quiet"], in: dir)) == nil
+                : (try? await run(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], in: dir)) != nil
+            if staged, after == before {
+                let tree = try await runString(["write-tree"], in: dir).trimmingCharacters(in: .whitespacesAndNewlines)
+                return (.staged(StagedMerge(head: after, tree: tree, squash: options.squash)),
+                        HeadMove(branch: branch, before: before, after: after, mode: .keep))
+            }
+        }
         let outcome: MergeOutcome
         if after == before {
             outcome = .upToDate
@@ -185,6 +236,63 @@ extension Git {
             outcome = parents > 1 ? .merged : .fastForward
         }
         return (outcome, HeadMove(branch: branch, before: before, after: after, mode: .keep))
+    }
+
+    /// A squash that stopped at conflicts (#133): git leaves no merge in progress for it, only files to resolve.
+    static func squashStopped(in dir: URL) async -> Bool {
+        let out = (try? await runString(["diff", "--name-only", "--diff-filter=U"], in: dir)) ?? ""
+        return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Takes back a merge that stopped before committing, or a squash at conflicts (`staged` nil): the staged changes
+    /// go, the files the merge changed go back, local changes it did not touch stay. Refuses once HEAD moved or
+    /// something else was staged.
+    static func undoStagedMerge(_ staged: StagedMerge?, squash: Bool, in dir: URL) async throws {
+        if let staged {
+            guard (try? await head(in: dir)) == staged.head else {
+                throw WorkingTree.Failure(message: L("HEAD has moved since, so it was left alone.", "之后 HEAD 又变了，所以没有撤销。"))
+            }
+            let tree = (try? await runString(["write-tree"], in: dir))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard tree == staged.tree else {
+                throw WorkingTree.Failure(message: L("Other changes have been staged since, so it was left alone.",
+                                                     "之后又暂存了别的改动，所以没有撤销。"))
+            }
+        }
+        guard squash else {
+            // It also puts back local changes a retry with them put aside (`--autostash`) holds until the commit.
+            _ = try await run(["merge", "--abort"], in: dir)
+            return
+        }
+        // What `merge --abort` does, for a squash that has no merge to abort; it also takes git's SQUASH_MSG away. git
+        // would move local changes held for the commit to the stash list; they go back where they were instead.
+        let held = (try? await runString(["rev-parse", "--quiet", "--verify", "MERGE_AUTOSTASH"], in: dir))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let held, !held.isEmpty { _ = try await run(["update-ref", "-d", "MERGE_AUTOSTASH"], in: dir) }
+        do {
+            _ = try await run(["reset", "--quiet", "--merge", "HEAD"], in: dir)
+        } catch {
+            if let held, !held.isEmpty { _ = try? await run(["update-ref", "MERGE_AUTOSTASH", held], in: dir) }
+            throw error
+        }
+        if let held, !held.isEmpty, (try? await run(["stash", "apply", "--quiet", held], in: dir)) == nil {
+            _ = try? await run(["stash", "store", "-m", "autostash", held], in: dir)
+            throw WorkingTree.Failure(message: L("The squash is undone, but your local changes put aside for it clash with the files now. They are kept in the stash list.",
+                                                 "压缩合并已撤销，但为它暂存的本地改动与现在的文件冲突。它们保留在 Stash 列表中。"))
+        }
+    }
+
+    /// Local changes a merge put aside (`--autostash`) and holds until its commit, as git does for a squash or a merge
+    /// without its commit.
+    static func holdsLocalChanges(in dir: URL) async -> Bool {
+        (try? await run(["rev-parse", "--quiet", "--verify", "MERGE_AUTOSTASH"], in: dir)) != nil
+    }
+
+    /// The message git prepared for a squash's commit (`SQUASH_MSG`), without its comment lines.
+    static func squashMessage(in gitDirectory: URL) async -> String? {
+        guard let data = await HostFiles.read(gitDirectory.appendingPathComponent("SQUASH_MSG")) else { return nil }
+        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#") }
+        let message = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? nil : message
     }
 
     /// Replays the current branch's own commits on top of `ref`. Stops at conflicts (an error, with the rebase in

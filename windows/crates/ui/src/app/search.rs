@@ -14,7 +14,7 @@ use crate::core::diff::{self, Content, DiffRequest, Side, Source};
 use crate::core::fuzzy;
 use crate::core::git::{self, CancelToken, ChangeKind, GrepHit, GrepOptions};
 use crate::core::history::{self, GitRef, RefKind};
-use crate::core::history_edits::{self, StashEntry};
+use crate::core::history_edits::{self, MergeOptions, StashEntry};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::icons::Icon;
@@ -33,6 +33,8 @@ pub enum QuickOpenMode {
     Branches,
     /// The stash list.
     Stashes,
+    /// The branches to merge into the current one (Git ▸ Merge…, #133).
+    Merge,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +67,10 @@ pub struct QuickOpen {
     refs: Option<Vec<GitRef>>,
     /// The stash list, read as it opens.
     stashes: Option<Vec<StashEntry>>,
+    /// Git ▸ Merge…'s boxes (#133), kept while DiffCode runs, as the IDE's dialog keeps them.
+    pub merge_options: MergeOptions,
+    /// The branch Git ▸ Merge… merges into, for its header.
+    pub merge_target: String,
 }
 
 impl Default for QuickOpen {
@@ -80,6 +86,8 @@ impl Default for QuickOpen {
             generation: 0,
             refs: None,
             stashes: None,
+            merge_options: MergeOptions::default(),
+            merge_target: String::new(),
         }
     }
 }
@@ -97,16 +105,40 @@ fn parse_query(raw: &str) -> (String, Option<usize>) {
     (trimmed.to_string(), None)
 }
 
+/// What Git ▸ Merge… offers (#133): the branches but the current one, as the IDE's dialog lists them; favourites (the
+/// Git graph's stars, main and master unless unstarred) first, then local branches, then remote ones, each most recent
+/// first (as `refs` come). Tags and commits are typed.
+pub fn merge_candidates(refs: Vec<GitRef>, favorites: &HashMap<String, bool>) -> Vec<GitRef> {
+    let favorite = |r: &GitRef| {
+        if let Some(choice) = favorites.get(&r.name) {
+            return *choice;
+        }
+        let path = match r.kind {
+            RefKind::Remote => r.name.strip_prefix("refs/remotes/").and_then(|p| p.split_once('/')).map(|(_, name)| name),
+            _ => r.name.strip_prefix("refs/heads/"),
+        };
+        matches!(path, Some("main" | "master"))
+    };
+    let mut list: Vec<(usize, bool, GitRef)> = refs
+        .into_iter()
+        .filter(|r| r.kind != RefKind::Tag && !(r.kind == RefKind::Local && r.is_head))
+        .enumerate()
+        .map(|(i, r)| (i, favorite(&r), r))
+        .collect();
+    list.sort_by(|(ia, fa, a), (ib, fb, b)| fb.cmp(fa).then((a.kind != RefKind::Local).cmp(&(b.kind != RefKind::Local))).then(ia.cmp(ib)));
+    list.into_iter().map(|(_, _, r)| r).collect()
+}
+
 impl App {
     pub fn show_quick_open(&mut self, scope: QuickOpenMode) {
         let q = &mut self.quick_open;
         q.scope = scope;
         // Like the IDE, reopening keeps the previous query selected so typing replaces it.
-        if matches!(scope, QuickOpenMode::Recent | QuickOpenMode::Actions | QuickOpenMode::Branches | QuickOpenMode::Stashes) {
+        if matches!(scope, QuickOpenMode::Recent | QuickOpenMode::Actions | QuickOpenMode::Branches | QuickOpenMode::Stashes | QuickOpenMode::Merge) {
             q.field.set_text("");
         }
         q.field.select_all();
-        if scope == QuickOpenMode::Branches {
+        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
             q.refs = None;
         }
         if scope == QuickOpenMode::Stashes {
@@ -129,7 +161,7 @@ impl App {
     /// Tab and Shift+Tab walk All → Files → Actions.
     pub fn cycle_quick_open_scope(&mut self, delta: isize) {
         let scope = self.quick_open.scope;
-        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Stashes) {
+        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Stashes | QuickOpenMode::Merge) {
             return;
         }
         let order = [QuickOpenMode::All, QuickOpenMode::Files, QuickOpenMode::Actions];
@@ -144,7 +176,7 @@ impl App {
         let scope = self.quick_open.scope;
         let (text, _) = parse_query(&self.quick_open.field.text);
         let current = self.selected;
-        if scope == QuickOpenMode::Branches {
+        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
             self.update_branches(&text);
             return;
         }
@@ -265,7 +297,7 @@ impl App {
             self.jobs.spawn(
                 move || history::refs(&url).unwrap_or_default(),
                 move |app: &mut App, refs: Vec<GitRef>| {
-                    if app.quick_open.generation != generation || app.quick_open.scope != QuickOpenMode::Branches {
+                    if app.quick_open.generation != generation || !matches!(app.quick_open.scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
                         return;
                     }
                     app.quick_open.is_indexing = false;
@@ -275,14 +307,19 @@ impl App {
             );
             return;
         };
-        let rank = |k: RefKind| match k {
-            RefKind::Local => 0,
-            RefKind::Remote => 1,
-            RefKind::Tag => 2,
+        let sorted: Vec<GitRef> = if self.quick_open.scope == QuickOpenMode::Merge {
+            let favorites = self.settings.branch_favorites.get(&url.to_string_lossy().into_owned()).cloned().unwrap_or_default();
+            merge_candidates(refs, &favorites)
+        } else {
+            let rank = |k: RefKind| match k {
+                RefKind::Local => 0,
+                RefKind::Remote => 1,
+                RefKind::Tag => 2,
+            };
+            let mut sorted: Vec<(usize, GitRef)> = refs.into_iter().enumerate().collect();
+            sorted.sort_by(|(ia, a), (ib, b)| b.is_head.cmp(&a.is_head).then(rank(a.kind).cmp(&rank(b.kind))).then(ia.cmp(ib)));
+            sorted.into_iter().map(|(_, r)| r).collect()
         };
-        let mut sorted: Vec<(usize, GitRef)> = refs.into_iter().enumerate().collect();
-        sorted.sort_by(|(ia, a), (ib, b)| b.is_head.cmp(&a.is_head).then(rank(a.kind).cmp(&rank(b.kind))).then(ia.cmp(ib)));
-        let sorted: Vec<GitRef> = sorted.into_iter().map(|(_, r)| r).collect();
         let list = if text.is_empty() {
             sorted.into_iter().take(200).map(|r| QuickItem::Ref { r, positions: Vec::new() }).collect()
         } else {
@@ -379,6 +416,20 @@ impl App {
                 self.dismiss_popup(true);
                 if let Some(id) = self.selected {
                     self.run_script(&script, id);
+                }
+            }
+            QuickItem::Ref { r, .. } if self.quick_open.scope == QuickOpenMode::Merge => {
+                self.dismiss_popup(true);
+                let options = self.quick_open.merge_options;
+                if let Some(id) = self.selected {
+                    self.merge_revision_with(r.name, r.short_name, id, options, false);
+                }
+            }
+            QuickItem::Revision(text) if self.quick_open.scope == QuickOpenMode::Merge => {
+                self.dismiss_popup(true);
+                let options = self.quick_open.merge_options;
+                if let Some(id) = self.selected {
+                    self.merge_revision_with(text.clone(), text, id, options, false);
                 }
             }
             QuickItem::Ref { r, .. } => {
@@ -720,6 +771,133 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git_out(root: &std::path::Path, args: &[&str]) -> String {
+        git::cmd(root, args.iter().copied()).run_string().unwrap()
+    }
+
+    /// Runs what finished in the background until `done` holds.
+    fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in 0..400 {
+            app.tick();
+            app.drain_events();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("it did not settle");
+    }
+
+    fn listed(app: &App) -> Vec<String> {
+        app.quick_open
+            .items
+            .iter()
+            .map(|item| match item {
+                QuickItem::Ref { r, .. } => r.short_name.clone(),
+                QuickItem::Revision(text) => format!("#{text}"),
+                _ => "?".into(),
+            })
+            .collect()
+    }
+
+    /// Git ▸ Merge… from the picker to the squash's staged changes and back (#133).
+    #[test]
+    fn merge_picker_filters_squashes_and_undoes() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test Author"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "First"]);
+        git(&root, &["tag", "v1.0"]);
+        git(&root, &["checkout", "-q", "-b", "feature/login"]);
+        std::fs::write(root.join("login.txt"), "form\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "Login form"]);
+        git(&root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "Second"]);
+
+        let mut app = App::new(super::super::settings::Settings::load(&dir.path().join("settings.ini")));
+        let mut p = super::super::project::Project::new(1, root.clone());
+        p.refresh();
+        app.projects = vec![p];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        settle(&mut app, |app| app.projects[0].status.branch.is_some() && !app.projects[0].is_refreshing);
+
+        app.show_merge_picker();
+        assert_eq!(app.quick_open.scope, QuickOpenMode::Merge);
+        assert_eq!(app.quick_open.merge_target, "main");
+        settle(&mut app, |app| !app.quick_open.is_indexing && !app.quick_open.items.is_empty());
+        assert_eq!(listed(&app), ["feature/login"], "not the current branch, not the tag");
+        app.quick_open.field.set_text("v1.0");
+        app.update_quick_open();
+        assert_eq!(listed(&app), ["#v1.0"], "a tag is typed");
+        app.quick_open.field.set_text("login");
+        app.update_quick_open();
+        assert_eq!(listed(&app), ["feature/login", "#login"], "the branch first, what was typed after it");
+
+        app.quick_open.merge_options.squash = true;
+        app.activate_quick_item(None);
+        settle(&mut app, |app| app.toast.as_ref().is_some_and(|t| t.action.is_some()) && app.projects[0].activity.is_none());
+        assert_eq!(git_out(&root, &["diff", "--cached", "--name-only"]).trim(), "login.txt");
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]).trim(), "Second", "a squash commits nothing");
+        assert!(app.projects[0].commit_message.text.starts_with("Squashed commit of the following:"), "{}", app.projects[0].commit_message.text);
+        assert!(app.quick_open.merge_options.squash, "the boxes are kept for next time");
+
+        let undo = app.toast.take().and_then(|t| t.action).unwrap();
+        (undo.handler)(&mut app);
+        settle(&mut app, |app| app.projects[0].activity.is_none() && app.toast.is_some());
+        assert_eq!(git_out(&root, &["status", "--porcelain"]).trim(), "");
+        assert!(!root.join("login.txt").exists());
+        assert_eq!(app.projects[0].commit_message.text, "", "the squash's message goes with it");
+    }
+
+    #[test]
+    fn merge_lists_branches_but_the_current_one_favourites_first() {
+        fn r(name: &str, kind: RefKind, head: bool) -> GitRef {
+            let prefix = match kind {
+                RefKind::Local => "refs/heads/",
+                RefKind::Remote => "refs/remotes/",
+                RefKind::Tag => "refs/tags/",
+            };
+            GitRef {
+                name: format!("{prefix}{name}"),
+                short_name: name.into(),
+                kind,
+                target: String::new(),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                upstream_gone: false,
+                is_head: head,
+                date: 0,
+            }
+        }
+        // As git lists them: most recent first.
+        let refs = vec![
+            r("topic", RefKind::Local, true),
+            r("origin/topic", RefKind::Remote, false),
+            r("v1.0", RefKind::Tag, false),
+            r("fix", RefKind::Local, false),
+            r("origin/main", RefKind::Remote, false),
+            r("main", RefKind::Local, false),
+            r("old", RefKind::Local, false),
+        ];
+        let names = |list: Vec<GitRef>| list.into_iter().map(|r| r.short_name).collect::<Vec<_>>();
+        assert_eq!(names(merge_candidates(refs.clone(), &HashMap::new())), ["main", "origin/main", "fix", "old", "origin/topic"]);
+        let starred: HashMap<String, bool> = [("refs/heads/old".to_string(), true), ("refs/remotes/origin/main".to_string(), false)].into();
+        assert_eq!(names(merge_candidates(refs, &starred)), ["main", "old", "fix", "origin/topic", "origin/main"]);
+    }
 
     #[test]
     fn parses_line_suffix() {

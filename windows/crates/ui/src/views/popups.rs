@@ -137,7 +137,9 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let pad = t.s(6.0);
     let n = app.quick_open.items.len();
     let list_h = if n == 0 { t.s(76.0) } else { (n as f32 * row_h + pad * 2.0).min(t.s(440.0)) };
-    let h = (header_h + 1.0 + list_h + 1.0 + footer_h).min(room.h);
+    // Git ▸ Merge…'s boxes (#133), over the footer.
+    let options_h = if app.quick_open.scope == QuickOpenMode::Merge { t.s(34.0) + 1.0 } else { 0.0 };
+    let h = (header_h + 1.0 + list_h + 1.0 + footer_h + options_h).min(room.h);
     let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
     panel(ui, rect);
     let scope = app.quick_open.scope;
@@ -194,6 +196,14 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
             x += w + t.s(2.0);
         }
     }
+    if scope == QuickOpenMode::Merge {
+        let branch = app.quick_open.merge_target.clone();
+        let target = lf!("Merge into {branch}", "合并到 {branch}");
+        let font = t.font_w(12.0, Weight::Semibold);
+        let w = ui.text_width(&target, font).ceil().min(rect.w * 0.4);
+        ui.label_with(Rect::new(right - w, header.y, w + 1.0, header.h), &target, font, t.text2, Align::Left, Overflow::EllipsisMiddle);
+        right -= w + t.s(12.0);
+    }
     if app.quick_open.is_indexing {
         components::spinner(ui, crate::geom::Point::new(right - t.s(8.0), cy), t.s(6.0), t.text3);
         right -= t.s(24.0);
@@ -205,6 +215,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         QuickOpenMode::Recent => l("Recent files", "最近的文件"),
         QuickOpenMode::Branches => l("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较"),
         QuickOpenMode::Stashes => l("Stashes", "Stash 列表"),
+        QuickOpenMode::Merge => l("Pick a branch to merge", "选择要合并的分支"),
     };
     let fx = header.x + t.s(16.0) + icon + t.s(10.0);
     let field_rect = Rect::new(fx, cy - t.s(12.0), (right - fx).max(t.s(60.0)), t.s(24.0));
@@ -224,11 +235,11 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
 
     // The list.
-    let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - 2.0);
+    let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - options_h - 2.0);
     if n == 0 {
         let text = match scope {
-            QuickOpenMode::Branches if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
-            QuickOpenMode::Branches => l("No branches · type a commit hash", "没有分支 · 可输入提交哈希"),
+            QuickOpenMode::Branches | QuickOpenMode::Merge if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
+            QuickOpenMode::Branches | QuickOpenMode::Merge => l("No branches · type a commit hash", "没有分支 · 可输入提交哈希"),
             QuickOpenMode::Stashes if app.quick_open.is_indexing => l("Reading stashes…", "正在读取 stash…"),
             QuickOpenMode::Stashes if app.quick_open.field.text.is_empty() => l("No stashes", "没有 stash"),
             _ if app.quick_open.is_indexing => l("Indexing files…", "正在索引文件…"),
@@ -274,10 +285,19 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     // The footer.
     let footer = Rect::new(rect.x, rect.bottom() - footer_h, rect.w, footer_h);
     ui.hline(rect.x, footer.y - 1.0, rect.w, t.hairline);
+    if scope == QuickOpenMode::Merge {
+        let row = Rect::new(rect.x, footer.y - options_h, rect.w, options_h - 1.0);
+        ui.hline(rect.x, row.y - 1.0, rect.w, t.hairline);
+        merge_options_row(app, ui, row);
+    }
     let fcy = footer.center().y;
     let mut x = footer.x + t.s(14.0);
     x = hint(ui, x, fcy, "↑↓", &l("Navigate", "选择"));
     let tip = match scope {
+        QuickOpenMode::Merge => {
+            x = hint(ui, x, fcy, "Enter", &l("Merge", "合并"));
+            l("Or type a tag or a commit", "也可输入标签或提交哈希")
+        }
         QuickOpenMode::Branches => {
             x = hint(ui, x, fcy, "Enter", &l("Compare", "比较"));
             l("Branches compare from where they forked from HEAD · or type a commit", "分支从与 HEAD 的分叉点开始比较 · 也可输入提交哈希")
@@ -294,6 +314,42 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     };
     let tw = (footer.right() - t.s(14.0) - x).max(0.0);
     ui.label_with(Rect::new(x, footer.y, tw, footer.h), &tip, t.font(11.0), t.text3, Align::Right, Overflow::Ellipsis);
+}
+
+/// Git ▸ Merge…'s boxes (#133), as git's own options. The ones another decides are ticked or not, and dimmed.
+fn merge_options_row(app: &mut App, ui: &mut Ui, row: Rect) {
+    let t = ui.theme;
+    let o = app.quick_open.merge_options;
+    let boxes = [
+        (l("No fast-forward", "不快进"), "--no-ff", o.shows_no_fast_forward(), o.no_fast_forward_applies()),
+        (l("Squash", "压缩"), "--squash", o.squash, true),
+        (l("Don't commit", "不自动提交"), "--no-commit", o.shows_no_commit(), o.no_commit_applies()),
+    ];
+    let font = t.font(12.0);
+    let flag_font = t.mono(10.5);
+    let mut x = row.x + t.s(16.0);
+    for (i, (title, flag, on, enabled)) in boxes.into_iter().enumerate() {
+        let tw = ui.text_width(&title, font).ceil();
+        let fw = ui.text_width(flag, flag_font).ceil();
+        let w = t.s(16.0) + t.s(6.0) + tw + t.s(6.0) + fw;
+        let hit = ui.interact(Id::new("merge-option").with(i), Rect::new(x, row.y, w, row.h));
+        let check = if on { widgets::Check::On } else { widgets::Check::Off };
+        widgets::draw_checkbox(ui, Rect::new(x, row.y, t.s(16.0), row.h), check, enabled, hit.hovered && enabled);
+        let alpha = if enabled { 1.0 } else { 0.45 };
+        let lx = x + t.s(22.0);
+        ui.label_with(Rect::new(lx, row.y, tw + 1.0, row.h), &title, font, t.text.alpha(alpha), Align::Left, Overflow::Clip);
+        ui.label_with(Rect::new(lx + tw + t.s(6.0), row.y, fw + 1.0, row.h), flag, flag_font, t.text3.alpha(alpha), Align::Left, Overflow::Clip);
+        if hit.clicked && enabled {
+            let options = &mut app.quick_open.merge_options;
+            match i {
+                0 => options.no_fast_forward = !options.no_fast_forward,
+                1 => options.squash = !options.squash,
+                _ => options.no_commit = !options.no_commit,
+            }
+            app.focus_request = Some(ids::popup_field());
+        }
+        x += w + t.s(18.0);
+    }
 }
 
 fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Option<crate::app::project::ProjectId>) {
@@ -371,7 +427,12 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
         QuickItem::Revision(text) => {
             small_icon(ui, Icon::Code, t.text2);
             let x = rect.x + slot + gap;
-            ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), &lf!("Compare with commit “{text}”", "与提交“{text}”比较"), t.font(13.0), t.text);
+            let title = if app.quick_open.scope == QuickOpenMode::Merge {
+                lf!("Merge “{text}”", "合并“{text}”")
+            } else {
+                lf!("Compare with commit “{text}”", "与提交“{text}”比较")
+            };
+            ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), &title, t.font(13.0), t.text);
         }
         QuickItem::Stash { entry, positions } => {
             small_icon(ui, Icon::Archive, t.text2);

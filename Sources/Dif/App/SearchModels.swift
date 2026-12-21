@@ -8,7 +8,8 @@ import Observation
 final class QuickOpenModel {
     /// `branches`: the branches and tags to compare the working tree with (Compare with Branch…).
     /// `stashes`: the stash list.
-    enum Scope: Equatable { case all, files, actions, recent, branches, stashes }
+    /// `merge`: the branches to merge into the current one (Git ▸ Merge…, #133).
+    enum Scope: Equatable { case all, files, actions, recent, branches, stashes, merge }
 
     enum Item: Identifiable {
         case file(projectID: UUID, path: String, positions: [Int], kind: FileChange.Kind?)
@@ -47,12 +48,16 @@ final class QuickOpenModel {
     @ObservationIgnored private var refs: [GitRef]?
     /// The stash list, read as it opens.
     @ObservationIgnored private var stashList: [StashEntry]?
+    /// Git ▸ Merge…'s boxes (#133), kept while DiffCode runs, as the IDE's dialog keeps them.
+    var mergeOptions = Git.MergeOptions()
+    /// The branch Git ▸ Merge… merges into, for its header.
+    var mergeTarget = ""
 
     func prepare(scope: Scope) {
         self.scope = scope
         // Like IntelliJ, reopening keeps the previous query selected so typing replaces it.
-        if scope == .recent || scope == .actions || scope == .branches || scope == .stashes { query = "" }
-        if scope == .branches { refs = nil }
+        if scope == .recent || scope == .actions || scope == .branches || scope == .stashes || scope == .merge { query = "" }
+        if scope == .branches || scope == .merge { refs = nil }
         if scope == .stashes { stashList = nil }
         focusToken += 1
         update()
@@ -65,7 +70,7 @@ final class QuickOpenModel {
     }
 
     func cycleScope(_ delta: Int) {
-        guard scope != .branches, scope != .stashes else { return }
+        guard scope != .branches, scope != .stashes, scope != .merge else { return }
         let order: [Scope] = [.all, .files, .actions]
         let index = order.firstIndex(of: scope) ?? 0
         setScope(order[(index + delta + order.count) % order.count])
@@ -85,7 +90,7 @@ final class QuickOpenModel {
         guard let store else { return }
         let (text, _) = parse(query)
         let project = store.currentProject
-        if scope == .branches {
+        if scope == .branches || scope == .merge {
             updateBranches(text, in: project)
             return
         }
@@ -163,19 +168,24 @@ final class QuickOpenModel {
             items = []
             searchTask = Task { @MainActor [weak self] in
                 let refs = (try? await Git.refs(in: project.url)) ?? []
-                guard let self, !Task.isCancelled, self.scope == .branches else { return }
+                guard let self, !Task.isCancelled, self.scope == .branches || self.scope == .merge else { return }
                 self.isIndexing = false
                 self.refs = refs
                 self.update()
             }
             return
         }
-        let order: [GitRef.Kind] = [.local, .remote, .tag]
-        let sorted = refs.enumerated().sorted { a, b in
-            if a.element.isHead != b.element.isHead { return a.element.isHead }
-            let ka = order.firstIndex(of: a.element.kind) ?? 0, kb = order.firstIndex(of: b.element.kind) ?? 0
-            return ka != kb ? ka < kb : a.offset < b.offset
-        }.map(\.element)
+        let sorted: [GitRef]
+        if scope == .merge {
+            sorted = Self.mergeCandidates(refs, favorites: store?.settings.branchFavorites[project.url.projectKey] ?? [:])
+        } else {
+            let order: [GitRef.Kind] = [.local, .remote, .tag]
+            sorted = refs.enumerated().sorted { a, b in
+                if a.element.isHead != b.element.isHead { return a.element.isHead }
+                let ka = order.firstIndex(of: a.element.kind) ?? 0, kb = order.firstIndex(of: b.element.kind) ?? 0
+                return ka != kb ? ka < kb : a.offset < b.offset
+            }.map(\.element)
+        }
         var list: [Item]
         if text.isEmpty {
             list = sorted.prefix(200).map { .ref($0, positions: []) }
@@ -189,6 +199,26 @@ final class QuickOpenModel {
         }
         items = list
         selected = 0
+    }
+
+    /// What Git ▸ Merge… offers (#133): the branches but the current one, as the IDE's dialog lists them; favourites
+    /// (the Git graph's stars, main and master unless unstarred) first, then local branches, then remote ones, each
+    /// most recent first (as `refs` come). Tags and commits are typed.
+    nonisolated static func mergeCandidates(_ refs: [GitRef], favorites: [String: Bool]) -> [GitRef] {
+        func favorite(_ ref: GitRef) -> Bool {
+            if let choice = favorites[ref.name] { return choice }
+            let path = ref.kind == .remote
+                ? ref.name.dropFirst("refs/remotes/".count).split(separator: "/").dropFirst().joined(separator: "/")
+                : String(ref.name.dropFirst("refs/heads/".count))
+            return path == "main" || path == "master"
+        }
+        let branches = refs.enumerated().filter { $0.element.kind != .tag && !($0.element.kind == .local && $0.element.isHead) }
+        return branches.sorted { a, b in
+            let fa = favorite(a.element), fb = favorite(b.element)
+            if fa != fb { return fa }
+            if a.element.kind != b.element.kind { return a.element.kind == .local }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 
     /// The stash list, newest first, under Stash Changes… while there is something to stash.
@@ -244,6 +274,12 @@ final class QuickOpenModel {
         case .action(let command):
             store.dismissPopup()
             command.action()
+        case .ref(let ref, _) where scope == .merge:
+            store.dismissPopup()
+            if let project = store.currentProject { store.merge(ref.name, title: ref.shortName, in: project, options: mergeOptions) }
+        case .revision(let text) where scope == .merge:
+            store.dismissPopup()
+            if let project = store.currentProject { store.merge(text, title: text, in: project, options: mergeOptions) }
         case .ref(let ref, _):
             // A branch is compared from where it and HEAD forked: what this side changed, not what the other did since.
             store.compare(with: ref.name, title: ref.shortName, forkPoint: ref.kind != .tag)

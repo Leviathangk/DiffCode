@@ -223,18 +223,85 @@ pub fn undo_head_move(m: &HeadMove, dir: &Path) -> Result<()> {
 
 // MARK: Merge and rebase
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeOutcome {
     UpToDate,
     FastForward,
     Merged,
+    /// It stopped before committing, as asked (squash, no commit): the changes are staged, the commit is the user's
+    /// to make.
+    Staged(StagedMerge),
+}
+
+/// How Git ▸ Merge… merges (#133), as git's own options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeOptions {
+    /// A merge commit even where the branch could just move forward (`--no-ff`).
+    pub no_fast_forward: bool,
+    /// The branch's changes as one set of staged changes, with no merge recorded (`--squash`).
+    pub squash: bool,
+    /// Stop before the merge commit, its changes staged (`--no-commit`).
+    pub no_commit: bool,
+}
+
+impl MergeOptions {
+    /// What git is told. A squash never commits and cannot be told not to fast-forward; without committing, git would
+    /// still fast-forward (it says so itself), so no commit means no fast-forward too.
+    pub fn arguments(&self) -> Vec<&'static str> {
+        if self.squash {
+            vec!["--squash"]
+        } else if self.no_commit {
+            vec!["--no-commit", "--no-ff"]
+        } else if self.no_fast_forward {
+            vec!["--no-ff"]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The merge ends in a commit of its own.
+    pub fn commits(&self) -> bool {
+        !self.squash && !self.no_commit
+    }
+
+    /// What the boxes show: the ones the others decide are ticked or not and cannot be changed.
+    pub fn shows_no_fast_forward(&self) -> bool {
+        !self.squash && (self.no_fast_forward || self.no_commit)
+    }
+
+    pub fn shows_no_commit(&self) -> bool {
+        self.squash || self.no_commit
+    }
+
+    pub fn no_fast_forward_applies(&self) -> bool {
+        !self.squash && !self.no_commit
+    }
+
+    pub fn no_commit_applies(&self) -> bool {
+        !self.squash
+    }
+}
+
+/// What a merge that stopped before committing left, to take it back while nothing else changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedMerge {
+    pub head: String,
+    /// The staged files as a tree (`write-tree`), to see that nothing else was staged since.
+    pub tree: String,
+    pub squash: bool,
 }
 
 /// Merges `reference` into the current branch with git's own message. Stops at conflicts (an error, with the merge
 /// in progress). With `autostash`, local changes in the way are put aside and back.
 pub fn merge(reference: &str, autostash: bool, dir: &Path) -> Result<(MergeOutcome, HeadMove)> {
+    merge_with(reference, MergeOptions::default(), autostash, dir)
+}
+
+/// A merge with Git ▸ Merge…'s options (#133).
+pub fn merge_with(reference: &str, options: MergeOptions, autostash: bool, dir: &Path) -> Result<(MergeOutcome, HeadMove)> {
     let (branch, before) = position(dir)?;
     let mut args = strings(&["merge", "--no-edit"]);
+    args.extend(options.arguments().into_iter().map(String::from));
     if autostash {
         args.push("--autostash".into());
     }
@@ -242,6 +309,19 @@ pub fn merge(reference: &str, autostash: bool, dir: &Path) -> Result<(MergeOutco
     args.push(shortest_name(reference, dir));
     run_with(dir, args, &[("GIT_EDITOR", "true"), ("GIT_MERGE_AUTOEDIT", "no")])?;
     let after = head(dir)?;
+    if !options.commits() {
+        // A squash leaves no trace but the staged changes; a merge without its commit leaves MERGE_HEAD.
+        let staged = if options.squash {
+            git::run(dir, ["diff", "--cached", "--quiet"]).is_err()
+        } else {
+            git::run(dir, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).is_ok()
+        };
+        if staged && after == before {
+            let tree = git::run_string(dir, ["write-tree"])?.trim().to_string();
+            let move_ = HeadMove { branch, before, after: after.clone(), mode: ResetMode::Keep, snapshot: None };
+            return Ok((MergeOutcome::Staged(StagedMerge { head: after, tree, squash: options.squash }), move_));
+        }
+    }
     let outcome = if after == before {
         MergeOutcome::UpToDate
     } else {
@@ -253,6 +333,77 @@ pub fn merge(reference: &str, autostash: bool, dir: &Path) -> Result<(MergeOutco
         }
     };
     Ok((outcome, HeadMove { branch, before, after, mode: ResetMode::Keep, snapshot: None }))
+}
+
+/// A squash that stopped at conflicts (#133): git leaves no merge in progress for it, only files to resolve.
+pub fn squash_stopped(dir: &Path) -> bool {
+    git::run_string(dir, ["diff", "--name-only", "--diff-filter=U"]).map(|out| !out.trim().is_empty()).unwrap_or(false)
+}
+
+/// Takes back a merge that stopped before committing, or a squash at conflicts (`staged` None): the staged changes go,
+/// the files the merge changed go back, local changes it did not touch stay. Refuses once HEAD moved or something else
+/// was staged.
+pub fn undo_staged_merge(staged: Option<&StagedMerge>, squash: bool, dir: &Path) -> Result<()> {
+    if let Some(staged) = staged {
+        if head(dir).ok().as_deref() != Some(staged.head.as_str()) {
+            return Err(Failure::new(l("HEAD has moved since, so it was left alone.", "之后 HEAD 又变了，所以没有撤销。")));
+        }
+        let tree = git::run_string(dir, ["write-tree"]).map(|t| t.trim().to_string()).ok();
+        if tree.as_deref() != Some(staged.tree.as_str()) {
+            return Err(Failure::new(l(
+                "Other changes have been staged since, so it was left alone.",
+                "之后又暂存了别的改动，所以没有撤销。",
+            )));
+        }
+    }
+    if !squash {
+        // It also puts back local changes a retry with them put aside (`--autostash`) holds until the commit.
+        git::run(dir, ["merge", "--abort"])?;
+        return Ok(());
+    }
+    // What `merge --abort` does, for a squash that has no merge to abort; it also takes git's SQUASH_MSG away. git would
+    // move local changes held for the commit to the stash list; they go back where they were instead.
+    let held = git::run_string(dir, ["rev-parse", "--quiet", "--verify", "MERGE_AUTOSTASH"])
+        .map(|h| h.trim().to_string())
+        .ok()
+        .filter(|h| !h.is_empty());
+    if held.is_some() {
+        git::run(dir, ["update-ref", "-d", "MERGE_AUTOSTASH"])?;
+    }
+    if let Err(e) = git::run(dir, ["reset", "--quiet", "--merge", "HEAD"]) {
+        if let Some(held) = &held {
+            let _ = git::run(dir, ["update-ref", "MERGE_AUTOSTASH", held]);
+        }
+        return Err(e.into());
+    }
+    if let Some(held) = &held {
+        if git::run(dir, ["stash", "apply", "--quiet", held]).is_err() {
+            let _ = git::run(dir, ["stash", "store", "-m", "autostash", held]);
+            return Err(Failure::new(l(
+                "The squash is undone, but your local changes put aside for it clash with the files now. They are kept in the stash list.",
+                "压缩合并已撤销，但为它暂存的本地改动与现在的文件冲突。它们保留在 Stash 列表中。",
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Local changes a merge put aside (`--autostash`) and holds until its commit, as git does for a squash or a merge
+/// without its commit.
+pub fn holds_local_changes(dir: &Path) -> bool {
+    git::run(dir, ["rev-parse", "--quiet", "--verify", "MERGE_AUTOSTASH"]).is_ok()
+}
+
+/// The message git prepared for a squash's commit (`SQUASH_MSG`), without its comment lines.
+pub fn squash_message(git_directory: &Path) -> Option<String> {
+    let text = String::from_utf8(crate::host::read(&git_directory.join("SQUASH_MSG"))?).ok()?;
+    let kept: Vec<&str> = text.split('\n').filter(|l| !l.starts_with('#')).collect();
+    let message = kept.join("\n").trim().to_string();
+    if message.is_empty() {
+        None
+    } else {
+        Some(message)
+    }
 }
 
 /// Replays the current branch's own commits on top of `reference`. Stops at conflicts (an error, with the rebase in
@@ -637,5 +788,184 @@ mod tests {
         assert_eq!(m.branch.as_deref(), Some("main"));
         undo_head_move(&m, root).unwrap();
         assert_eq!(sh(root, &["log", "-1", "--format=%s"]).trim(), "one");
+    }
+
+    // MARK: Git ▸ Merge… (#133)
+
+    /// A repository where `feature` adds c.txt and a line to b.txt, and main has a commit of its own.
+    fn forked() -> tempfile::TempDir {
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("b.txt"), "bee\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "Initial import"]);
+        sh(root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("b.txt"), "bee\nfeature\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "Feature line"]);
+        std::fs::write(root.join("c.txt"), "sea\n").unwrap();
+        sh(root, &["add", "c.txt"]);
+        sh(root, &["commit", "-q", "-m", "Feature file"]);
+        sh(root, &["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nmain\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "Main"]);
+        dir
+    }
+
+    fn options(no_fast_forward: bool, squash: bool, no_commit: bool) -> MergeOptions {
+        MergeOptions { no_fast_forward, squash, no_commit }
+    }
+
+    #[test]
+    fn merge_options_say_what_git_is_told() {
+        assert!(options(false, false, false).arguments().is_empty());
+        assert!(options(false, false, false).commits());
+        assert_eq!(options(true, false, false).arguments(), vec!["--no-ff"]);
+        let no_commit = options(false, false, true);
+        assert_eq!(no_commit.arguments(), vec!["--no-commit", "--no-ff"], "no commit alone still keeps git from fast-forwarding");
+        assert!(no_commit.shows_no_fast_forward());
+        assert!(!no_commit.no_fast_forward_applies());
+        let squash = options(true, true, true);
+        assert_eq!(squash.arguments(), vec!["--squash"]);
+        assert!(!squash.commits());
+        assert!(squash.shows_no_commit(), "a squash never commits");
+        assert!(!squash.no_commit_applies());
+        assert!(!squash.shows_no_fast_forward(), "git refuses --squash with --no-ff");
+    }
+
+    #[test]
+    fn merge_plainly_or_without_fast_forward() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        let (outcome, m) = merge_with("refs/heads/feature", MergeOptions::default(), false, root).unwrap();
+        assert_eq!(outcome, MergeOutcome::Merged);
+        assert_eq!(sh(root, &["log", "-1", "--format=%s"]).trim(), "Merge branch 'feature'");
+        undo_head_move(&m, root).unwrap();
+        assert_eq!(sh(root, &["log", "-1", "--format=%s"]).trim(), "Main");
+        // Fast-forwardable from here, but told not to.
+        sh(root, &["checkout", "-q", "-b", "behind", "feature~1"]);
+        let (outcome, m) = merge_with("refs/heads/feature", options(true, false, false), false, root).unwrap();
+        assert_eq!(outcome, MergeOutcome::Merged);
+        assert_eq!(sh(root, &["rev-list", "--parents", "-n", "1", "HEAD"]).split_whitespace().count(), 3);
+        undo_head_move(&m, root).unwrap();
+        assert_eq!(sh(root, &["log", "-1", "--format=%s"]).trim(), "Feature line");
+        let (outcome, _) = merge_with("refs/heads/feature", MergeOptions::default(), false, root).unwrap();
+        assert_eq!(outcome, MergeOutcome::FastForward);
+        let (outcome, _) = merge_with("refs/heads/feature", options(true, false, false), false, root).unwrap();
+        assert_eq!(outcome, MergeOutcome::UpToDate);
+    }
+
+    #[test]
+    fn squash_stages_the_branch_and_comes_back() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nmain\nlocal\n").unwrap(); // a change the squash does not touch
+        let before = head(root).unwrap();
+        let (outcome, _) = merge_with("refs/heads/feature", options(false, true, false), false, root).unwrap();
+        let MergeOutcome::Staged(staged) = outcome else { panic!("{outcome:?}") };
+        assert!(staged.squash);
+        assert_eq!(head(root).unwrap(), before, "a squash commits nothing");
+        assert_eq!(sh(root, &["diff", "--cached", "--name-only"]).trim(), "b.txt\nc.txt");
+        let gd = crate::remote::git_directory(root).unwrap();
+        assert_eq!(crate::remote::operation(&gd), None, "no merge is in progress");
+        let message = squash_message(&gd).unwrap();
+        assert!(message.starts_with("Squashed commit of the following:"), "{message}");
+        assert!(message.contains("Feature file"));
+
+        undo_staged_merge(Some(&staged), true, root).unwrap();
+        assert_eq!(sh(root, &["status", "--porcelain"]).trim(), "M a.txt");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\ntwo\nthree\nmain\nlocal\n", "the local change stays");
+        assert!(!root.join("c.txt").exists());
+        assert!(!gd.join("SQUASH_MSG").exists());
+
+        // Nothing new to squash.
+        let (outcome, _) = merge_with("refs/heads/main~1", options(false, true, false), false, root).unwrap();
+        assert_eq!(outcome, MergeOutcome::UpToDate);
+    }
+
+    #[test]
+    fn squash_with_local_changes_put_aside_gets_them_back_on_undo() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        std::fs::write(root.join("b.txt"), "bee\nlocal\n").unwrap(); // in the way of the squash
+        let refused = merge_with("refs/heads/feature", options(false, true, false), false, root).unwrap_err();
+        assert!(refused_for_local_changes(&refused.message), "{}", refused.message);
+        let (outcome, _) = merge_with("refs/heads/feature", options(false, true, false), true, root).unwrap();
+        let MergeOutcome::Staged(staged) = outcome else { panic!("{outcome:?}") };
+        assert!(holds_local_changes(root), "git holds them until the commit");
+        undo_staged_merge(Some(&staged), true, root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "bee\nlocal\n", "back where they were");
+        assert_eq!(sh(root, &["stash", "list"]).trim(), "");
+        assert!(!holds_local_changes(root));
+    }
+
+    #[test]
+    fn undo_of_a_staged_merge_refuses_once_something_else_was_staged() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        let (outcome, _) = merge_with("refs/heads/feature", options(false, true, false), false, root).unwrap();
+        let MergeOutcome::Staged(staged) = outcome else { panic!("{outcome:?}") };
+        std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+        sh(root, &["add", "a.txt"]);
+        assert!(undo_staged_merge(Some(&staged), true, root).is_err());
+        assert_eq!(sh(root, &["diff", "--cached", "--name-only"]).trim(), "a.txt\nb.txt\nc.txt", "nothing was taken back");
+    }
+
+    #[test]
+    fn merge_without_its_commit_waits_and_undo_aborts_it() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        // Fast-forwardable: without --no-ff git would just move the branch.
+        sh(root, &["checkout", "-q", "-b", "behind", "feature~1"]);
+        let before = head(root).unwrap();
+        let (outcome, _) = merge_with("refs/heads/feature", options(false, false, true), false, root).unwrap();
+        let MergeOutcome::Staged(staged) = outcome else { panic!("{outcome:?}") };
+        assert!(!staged.squash);
+        assert_eq!(head(root).unwrap(), before);
+        let gd = crate::remote::git_directory(root).unwrap();
+        assert_eq!(crate::remote::operation(&gd), Some(RepoOperation::Merge));
+        assert_eq!(crate::remote::prepared_message(&gd).as_deref(), Some("Merge branch 'feature' into behind"));
+        undo_staged_merge(Some(&staged), false, root).unwrap();
+        assert_eq!(crate::remote::operation(&gd), None);
+        assert_eq!(sh(root, &["status", "--porcelain"]).trim(), "");
+    }
+
+    #[test]
+    fn squash_at_conflicts_leaves_no_merge_and_comes_back() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = forked();
+        let root = dir.path();
+        sh(root, &["checkout", "-q", "feature"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfeature\n").unwrap();
+        sh(root, &["commit", "-q", "-am", "Feature clash"]);
+        sh(root, &["checkout", "-q", "main"]);
+        assert!(merge_with("refs/heads/feature", options(false, true, false), false, root).is_err());
+        assert!(squash_stopped(root));
+        let gd = crate::remote::git_directory(root).unwrap();
+        assert_eq!(crate::remote::operation(&gd), None, "a squash leaves no merge to abort");
+        undo_staged_merge(None, true, root).unwrap();
+        assert_eq!(sh(root, &["status", "--porcelain"]).trim(), "");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\ntwo\nthree\nmain\n");
+        assert!(!squash_stopped(root));
+        // A merge that clashes is left to the existing conflict flow, with Abort.
+        assert!(merge_with("refs/heads/feature", options(true, false, false), false, root).is_err());
+        assert_eq!(crate::remote::operation(&gd), Some(RepoOperation::Merge));
     }
 }

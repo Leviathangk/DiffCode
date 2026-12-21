@@ -323,13 +323,29 @@ extension AppStore {
 
     // MARK: Branches
 
+    /// Git ▸ Merge… (#133): a branch to merge into the current one, picked from a list, with git's options.
+    func showMergePicker() {
+        guard let project = currentProject else { return }
+        guard let branch = project.status.branch else {
+            showToast(L("No branch is checked out (detached HEAD) · nothing to merge into", "当前不在任何分支上（游离 HEAD）· 无法合并"))
+            return
+        }
+        if let operation = project.status.operation {
+            showToast(L("Finish or abort the \(operation.command) first", "请先完成或中止当前的 \(operation.command)"))
+            return
+        }
+        quickOpen.mergeTarget = branch
+        showQuickOpen(.merge)
+    }
+
     /// Merges `ref` into the current branch ("Merge into Current"), with git's own message.
     func merge(_ ref: GitRef, in project: Project) {
         merge(ref.name, title: ref.shortName, in: project)
     }
 
     /// Merges a branch or a commit (`revision`, called `title`) into the current branch, with git's own message.
-    func merge(_ revision: String, title: String, in project: Project, autostash: Bool = false) {
+    /// - Parameter options: Git ▸ Merge…'s boxes (#133); the menus merge plainly.
+    func merge(_ revision: String, title: String, in project: Project, options: Git.MergeOptions = Git.MergeOptions(), autostash: Bool = false) {
         guard readyToRewrite(project) else { return }
         guard let current = project.status.branch else {
             showToast(L("No branch is checked out (detached HEAD) · nothing to merge into", "当前不在任何分支上（游离 HEAD）· 无法合并"))
@@ -337,7 +353,7 @@ extension AppStore {
         }
         runActivity(L("Merging \(title)…", "正在合并 \(title)…"), in: project) { [weak self] in
             do {
-                let (outcome, move) = try await Git.merge(revision, autostash: autostash, in: project.url)
+                let (outcome, move) = try await Git.merge(revision, options: options, autostash: autostash, in: project.url)
                 guard let self else { return }
                 self.afterBranchesChanged(project)
                 switch outcome {
@@ -347,13 +363,66 @@ extension AppStore {
                     self.announce(L("Merged \(title) into \(current) · fast-forward", "已将 \(title) 合并到 \(current) · 快进"), undoing: move, in: project)
                 case .merged:
                     self.announce(L("Merged \(title) into \(current)", "已将 \(title) 合并到 \(current)"), undoing: move, in: project)
+                case .staged(let staged):
+                    let message = staged.squash ? await self.fillSquashMessage(in: project) : nil
+                    var text = staged.squash
+                        ? L("Squashed \(title) into \(current) · staged, for you to commit", "已将 \(title) 压缩合并到 \(current) · 改动已暂存，待你提交")
+                        : L("Merged \(title) into \(current) · not committed yet", "已将 \(title) 合并到 \(current) · 尚未提交")
+                    // git holds local changes it put aside until the commit, rather than putting them back now.
+                    if autostash, await Git.holdsLocalChanges(in: project.url) {
+                        text += L(" · your local changes come back when you commit", " · 本地改动会在提交后放回")
+                    }
+                    self.showToast(text, action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
+                        self?.undoStagedMerge(staged, squash: staged.squash, message: message, in: project)
+                    })
                 }
             } catch {
                 guard let self else { return }
                 self.afterBranchesChanged(project)
+                if options.squash, await Git.squashStopped(in: project.url) {
+                    let message = await self.fillSquashMessage(in: project)
+                    self.closeGitGraph()
+                    var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
+                                                title: L("The squash stopped at conflicts", "压缩合并在冲突处停下了"),
+                                                message: L("The files in conflict are marked in the Changes list. Open one to pick a side for each conflict, then mark it resolved, and commit.\n\nA squash leaves no merge in progress, so there is no Abort above the list: give it up here instead.",
+                                                           "冲突的文件已在变更列表中标出。打开文件为每处冲突选择保留哪一边，标记为已解决，然后提交。\n\n压缩合并不会留下“合并中”的状态，列表上方没有“中止”；要放弃，就在这里放弃。"),
+                                                confirmTitle: L("OK", "好"), cancelTitle: nil)
+                    request.alternateTitle = L("Give It Up", "放弃这次合并")
+                    request.onAlternate = { [weak self] in self?.undoStagedMerge(nil, squash: true, message: message, in: project) }
+                    self.ask(request)
+                    return
+                }
                 await self.reportStop(of: .merge, error, in: project, retry: autostash ? nil : { [weak self] in
-                    self?.merge(revision, title: title, in: project, autostash: true)
+                    self?.merge(revision, title: title, in: project, options: options, autostash: true)
                 })
+            }
+        }
+    }
+
+    /// Puts git's message for a squash in the empty commit box, as the merge's own goes there. Returns what it put.
+    private func fillSquashMessage(in project: Project) async -> String? {
+        guard project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var directory = project.gitDirectory
+        if directory == nil { directory = await Git.gitDirectory(in: project.url) }
+        guard let directory, let message = await Git.squashMessage(in: directory) else { return nil }
+        project.commitMessage = message
+        return message
+    }
+
+    /// Takes back a squash, or a merge stopped before its commit (#133); the message it put in the box goes too.
+    func undoStagedMerge(_ staged: Git.StagedMerge?, squash: Bool, message: String?, in project: Project) {
+        guard viewer.saveEdits() else { return }
+        runActivity(L("Undoing…", "正在撤销…"), in: project) { [weak self] in
+            do {
+                try await Git.undoStagedMerge(staged, squash: squash, in: project.url)
+                guard let self else { return }
+                if let message, project.commitMessage == message { project.commitMessage = "" }
+                self.afterBranchesChanged(project)
+                self.showToast(squash ? L("Undone · the squash is gone", "已撤销 · 压缩合并的改动已撤回")
+                                      : L("Undone · the merge is aborted", "已撤销 · 合并已中止"))
+            } catch {
+                self?.afterBranchesChanged(project)
+                self?.showFailure(L("Could not undo", "无法撤销"), error)
             }
         }
     }

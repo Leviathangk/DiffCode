@@ -1485,9 +1485,14 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data("compare: target=\(comparison?.target ?? "-") title=\(comparison?.title ?? "-") base=\(comparison?.base.prefix(7) ?? "-") head=\(comparison?.head?.prefix(7) ?? "worktree") fork=\(comparison?.forkPoint ?? false) loading=\(project.isLoadingCompare) error=\(project.compareError ?? "-") files=\(files) selected=\(project.compareSelectedID ?? "-") viewer=\(describeViewer(store)) revert=\(store.viewer.canRevertHunks)\n".utf8))
             }
         case "quickstate":
-            FileHandle.standardError.write(Data("quick: scope=\(store.quickOpen.scope) query=\(store.quickOpen.query.debugDescription) items=\(store.quickOpen.items.prefix(12).map(\.id)) selected=\(store.quickOpen.selected)\n".utf8))
+            FileHandle.standardError.write(Data("quick: scope=\(store.quickOpen.scope) query=\(store.quickOpen.query.debugDescription) items=\(store.quickOpen.items.prefix(12).map(\.id)) selected=\(store.quickOpen.selected) merge=\(store.quickOpen.mergeOptions.arguments)\n".utf8))
         case "quicktype": store.quickOpen.query = argument
         case "quickpick": store.quickOpen.activate(Int(argument))
+        case "mergeoptions":
+            // "mergeoptions:squash,nocommit,noff": Git ▸ Merge…'s boxes (#133); "mergeoptions:" clears them.
+            let names = Set(argument.split(separator: ",").map(String.init))
+            store.quickOpen.mergeOptions = Git.MergeOptions(noFastForward: names.contains("noff"), squash: names.contains("squash"),
+                                                            noCommit: names.contains("nocommit"))
         // Dialogs
         case "newworktree":
             // New Worktree… from the selected repository's menu (#104).

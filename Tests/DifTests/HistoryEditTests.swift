@@ -493,6 +493,196 @@ final class HistoryEditTests: GitFixture {
         XCTAssertEqual(Git.operation(in: directory), .merge)
     }
 
+    // MARK: Git ▸ Merge… (#133)
+
+    /// feature adds c.txt and a line to b.txt; main has a commit of its own, so the branches have forked.
+    private func forkedFeature() async throws {
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("b.txt", "bee\nfeature\n", "Feature line")
+        _ = try await commit("c.txt", "sea\n", "Feature file")
+        try git("switch", "-q", "main")
+        _ = try await commit("a.txt", "one\ntwo\nthree\nmain\n", "Main")
+    }
+
+    func testMergeOptionsSayWhatGitIsTold() {
+        var options = Git.MergeOptions()
+        XCTAssertEqual(options.arguments, [])
+        XCTAssertTrue(options.commits)
+        options.noFastForward = true
+        XCTAssertEqual(options.arguments, ["--no-ff"])
+        options.noCommit = true
+        XCTAssertEqual(options.arguments, ["--no-commit", "--no-ff"])
+        XCTAssertFalse(options.noFastForwardApplies, "without committing it never fast-forwards")
+        XCTAssertTrue(options.showsNoFastForward)
+        options.noFastForward = false
+        XCTAssertEqual(options.arguments, ["--no-commit", "--no-ff"], "no commit alone still keeps git from fast-forwarding")
+        XCTAssertTrue(options.showsNoFastForward)
+        options.squash = true
+        XCTAssertEqual(options.arguments, ["--squash"])
+        XCTAssertFalse(options.commits)
+        XCTAssertFalse(options.noCommitApplies)
+        XCTAssertTrue(options.showsNoCommit, "a squash never commits")
+        XCTAssertFalse(options.showsNoFastForward, "git refuses --squash with --no-ff")
+    }
+
+    func testMergeWithNoFastForwardMakesAMergeCommit() async throws {
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("b.txt", "bee\nfeature\n", "Feature")
+        try git("switch", "-q", "main")
+        let before = try await output("rev-parse", "HEAD")
+        let result = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(noFastForward: true), autostash: false, in: root)
+        XCTAssertEqual(result.outcome, .merged, "it could have fast-forwarded")
+        let subject = try await output("log", "-1", "--format=%s")
+        XCTAssertEqual(subject, "Merge branch 'feature'")
+        try await Git.undoHeadMove(result.move, in: root)
+        let back = try await output("rev-parse", "HEAD")
+        XCTAssertEqual(back, before)
+    }
+
+    func testASquashStagesTheBranchFillsNoMergeAndCanBeTakenBack() async throws {
+        try await forkedFeature()
+        try write("a.txt", "one\ntwo\nthree\nmain\nlocal\n")   // a local change the squash does not touch
+        let before = try await output("rev-parse", "HEAD")
+        let result = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(squash: true), autostash: false, in: root)
+        guard case .staged(let staged) = result.outcome else { return XCTFail("\(result.outcome)") }
+        XCTAssertTrue(staged.squash)
+        let head = try await output("rev-parse", "HEAD")
+        XCTAssertEqual(head, before, "a squash commits nothing")
+        let cached = try await output("diff", "--cached", "--name-only")
+        XCTAssertEqual(cached, "b.txt\nc.txt")
+        let found = await Git.gitDirectory(in: root)
+        let directory = try XCTUnwrap(found)
+        XCTAssertNil(Git.operation(in: directory), "no merge is in progress")
+        let message = await Git.squashMessage(in: directory)
+        XCTAssertTrue(message?.hasPrefix("Squashed commit of the following:") == true, message ?? "")
+        XCTAssertTrue(message?.contains("Feature file") == true)
+
+        try await Git.undoStagedMerge(staged, squash: true, in: root)
+        let status = try await output("status", "--porcelain")
+        XCTAssertEqual(status, "M a.txt")
+        XCTAssertEqual(try read("a.txt"), "one\ntwo\nthree\nmain\nlocal\n", "the local change stays")
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("c.txt").path))
+        XCTAssertFalse(fm.fileExists(atPath: directory.appendingPathComponent("SQUASH_MSG").path))
+    }
+
+    func testASquashWithLocalChangesPutAsideGetsThemBackOnUndo() async throws {
+        try await forkedFeature()
+        try write("b.txt", "bee\nlocal\n")   // in the way of the squash
+        do {
+            _ = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(squash: true), autostash: false, in: root)
+            XCTFail("the local change is in a file the squash changes")
+        } catch {
+            XCTAssertTrue(Git.refusedForLocalChanges(error.localizedDescription), error.localizedDescription)
+        }
+        let result = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(squash: true), autostash: true, in: root)
+        guard case .staged(let staged) = result.outcome else { return XCTFail("\(result.outcome)") }
+        let holds = await Git.holdsLocalChanges(in: root)
+        XCTAssertTrue(holds, "git holds them until the commit")
+        try await Git.undoStagedMerge(staged, squash: true, in: root)
+        XCTAssertEqual(try read("b.txt"), "bee\nlocal\n", "back where they were, not in the stash list")
+        let stashes = try await output("stash", "list")
+        XCTAssertEqual(stashes, "")
+        let after = await Git.holdsLocalChanges(in: root)
+        XCTAssertFalse(after)
+    }
+
+    func testASquashOfNothingNewIsUpToDate() async throws {
+        try git("branch", "old")
+        _ = try await commit("b.txt", "bee\nmain\n", "Main")
+        let result = try await Git.merge("refs/heads/old", options: Git.MergeOptions(squash: true), autostash: false, in: root)
+        XCTAssertEqual(result.outcome, .upToDate)
+    }
+
+    func testAMergeWithoutItsCommitWaitsWithTheMergeInProgressAndUndoAbortsIt() async throws {
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("b.txt", "bee\nfeature\n", "Feature")
+        try git("switch", "-q", "main")
+        let before = try await output("rev-parse", "HEAD")
+        // Fast-forwardable: without --no-ff git would just move the branch.
+        let result = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(noCommit: true), autostash: false, in: root)
+        guard case .staged(let staged) = result.outcome else { return XCTFail("\(result.outcome)") }
+        XCTAssertFalse(staged.squash)
+        let head = try await output("rev-parse", "HEAD")
+        XCTAssertEqual(head, before)
+        let found = await Git.gitDirectory(in: root)
+        let directory = try XCTUnwrap(found)
+        XCTAssertEqual(Git.operation(in: directory), .merge)
+        let prepared = await Git.preparedMessage(in: directory)
+        XCTAssertEqual(prepared, "Merge branch 'feature'")
+
+        try await Git.undoStagedMerge(staged, squash: false, in: root)
+        XCTAssertNil(Git.operation(in: directory))
+        let status = try await output("status", "--porcelain")
+        XCTAssertEqual(status, "")
+    }
+
+    func testUndoOfAStagedMergeRefusesOnceSomethingElseWasStaged() async throws {
+        try await forkedFeature()
+        let result = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(squash: true), autostash: false, in: root)
+        guard case .staged(let staged) = result.outcome else { return XCTFail("\(result.outcome)") }
+        try write("a.txt", "edited\n")
+        try git("add", "a.txt")
+        do {
+            try await Git.undoStagedMerge(staged, squash: true, in: root)
+            XCTFail("a.txt was staged since")
+        } catch {}
+        let cached = try await output("diff", "--cached", "--name-only")
+        XCTAssertEqual(cached, "a.txt\nb.txt\nc.txt", "nothing was taken back")
+    }
+
+    func testASquashThatClashesLeavesConflictsButNoMerge() async throws {
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("a.txt", "one\nfeature\nthree\n", "Feature")
+        _ = try await commit("c.txt", "sea\n", "Feature file")
+        try git("switch", "-q", "main")
+        _ = try await commit("a.txt", "one\nmain\nthree\n", "Main")
+        do {
+            _ = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(squash: true), autostash: false, in: root)
+            XCTFail("both changed the same line")
+        } catch {}
+        let stopped = await Git.squashStopped(in: root)
+        XCTAssertTrue(stopped)
+        let found = await Git.gitDirectory(in: root)
+        let directory = try XCTUnwrap(found)
+        XCTAssertNil(Git.operation(in: directory), "a squash leaves no merge to abort")
+        try await Git.undoStagedMerge(nil, squash: true, in: root)
+        let status = try await output("status", "--porcelain")
+        XCTAssertEqual(status, "")
+        XCTAssertEqual(try read("a.txt"), "one\nmain\nthree\n")
+        let after = await Git.squashStopped(in: root)
+        XCTAssertFalse(after)
+    }
+
+    func testAPlainMergeThatClashesIsNotTakenForASquash() async throws {
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("a.txt", "one\nfeature\nthree\n", "Feature")
+        try git("switch", "-q", "main")
+        _ = try await commit("a.txt", "one\nmain\nthree\n", "Main")
+        do {
+            _ = try await Git.merge("refs/heads/feature", options: Git.MergeOptions(noFastForward: true), autostash: false, in: root)
+            XCTFail("both changed the same line")
+        } catch {}
+        let found = await Git.gitDirectory(in: root)
+        let directory = try XCTUnwrap(found)
+        XCTAssertEqual(Git.operation(in: directory), .merge, "the existing conflict flow, with Abort, takes it")
+    }
+
+    func testMergeListsBranchesButTheCurrentOneFavouritesFirst() {
+        func ref(_ name: String, _ kind: GitRef.Kind, head: Bool = false) -> GitRef {
+            let prefix = kind == .local ? "refs/heads/" : (kind == .remote ? "refs/remotes/" : "refs/tags/")
+            var r = GitRef(name: prefix + name, shortName: name, kind: kind, target: "", upstream: nil, date: Date())
+            r.isHead = head
+            return r
+        }
+        // As git lists them: most recent first.
+        let refs = [ref("topic", .local, head: true), ref("origin/topic", .remote), ref("v1.0", .tag), ref("fix", .local),
+                    ref("origin/main", .remote), ref("main", .local), ref("old", .local)]
+        let names = QuickOpenModel.mergeCandidates(refs, favorites: [:]).map(\.shortName)
+        XCTAssertEqual(names, ["main", "origin/main", "fix", "old", "origin/topic"])
+        let starred = QuickOpenModel.mergeCandidates(refs, favorites: ["refs/heads/old": true, "refs/remotes/origin/main": false])
+        XCTAssertEqual(starred.map(\.shortName), ["main", "old", "fix", "origin/topic", "origin/main"])
+    }
+
     func testRebaseReplaysTheBranchOnTopAndCanBeUndone() async throws {
         try git("switch", "-q", "-c", "feature")
         _ = try await commit("b.txt", "bee\nfeature\n", "Feature")

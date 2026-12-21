@@ -68,7 +68,14 @@ struct QuickOpenView: View {
                             onTab: { model.cycleScope($0 ? -1 : 1) })
                     .frame(height: UI.s(24))
                 if model.isIndexing { ProgressView().controlSize(.small).scaleEffect(0.7) }
-                if model.scope != .recent, model.scope != .branches, model.scope != .stashes {
+                if model.scope == .merge {
+                    Text(L("Merge into \(model.mergeTarget)", "合并到 \(model.mergeTarget)"))
+                        .font(.ui(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.difText2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge {
                     HStack(spacing: 2) {
                         ScopeTab(title: L("All", "全部"), isSelected: model.scope == .all) { model.setScope(.all) }
                         ScopeTab(title: L("Files", "文件"), isSelected: model.scope == .files) { model.setScope(.files) }
@@ -109,10 +116,21 @@ struct QuickOpenView: View {
                 }
             }
 
+            if model.scope == .merge {
+                Rectangle().fill(Color.difHairline).frame(height: 1)
+                MergeOptionsRow(options: $model.mergeOptions)
+            }
             Rectangle().fill(Color.difHairline).frame(height: 1)
             HStack(spacing: 14) {
                 Hint(keys: "↑↓", text: L("Navigate", "选择"))
-                if model.scope == .branches {
+                if model.scope == .merge {
+                    Hint(keys: "↩", text: L("Merge", "合并"))
+                    Spacer()
+                    Text(L("Or type a tag or a commit", "也可输入标签或提交哈希"))
+                        .font(.ui(size: 11))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
+                } else if model.scope == .branches {
                     Hint(keys: "↩", text: L("Compare", "比较"))
                     Spacer()
                     Text(L("Branches compare from where they forked from HEAD · or type a commit", "分支从与 HEAD 的分叉点开始比较 · 也可输入提交哈希"))
@@ -149,11 +167,12 @@ struct QuickOpenView: View {
         case .recent: return L("Recent files", "最近的文件")
         case .branches: return L("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较")
         case .stashes: return L("Stashes", "Stash 列表")
+        case .merge: return L("Pick a branch to merge", "选择要合并的分支")
         }
     }
 
     private func emptyText(_ model: QuickOpenModel) -> String {
-        if model.scope == .branches {
+        if model.scope == .branches || model.scope == .merge {
             return model.isIndexing ? L("Reading branches…", "正在读取分支…") : L("No branches · type a commit hash", "没有分支 · 可输入提交哈希")
         }
         if model.scope == .stashes {
@@ -162,6 +181,48 @@ struct QuickOpenView: View {
         }
         if model.isIndexing { return L("Indexing files…", "正在索引文件…") }
         return model.query.isEmpty ? L("Type to search", "输入以搜索") : L("Nothing found", "没有找到")
+    }
+}
+
+/// Git ▸ Merge…'s boxes (#133), as git's own options. The ones another decides are ticked or not, and dimmed.
+private struct MergeOptionsRow: View {
+    @Binding var options: Git.MergeOptions
+
+    var body: some View {
+        HStack(spacing: 18) {
+            Box(title: L("No fast-forward", "不快进"), flag: "--no-ff", isOn: options.showsNoFastForward,
+                isEnabled: options.noFastForwardApplies) { options.noFastForward.toggle() }
+            Box(title: L("Squash", "压缩"), flag: "--squash", isOn: options.squash, isEnabled: true) { options.squash.toggle() }
+            Box(title: L("Don't commit", "不自动提交"), flag: "--no-commit", isOn: options.showsNoCommit,
+                isEnabled: options.noCommitApplies) { options.noCommit.toggle() }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: UI.s(34))
+    }
+
+    private struct Box: View {
+        var title: String
+        var flag: String
+        var isOn: Bool
+        var isEnabled: Bool
+        var action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                        .font(.ui(size: 13))
+                        .foregroundStyle(isOn ? Color.difAccent : Color.difText3)
+                    Text(title).font(.ui(size: 12)).foregroundStyle(Color.difText)
+                    Text(flag).font(.code(10.5)).foregroundStyle(Color.difText3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!isEnabled)
+            .opacity(isEnabled ? 1 : 0.45)
+        }
     }
 }
 
@@ -252,7 +313,8 @@ private struct QuickOpenRow: View {
                     .font(.ui(size: 12))
                     .foregroundStyle(Color.difText2)
                     .frame(width: UI.s(18))
-                Text(L("Compare with commit “\(text)”", "与提交“\(text)”比较")).font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1)
+                Text(store.quickOpen.scope == .merge ? L("Merge “\(text)”", "合并“\(text)”") : L("Compare with commit “\(text)”", "与提交“\(text)”比较"))
+                    .font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1)
                 Spacer(minLength: 6)
             case .stash(let entry, let positions):
                 Image(systemName: "tray.full")

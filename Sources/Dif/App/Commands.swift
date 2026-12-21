@@ -386,6 +386,9 @@ extension AppStore {
             AppCommand(id: "git.renameBranch", title: L("Rename Current Branch…", "重命名当前分支…"), symbol: "pencil", group: .git) { [weak self] in
                 self?.renameCurrentBranch()
             },
+            // As the IDE's Git ▸ Merge… (#133): pick a branch, tick git's options.
+            AppCommand(id: "git.merge", title: L("Merge…", "合并…"), symbol: "arrow.triangle.merge", group: .git,
+                       isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.showMergePicker() },
             // Git Flow (#116): a submenu of the Git menu; "Git Flow: …" in Find Action.
             AppCommand(id: "git.flow.init", title: L("Git Flow: Initialize…", "Git Flow：初始化…"), symbol: "arrow.triangle.branch",
                        group: .git, separatorBefore: true, submenu: "Git Flow", menuTitle: L("Initialize Git Flow…", "初始化 Git Flow…"),

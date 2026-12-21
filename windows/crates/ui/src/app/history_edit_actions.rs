@@ -10,7 +10,7 @@ use super::project::ProjectId;
 use super::{App, AppCallback, MenuItem, PlatformRequest};
 use crate::core::git::{self, Commit};
 use crate::core::history::{self, GitRef, RefKind};
-use crate::core::history_edits::{self, HeadMove, MergeOutcome, ResetMode, PROTECTED_BRANCHES};
+use crate::core::history_edits::{self, HeadMove, MergeOptions, MergeOutcome, ResetMode, StagedMerge, PROTECTED_BRANCHES};
 use crate::core::ref_edits;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -540,6 +540,27 @@ impl App {
 
     /// Merges a branch or a commit (`name`, called `short_name`) into the current branch, with git's own message.
     pub fn merge_revision(&mut self, name: String, short_name: String, id: ProjectId, autostash: bool) {
+        self.merge_revision_with(name, short_name, id, MergeOptions::default(), autostash);
+    }
+
+    /// Git ▸ Merge… (#133): a branch to merge into the current one, picked from a list, with git's options.
+    pub fn show_merge_picker(&mut self) {
+        let Some(p) = self.current_project() else { return };
+        let Some(branch) = p.status.branch.clone() else {
+            self.show_toast(l("No branch is checked out (detached HEAD) · nothing to merge into", "当前不在任何分支上（游离 HEAD）· 无法合并"));
+            return;
+        };
+        if let Some(operation) = p.status.operation {
+            let command = operation.command();
+            self.show_toast(lf!("Finish or abort the {command} first", "请先完成或中止当前的 {command}"));
+            return;
+        }
+        self.quick_open.merge_target = branch;
+        self.show_quick_open(super::search::QuickOpenMode::Merge);
+    }
+
+    /// A merge with Git ▸ Merge…'s boxes (#133); the menus merge plainly.
+    pub fn merge_revision_with(&mut self, name: String, short_name: String, id: ProjectId, options: MergeOptions, autostash: bool) {
         if !self.ready_to_rewrite(id) {
             return;
         }
@@ -553,10 +574,45 @@ impl App {
             lf!("Merging {short_name}…", "正在合并 {short_name}…"),
             false,
             id,
-            move |dir, _| history_edits::merge(&revision, autostash, dir).map_err(|e| stop_of(e.message, gd.as_deref(), dir)),
-            move |app, result| {
+            move |dir, _| {
+                let result = history_edits::merge_with(&revision, options, autostash, dir);
+                // A squash leaves its message, and at conflicts no merge in progress (#133).
+                let squash_stopped = options.squash && result.is_err() && history_edits::squash_stopped(dir);
+                let message = if options.squash { gd.as_deref().and_then(history_edits::squash_message) } else { None };
+                let holds = autostash && !options.commits() && history_edits::holds_local_changes(dir);
+                (result.map_err(|e| stop_of(e.message, gd.as_deref(), dir)), squash_stopped, message, holds)
+            },
+            move |app, (result, squash_stopped, message, holds)| {
                 app.after_branches_changed(id);
+                if squash_stopped {
+                    let message = app.fill_squash_message(id, message);
+                    app.close_git_graph();
+                    let mut request = DialogRequest::new(DialogStyle::Caution, Icon::Warning, l("The squash stopped at conflicts", "压缩合并在冲突处停下了"), l("OK", "好"))
+                        .notice()
+                        .message(l(
+                            "The files in conflict are marked in the Changes list. Open one to pick a side for each conflict, then mark it resolved, and commit.\n\nA squash leaves no merge in progress, so there is no Abort above the list: give it up here instead.",
+                            "冲突的文件已在变更列表中标出。打开文件为每处冲突选择保留哪一边，标记为已解决，然后提交。\n\n压缩合并不会留下“合并中”的状态，列表上方没有“中止”；要放弃，就在这里放弃。",
+                        ));
+                    request.alternate_title = Some(l("Give It Up", "放弃这次合并"));
+                    request.on_alternate = Some(Box::new(move |app: &mut App| app.undo_staged_merge(None, true, message, id)));
+                    app.ask(request);
+                    return;
+                }
                 match result {
+                    Ok((MergeOutcome::Staged(staged), _)) => {
+                        let message = if staged.squash { app.fill_squash_message(id, message) } else { None };
+                        let mut text = if staged.squash {
+                            lf!("Squashed {short_name} into {current} · staged, for you to commit", "已将 {short_name} 压缩合并到 {current} · 改动已暂存，待你提交")
+                        } else {
+                            lf!("Merged {short_name} into {current} · not committed yet", "已将 {short_name} 合并到 {current} · 尚未提交")
+                        };
+                        // git holds local changes it put aside until the commit, rather than putting them back now.
+                        if holds {
+                            text.push_str(&l(" · your local changes come back when you commit", " · 本地改动会在提交后放回"));
+                        }
+                        let squash = staged.squash;
+                        app.show_toast_action(text, l("Undo", "撤销"), move |app| app.undo_staged_merge(Some(staged), squash, message, id));
+                    }
                     Ok((MergeOutcome::UpToDate, _)) => {
                         app.show_toast(lf!("{current} already has everything in {short_name}", "{current} 已包含 {short_name} 的全部提交"))
                     }
@@ -565,10 +621,55 @@ impl App {
                     }
                     Ok((MergeOutcome::Merged, moved)) => app.announce(lf!("Merged {short_name} into {current}", "已将 {short_name} 合并到 {current}"), moved, id),
                     Err(stop) => {
-                        let retry: Option<AppCallback> =
-                            if autostash { None } else { Some(Box::new(move |app: &mut App| app.merge_revision(name, short_name, id, true))) };
+                        let retry: Option<AppCallback> = if autostash {
+                            None
+                        } else {
+                            Some(Box::new(move |app: &mut App| app.merge_revision_with(name, short_name, id, options, true)))
+                        };
                         app.report_stop(RepoOperation::Merge, stop, retry);
                     }
+                }
+            },
+        );
+    }
+
+    /// Puts git's message for a squash in the empty commit box, as the merge's own goes there. Returns what it put.
+    fn fill_squash_message(&mut self, id: ProjectId, message: Option<String>) -> Option<String> {
+        let message = message?;
+        let p = self.project_mut(id)?;
+        if !p.commit_message.text.trim().is_empty() {
+            return None;
+        }
+        p.commit_message.set_text(&message);
+        // Its first line is the one to read (and change): git's list of the commits follows.
+        p.commit_message.caret = 0;
+        p.commit_message.anchor = 0;
+        Some(message)
+    }
+
+    /// Takes back a squash, or a merge stopped before its commit (#133); the message it put in the box goes too.
+    pub fn undo_staged_merge(&mut self, staged: Option<StagedMerge>, squash: bool, message: Option<String>, id: ProjectId) {
+        if !self.viewer.save_edits() {
+            return;
+        }
+        self.run_activity(
+            l("Undoing…", "正在撤销…"),
+            false,
+            id,
+            move |dir, _| history_edits::undo_staged_merge(staged.as_ref(), squash, dir),
+            move |app, result| {
+                if result.is_ok() {
+                    if let (Some(message), Some(p)) = (&message, app.project_mut(id)) {
+                        if p.commit_message.text == *message {
+                            p.commit_message.set_text("");
+                        }
+                    }
+                }
+                app.after_branches_changed(id);
+                match result {
+                    Ok(()) if squash => app.show_toast(l("Undone · the squash is gone", "已撤销 · 压缩合并的改动已撤回")),
+                    Ok(()) => app.show_toast(l("Undone · the merge is aborted", "已撤销 · 合并已中止")),
+                    Err(e) => app.show_failure(l("Could not undo", "无法撤销"), &e, None),
                 }
             },
         );
