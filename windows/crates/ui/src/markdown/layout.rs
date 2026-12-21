@@ -445,7 +445,7 @@ impl Flow {
 
     /// Rectangles covering a range of the flow's bytes, one for each row it reaches, from the flow's top left. `len`:
     /// how long what the flow stands for is.
-    fn range_rects(&self, range: Range<u32>, len: u32, into: &mut Vec<Rect>) {
+    pub(crate) fn range_rects(&self, range: Range<u32>, len: u32, into: &mut Vec<Rect>) {
         for (r, row) in self.rows.iter().enumerate() {
             let (from, to) = (row.bytes.start, row.bytes.end);
             if to < range.start || from >= range.end || (to == range.start && r + 1 < self.rows.len()) {
@@ -488,7 +488,7 @@ impl Flow {
     }
 
     /// The byte closest to a point given from the flow's top left.
-    fn byte_at(&self, p: Point) -> u32 {
+    pub(crate) fn byte_at(&self, p: Point) -> u32 {
         let Some(row) = self.rows.iter().rposition(|r| p.y >= r.top).map(|i| &self.rows[i]).or(self.rows.first()) else { return 0 };
         let frags = &self.frags[row.frags.start as usize..row.frags.end as usize];
         let Some(frag) = frags.iter().rev().find(|f| p.x >= f.x).or(frags.first()) else { return row.bytes.start };
@@ -515,6 +515,15 @@ impl Flow {
         }
         best.0
     }
+}
+
+/// The runs of one line of `text` (bytes counted from its start) flowed into rows `width` wide, each at least
+/// `line_height` tall: text drawn on its own, outside a page, as a commit's message is (#129).
+pub(crate) fn flow_line(runs: &Runs, text: &str, width: f32, line_height: f32, font: Font, backend: &dyn Backend, measures: &mut MeasureCache) -> Flow {
+    let mut pieces = Vec::new();
+    pieces_of(runs, 0, &mut pieces);
+    let rules = RowRules { width, height: line_height, font, align: LineAlign::Left, left: 0.0, before: 0.0, after: 0.0 };
+    Flow::build(pieces, text, 0, text.len() as u32, &rules, backend, measures)
 }
 
 // MARK: - Tables

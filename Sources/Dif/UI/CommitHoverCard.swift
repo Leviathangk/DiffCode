@@ -17,7 +17,8 @@ final class CommitHoverCard {
     private(set) var current: String?
     private var monitor: Any?
     private var resignObserver: NSObjectProtocol?
-    private var bodies: [String: String] = [:]
+    /// Commits' whole messages, read on the first hover.
+    private var messages: [String: String] = [:]
 
     /// The pointer came onto (`inside`) or left a commit's row; `dir` is the repository, to read the body from.
     /// `avatars` and `onGitHub` say how the author shows (#82).
@@ -32,15 +33,14 @@ final class CommitHoverCard {
         pending = Task { [weak self] in
             try? await Task.sleep(for: Self.delay)
             guard !Task.isCancelled, let self, self.current == commit.hash else { return }
-            var body = self.bodies[commit.hash]
-            if body == nil, let dir {
-                let message = await Git.commitBody(commit.hash, in: dir)
-                body = Self.body(of: message)
-                if self.bodies.count > 500 { self.bodies.removeAll() }
-                self.bodies[commit.hash] = body
+            var message = self.messages[commit.hash]
+            if message == nil, let dir {
+                message = await Git.commitBody(commit.hash, in: dir)
+                if self.messages.count > 500 { self.messages.removeAll() }
+                self.messages[commit.hash] = message
             }
             guard !Task.isCancelled, self.current == commit.hash else { return }
-            self.show(commit, body: body ?? "", avatars: avatars, onGitHub: onGitHub)
+            self.show(commit, message: message ?? "", avatars: avatars, onGitHub: onGitHub)
         }
     }
 
@@ -53,13 +53,6 @@ final class CommitHoverCard {
         monitor = nil
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
-    }
-
-    /// What follows the message's first paragraph, which the subject already is.
-    nonisolated static func body(of message: String) -> String {
-        let text = message.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let gap = text.range(of: "\n\n") else { return "" }
-        return text[gap.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     #if DEBUG || DIF_HOOKS
@@ -75,8 +68,11 @@ final class CommitHoverCard {
     }
     #endif
 
-    private func show(_ commit: Commit, body: String, avatars: Settings.AuthorAvatars, onGitHub: Bool) {
-        let host = NSHostingView(rootView: CommitCardView(commit: commit, details: body, avatars: avatars, onGitHub: onGitHub))
+    private func show(_ commit: Commit, message: String, avatars: Settings.AuthorAvatars, onGitHub: Bool) {
+        // The title is the message's first line, not git's subject: that is the whole first paragraph (#129).
+        let (title, body) = CommitMessage.titleAndBody(of: message)
+        let card = CommitCardView(commit: commit, title: title.isEmpty ? commit.subject : title, details: body, avatars: avatars, onGitHub: onGitHub)
+        let host = NSHostingView(rootView: card)
         let size = host.fittingSize
         let panel = self.panel ?? Self.makePanel()
         self.panel = panel
@@ -122,10 +118,12 @@ final class CommitHoverCard {
     }
 }
 
-/// What the card says.
+/// What the card says; its message shows some Markdown (#129).
 private struct CommitCardView: View {
     var commit: Commit
-    /// The message after its first paragraph.
+    /// The message's first line.
+    var title: String
+    /// The rest of the message, without the blank lines it starts with.
     var details: String
     var avatars = Settings.AuthorAvatars.off
     var onGitHub = false
@@ -138,16 +136,14 @@ private struct CommitCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(commit.subject.isEmpty ? commit.shortHash : CommitEmoji.display(commit.subject))
-                .font(.ui(size: 12.5, weight: .semibold))
-                .foregroundStyle(Color.difText)
+            CommitMessageLabel(message: title.isEmpty ? commit.shortHash : title, size: 12.5 * UI.scale, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
             if !details.isEmpty {
-                Text(CommitEmoji.display(details))
-                    .font(.ui(size: 12))
-                    .foregroundStyle(Color.difText2)
-                    .lineLimit(24)
+                // At most 24 lines of it.
+                CommitMessageLabel(message: details, size: 12 * UI.scale, tone: .secondary, most: 24)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: UI.s(400), alignment: .top)
+                    .clipped()
             }
             Rectangle().fill(Color.difHairline).frame(height: 1).padding(.vertical, 1)
             HStack(spacing: 5) {

@@ -1593,14 +1593,25 @@ pub fn commit_body(hash: &str, dir: &Path) -> String {
     run_string(dir, ["log", "-1", "--format=%B", hash]).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
-/// What follows a message's first paragraph, which the subject already is (#55).
-pub fn message_details(message: &str) -> String {
+/// A message's first line, which a commit's card shows as its title, and the rest without the blank lines it starts
+/// with (#55). Not git's subject (`%s`): that is the whole first paragraph, so a message whose list starts on the line
+/// after its title would have its list in the title (#129).
+pub fn message_title_and_body(message: &str) -> (String, String) {
     let text = message.replace("\r\n", "\n");
     let text = text.trim();
-    match text.find("\n\n") {
-        Some(gap) => text[gap + 2..].trim().to_string(),
-        None => String::new(),
+    let (title, rest) = text.split_once('\n').unwrap_or((text, ""));
+    // The body's own indentation stays: only whole blank lines go.
+    let mut body = rest;
+    while let Some((line, after)) = body.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        body = after;
     }
+    if body.trim().is_empty() {
+        body = "";
+    }
+    (title.trim().to_string(), body.to_string())
 }
 
 /// Files touched by a commit, compared against its first parent (or the empty tree for a root commit).
@@ -2294,10 +2305,21 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
     }
 
     #[test]
-    fn a_cards_details_are_the_message_after_its_first_paragraph() {
-        assert_eq!(message_details("Subject only\n"), "");
-        assert_eq!(message_details("Subject\n\nFirst line\n\n- a point\n"), "First line\n\n- a point");
-        assert_eq!(message_details("Subject\r\n\r\nWindows lines\r\n"), "Windows lines");
+    fn a_cards_title_is_the_first_line_and_the_rest_its_body() {
+        let split = message_title_and_body;
+        assert_eq!(split("Subject only\n"), ("Subject only".into(), "".into()));
+        assert_eq!(split("Subject\n\nFirst line\n\n- a point\n"), ("Subject".into(), "First line\n\n- a point".into()));
+        assert_eq!(split("Subject\r\n\r\nWindows lines\r\n"), ("Subject".into(), "Windows lines".into()));
+        // No blank line after the title (#129): git's subject would be the whole first paragraph.
+        let message = "perf(net): faster checks\n1. Driver layer\n   - reuse the TCP check\n   - split UDP and TCP\n2. IP layer\n\nResults:\n- 12 packets";
+        assert_eq!(
+            split(message),
+            ("perf(net): faster checks".into(), "1. Driver layer\n   - reuse the TCP check\n   - split UDP and TCP\n2. IP layer\n\nResults:\n- 12 packets".into())
+        );
+        // The body's first line keeps its indentation; blank lines with spaces in them go too.
+        assert_eq!(split("Title\n  \n\n    indented\n"), ("Title".into(), "    indented".into()));
+        assert_eq!(split("Title\n \n\t\n"), ("Title".into(), "".into()));
+        assert_eq!(split(""), ("".into(), "".into()));
     }
 
     #[test]

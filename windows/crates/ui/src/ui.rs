@@ -498,9 +498,9 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Shows a commit's card (#55) for a row the mouse has rested on, below the row at the pointer. True once it shows,
-    /// so the caller knows to read what the card needs.
-    pub fn commit_card(&mut self, response: &Response, card: impl FnOnce() -> crate::widgets::CommitCard) -> bool {
+    /// Shows a commit's card (#55) for a row the mouse has rested on, below the row at the pointer, once `card` has
+    /// it (None while what it says is read). True once it is asked for.
+    pub fn commit_card(&mut self, response: &Response, card: impl FnOnce() -> Option<crate::widgets::CommitCard>) -> bool {
         const DELAY: Duration = Duration::from_millis(500);
         if !response.hovered || self.st.buttons[0] {
             return false;
@@ -508,7 +508,9 @@ impl<'a> Ui<'a> {
         match self.hover_time(response.id) {
             Some(t) if t >= DELAY => {
                 let at = Rect::new(self.mouse().x, response.rect.y, 0.0, response.rect.h);
-                self.st.card = Some((card(), at));
+                if let Some(card) = card() {
+                    self.st.card = Some((card, at));
+                }
                 true
             }
             Some(t) => {

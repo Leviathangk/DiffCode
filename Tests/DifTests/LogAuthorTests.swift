@@ -109,10 +109,22 @@ final class LogAuthorTests: XCTestCase {
 
 /// A commit's card (#55) and the staged marks in the commit list (#57).
 final class CommitCardAndStagedMarkTests: XCTestCase {
-    func testTheCardShowsTheMessageAfterItsFirstParagraph() {
-        XCTAssertEqual(CommitHoverCard.body(of: "Subject only\n"), "")
-        XCTAssertEqual(CommitHoverCard.body(of: "Subject\n\nFirst line\n\n- a point\n"), "First line\n\n- a point")
-        XCTAssertEqual(CommitHoverCard.body(of: "Subject\r\n\r\nWindows lines\r\n"), "Windows lines")
+    func testTheCardsTitleIsTheFirstLineAndTheRestItsBody() {
+        func split(_ message: String) -> [String] {
+            let (title, body) = CommitMessage.titleAndBody(of: message)
+            return [title, body]
+        }
+        XCTAssertEqual(split("Subject only\n"), ["Subject only", ""])
+        XCTAssertEqual(split("Subject\n\nFirst line\n\n- a point\n"), ["Subject", "First line\n\n- a point"])
+        XCTAssertEqual(split("Subject\r\n\r\nWindows lines\r\n"), ["Subject", "Windows lines"])
+        // No blank line after the title (#129): git's subject would be the whole first paragraph.
+        let message = "perf(net): faster checks\n1. Driver layer\n   - reuse the TCP check\n   - split UDP and TCP\n2. IP layer\n\nResults:\n- 12 packets"
+        XCTAssertEqual(split(message), ["perf(net): faster checks",
+                                        "1. Driver layer\n   - reuse the TCP check\n   - split UDP and TCP\n2. IP layer\n\nResults:\n- 12 packets"])
+        // The body's first line keeps its indentation; blank lines with spaces in them go too.
+        XCTAssertEqual(split("Title\n  \n\n    indented\n"), ["Title", "    indented"])
+        XCTAssertEqual(split("Title\n \n\t\n"), ["Title", ""])
+        XCTAssertEqual(split(""), ["", ""])
     }
 
     func testOnlyWhatTheIndexHoldsIsMarked() {

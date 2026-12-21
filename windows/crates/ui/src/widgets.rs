@@ -1,5 +1,6 @@
 //! Small widgets every view uses: buttons, icon buttons, checkboxes, badges, scrollbars, splitters, tooltips.
 
+use crate::commit_message::{Look, MessageCache};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::Event;
@@ -325,8 +326,9 @@ pub fn splitter_clicks(ui: &mut Ui, id: Id, rect: Rect, vertical_bar: bool, valu
 /// What a commit's card says (#55): its whole message, who wrote it and when, and the hash.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CommitCard {
+    /// The message's first line (#129).
     pub subject: String,
-    /// The message after its first paragraph; empty while it is read, or when there is none.
+    /// The message after its first line, without the blank lines it starts with; empty when there is none.
     pub details: String,
     pub author: String,
     pub when: String,
@@ -337,25 +339,29 @@ pub struct CommitCard {
     pub avatar: Option<Option<crate::paint::ImageSource>>,
 }
 
-/// Below the row at the pointer (`anchor` is the row's height at the pointer's x), or above it without room.
+thread_local! {
+    /// The card's title and the rest of its message, read and laid out once while the same card shows.
+    static CARD_TEXT: std::cell::RefCell<(MessageCache, MessageCache)> = Default::default();
+}
+
+/// Below the row at the pointer (`anchor` is the row's height at the pointer's x), or above it without room. Its
+/// message shows some Markdown (#129).
 pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
     let t = ui.theme;
-    ui.with_layer(layer::TOOLTIP, |ui| {
+    ui.with_layer(layer::TOOLTIP, |ui| CARD_TEXT.with(|cell| {
+        let (title_text, body_text) = &mut *cell.borrow_mut();
         let pad = Size::new(t.s(12.0), t.s(10.0));
         let w = t.s(420.0).min(ui.size.w - 8.0).max(t.s(160.0));
         let inner = w - pad.w * 2.0;
         let gap = t.s(6.0);
-        let wrapped = |ui: &mut Ui, text: &str, font: Font| {
-            let mut style = TextStyle::new(font);
-            style.max_width = Some(inner);
-            style.overflow = Overflow::Wrap;
-            ui.text_layout(text, style)
-        };
-        let subject = crate::commit_emoji::display(&card.subject);
-        let title = wrapped(ui, if card.subject.is_empty() { &card.hash } else { &subject }, t.font_w(12.5, Weight::Semibold));
+        title_text.set(if card.subject.is_empty() { &card.hash } else { &card.subject });
+        body_text.set(&card.details);
+        let title_look = Look::new(ui, t.font_w(12.5, Weight::Semibold), t.text);
+        let body_look = Look::new(ui, t.font(12.0), t.text2);
+        let (title, title_lines) = title_text.laid(ui, inner, &title_look, usize::MAX);
         // At most 24 lines of the rest, as the Mac's card.
-        let details: String = card.details.lines().take(24).collect::<Vec<_>>().join("\n");
-        let details = (!details.is_empty()).then(|| wrapped(ui, &crate::commit_emoji::display(&details), t.font(12.0)));
+        let (details, detail_lines) = body_text.laid(ui, inner, &body_look, 24);
+        let details = (!detail_lines.is_empty()).then_some(details);
         let line = |ui: &mut Ui, text: &str, font: Font| {
             let mut style = TextStyle::new(font);
             style.max_width = Some(inner);
@@ -371,9 +377,9 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
         };
         let when = line(ui, &card.when, t.font(11.0));
         let hash = line(ui, &card.hash, t.mono(10.5));
-        let details_h = details.as_ref().map_or(0.0, |d| d.size().h.min(t.s(400.0)) + gap);
+        let details_h = details.map_or(0.0, |d| d.height.min(t.s(400.0)) + gap);
         let rule = t.s(3.0);
-        let h = pad.h * 2.0 + title.size().h + details_h + gap + rule + author.size().h + when.size().h + hash.size().h + gap * 2.0;
+        let h = pad.h * 2.0 + title.height + details_h + gap + rule + author.size().h + when.size().h + hash.size().h + gap * 2.0;
         let mut rect = Rect::new(anchor.x - t.s(8.0), anchor.bottom() + t.s(4.0), w, h);
         if rect.bottom() > ui.size.h - 4.0 {
             rect.y = anchor.y - h - t.s(4.0);
@@ -385,12 +391,13 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
         ui.painter.stroke_round_rect(rect.inset(0.5), radius, 1.0, t.hairline);
         let x = rect.x + pad.w;
         let mut y = rect.y + pad.h;
-        ui.painter.text(title.as_ref(), Point::new(x, y), t.text);
-        y += title.size().h + gap;
-        if let Some(d) = &details {
-            let shown = d.size().h.min(t.s(400.0));
-            ui.push_clip(Rect::new(x, y, inner, shown));
-            ui.painter.text(d.as_ref(), Point::new(x, y), t.text2);
+        title.draw(ui, title_lines, Point::new(x, y), &title_look, None, rect);
+        y += title.height + gap;
+        if let Some(d) = details {
+            let shown = d.height.min(t.s(400.0));
+            let clip = Rect::new(x, y, inner, shown);
+            ui.push_clip(clip);
+            d.draw(ui, detail_lines, Point::new(x, y), &body_look, None, clip);
             ui.pop_clip();
             y += shown + gap;
         }
@@ -407,7 +414,7 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
         ui.painter.text(when.as_ref(), Point::new(x, y), t.text3);
         y += when.size().h + gap / 2.0;
         ui.painter.text(hash.as_ref(), Point::new(x, y), t.accent);
-    });
+    }));
 }
 
 pub(crate) fn draw_tooltip(ui: &mut Ui, text: &str, anchor: Rect) {

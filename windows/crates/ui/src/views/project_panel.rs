@@ -20,7 +20,7 @@ use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::{Event, Key};
+use crate::input::{EditCommand, Event, Key};
 use crate::paint::{CursorIcon, ImageSource, Overflow, Weight};
 use crate::text_field::Clipboard;
 use crate::platform::Platform;
@@ -1849,13 +1849,13 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let mut message_line = None;
     if let Some(commit) = p.selected_commit().cloned().filter(|_| shows != LogDetails::Files) {
         let message = if p.commit_body.is_empty() { commit.subject.clone() } else { p.commit_body.clone() };
-        let mut style = crate::paint::TextStyle::new(t.font(12.0));
+        let single = p.selected_commit_ids.len() <= 1;
         let max_w = (area.w - t.s(28.0)).max(10.0);
-        style.max_width = Some(max_w);
-        style.overflow = Overflow::Wrap;
-        let shown = crate::commit_emoji::display(message.trim_end());
-        let layout = ui.text_layout(&shown, style);
-        let text_h = layout.size().h;
+        // As it reads, some Markdown drawn (#129); selected, it is copied as written.
+        let mut view = app.project_mut(id).map(|p| std::mem::take(&mut p.commit_message_view)).unwrap_or_default();
+        view.set(message.trim_end());
+        let look = crate::commit_message::Look::new(ui, t.font(12.0), t.text);
+        let text_h = view.height(ui, max_w, &look);
         // The whole message. A short one takes the room it needs. A long one gets what the files below leave, but
         // half the panel at least, and scrolls there, fading at the foot so that it shows there is more. So many
         // files get the other half, and the taller the panel is dragged, the more of them show. The line under the
@@ -1869,7 +1869,6 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let scrolls = text_h > room + 0.5;
         let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
-        let single = p.selected_commit_ids.len() <= 1;
         let branches_h = if single { t.s(18.0) } else { 0.0 };
         let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + branches_h + t.s(8.0));
         let text_rect = Rect::new(head.x, head.y + t.s(8.0), head.w, view_h);
@@ -1882,40 +1881,43 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         // Scrolled to the end, the last line comes clear of the fade.
         scroll_area(ui, scroll_id, text_rect, text_h + fade, scroll);
         let offset = scroll.offset;
-        // The message is text to select and copy from (#65): drawn by a read-only field, laid out as above, the whole
-        // of it at its scrolled place so that the field itself never scrolls.
+        // The message is text to select and copy from (#65), the whole of it at its scrolled place.
         let field_id = Id::new("commit-message-text").with(id);
-        let mut field = app.project_mut(id).map(|p| std::mem::take(&mut p.commit_message_view)).unwrap_or_default();
-        (field.multiline, field.read_only) = (true, true);
-        if field.text != shown {
-            field.set_text(&shown);
+        let focused = ui.has_focus(field_id);
+        if focused {
+            ui.mark_text_input(field_id);
         }
         // The keys it knows while it has the keyboard: moving, selecting, Ctrl+A and Ctrl+C; Esc goes back to the list.
-        if ui.has_focus(field_id) && !ui.is_consumed() {
-            if let Some(event @ (Event::Key { .. } | Event::Text(_) | Event::Preedit { .. })) = ui.event.clone() {
-                let mut copied = CopiedText(None);
-                match field.handle(&event, &mut copied) {
-                    FieldOutcome::Ignored => {}
-                    FieldOutcome::Cancel => {
-                        ui.consume();
-                        app.focus_request = Some(ids::list());
-                    }
-                    _ => {
+        if focused && !ui.is_consumed() {
+            match ui.event.clone() {
+                Some(Event::Key { key: Key::Escape, .. }) => {
+                    ui.consume();
+                    app.focus_request = Some(ids::list());
+                }
+                Some(Event::Key { key, mods, .. }) => {
+                    if let Some(command) = EditCommand::from_key(key, mods) {
                         ui.consume();
                         ui.request_repaint();
+                        if let Some(text) = view.command(command) {
+                            app.requests.push(PlatformRequest::Copy(text));
+                        }
                     }
                 }
-                if let Some(text) = copied.0 {
-                    app.requests.push(PlatformRequest::Copy(text));
-                }
+                Some(Event::Text(_) | Event::Preedit { .. }) => ui.consume(),
+                _ => {}
             }
         }
         let hit = ui.interact(field_id, text_rect);
         if hit.hovered || hit.dragging {
             ui.set_cursor(CursorIcon::Text);
         }
+        if hit.pressed && !focused {
+            ui.focus(field_id);
+        }
+        let origin = Point::new(head.x + t.s(14.0), text_rect.y - offset);
+        view.mouse(ui, &hit, origin, max_w, &look);
         if hit.secondary {
-            let selected = field.text[field.selection()].to_string();
+            let selected = view.selected_text();
             let all = message.trim_end().to_string();
             let mut items = Vec::new();
             if !selected.is_empty() {
@@ -1928,8 +1930,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
             app.open_menu(ui.mouse(), items);
         }
         ui.clipped(text_rect, |ui| {
-            let r = Rect::new(head.x + t.s(14.0), text_rect.y - offset, max_w, text_h);
-            field.draw_text(ui, field_id, r, "", t.font(12.0), ui.has_focus(field_id), &hit);
+            view.draw(ui, origin, max_w, &look, ui.has_focus(field_id), text_rect);
             if scrolls {
                 // Bands of the panel's colour, ever less clear, short of the scrollbar.
                 const BANDS: usize = 7;
@@ -1941,7 +1942,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
             }
         });
         if let Some(p) = app.project_mut(id) {
-            p.commit_message_view = field;
+            p.commit_message_view = view;
         }
         let info = Rect::new(head.x + t.s(14.0), text_rect.bottom() + t.s(4.0), head.w - t.s(28.0), t.s(16.0));
         let picked = app.project(id).map_or(0, |p| p.selected_commit_ids.len());

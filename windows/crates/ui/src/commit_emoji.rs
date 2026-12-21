@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-static ALIASES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
+static ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     include_str!("../../../../emoji/gemoji.txt")
         .lines()
         .map(|line| line.split_once(' ').unwrap())
@@ -11,26 +11,36 @@ static ALIASES: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
 });
 
 pub fn display(text: &str) -> Cow<'_, str> {
+    let found = shortcodes(text);
+    if found.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, emoji) in found {
+        result.push_str(&text[copied..range.start]);
+        result.push_str(emoji);
+        copied = range.end;
+    }
+    result.push_str(&text[copied..]);
+    Cow::Owned(result)
+}
+
+/// Where the shortcodes of `text` are, colons included, and the emoji each stands for, in order.
+pub fn shortcodes(text: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
+    let mut found = Vec::new();
     let mut colons = text.match_indices(':').map(|(i, _)| i);
     let mut open = colons.next();
-    let mut result = String::new();
-    let mut copied = 0;
     while let (Some(start), Some(end)) = (open, colons.next()) {
         if let Some(emoji) = ALIASES.get(&text[start + 1..end]) {
-            result.push_str(&text[copied..start]);
-            result.push_str(emoji);
-            copied = end + 1;
+            found.push((start..end + 1, *emoji));
             open = colons.next();
         } else {
             // A punctuation colon may precede a real shortcode, e.g. "fix: :bug:".
             open = Some(end);
         }
     }
-    if copied == 0 {
-        return Cow::Borrowed(text);
-    }
-    result.push_str(&text[copied..]);
-    Cow::Owned(result)
+    found
 }
 
 #[cfg(test)]

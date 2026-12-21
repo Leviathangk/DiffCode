@@ -10,6 +10,7 @@ pub mod app;
 pub mod avatars;
 pub mod canvas;
 mod commit_emoji;
+pub mod commit_message;
 pub mod geom;
 pub mod icons;
 pub mod input;

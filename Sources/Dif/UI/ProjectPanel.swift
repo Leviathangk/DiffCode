@@ -1517,7 +1517,7 @@ private struct CommitDetail: View {
                 let room = shows == .message ? max(LogPanel.leastMessageRoom, panel - UI.s(58))
                                              : LogPanel.messageRoom(panel: panel, fileRows: rows.count, chosen: store.settings.logMessageHeight)
                 VStack(alignment: .leading, spacing: 4) {
-                    CommitMessageView(fullText: CommitEmoji.display(fullText), room: room,
+                    CommitMessageView(fullText: fullText, room: room,
                                       wholeMessage: $wholeMessage, shownMessage: $shownMessage)
                         .id(commit.hash) // another commit's message starts at its top
                     HStack(spacing: 6) {
@@ -1663,10 +1663,8 @@ private struct CommitMessageView: View {
                     shownMessage = newRoom
                 }
         } else {
-            let label = Text(fullText)
-                .font(.ui(size: 12))
-                .foregroundStyle(Color.difText)
-                .textSelection(.enabled)
+            // As it reads, some Markdown drawn (#129); selected, it is copied as written.
+            let label = CommitMessageLabel(message: fullText, size: 12 * UI.scale, selectable: true)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // All of it, scrolling or not: how far down the line under it can be dragged.
@@ -1699,28 +1697,6 @@ private struct LongCommitMessageView: NSViewRepresentable {
     var fontSize: CGFloat
     var bottomInset: CGFloat
 
-    final class TextView: NSTextView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: .difSchemeChanged, object: nil)
-            if window != nil {
-                NotificationCenter.default.addObserver(self, selector: #selector(schemeChanged), name: .difSchemeChanged, object: nil)
-            }
-        }
-
-        @objc private func schemeChanged() {
-            textColor = Palette.textPrimary
-            needsDisplay = true
-        }
-    }
-
-    final class Coordinator {
-        var lastText = ""
-        var lastFontSize: CGFloat = 0
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -1729,43 +1705,27 @@ private struct LongCommitMessageView: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
 
-        let view = TextView()
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.isRichText = false
-        view.importsGraphics = false
-        view.textContainerInset = .zero
-        view.textContainer?.lineFragmentPadding = 0
+        let view = CommitMessageTextView.make(selectable: true)
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
-        view.textContainer?.widthTracksTextView = true
         view.minSize = .zero
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        // Touching layoutManager opts into TextKit 1, where non-contiguous layout skips off-screen paragraphs.
-        view.layoutManager?.allowsNonContiguousLayout = true
         scroll.documentView = view
-        apply(to: view, scroll: scroll, coordinator: context.coordinator)
+        apply(to: view, scroll: scroll)
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? TextView else { return }
-        apply(to: view, scroll: scroll, coordinator: context.coordinator)
+        guard let view = scroll.documentView as? CommitMessageTextView else { return }
+        apply(to: view, scroll: scroll)
     }
 
-    private func apply(to view: TextView, scroll: NSScrollView, coordinator: Coordinator) {
-        if coordinator.lastFontSize != fontSize {
-            coordinator.lastFontSize = fontSize
-            view.font = NSFont.systemFont(ofSize: fontSize)
-        }
-        view.textColor = Palette.textPrimary
+    private func apply(to view: CommitMessageTextView, scroll: NSScrollView) {
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
-        if coordinator.lastText != text {
-            coordinator.lastText = text
-            view.string = text
+        // As it reads, some Markdown drawn (#129).
+        if view.show(text, size: fontSize) {
             view.scroll(.zero)
         }
     }

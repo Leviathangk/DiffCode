@@ -310,7 +310,7 @@ pub struct Project {
     /// before). None while one commit is picked.
     pub combined: Option<HashMap<String, (String, Option<String>)>>,
     /// The selected commit's message as the Log shows it, to select and copy part of (#65).
-    pub commit_message_view: crate::text_field::TextField,
+    pub commit_message_view: crate::commit_message::MessageView,
     pub selected_commit_file_id: Option<String>,
     pub commit_collapsed: HashSet<String>,
     pub log_stale: bool,
@@ -441,7 +441,7 @@ impl Project {
             unpushed: HashSet::new(),
             on_github: false,
             combined: None,
-            commit_message_view: crate::text_field::TextField::read_only(),
+            commit_message_view: Default::default(),
             selected_commit_file_id: None,
             commit_collapsed: HashSet::new(),
             log_stale: false,
