@@ -342,6 +342,9 @@ pub struct Settings {
     pub branch_favorites: HashMap<String, HashMap<String, bool>>,
     /// Each project's scripts in their order (#121), by the project's folder (`project_tree::key`).
     pub project_scripts: BTreeMap<String, Vec<ProjectScript>>,
+    /// The names the user gave projects in DiffCode (#127), by the project's folder (`project_tree::key`); the folders
+    /// keep their own.
+    pub project_names: BTreeMap<String, String>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
@@ -542,6 +545,7 @@ impl Default for Settings {
             log_details: LogDetails::All,
             branch_favorites: HashMap::new(),
             project_scripts: BTreeMap::new(),
+            project_names: BTreeMap::new(),
             git_graph_maximized: false,
             git_graph_branches_width: None,
             git_graph_details: true,
@@ -658,6 +662,11 @@ impl Settings {
                 _ if k.starts_with("script.") => {
                     if let (Some(project), Some((name, command))) = (decode_favorite_key(&k[7..]), v.split_once('\t')) {
                         s.project_scripts.entry(project).or_default().push(ProjectScript::new(name, command));
+                    }
+                }
+                _ if k.starts_with("projectName.") => {
+                    if let Some(project) = decode_favorite_key(&k[12..]).filter(|_| !v.is_empty()) {
+                        s.project_names.insert(project, v.to_string());
                     }
                 }
                 _ => {
@@ -879,6 +888,9 @@ impl Settings {
             for script in scripts {
                 put(&format!("script.{}", encode_favorite_key(project)), format!("{}\t{}", script.name, script.command));
             }
+        }
+        for (project, name) in &self.project_names {
+            put(&format!("projectName.{}", encode_favorite_key(project)), name.clone());
         }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         if let Some(v) = self.git_graph_branches_width {

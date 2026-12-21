@@ -789,6 +789,11 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "renameproject":
+            // "renameproject" asks for the current project's name in DiffCode (#127); "renameproject:Name" gives it one,
+            // "renameproject:" with nothing after the colon is not told apart: use "renameproject:-" to clear it.
+            guard let project = store.currentProject else { break }
+            if argument.isEmpty { store.renameCurrentProject() } else { store.setDisplayName(argument == "-" ? "" : argument, of: project) }
         case "scripts":
             // "scripts" opens the current project's scripts (#121); "scripts:Name=command" adds one, "scripts:run Name" runs
             // it, "scripts:file" clicks ▶ beside the first line of the file on screen; "scriptstate" lists what there is.

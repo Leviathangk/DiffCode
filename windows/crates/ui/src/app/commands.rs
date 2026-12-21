@@ -248,6 +248,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("git.refresh", l("Refresh", "刷新"), Icon::ArrowClockwise, File, |a| a.refresh_current())
             .key(Char('y'), CTRL_ALT)
             .also(F(5), NONE),
+        // The name the project on screen goes by in DiffCode (#127); its folder keeps its own.
+        Command::new("project.rename", l("Rename Project…", "重命名项目…"), Icon::Edit, File, |a| a.rename_current_project()),
         // Edits are written on their own a moment after typing stops; this writes them now.
         Command::new("file.save", l("Save", "保存"), Icon::ArrowDownload, File, |a| a.viewer.save_now()).key(Char('s'), CTRL),
         Command::new("file.exportHTML", l("Export as HTML…", "导出为 HTML…"), Icon::Globe, File, |a| a.present_markdown_export(false)).sep(),

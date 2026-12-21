@@ -108,7 +108,7 @@ extension AppStore {
 
     /// What a repository goes by in its group's list: its path from the group's folder, or a work tree's name.
     func groupTitle(_ project: Project, in folder: String) -> String {
-        guard project.worktreeOf == nil, project.key.hasPrefix(folder + "/") else { return project.name }
+        guard project.displayName == nil, project.worktreeOf == nil, project.key.hasPrefix(folder + "/") else { return project.name }
         return String(project.key.dropFirst(folder.count + 1))
     }
 

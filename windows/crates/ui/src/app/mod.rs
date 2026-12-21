@@ -26,6 +26,7 @@ pub mod launch;
 pub mod layout_actions;
 pub mod partial;
 pub mod project;
+pub mod project_names;
 pub mod project_picks;
 pub mod project_scripts;
 pub mod project_tabs;
@@ -714,6 +715,7 @@ impl App {
         }
         project.shows_ignored = self.settings.show_ignored_files;
         project.uses_staging_area = self.settings.use_staging_area;
+        self.apply_display_name(&mut project);
         project.start_watching();
         self.projects.push(project);
         id
@@ -1164,6 +1166,10 @@ impl App {
             p.stop_watching();
         }
         self.remove_terminals_for(id);
+        // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
+        if let Some(url) = self.project(id).map(|p| p.url.clone()).filter(|_| self.single.is_none()) {
+            self.settings.project_names.remove(&project_tree::key(&url));
+        }
         self.projects.retain(|p| p.id != id);
         if self.selected == Some(id) {
             // A work tree that went: back to its repository.
@@ -1286,6 +1292,7 @@ impl App {
         project.uses_staging_area = self.settings.use_staging_area;
         project.worktree_of = Some(owner);
         project.is_derived = true;
+        self.apply_display_name(&mut project);
         // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
         project.start_watching();
         project.refresh();
@@ -1328,6 +1335,10 @@ impl App {
             .filter(|&i| {
                 let p = &self.projects[i];
                 let mut names = vec![p.name.clone()];
+                // Named in DiffCode (#127): found by its folder's name too.
+                if p.display_name.is_some() {
+                    names.push(p.folder_name.clone());
+                }
                 let full = p.url.to_string_lossy().replace('\\', "/");
                 let under = |folder: &str| full.trim_end_matches('/').chars().skip(folder.chars().count() + 1).collect::<String>();
                 if let Some(parent) = parents[i].filter(|_| p.worktree_of.is_none()) {

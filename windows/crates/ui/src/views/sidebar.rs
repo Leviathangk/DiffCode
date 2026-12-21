@@ -604,9 +604,9 @@ fn project_row(
     let url = p.url.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);
     // Under its parent a repository goes by its path from there ("services/core"); a work tree by its folder's
-    // name, wherever that folder is.
+    // name, wherever that folder is. A name given in DiffCode (#127) wins over both.
     let name = match &parent_key {
-        Some(parent) if !worktree && project_tree::key(&p.url).starts_with(&(parent.clone() + "/")) => {
+        Some(parent) if p.display_name.is_none() && !worktree && project_tree::key(&p.url).starts_with(&(parent.clone() + "/")) => {
             let full = p.url.to_string_lossy().replace('\\', "/");
             full.trim_end_matches('/').chars().skip(parent.chars().count() + 1).collect::<String>()
         }
@@ -821,6 +821,8 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     }
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
+    // Its name in DiffCode only (#127): the folder keeps its own.
+    items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.ask_project_name(id)));
     items.push(MenuItem::separator());
     items.push(MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_project(id)));
     items.extend(app.run_script_item(id, at));

@@ -158,11 +158,12 @@ impl App {
             .collect()
     }
 
-    /// What a repository goes by in its group's list: its path from the group's folder, or a work tree's name.
+    /// What a repository goes by in its group's list: its path from the group's folder, or a work tree's name; a name
+    /// given in DiffCode (#127) wins over both.
     pub fn group_title(&self, id: ProjectId, folder: &Path) -> String {
         let Some(p) = self.project(id) else { return String::new() };
         let parent = project_tree::key(folder);
-        if p.worktree_of.is_none() && project_tree::key(&p.url).starts_with(&(parent.clone() + "/")) {
+        if p.display_name.is_none() && p.worktree_of.is_none() && project_tree::key(&p.url).starts_with(&(parent.clone() + "/")) {
             let full = p.url.to_string_lossy().replace('\\', "/");
             return full.trim_end_matches('/').chars().skip(parent.chars().count() + 1).collect();
         }

@@ -369,6 +369,7 @@ final class AppStore {
         project.isVisibleProvider = { [weak self] in self?.isWindowVisible ?? true }
         project.showsIgnored = settings.showIgnoredFiles
         project.usesStagingArea = settings.useStagingArea
+        project.displayName = settings.projectNames[project.key]
         project.startWatching()
         projects.append(project)
     }
@@ -635,6 +636,8 @@ final class AppStore {
         terminals.removeAll(for: project)
         project.stopWatching()
         projects.removeAll { $0.id == project.id }
+        // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
+        if single == nil { forgetDisplayName(of: project) }
         // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
         if single == nil, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
         if selectedProjectID == project.id {
@@ -673,6 +676,8 @@ final class AppStore {
         let parents = projectParents
         return Set(projects.indices.filter { index in
             var names = [projects[index].name]
+            // Named in DiffCode (#127): found by its folder's name too.
+            if projects[index].displayName != nil { names.append(projects[index].folderName) }
             if projects[index].worktreeOf == nil, let parent = parents[index], paths[index].hasPrefix(paths[parent] + "/") {
                 names.append(String(paths[index].dropFirst(paths[parent].count + 1)))
             } else if parents[index] == nil, let group = ProjectTree.group(of: paths[index], in: projectGroups) {

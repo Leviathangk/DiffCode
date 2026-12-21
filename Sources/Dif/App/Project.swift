@@ -137,7 +137,13 @@ final class Project: Identifiable {
     let url: URL
     /// How the repository is saved: its local path or its full SSH address.
     let key: String
-    var name: String
+    /// The folder's own name (the last part of its address over SSH).
+    let folderName: String
+    /// A name of its own the user gave the project in DiffCode (#127), shown in its place everywhere; the folder keeps
+    /// its name. nil: the folder's name.
+    var displayName: String?
+    /// What the project goes by wherever it shows.
+    var name: String { displayName ?? folderName }
 
     var status = RepoStatus()
     var hasLoaded = false
@@ -391,7 +397,7 @@ final class Project: Identifiable {
         let standardizedURL = url.standardizedFileURL
         self.url = standardizedURL
         self.key = standardizedURL.projectKey
-        self.name = url.lastPathComponent
+        self.folderName = url.lastPathComponent
     }
 
     /// On another computer, reached with ssh (#13).

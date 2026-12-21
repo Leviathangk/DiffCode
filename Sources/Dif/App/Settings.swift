@@ -261,6 +261,8 @@ final class Settings {
     var terminalShell: String?
     /// Each project's scripts (#121), by its key; a worktree has its repository's.
     var projectScripts: [String: [ProjectScript]] = [:]
+    /// The names the user gave projects in DiffCode (#127), by the project's key; their folders keep their own.
+    var projectNames: [String: String] = [:]
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
@@ -360,6 +362,7 @@ final class Settings {
         terminalShell = defaults.string(forKey: "terminalShell").flatMap { $0.isEmpty ? nil : $0 }
         projectScripts = (defaults.dictionary(forKey: "projectScripts") as? [String: [[String: String]]] ?? [:])
             .mapValues { $0.compactMap(ProjectScript.init(plist:)) }
+        projectNames = (defaults.dictionary(forKey: "projectNames") as? [String: String] ?? [:]).filter { !$0.value.isEmpty }
         branchFavorites = defaults.dictionary(forKey: "branchFavorites") as? [String: [String: Bool]] ?? [:]
         terminalTabs = (defaults.array(forKey: "terminalTabs") as? [[String: Any]])?.compactMap(SavedTerminalTab.init(plist:))
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
@@ -438,6 +441,7 @@ final class Settings {
         defaults.set(networkProxy, forKey: "networkProxy")
         defaults.set(terminalShell, forKey: "terminalShell")
         defaults.set(projectScripts.mapValues { $0.map(\.plist) }, forKey: "projectScripts")
+        defaults.set(projectNames, forKey: "projectNames")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }

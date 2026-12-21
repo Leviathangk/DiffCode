@@ -206,6 +206,13 @@ impl App {
                 } else {
                     None
                 };
+                // Their names in DiffCode (#127) go with them, and come back with the Undo.
+                let names: Vec<(String, String)> = tab
+                    .projects
+                    .iter()
+                    .filter_map(|id| self.project(*id))
+                    .filter_map(|p| p.display_name.clone().map(|name| (project_tree::key(&p.url), name)))
+                    .collect();
                 for (_, _, id) in &gone {
                     self.remove_project(*id);
                 }
@@ -221,13 +228,16 @@ impl App {
                     lf!("Removed {name} and the {inside} {repositories} in it from DiffCode", "已从 DiffCode 中移除 {name} 和里面的 {inside} {repositories}")
                 };
                 let places: Vec<(PathBuf, usize)> = gone.into_iter().map(|(i, url, _)| (url, i)).collect();
-                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url));
+                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url, names));
             }
         }
     }
 
-    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen.
-    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf) {
+    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names they had.
+    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, names: Vec<(String, String)>) {
+        for (key, name) in names {
+            self.settings.project_names.entry(key).or_insert(name);
+        }
         places.sort_by_key(|(_, index)| *index);
         let mut back = Vec::new();
         for (url, index) in places {

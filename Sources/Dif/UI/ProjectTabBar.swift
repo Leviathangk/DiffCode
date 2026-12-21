@@ -340,6 +340,7 @@ private struct ProjectTabItem: View {
                 NSPasteboard.general.setString(project.url.displayPath, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+            Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
             if AppEnvironment.hasTerminal && !project.needsAccess {
                 Divider()
                 Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
@@ -403,7 +404,7 @@ private struct AllProjectsList: View {
                 let project = store.projects[row.index]
                 let above = row.parent.map { store.projects[$0].key }
                     ?? (row.depth > 0 ? ProjectTree.group(of: project.key, in: store.projectGroups).map { store.projectGroups[$0] } : nil)
-                let title = project.worktreeOf == nil && above.map { project.key.hasPrefix($0 + "/") } == true
+                let title = project.displayName == nil && project.worktreeOf == nil && above.map { project.key.hasPrefix($0 + "/") } == true
                     ? String(project.key.dropFirst(above!.count + 1)) : project.name
                 return .project(project, depth: row.depth, title: title)
             }

@@ -174,7 +174,13 @@ pub const ICON_PIXELS: u32 = 96;
 pub struct Project {
     pub id: ProjectId,
     pub url: PathBuf,
+    /// What the project goes by wherever it shows: the name the user gave it in DiffCode (#127), else its folder's.
+    /// Set with `set_display_name`.
     pub name: String,
+    /// The folder's own name (the last part of its address over SSH).
+    pub folder_name: String,
+    /// A name of its own the user gave the project in DiffCode (#127); the folder keeps its name. None: the folder's.
+    pub display_name: Option<String>,
     /// A linked work tree shown under its repository: the project of the main work tree.
     pub worktree_of: Option<ProjectId>,
     /// Listed because git has it as a work tree, not because the user added it: never saved, and gone with the work tree.
@@ -364,7 +370,9 @@ impl Project {
         Project {
             id,
             url,
-            name,
+            name: name.clone(),
+            folder_name: name,
+            display_name: None,
             jobs: Jobs::default(),
             events: Vec::new(),
             status: RepoStatus::default(),

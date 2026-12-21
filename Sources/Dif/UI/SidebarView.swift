@@ -820,9 +820,10 @@ private struct ProjectRow: View {
     @State private var hovering = false
 
     /// Under its parent a repository goes by its path from there ("services/core"), and so it does in a group; a
-    /// work tree by its folder's name, wherever that folder is.
+    /// work tree by its folder's name, wherever that folder is. A name given in DiffCode (#127) wins over both.
     private var title: String {
-        guard project.worktreeOf == nil, let above = parent?.key ?? groupFolder, project.key.hasPrefix(above + "/") else { return project.name }
+        guard project.displayName == nil, project.worktreeOf == nil, let above = parent?.key ?? groupFolder,
+              project.key.hasPrefix(above + "/") else { return project.name }
         return String(project.key.dropFirst(above.count + 1))
     }
 
@@ -933,6 +934,8 @@ private struct ProjectRow: View {
             NSPasteboard.general.setString(project.url.displayPath, forType: .string)
         }
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+        // Its name in DiffCode only (#127): the folder keeps its own.
+        Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
         if AppEnvironment.hasTerminal && !project.needsAccess {
             Divider()
             Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
