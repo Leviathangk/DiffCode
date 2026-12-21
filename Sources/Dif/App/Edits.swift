@@ -75,7 +75,7 @@ extension AppStore {
     private var groupListHasFocus: Bool {
         guard groupInView != nil else { return false }
         if viewer.hasKeyboard { return false }
-        return focusedListName != KeyboardListName.tree
+        return !KeyboardListName.isSidebar(focusedListName)
     }
 
     /// The files a keyboard command should act on, going by where the keyboard is.

@@ -484,9 +484,12 @@ impl Window {
             // Input methods: only while a text field has the caret, with their windows by it.
             if self.st.ime_reset || self.st.focus != self.focus {
                 self.focus = self.st.focus;
+                // Not when the composition goes on in the field that took the keyboard (#132).
                 let himc = ImmGetContext(self.hwnd);
                 if !himc.is_invalid() {
-                    let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                    if self.st.ime_reset || !self.st.ime_hand_over {
+                        let _ = ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                    }
                     let _ = ImmReleaseContext(self.hwnd, himc);
                 }
             }

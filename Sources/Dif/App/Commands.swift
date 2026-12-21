@@ -258,6 +258,11 @@ extension AppStore {
                 self.settings.flatList.toggle()
                 self.settings.save()
             },
+            // The projects' list (#132), as its header's buttons do; during a search, what the search found.
+            AppCommand(id: "projects.expandAll", title: L("Expand All Projects", "全部展开项目"), symbol: "arrow.up.and.line.horizontal.and.arrow.down",
+                       group: .view, isEnabled: { [weak self] in self?.canExpandAllProjects == true }) { [weak self] in self?.expandAllProjects() },
+            AppCommand(id: "projects.collapseAll", title: L("Collapse All Projects", "全部折叠项目"), symbol: "arrow.down.and.line.horizontal.and.arrow.up",
+                       group: .view, isEnabled: { [weak self] in self?.canCollapseAllProjects == true }) { [weak self] in self?.collapseAllProjects() },
             AppCommand(id: "view.fontUp", title: L("Increase Font Size", "增大字号"), symbol: "textformat.size.larger", group: .view,
                        key: ".", modifiers: [.control, .shift], separatorBefore: true) { viewer.changeFontSize(by: 1) },
             AppCommand(id: "view.fontDown", title: L("Decrease Font Size", "减小字号"), symbol: "textformat.size.smaller", group: .view,

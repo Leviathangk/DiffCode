@@ -56,6 +56,11 @@ impl ProjectPicks {
         single
     }
 
+    /// Whether rows are picked together, more than the one on screen.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
     pub fn clear(&mut self) {
         *self = ProjectPicks::default();
     }

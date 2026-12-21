@@ -159,7 +159,7 @@ impl App {
     /// Whether a keyboard command acts on the group's list: it is on screen and neither the diff nor the tree has the
     /// keyboard.
     fn group_list_has_focus(&self) -> bool {
-        self.group_in_view().is_some() && !self.viewer_has_focus() && self.focus != Some(ids::tree())
+        self.group_in_view().is_some() && !self.viewer_has_focus() && self.focus != Some(ids::tree()) && self.focus != Some(ids::projects())
     }
 
     // MARK: Commands

@@ -2,6 +2,7 @@
 //! under its repository, wherever its folder is. Worked out from the paths and from what git says of work trees,
 //! so the list stays a plain list of folders and nothing has to be kept in step.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,13 +38,18 @@ pub fn parents(keys: &[String], owners: &[Option<usize>]) -> Vec<Option<usize>> 
 /// The rows to show, top to bottom: each project followed by its work trees and then the repositories inside it.
 /// What is inside a collapsed project is left out.
 pub fn rows(keys: &[String], owners: &[Option<usize>], collapsed: &[String]) -> Vec<Row> {
-    let parents = parents(keys, owners);
-    type Ctx<'a> = (&'a [String], &'a [Option<usize>], &'a [Option<usize>], &'a [String]);
+    rows_kept(keys, owners, &parents(keys, owners), collapsed, &vec![true; keys.len()])
+}
+
+/// The rows of the projects `kept` leaves, each under the nearest of its parents, which must be kept too. A row has
+/// children when a kept project is inside it.
+fn rows_kept(keys: &[String], owners: &[Option<usize>], parents: &[Option<usize>], collapsed: &[String], kept: &[bool]) -> Vec<Row> {
+    type Ctx<'a> = (&'a [String], &'a [Option<usize>], &'a [Option<usize>], &'a [String], &'a [bool]);
     fn add(index: usize, depth: usize, ctx: Ctx, rows: &mut Vec<Row>) {
-        let (keys, parents, owners, collapsed) = ctx;
+        let (keys, parents, owners, collapsed, kept) = ctx;
         // A repository's own work trees first, then the repositories inside it; each kind in the list's order.
         let is_worktree = |i: &usize| owners.get(*i).copied().flatten().is_some();
-        let inside: Vec<usize> = (0..keys.len()).filter(|i| parents[*i] == Some(index)).collect();
+        let inside: Vec<usize> = (0..keys.len()).filter(|i| kept[*i] && parents[*i] == Some(index)).collect();
         let children: Vec<usize> =
             inside.iter().copied().filter(|i| is_worktree(i)).chain(inside.iter().copied().filter(|i| !is_worktree(i))).collect();
         rows.push(Row { index, depth, has_children: !children.is_empty(), parent: parents[index] });
@@ -55,15 +61,16 @@ pub fn rows(keys: &[String], owners: &[Option<usize>], collapsed: &[String]) -> 
         }
     }
     let mut rows = Vec::new();
-    for root in (0..keys.len()).filter(|i| parents[*i].is_none()) {
-        add(root, 0, (keys, &parents, owners, collapsed), &mut rows);
+    for root in (0..keys.len()).filter(|i| kept[*i] && parents[*i].is_none()) {
+        add(root, 0, (keys, parents, owners, collapsed, kept), &mut rows);
     }
     rows
 }
 
 /// The rows a search leaves: the projects `found` picks, each with the projects above it so that it shows in its
-/// place. Nothing is folded away meanwhile.
-pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(usize) -> bool) -> Vec<Row> {
+/// place. What the list has folded is open meanwhile (#132): `collapsed` is what was folded during the search, and a
+/// row has an arrow when a project found, or one above a project found, is inside it.
+pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(usize) -> bool, collapsed: &[String]) -> Vec<Row> {
     let parents = parents(keys, owners);
     let mut kept = vec![false; keys.len()];
     for i in (0..keys.len()).filter(|i| found(*i)) {
@@ -72,7 +79,42 @@ pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(u
             kept[up] = true;
         }
     }
-    rows(keys, owners, &[]).into_iter().filter(|r| kept[r.index]).collect()
+    rows_kept(keys, owners, &parents, collapsed, &kept)
+}
+
+/// The keys of the lines that can fold (#132): the groups (by `groups`), and the projects with others under them.
+pub fn foldable_keys(lines: &[Line], keys: &[String], groups: &[String]) -> HashSet<String> {
+    lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Group { index, .. } => groups.get(*index).cloned(),
+            Line::Project(r) => r.has_children.then(|| keys[r.index].clone()),
+        })
+        .collect()
+}
+
+/// Where the words of `query` are in `name` (#132), to mark them: the byte offset of every character of the first
+/// place of each word, whatever the case, in order.
+pub fn match_positions(name: &str, query: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let mut positions = Vec::new();
+    for word in query.split_whitespace() {
+        let word: Vec<char> = word.chars().collect();
+        let start = (0..chars.len()).find(|&s| s + word.len() <= chars.len() && word.iter().enumerate().all(|(k, w)| same(chars[s + k].1, *w)));
+        if let Some(start) = start {
+            positions.extend(chars[start..start + word.len()].iter().map(|(at, _)| *at));
+        }
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    positions
+}
+
+/// Whether text typed in the projects' list starts a search there (#132): something one could type in a name, not a
+/// space, a tab or a control character.
+pub fn opens_search(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| !c.is_whitespace() && !c.is_control())
 }
 
 /// Whether every word of `query` is in one of `names`, whatever the case.
@@ -214,9 +256,58 @@ mod tests {
     #[test]
     fn a_search_shows_what_it_finds_in_its_place() {
         let keys = keys();
-        let shown: Vec<(usize, usize)> = rows_matching(&keys, &[], |i| i == 4 || i == 5).iter().map(|r| (r.index, r.depth)).collect();
+        let shown: Vec<(usize, usize)> = rows_matching(&keys, &[], |i| i == 4 || i == 5, &[]).iter().map(|r| (r.index, r.depth)).collect();
         assert_eq!(shown, vec![(0, 0), (2, 1), (4, 2), (5, 0)]);
-        assert!(rows_matching(&keys, &[], |_| false).is_empty());
+        assert!(rows_matching(&keys, &[], |_| false, &[]).is_empty());
+    }
+
+    /// The arrows stay while searching (#132), for what is still under a row: a project found with nothing found
+    /// inside it has none. Folding during the search hides what is under the row, and nothing else.
+    #[test]
+    fn a_search_keeps_its_arrows_and_folds_on_its_own() {
+        let keys = keys();
+        let shown = |found: &[usize], collapsed: &[usize]| -> Vec<(usize, usize, bool)> {
+            let collapsed: Vec<String> = collapsed.iter().map(|i| keys[*i].clone()).collect();
+            rows_matching(&keys, &[], |i| found.contains(&i), &collapsed).iter().map(|r| (r.index, r.depth, r.has_children)).collect()
+        };
+        assert_eq!(shown(&[4, 5], &[]), vec![(0, 0, true), (2, 1, true), (4, 2, false), (5, 0, false)]);
+        assert_eq!(shown(&[4, 5], &[2]), vec![(0, 0, true), (2, 1, true), (5, 0, false)]);
+        // "api" found alone: nothing found is inside it, so it has nothing to fold.
+        assert_eq!(shown(&[2], &[]), vec![(0, 0, true), (2, 1, false)]);
+        assert_eq!(shown(&[2], &[0]), vec![(0, 0, true)]);
+        let lines: Vec<Line> = rows(&keys, &[], &[]).into_iter().map(Line::Project).collect();
+        let mut foldable: Vec<String> = foldable_keys(&lines, &keys, &[]).into_iter().collect();
+        foldable.sort();
+        assert_eq!(foldable, vec![keys[0].clone(), keys[2].clone()]);
+    }
+
+    #[test]
+    fn the_words_found_are_marked_in_the_name() {
+        let marked = |name: &str, query: &str| -> String {
+            let at = match_positions(name, query);
+            name.char_indices().map(|(i, c)| if at.contains(&i) { c.to_ascii_uppercase() } else { c }).collect()
+        };
+        assert_eq!(marked("belray-market", "MAR bel"), "BELray-MARket");
+        assert_eq!(marked("belray-market", "mark ark"), "belray-MARKet");
+        assert_eq!(marked("core", "web"), "core");
+        assert_eq!(marked("core", ""), "core");
+        // Byte offsets, for names that are not ASCII.
+        assert_eq!(match_positions("我的app", "APP"), vec![6, 7, 8]);
+        assert_eq!(match_positions("我的app", "的"), vec![3]);
+    }
+
+    #[test]
+    fn only_text_to_type_opens_the_search() {
+        assert!(opens_search("a"));
+        assert!(opens_search("A"));
+        assert!(opens_search("中"));
+        assert!(opens_search("-"));
+        assert!(!opens_search(" "));
+        assert!(!opens_search("\t"));
+        assert!(!opens_search("\r"));
+        assert!(!opens_search("\u{7f}"));
+        assert!(!opens_search("\u{1b}"));
+        assert!(!opens_search(""));
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod layout_actions;
 pub mod partial;
 pub mod project;
 pub mod project_names;
+pub mod project_folding;
 pub mod project_picks;
 pub mod project_scripts;
 pub mod project_tabs;
@@ -130,6 +131,10 @@ pub mod ids {
     /// The sidebar's search over the projects.
     pub fn project_search() -> Id {
         Id::new("project-search")
+    }
+    /// The projects' list in the sidebar (#132): arrows, Enter, and typing to search.
+    pub fn projects() -> Id {
+        Id::new("projects-list")
     }
     /// The query field of whichever popup is open.
     pub fn popup_field() -> Id {
@@ -408,6 +413,10 @@ pub struct App {
     pub log_search_at: Option<(ProjectId, Instant)>,
     /// What the sidebar's projects are searched for; None while there is no search field.
     pub project_search: Option<crate::text_field::TextField>,
+    /// What was folded during the search (#132), by key: it goes with the search, the list's own folding stays.
+    pub search_collapsed: Vec<String>,
+    /// The search was opened by typing in the projects' list, so Escape takes the keyboard back there.
+    pub project_search_from_list: bool,
     /// Bring the selected project into sight in the sidebar's list (once a search ends).
     pub reveal_selected_project: bool,
     /// A project or group being dragged in the sidebar's list (#64), once it has moved.
@@ -522,6 +531,8 @@ impl App {
             icon_thumbnailer: None,
             log_search_at: None,
             project_search: None,
+            search_collapsed: Vec::new(),
+            project_search_from_list: false,
             reveal_selected_project: false,
             project_drag: None,
             project_picks: Default::default(),
@@ -1355,9 +1366,9 @@ impl App {
             .collect()
     }
 
-    /// The sidebar's rows while searching: the projects `found`, and those above them.
-    pub fn project_rows_matching(&self, found: &HashSet<usize>) -> Vec<project_tree::Row> {
-        project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i))
+    /// The sidebar's rows while searching: the projects `found`, and those above them; folded as `collapsed`.
+    pub fn project_rows_matching(&self, found: &HashSet<usize>, collapsed: &[String]) -> Vec<project_tree::Row> {
+        project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i), collapsed)
     }
 
     // Groups (#32).
@@ -1371,9 +1382,14 @@ impl App {
         project_tree::lines(&self.project_rows(), &self.project_keys(), &self.group_keys(), &self.collapsed_keys())
     }
 
-    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups.
+    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups; folded as the
+    /// search has folded them (#132), the list's own folding aside.
     pub fn project_lines_matching(&self, found: &HashSet<usize>) -> Vec<project_tree::Line> {
-        project_tree::lines(&self.project_rows_matching(found), &self.project_keys(), &self.group_keys(), &[])
+        self.project_lines_matching_folded(found, &self.search_collapsed)
+    }
+
+    pub fn project_lines_matching_folded(&self, found: &HashSet<usize>, collapsed: &[String]) -> Vec<project_tree::Line> {
+        project_tree::lines(&self.project_rows_matching(found, collapsed), &self.project_keys(), &self.group_keys(), collapsed)
     }
 
     // Less used, below the divider (#64).
@@ -1492,11 +1508,20 @@ impl App {
     }
 
     pub fn is_group_collapsed(&self, folder: &Path) -> bool {
-        self.collapsed_keys().contains(&project_tree::key(folder))
+        self.is_key_collapsed(&project_tree::key(folder))
     }
 
     pub fn toggle_group_collapsed(&mut self, folder: PathBuf) {
         let key = project_tree::key(&folder);
+        // During a search, only for the search (#132).
+        if self.is_searching_projects() {
+            if !self.search_collapsed.contains(&key) {
+                self.search_collapsed.push(key);
+            } else {
+                self.search_collapsed.retain(|k| *k != key);
+            }
+            return;
+        }
         if self.is_group_collapsed(&folder) {
             self.settings.collapsed.retain(|c| project_tree::key(c) != key);
         } else {
@@ -1594,8 +1619,15 @@ impl App {
         if query.is_empty() {
             return Vec::new();
         }
+        // Not those folded away during the search (#132).
         let found = self.project_matches(&query);
-        self.project_rows_matching(&found).into_iter().filter(|r| found.contains(&r.index)).map(|r| self.projects[r.index].id).collect()
+        self.project_lines_matching(&found)
+            .into_iter()
+            .filter_map(|line| match line {
+                project_tree::Line::Project(r) if found.contains(&r.index) => Some(self.projects[r.index].id),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Up or Down in the sidebar's search field: the project found above or below the selected one.
@@ -1619,21 +1651,40 @@ impl App {
         let Some(first) = found.first().copied() else { return };
         let id = self.selected.filter(|s| found.contains(s)).unwrap_or(first);
         self.select(id);
+        // On to the project's changes, wherever the search was opened from.
+        self.project_search_from_list = false;
         self.end_project_search();
     }
 
     /// Closes the sidebar's search field, and brings the selected project into sight in the whole list. The
-    /// keyboard, if it was in the field, goes to the list.
+    /// keyboard, if it was in the field, goes back to the projects if typing there opened the search (#132), else to
+    /// the list of changes.
     pub fn end_project_search(&mut self) {
+        let from_list = std::mem::take(&mut self.project_search_from_list);
         self.project_search = None;
+        self.search_collapsed.clear();
         self.reveal_selected_project = true;
-        if self.focus == Some(ids::project_search()) && self.list_visible {
-            self.focus_request = Some(ids::list());
+        if self.focus == Some(ids::project_search()) {
+            if from_list {
+                self.focus_request = Some(ids::projects());
+            } else if self.list_visible {
+                self.focus_request = Some(ids::list());
+            }
+        }
+    }
+
+    /// Whether the row of a project or a group (by its key) is folded, in the list as it is: during a search, as the
+    /// search has folded it (#132).
+    pub fn is_key_collapsed(&self, key: &str) -> bool {
+        if self.is_searching_projects() {
+            self.search_collapsed.iter().any(|k| k == key)
+        } else {
+            self.collapsed_keys().iter().any(|k| k == key)
         }
     }
 
     pub fn is_collapsed(&self, id: ProjectId) -> bool {
-        self.project(id).is_some_and(|p| self.collapsed_keys().contains(&project_tree::key(&p.url)))
+        self.project(id).is_some_and(|p| self.is_key_collapsed(&project_tree::key(&p.url)))
     }
 
     /// The projects next to this one under the same parent (or in the same group), in order (itself included).
@@ -1686,6 +1737,16 @@ impl App {
     pub fn toggle_collapsed(&mut self, id: ProjectId) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         let key = project_tree::key(&url);
+        // During a search, only for the search (#132); the selection still never goes out of sight.
+        if self.is_searching_projects() {
+            if self.search_collapsed.contains(&key) {
+                self.search_collapsed.retain(|k| *k != key);
+            } else {
+                self.search_collapsed.push(key);
+                self.select_if_folded_into(id);
+            }
+            return;
+        }
         if self.is_collapsed(id) {
             self.settings.collapsed.retain(|c| project_tree::key(c) != key);
         } else {
@@ -2454,7 +2515,7 @@ impl App {
             return self.refuse_hiding();
         }
         // Hidden with the keyboard in its file tree, the sidebar hands it to what shows, the diff first.
-        let in_tree = self.sidebar_visible && self.focus == Some(ids::tree());
+        let in_tree = self.sidebar_visible && (self.focus == Some(ids::tree()) || self.focus == Some(ids::projects()));
         self.sidebar_visible = !self.sidebar_visible;
         if in_tree {
             self.focus_after_hiding();

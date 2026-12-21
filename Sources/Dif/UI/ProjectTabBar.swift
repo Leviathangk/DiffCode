@@ -341,6 +341,8 @@ private struct ProjectTabItem: View {
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
             Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+            Divider()
+            ProjectRemoteItems(project: project)
             if AppEnvironment.hasTerminal && !project.needsAccess {
                 Divider()
                 Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }
@@ -395,7 +397,7 @@ private struct AllProjectsList: View {
 
     private var entries: [Entry] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        let lines = trimmed.isEmpty ? store.projectLines : store.projectLines(matching: store.projectMatches(trimmed))
+        let lines = trimmed.isEmpty ? store.projectLines : store.projectLines(matching: store.projectMatches(trimmed), collapsed: [])
         let parts = store.projectSections(lines)
         func entry(_ line: ProjectTree.Line) -> Entry {
             switch line {

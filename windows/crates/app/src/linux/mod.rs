@@ -657,7 +657,10 @@ impl Shell {
         }
         if self.st.focus != self.focus {
             self.focus = self.st.focus;
-            self.im_context.reset();
+            // Not when the composition goes on in the field that took the keyboard (#132).
+            if !self.st.ime_hand_over {
+                self.im_context.reset();
+            }
         }
         if let Some(area) = self.st.ime_area {
             let rect = gdk::Rectangle::new(area.x.round() as i32, area.bottom().round() as i32, 1, 1);

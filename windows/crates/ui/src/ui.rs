@@ -114,6 +114,9 @@ pub struct UiState {
     pub ime_area: Option<Rect>,
     /// Set when a composition was ended by the app (a click, a save): the input method drops its own.
     pub ime_reset: bool,
+    /// Set when the keyboard moves on with a composition that is to go on where it went: typing in the projects' list
+    /// opens their search, the field taking what was typed so far (#132). The input method keeps its composition.
+    pub ime_hand_over: bool,
     pub repaint_after: Option<Duration>,
     /// Set when something wants another frame straight away (an animation, a state change from a click).
     pub repaint_now: bool,
@@ -150,6 +153,7 @@ impl Default for UiState {
             cursor: CursorIcon::Arrow,
             ime_area: None,
             ime_reset: false,
+            ime_hand_over: false,
             repaint_after: None,
             repaint_now: false,
             mouse: Point::new(-1.0, -1.0),
@@ -251,6 +255,7 @@ impl<'a> Ui<'a> {
         st.cursor = CursorIcon::Arrow;
         st.ime_area = None;
         st.ime_reset = false;
+        st.ime_hand_over = false;
         st.repaint_after = None;
         st.repaint_now = false;
         st.tooltip = None;

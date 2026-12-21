@@ -65,6 +65,9 @@ struct SearchField: NSViewRepresentable {
     var placeholder: String
     var font: NSFont = .systemFont(ofSize: 15)
     var focusToken: Int
+    /// A key pressed elsewhere that the field is to type once it has the keyboard (typing in the projects' list opens
+    /// their search, #132): it goes through the field editor, so an input method composes it as it would here.
+    var takeKey: (() -> NSEvent?)?
     var onMove: (Int) -> Void = { _ in }
     var onSubmit: () -> Void = {}
     var onCancel: () -> Void = {}
@@ -83,7 +86,13 @@ struct SearchField: NSViewRepresentable {
             guard wantsFocus, let window = field.window else { return }
             wantsFocus = false
             window.makeFirstResponder(field)
-            field.currentEditor()?.selectAll(nil)
+            if let event = parent.takeKey?(), let editor = field.currentEditor() as? NSTextView {
+                // Typed after what is there already.
+                editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+                editor.keyDown(with: event)
+            } else {
+                field.currentEditor()?.selectAll(nil)
+            }
         }
 
         func controlTextDidChange(_ notification: Notification) {
@@ -245,6 +254,11 @@ struct KeyCatcher: NSViewRepresentable {
 enum KeyboardListName {
     static let list = "list"
     static let tree = "tree"
+    /// The projects' list (#132).
+    static let projects = "projects"
+
+    /// Whether a list of that name is in the sidebar: the file tree or the projects.
+    static func isSidebar(_ name: String?) -> Bool { name == tree || name == projects }
 }
 
 /// A list's own rows dropped onto one of its rows (#81: the file tree moves a file into the folder it lands on).

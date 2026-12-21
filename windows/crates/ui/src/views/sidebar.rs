@@ -45,16 +45,33 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     if !tabs {
         // The header: a caption, the search button and the add button.
         let header = area.take_top(t.s(34.0));
-        components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), header.w - t.s(88.0), &l("Projects", "项目"));
+        // Expand All and Collapse All only once something can fold (#132): a plain list looks as it always did.
+        let folds = app.has_folding_projects();
+        let label_w = header.w - t.s(if folds { 142.0 } else { 88.0 });
+        components::section_label(ui, header.x + t.s(16.0), header.center().y + t.s(1.0), label_w, &l("Projects", "项目"));
         let b = Rect::new(header.right() - t.s(8.0) - t.s(26.0), header.center().y - t.s(12.0) + t.s(1.0), t.s(26.0), t.s(24.0));
         add_button(app, ui, b);
         let s = Rect::new(b.x - t.s(1.0) - b.w, b.y, b.w, b.h);
+        if folds {
+            let collapse = Rect::new(s.x - t.s(1.0) - b.w, b.y, b.w, b.h);
+            let expand = Rect::new(collapse.x - t.s(1.0) - b.w, b.y, b.w, b.h);
+            let (can_expand, can_collapse) = (app.can_expand_all_projects(), app.can_collapse_all_projects());
+            if icon_button(ui, Id::new("projects-expand"), expand, Icon::ArrowExpandAll, &l("Expand All", "全部展开"), can_expand, false).clicked {
+                app.expand_all_projects();
+            }
+            if icon_button(ui, Id::new("projects-collapse"), collapse, Icon::ArrowCollapseAll, &l("Collapse All", "全部折叠"), can_collapse, false)
+                .clicked
+            {
+                app.collapse_all_projects();
+            }
+        }
         let searching = app.project_search.is_some();
         if icon_button(ui, Id::new("search-projects"), s, Icon::Search, &l("Search Projects", "搜索项目"), true, searching).clicked {
             if searching {
                 app.end_project_search();
             } else {
                 app.project_search = Some(Default::default());
+                app.project_search_from_list = false;
                 app.focus_request = Some(ids::project_search());
             }
         }
@@ -158,6 +175,8 @@ pub(super) fn search_field(app: &mut App, ui: &mut Ui, platform: &mut dyn Platfo
     match components::filter_field_with(ui, platform, id, rect, field, &l("Search projects", "搜索项目"), Icon::Search) {
         FieldOutcome::Submit => app.pick_project_found(),
         FieldOutcome::Cancel => app.end_project_search(),
+        // Every new search starts with everything open: what was found must be in sight (#132).
+        FieldOutcome::Changed => app.search_collapsed.clear(),
         _ => {}
     }
 }
@@ -247,7 +266,9 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     // The rows picked with Ctrl or Shift (#121), of those shown.
     let shown_keys: Vec<String> = items.iter().filter(|s| !matches!(s.kind, Item::Divider)).map(|s| s.key.clone()).collect();
     let picked = app.project_picks.picked(&shown_keys);
-    let picks = Picks { shown: &shown_keys, picked: &picked };
+    // A click gives the list the keyboard (#132): the sidebar's, not a tab's or the one dropped down from the tabs.
+    let focus = tab.is_none() && !app.uses_tabs();
+    let picks = Picks { shown: &shown_keys, picked: &picked, query: &query, focus };
     // Each item's top in the list, and the list's height.
     let mut tops = Vec::with_capacity(items.len());
     let mut y = 0.0;
@@ -323,13 +344,12 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                 continue;
             }
             let r = match shown.kind {
-                // While searching nothing folds; the group is there for the projects found in it.
-                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, query.is_empty(), picks),
+                // While searching it folds for the search only (#132); it is there for the projects found in it.
+                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, picks),
                 Item::Project(id, tree, parent, group) => {
-                    // While searching nothing folds, so there are no arrows; a project shown only because one found
-                    // is inside it is dimmed.
-                    let (tree, dim) =
-                        if query.is_empty() { (tree, false) } else { (project_tree::Row { has_children: false, ..tree }, !found.contains(&tree.index)) };
+                    // While searching the arrows fold for the search only (#132); a project shown only because one
+                    // found is inside it is dimmed, and what was found is marked in the names.
+                    let dim = !query.is_empty() && !found.contains(&tree.index);
                     project_row(app, ui, id, row, tree, nested, parent, group, dim, picks)
                 }
                 Item::Divider => {
@@ -362,6 +382,9 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             }
         }
     }
+    if focus && ui.has_focus(ids::projects()) {
+        list_keys(app, ui, rect);
+    }
     if !query.is_empty() && kept.is_empty() && aside.is_empty() {
         let text = l("No projects match", "没有匹配的项目");
         ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
@@ -383,11 +406,53 @@ struct Shown {
     key: String,
 }
 
-/// Every row of the list (their keys), and those picked together (#121).
+/// What every row of the list goes by: the rows (their keys), those picked together (#121), what is searched for
+/// (#132), and whether a click gives the list the keyboard.
 #[derive(Clone, Copy)]
 struct Picks<'a> {
     shown: &'a [String],
     picked: &'a HashSet<String>,
+    query: &'a str,
+    focus: bool,
+}
+
+/// The keys of the projects' list while it has the keyboard (#132): Up and Down move through the rows, Enter takes the
+/// keyboard to the list of changes, Escape leaves one row picked, and text typed opens the search with it in. An
+/// input method composes here as it would in the field, which then takes the composition on.
+fn list_keys(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let t = ui.theme;
+    ui.st.ime_area = Some(Rect::new(rect.x + t.s(8.0), rect.y, rect.w - t.s(16.0), t.s(26.0)));
+    if ui.is_consumed() {
+        return;
+    }
+    match ui.key() {
+        Some((Key::Down, mods)) if mods.none() => {
+            ui.consume();
+            app.step_project_row(1);
+        }
+        Some((Key::Up, mods)) if mods.none() => {
+            ui.consume();
+            app.step_project_row(-1);
+        }
+        Some((Key::Enter, mods)) if mods.none() => {
+            ui.consume();
+            if app.list_visible {
+                app.focus_request = Some(ids::list());
+            }
+        }
+        Some((Key::Escape, mods)) if mods.none() && !app.project_picks.is_empty() => {
+            ui.consume();
+            app.project_picks.clear();
+        }
+        _ => {
+            if let Some(event) = ui.event.clone() {
+                if app.type_into_project_search(&event) {
+                    ui.consume();
+                    ui.st.ime_hand_over = true;
+                }
+            }
+        }
+    }
 }
 
 impl Picks<'_> {
@@ -461,9 +526,10 @@ fn divider_row(app: &mut App, ui: &mut Ui, row: Rect, count: usize, folded: bool
 }
 
 /// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
-fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, can_fold: bool, picks: Picks) -> Response {
+fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, picks: Picks) -> Response {
     let t = ui.theme;
-    let collapsed = can_fold && app.is_group_collapsed(folder);
+    let collapsed = app.is_group_collapsed(folder);
+    let searching = !picks.query.is_empty();
     let inside = app.projects_in_group(members);
     let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
     let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
@@ -478,17 +544,14 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let left = row.x + t.s(8.0);
     let gutter = Rect::new(left - t.s(5.0), row.y, t.s(16.0), row.h);
     // The arrow folds the repositories away in the sidebar; a click elsewhere shows all their changes.
-    let mut arrow_hit = false;
-    if can_fold {
-        let hit = ui.interact(Id::new("group-fold").with(&key), gutter);
-        let s = t.s(10.0);
-        let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if hit.hovered { t.text } else { t.text3 });
-        ui.tooltip(&hit, &if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") });
-        arrow_hit = hit.hovered;
-        if hit.clicked {
-            app.toggle_group_collapsed(folder.to_path_buf());
-        }
+    let hit = ui.interact(Id::new("group-fold").with(&key), gutter);
+    let s = t.s(10.0);
+    let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+    ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if hit.hovered { t.text } else { t.text3 });
+    ui.tooltip(&hit, &if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") });
+    let arrow_hit = hit.hovered;
+    if hit.clicked {
+        app.toggle_group_collapsed(folder.to_path_buf());
     }
     let avatar = t.s(24.0);
     let mark = Rect::new(gutter.right() + t.s(3.0), row.center().y - avatar / 2.0, avatar, avatar);
@@ -502,10 +565,12 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
         right = b.x - t.s(4.0);
     }
     let name = app::group_name(folder);
-    ui.label(Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0)), &name, t.font_w(13.0, Weight::Medium), t.text);
+    let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
+    let marks = project_tree::match_positions(&name, picks.query);
+    components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
     let count = if repositories == 1 { l("1 repository", "1 个仓库") } else { lf!("{repositories} repositories", "{repositories} 个仓库") };
     ui.label_with(Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0)), &count, t.font(11.0), t.text2, Align::Left, Overflow::Ellipsis);
-    if !can_fold {
+    if searching {
         ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
     }
     let mut tip = folder.display().to_string();
@@ -520,6 +585,9 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
     if r.clicked && !arrow_hit && !dragged {
         app.click_project_row(&key, picks.shown, ui.mods());
+        if picks.focus {
+            app.focus_request = Some(ids::projects());
+        }
     }
     if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
         group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
@@ -705,7 +773,8 @@ fn project_row(
         right = icon.x - t.s(4.0);
     }
     let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
-    ui.label(name_rect, &name, t.font_w(13.0, Weight::Medium), t.text);
+    let marks = project_tree::match_positions(&name, picks.query);
+    components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
     let branch_rect = Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0));
     let label_hit = branch_label(app, ui, id, branch_rect);
 
@@ -718,6 +787,9 @@ fn project_row(
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
     if r.clicked && !label_hit && !arrow_hit && !dragged {
         app.click_project_row(&key, picks.shown, ui.mods());
+        if picks.focus {
+            app.focus_request = Some(ids::projects());
+        }
     }
     if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
         project_menu(app, id, ui.mouse(), tree.has_children, derived, tree.depth == 0);
@@ -813,6 +885,10 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     let path = url.to_string_lossy().to_string();
     let remote = crate::core::ssh::is_remote(&url);
     let path = if remote { crate::core::ssh::display(&url) } else { path };
+    // Pull wants a branch that follows a remote one, Push a branch (it says itself when there is no remote) (#130).
+    let status = &p.status;
+    let can_pull = status.branch.is_some() && status.upstream.is_some() && status.operation.is_none();
+    let can_push = status.branch.is_some();
     let mut items = Vec::new();
     // On another computer (#13): no editor or file manager here can open it.
     if !remote {
@@ -823,6 +899,14 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
     // Its name in DiffCode only (#127): the folder keeps its own.
     items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.ask_project_name(id)));
+    // That project's current branch, shown or not (#130).
+    items.extend([
+        MenuItem::separator(),
+        MenuItem::new(l("Update Project (Pull)", "更新项目 (拉取)"), move |app| app.pull_project(id, crate::core::remote::PullMode::Configured, false))
+            .disabled(!can_pull),
+        MenuItem::new(l("Push…", "推送…"), move |app| app.push_project(id)).disabled(!can_push),
+        MenuItem::new(l("Fetch", "获取远程更新"), move |app| app.fetch_project(id)),
+    ]);
     items.push(MenuItem::separator());
     items.push(MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_project(id)));
     items.extend(app.run_script_item(id, at));

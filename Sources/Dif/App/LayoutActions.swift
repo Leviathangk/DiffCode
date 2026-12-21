@@ -154,7 +154,7 @@ extension AppStore {
         if viewerHasFocus { return .viewer }
         if terminals.focusedID != nil { return .terminal }
         guard let name = focusedListName else { return nil }
-        return name == KeyboardListName.tree ? .sidebar : .list
+        return KeyboardListName.isSidebar(name) ? .sidebar : .list
     }
 
     var viewerHasFocus: Bool {

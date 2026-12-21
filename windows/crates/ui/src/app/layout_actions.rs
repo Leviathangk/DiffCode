@@ -200,7 +200,7 @@ impl App {
             return Some(Region::Terminal);
         }
         match self.focus {
-            Some(f) if f == ids::tree() => Some(Region::Sidebar),
+            Some(f) if f == ids::tree() || f == ids::projects() => Some(Region::Sidebar),
             Some(f) if f == ids::list() || f == ids::log_files() => Some(Region::List),
             _ => None,
         }

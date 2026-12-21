@@ -53,6 +53,23 @@ final class AppStore {
     /// were put there; and whether they are folded away under it.
     var setAsideProjects: [String] = []
     var setAsideFolded = false
+    /// What the projects are searched for; nil while there is no search field. In the store, so that typing in the list
+    /// opens it (#132).
+    var projectSearch: String? {
+        didSet {
+            // Every new search starts with everything open: what was found must be in sight.
+            if projectSearch?.trimmingCharacters(in: .whitespaces) != oldValue?.trimmingCharacters(in: .whitespaces) {
+                searchCollapsed = []
+            }
+        }
+    }
+    /// What was folded during the search (#132), by path: it goes with the search, the list's own folding stays.
+    var searchCollapsed: Set<String> = []
+    /// Bumped to give the search field the keyboard; `projectSearchKey`, a key pressed in the list, for it to type.
+    var projectSearchFocusToken = 0
+    @ObservationIgnored var projectSearchKey: NSEvent?
+    /// The search was opened by typing in the list, so Escape takes the keyboard back there.
+    @ObservationIgnored var projectSearchFromList = false
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
     var selectedProjectID: UUID? {
@@ -94,6 +111,8 @@ final class AppStore {
     var logFilesFocusToken = 0
     /// Counts in a range of its own: the tree and the list are on screen together and must not answer each other's requests.
     var treeFocusToken = 1_000_000
+    /// The projects' list (#132), in a range of its own too.
+    var projectsFocusToken = 2_000_000
     var isFullScreen = false
     /// The App Store edition found no git it may run (the developer tools are not installed).
     var gitMissing = false
@@ -690,14 +709,17 @@ final class AppStore {
     }
 
     /// The sidebar's rows while searching: the projects `found`, and those above them.
-    func projectRows(matching found: Set<Int>) -> [ProjectTree.Row] {
+    func projectRows(matching found: Set<Int>, collapsed: Set<String> = []) -> [ProjectTree.Row] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.rows(paths: projects.map(\.key), owners: owners) { found.contains($0) }
+        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, matching: { found.contains($0) }, collapsed: collapsed)
     }
 
-    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups.
-    func projectLines(matching found: Set<Int>) -> [ProjectTree.Line] {
-        ProjectTree.lines(rows: projectRows(matching: found), paths: projects.map(\.key), groups: projectGroups)
+    /// The sidebar's lines while searching: the projects `found`, those above them, and their groups; folded as the
+    /// search has folded them (#132), the list's own folding aside.
+    func projectLines(matching found: Set<Int>, collapsed: Set<String>? = nil) -> [ProjectTree.Line] {
+        let collapsed = collapsed ?? searchCollapsed
+        return ProjectTree.lines(rows: projectRows(matching: found, collapsed: collapsed), paths: projects.map(\.key),
+                                 groups: projectGroups, collapsed: collapsed)
     }
 
     // MARK: Groups
@@ -710,6 +732,11 @@ final class AppStore {
     }
 
     func toggleCollapsed(group folder: String) {
+        // During a search, only for the search (#132).
+        if isSearchingProjects {
+            if searchCollapsed.remove(folder) == nil { searchCollapsed.insert(folder) }
+            return
+        }
         if collapsedProjects.remove(folder) == nil { collapsedProjects.insert(folder) }
         updateDormancy()
         persistProjects()
@@ -796,12 +823,23 @@ final class AppStore {
     /// The changes in the repositories and work trees folded away under a collapsed project, to count with its own
     /// (a work tree's as they were when it was folded: it is not watched meanwhile).
     func hiddenChanges(under project: Project) -> Int {
-        guard collapsedProjects.contains(project.key), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
+        guard isProjectCollapsed(project.key), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
         return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].changedFiles.count }
     }
 
     func toggleCollapsed(_ project: Project) {
         let path = project.key
+        // During a search, only for the search (#132); the selection still never goes out of sight.
+        if isSearchingProjects {
+            if searchCollapsed.remove(path) == nil {
+                searchCollapsed.insert(path)
+                if let index = projects.firstIndex(where: { $0.id == project.id }), let current = currentProject,
+                   ProjectTree.descendants(of: index, parents: projectParents).contains(where: { projects[$0].id == current.id }) {
+                    select(project)
+                }
+            }
+            return
+        }
         if collapsedProjects.remove(path) == nil {
             collapsedProjects.insert(path)
             // The selection would vanish with the rows: it moves to the project folded.
@@ -1455,7 +1493,7 @@ final class AppStore {
     func toggleSidebar() {
         if sidebarVisible, !canHide(.sidebar) { return NSSound.beep() }
         // Hidden with the keyboard in its file tree, the sidebar hands it on.
-        let treeFocused = sidebarVisible && focusedListName == KeyboardListName.tree
+        let treeFocused = sidebarVisible && KeyboardListName.isSidebar(focusedListName)
         panelsBeforeMaximize = nil
         withAnimation(.snappy(duration: 0.2)) { sidebarVisible.toggle() }
         if treeFocused { focusAfterHiding() }
@@ -1465,7 +1503,7 @@ final class AppStore {
     func toggleList() {
         guard currentProject != nil else { return }
         if listVisible, !canHide(.list) { return NSSound.beep() }
-        let listFocused = listVisible && focusedListName.map { $0 != KeyboardListName.tree } == true
+        let listFocused = listVisible && focusedListName.map { !KeyboardListName.isSidebar($0) } == true
         panelsBeforeMaximize = nil
         withAnimation(.snappy(duration: 0.2)) { listVisible.toggle() }
         if listFocused { focusAfterHiding() }
@@ -1481,7 +1519,7 @@ final class AppStore {
         guard let project = currentProject else { return }
         if listVisible, project.tab == tab {
             // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            if let name = focusedListName, name != KeyboardListName.tree, canHide(.list) {
+            if let name = focusedListName, !KeyboardListName.isSidebar(name), canHide(.list) {
                 withAnimation(.snappy(duration: 0.2)) { listVisible = false }
                 focusAfterHiding()
             } else {

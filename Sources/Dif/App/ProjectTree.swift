@@ -31,9 +31,15 @@ enum ProjectTree {
     /// The rows to show, top to bottom: each project followed by its work trees and then the repositories inside it.
     /// What is inside a collapsed project is left out.
     static func rows(paths: [String], owners: [Int?] = [], collapsed: Set<String> = []) -> [Row] {
-        let parents = parents(paths, owners: owners)
+        rows(paths: paths, owners: owners, parents: parents(paths, owners: owners), collapsed: collapsed) { _ in true }
+    }
+
+    /// The rows of the projects `keep` leaves, each under the nearest of its parents, which must be kept too. A row has
+    /// children when a kept project is inside it.
+    private static func rows(paths: [String], owners: [Int?], parents: [Int?], collapsed: Set<String>,
+                             keep: (Int) -> Bool) -> [Row] {
         var children: [Int?: [Int]] = [:]
-        for (index, parent) in parents.enumerated() { children[parent, default: []].append(index) }
+        for (index, parent) in parents.enumerated() where keep(index) { children[parent, default: []].append(index) }
         // A repository's own work trees first, then the repositories inside it; each kind in the list's order.
         func isWorktree(_ index: Int) -> Bool { index < owners.count && owners[index] != nil }
         for (parent, inside) in children where parent != nil {
@@ -51,15 +57,38 @@ enum ProjectTree {
     }
 
     /// The rows a search leaves: the projects `matches` picks, each with the projects above it so that it shows in
-    /// its place. Nothing is folded away meanwhile.
-    static func rows(paths: [String], owners: [Int?] = [], matching matches: (Int) -> Bool) -> [Row] {
+    /// its place. What the list has folded is open meanwhile (#132): `collapsed` is what was folded during the search,
+    /// and a row has an arrow when a project found, or one above a project found, is inside it.
+    static func rows(paths: [String], owners: [Int?] = [], matching matches: (Int) -> Bool,
+                     collapsed: Set<String> = []) -> [Row] {
         let parents = parents(paths, owners: owners)
         var kept = Set<Int>()
         for index in paths.indices where matches(index) {
             kept.insert(index)
             kept.formUnion(ancestors(of: index, parents: parents))
         }
-        return rows(paths: paths, owners: owners).filter { kept.contains($0.index) }
+        return rows(paths: paths, owners: owners, parents: parents, collapsed: collapsed) { kept.contains($0) }
+    }
+
+    /// Where the words of `query` are in `name` (#132), to mark them: the first place of each, whatever the case and
+    /// accents, joined where they overlap, in order.
+    static func matchRanges(in name: String, query: String) -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        for word in query.split(whereSeparator: \.isWhitespace) {
+            if let range = name.range(of: word, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) {
+                ranges.append(range)
+            }
+        }
+        ranges.sort { $0.lowerBound < $1.lowerBound }
+        var joined: [Range<String.Index>] = []
+        for range in ranges {
+            if let last = joined.last, range.lowerBound <= last.upperBound {
+                joined[joined.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                joined.append(range)
+            }
+        }
+        return joined
     }
 
     /// Whether every word of `query` is in one of `names`, whatever the case and accents.
@@ -130,6 +159,16 @@ enum ProjectTree {
             }
         }
         return lines
+    }
+
+    /// The keys of the lines that can fold (#132): the groups, and the projects with others under them.
+    static func foldableKeys(_ lines: [Line], paths: [String], groups: [String]) -> Set<String> {
+        Set(lines.compactMap { line in
+            switch line {
+            case .group(let index, _): return groups[index]
+            case .project(let row): return row.hasChildren ? paths[row.index] : nil
+            }
+        })
     }
 
     /// The lines in two parts (#64): the blocks (a top-level project or a group, with all that is under it) that are

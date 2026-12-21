@@ -322,6 +322,9 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             a.settings.flat_list = !a.settings.flat_list;
             a.settings.save();
         }),
+        // The projects' list (#132), as its header's buttons do; during a search, what the search found.
+        Command::new("projects.expandAll", l("Expand All Projects", "全部展开项目"), Icon::ArrowExpandAll, View, |a| a.expand_all_projects()),
+        Command::new("projects.collapseAll", l("Collapse All Projects", "全部折叠项目"), Icon::ArrowCollapseAll, View, |a| a.collapse_all_projects()),
         Command::new("view.fontUp", l("Increase Font Size", "增大字号"), Icon::TextCaseTitle, View, |a| a.change_code_font_size(1.0))
             .key(Char('.'), CTRL_SHIFT)
             .sep(),
@@ -537,6 +540,8 @@ fn ready(app: &App, id: &str) -> bool {
         "nav.nextTab" | "nav.prevTab" => app.uses_tabs(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
         "view.closeFile" => app.viewer.request.is_some(),
+        "projects.expandAll" => app.can_expand_all_projects(),
+        "projects.collapseAll" => app.can_collapse_all_projects(),
         "term.paneLeft" | "term.paneRight" | "term.paneUp" | "term.paneDown" | "term.nextPane" | "term.prevPane" => app.can_move_between_panes(),
         // Code folds where code shows: not in Markdown shown only as it reads.
         "view.foldBlock" | "view.unfoldBlock" | "view.foldAll" | "view.unfoldAll" => {

@@ -5,8 +5,8 @@ struct SidebarView: View {
     @Environment(AppStore.self) private var store
     /// The projects' height when a drag of the divider under them began.
     @State private var dragStart: CGFloat?
-    /// What the projects are searched for; nil while there is no search field.
-    @State private var search: String?
+    /// The projects' list with the keyboard (#132): arrows, Return, and typing to search.
+    @State private var projectsFocus = ListFocus()
     /// Bumped to bring the selected project into sight in the list, once a search ends.
     @State private var revealToken = 0
     /// A top-level project or group being dragged in the list (#64), once it has moved.
@@ -39,8 +39,20 @@ struct SidebarView: View {
                         SectionLabel(text: L("Projects", "项目"))
                         Spacer()
                         HStack(spacing: 1) {
-                            IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: search != nil, size: 11.5) {
-                                if search == nil { search = "" } else { endSearch(refocus: false) }
+                            // Only once something can fold (#132): a plain list looks as it always did.
+                            if store.hasFoldingProjects {
+                                IconButton(symbol: "arrow.up.and.line.horizontal.and.arrow.down", help: L("Expand All", "全部展开"),
+                                           size: 11, isEnabled: store.canExpandAllProjects) { store.expandAllProjects() }
+                                IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up", help: L("Collapse All", "全部折叠"),
+                                           size: 11, isEnabled: store.canCollapseAllProjects) { store.collapseAllProjects() }
+                            }
+                            IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: store.projectSearch != nil, size: 11.5) {
+                                if store.projectSearch == nil {
+                                    store.projectSearchFromList = false
+                                    store.projectSearch = ""
+                                } else {
+                                    endSearch(refocus: false)
+                                }
                             }
                             IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
                                 store.presentAddProject()
@@ -55,7 +67,7 @@ struct SidebarView: View {
                     .padding(.trailing, 8)
                     .padding(.bottom, 4)
 
-                    if search != nil {
+                    if store.projectSearch != nil {
                         searchField
                     }
                 }
@@ -137,7 +149,7 @@ struct SidebarView: View {
     /// neither searches, nor shows the divider, nor drags.
     private func projects(tab: String?) -> some View {
         let all = tab.map(store.tabLines) ?? store.projectLines
-        let query = tab == nil ? searchQuery : ""
+        let query = tab == nil ? store.projectSearchQuery : ""
         let searching = !query.isEmpty
         let found = query.isEmpty ? [] : store.projectMatches(query)
         let lines = query.isEmpty ? all : store.projectLines(matching: found)
@@ -176,9 +188,9 @@ struct SidebarView: View {
                         case .line(let item, _):
                             switch item.line {
                             case .group(let index, let members):
-                                // While searching nothing folds; the group is there for the projects found in it.
-                                GroupRow(folder: store.projectGroups[index], members: members, canFold: query.isEmpty,
-                                         shown: shown, picked: picked)
+                                // While searching it folds for the search only (#132); it is there for the projects found in it.
+                                GroupRow(folder: store.projectGroups[index], members: members, query: query,
+                                         focusesList: tab == nil, shown: shown, picked: picked)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
@@ -186,10 +198,11 @@ struct SidebarView: View {
                             case .project(let row):
                                 let project = store.projects[row.index]
                                 let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
-                                // While searching nothing folds, so there are no arrows; a project shown only because one
-                                // found is inside it is dimmed.
+                                // While searching the arrows fold for the search only (#132); a project shown only because
+                                // one found is inside it is dimmed, and what was found is marked in the names.
                                 ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
-                                           depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
+                                           depth: row.depth, hasChildren: row.hasChildren, nested: nested, query: query,
+                                           focusesList: tab == nil,
                                            parent: row.parent.map { store.projects[$0] },
                                            groupFolder: group.map { store.projectGroups[$0] },
                                            canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index),
@@ -224,6 +237,13 @@ struct SidebarView: View {
                 .padding(.bottom, Self.bottomPadding)
             }
             .coordinateSpace(name: Self.listSpace)
+            .background {
+                // The keyboard, once a row is clicked (#132): Up and Down, Return, and typing to search.
+                if tab == nil {
+                    KeyCatcher(focus: projectsFocus, focusToken: store.projectsFocusToken, name: KeyboardListName.projects,
+                               onKey: { store.handleProjectsKey($0) }, onFocusChange: { _ in })
+                }
+            }
             .overlay {
                 if !query.isEmpty, lines.isEmpty {
                     Text(L("No projects match", "没有匹配的项目"))
@@ -332,8 +352,6 @@ struct SidebarView: View {
         }
     }
 
-    private var searchQuery: String { search?.trimmingCharacters(in: .whitespaces) ?? "" }
-
     /// The search over the projects: by name, and for a repository inside another by its path from there. Up and
     /// Down select the projects found in turn, Return picks one and ends the search, Escape ends it.
     private var searchField: some View {
@@ -341,12 +359,18 @@ struct SidebarView: View {
             Image(systemName: "magnifyingglass")
                 .font(.ui(size: 11, weight: .medium))
                 .foregroundStyle(Color.difText3)
-            SearchField(text: Binding(get: { search ?? "" }, set: { search = $0 }), placeholder: L("Search projects", "搜索项目"),
-                        font: .systemFont(ofSize: 12 * UI.scale), focusToken: 0,
+            SearchField(text: Binding(get: { store.projectSearch ?? "" }, set: { store.projectSearch = $0 }),
+                        placeholder: L("Search projects", "搜索项目"),
+                        font: .systemFont(ofSize: 12 * UI.scale), focusToken: store.projectSearchFocusToken,
+                        takeKey: {
+                            // The key typed in the list that opened the search (#132), for the field to type.
+                            defer { store.projectSearchKey = nil }
+                            return store.projectSearchKey
+                        },
                         onMove: { step($0) }, onSubmit: { pick() }, onCancel: { endSearch(refocus: true) })
                 .frame(height: UI.s(18))
-            if search?.isEmpty == false {
-                Button { search = "" } label: {
+            if store.projectSearch?.isEmpty == false {
+                Button { store.projectSearch = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(.ui(size: 11)).foregroundStyle(Color.difText3)
                 }
                 .buttonStyle(.plain)
@@ -360,12 +384,15 @@ struct SidebarView: View {
         .padding(.bottom, 6)
     }
 
-    /// The projects the search finds, in the order the list shows them.
+    /// The projects the search finds, in the order the list shows them; not those folded away during it (#132).
     private var foundProjects: [Project] {
-        let query = searchQuery
+        let query = store.projectSearchQuery
         guard !query.isEmpty else { return [] }
         let matches = store.projectMatches(query)
-        return store.projectRows(matching: matches).filter { matches.contains($0.index) }.map { store.projects[$0.index] }
+        return store.projectLines(matching: matches).compactMap { line -> Project? in
+            guard case .project(let row) = line, matches.contains(row.index) else { return nil }
+            return store.projects[row.index]
+        }
     }
 
     /// Up or Down in the search field: the project found above or below the selected one.
@@ -386,15 +413,21 @@ struct SidebarView: View {
         let found = foundProjects
         guard let first = found.first else { return }
         store.select(found.first { $0.id == store.selectedProjectID } ?? first)
+        // On to the project's changes, wherever the search was opened from.
+        store.projectSearchFromList = false
         endSearch(refocus: true)
     }
 
     /// Closes the search field, and brings the selected project into sight in the whole list. `refocus`: the
-    /// keyboard was in the field, and goes to the list.
+    /// keyboard was in the field, and goes back to the projects if typing there opened the search (#132), else to the
+    /// list of changes.
     private func endSearch(refocus: Bool) {
-        search = nil
+        let fromList = store.projectSearchFromList
+        store.projectSearch = nil
+        store.projectSearchFromList = false
         revealToken += 1
-        if refocus, store.listVisible { store.focusList() }
+        guard refocus else { return }
+        if fromList { store.focusProjects() } else if store.listVisible { store.focusList() }
     }
 
     /// With the projects as tabs (#64): the tab's projects take the room they need, up to about a third of the column,
@@ -671,7 +704,10 @@ private struct SetAsideDivider: View {
 private struct GroupRow: View {
     let folder: String
     let members: [Int]
-    var canFold = true
+    /// What the projects are searched for (#132), to mark in the name; empty when nothing is.
+    var query = ""
+    /// A click gives the projects' list the keyboard (#132): not in a tab's list, which has none.
+    var focusesList = false
     /// Every row of the list (their keys), and those picked together (#121).
     var shown: [String] = []
     var picked: Set<String> = []
@@ -679,28 +715,22 @@ private struct GroupRow: View {
     @State private var hovering = false
 
     var body: some View {
-        let collapsed = canFold && store.collapsedProjects.contains(folder)
+        let collapsed = store.isProjectCollapsed(folder)
         let inside = store.projects(inGroup: members)
         let changes = inside.reduce(0) { $0 + $1.changedFiles.count }
         let repositories = inside.filter { $0.worktreeOf == nil }.count
         let isSelected = store.groupInView == folder
         HStack(spacing: 9) {
-            Group {
-                if canFold {
-                    Button { store.toggleCollapsed(group: folder) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.ui(size: 9, weight: .semibold))
-                            .rotationEffect(.degrees(collapsed ? 0 : 90))
-                            .foregroundStyle(Color.difText3)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(collapsed ? L("Expand", "展开") : L("Collapse", "折叠"))
-                } else {
-                    Color.clear
-                }
+            Button { store.toggleCollapsed(group: folder) } label: {
+                Image(systemName: "chevron.right")
+                    .font(.ui(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(collapsed ? 0 : 90))
+                    .foregroundStyle(Color.difText3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help(collapsed ? L("Expand", "展开") : L("Collapse", "折叠"))
             .frame(width: UI.s(12))
             .padding(.leading, -3)
             .padding(.trailing, -5)
@@ -709,7 +739,7 @@ private struct GroupRow: View {
                 .frame(width: UI.s(24), height: UI.s(24))
                 .overlay(Image(systemName: collapsed ? "folder.fill" : "folder").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
             VStack(alignment: .leading, spacing: 1) {
-                Text((folder as NSString).lastPathComponent)
+                Text(ProjectSearchHighlight.text((folder as NSString).lastPathComponent, query: query))
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
@@ -735,7 +765,10 @@ private struct GroupRow: View {
             .fill((picked.isEmpty ? isSelected : picked.contains(folder)) ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
         .contentShape(Rectangle())
         // A click shows the changes of all its repositories; the arrow folds them away in the list.
-        .onTapGesture { store.clickProjectRow(folder, shown: shown) }
+        .onTapGesture {
+            store.clickProjectRow(folder, shown: shown)
+            if focusesList { store.focusProjects() }
+        }
         .onHover { hovering = $0 }
         .help(folder)
         .contextMenu {
@@ -782,6 +815,41 @@ private struct RemovePickedButton: View {
     }
 }
 
+/// Pull, Push and Fetch in a project's right-click menu (#130), for that project's current branch: it need not be
+/// the one shown. Pull wants a branch that follows a remote one; Push, a branch (it says itself when there is no
+/// remote to push to); neither runs in a repository waiting for access.
+struct ProjectRemoteItems: View {
+    let project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let status = project.status
+        let blocked = project.needsAccess
+        Button(L("Update Project (Pull)", "更新项目 (拉取)")) { store.pull(in: project) }
+            .disabled(blocked || status.branch == nil || status.upstream == nil || status.operation != nil)
+        Button(L("Push…", "推送…")) { store.push(in: project) }
+            .disabled(blocked || status.branch == nil)
+        Button(L("Fetch", "获取远程更新")) { store.fetch(in: project) }
+            .disabled(blocked)
+    }
+}
+
+/// A project's name with what the search found in it marked (#132), as the file tree marks its matches.
+@MainActor
+enum ProjectSearchHighlight {
+    static func text(_ name: String, query: String, size: CGFloat = 13) -> AttributedString {
+        var result = AttributedString(name)
+        guard !query.isEmpty else { return result }
+        for range in ProjectTree.matchRanges(in: name, query: query) {
+            guard let lower = AttributedString.Index(range.lowerBound, within: result),
+                  let upper = AttributedString.Index(range.upperBound, within: result) else { continue }
+            result[lower..<upper][Attr.Foreground.self] = Color.difAccent
+            result[lower..<upper][Attr.Font.self] = .ui(size: size, weight: .bold)
+        }
+        return result
+    }
+}
+
 /// Run Script ▸ in a project's right-click menu (#121): its scripts, and the window that edits them.
 struct RunScriptMenu: View {
     let project: Project
@@ -808,6 +876,10 @@ private struct ProjectRow: View {
     var hasChildren = false
     /// Whether any project is inside another: then every row leaves room for the arrow.
     var nested = false
+    /// What the projects are searched for (#132), to mark in the name; empty when nothing is.
+    var query = ""
+    /// A click gives the projects' list the keyboard (#132): not in a tab's list, which has none.
+    var focusesList = false
     var parent: Project?
     /// The group's folder, for a project at the top of a group.
     var groupFolder: String?
@@ -828,7 +900,7 @@ private struct ProjectRow: View {
     }
 
     var body: some View {
-        let collapsed = store.collapsedProjects.contains(project.key)
+        let collapsed = store.isProjectCollapsed(project.key)
         let changes = project.changedFiles.count + store.hiddenChanges(under: project)
         HStack(spacing: 9) {
             if nested {
@@ -863,7 +935,7 @@ private struct ProjectRow: View {
                     .onAppear { project.lookForIcon() }
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
+                Text(ProjectSearchHighlight.text(title, query: query))
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
@@ -906,7 +978,10 @@ private struct ProjectRow: View {
                 .fill((picked.isEmpty ? isSelected : picked.contains(project.key)) ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
         )
         .contentShape(Rectangle())
-        .onTapGesture { store.clickProjectRow(project.key, shown: shown) }
+        .onTapGesture {
+            store.clickProjectRow(project.key, shown: shown)
+            if focusesList { store.focusProjects() }
+        }
         .onHover { hovering = $0 }
         .help(collapsed && changes > project.changedFiles.count
               ? project.url.displayPath + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
@@ -936,6 +1011,8 @@ private struct ProjectRow: View {
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
         // Its name in DiffCode only (#127): the folder keeps its own.
         Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+        Divider()
+        ProjectRemoteItems(project: project)
         if AppEnvironment.hasTerminal && !project.needsAccess {
             Divider()
             Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(in: project) }

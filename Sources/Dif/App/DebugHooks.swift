@@ -1745,7 +1745,8 @@ enum DebugHooks {
                 MainActor.assumeIsolated {
                     guard let menu else { return }
                     if let token = observer.token { NotificationCenter.default.removeObserver(token) }
-                    let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
+                    menu.update()
+                    let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title + ($0.isEnabled ? "" : " (off)") }
                     FileHandle.standardError.write(Data("menu: \(titles)\n".utf8))
                     for item in menu.items {
                         guard let submenu = item.submenu else { continue }
