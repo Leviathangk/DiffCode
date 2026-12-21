@@ -7,7 +7,7 @@ use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
-use crate::app::settings::{AiTool, Appearance, AuthorAvatars, Language, MessageStyle, SettingsSection, TerminalCursor};
+use crate::app::settings::{AiTool, Appearance, AuthorAvatars, CodeCursor, Language, MessageStyle, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1318,6 +1318,13 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                         app.set_terminal_cursor(TerminalCursor::ALL[i]);
                     }
                 }
+                // Right under the terminal's, so the two line up (#128).
+                let r = row(ui, &mut y, &l("Code cursor", "代码光标"));
+                let titles: Vec<String> = CodeCursor::ALL.iter().map(|c| c.title()).collect();
+                let current = CodeCursor::ALL.iter().position(|c| *c == app.settings.code_cursor).unwrap_or(0);
+                if let Some(i) = segmented(ui, Id::new("set-code-cursor"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.set_code_cursor(CodeCursor::ALL[i]);
+                }
             }
             SettingsSection::Viewer => {
                 let r = row(ui, &mut y, &l("Default view", "默认视图"));
@@ -1566,7 +1573,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // version with Check Now under the updates.
         SettingsSection::General => (6 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
-        SettingsSection::Fonts => (if app.has_terminal() { 6 } else { 3 }, 0, 0.0),
+        SettingsSection::Fonts => (if app.has_terminal() { 7 } else { 4 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (6, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the

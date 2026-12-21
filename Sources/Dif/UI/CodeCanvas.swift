@@ -108,6 +108,35 @@ private final class TileLayer: CALayer {
     }
 }
 
+/// The character under a block caret (#128), drawn again in the background's colour on the caret, as the tiles draw
+/// it in the line.
+private final class CaretGlyphLayer: CALayer {
+    var line: CTLine?
+    /// Where the character's baseline starts, in the layer.
+    var origin = CGPoint.zero
+
+    override init() { super.init() }
+    override init(layer: Any) {
+        super.init(layer: layer)
+        guard let other = layer as? CaretGlyphLayer else { return }
+        line = other.line
+        origin = other.origin
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func action(forKey event: String) -> CAAction? { nil }
+    override func draw(in ctx: CGContext) {
+        guard let line else { return }
+        if !contentsAreFlipped() {
+            ctx.translateBy(x: 0, y: bounds.height)
+            ctx.scaleBy(x: 1, y: -1)
+        }
+        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        ctx.textPosition = origin
+        CTLineDraw(line, ctx)
+    }
+}
+
 private struct TileKey: Hashable {
     var index: Int
     var column: Int
@@ -674,6 +703,18 @@ final class CodeCanvasView: NSView {
     private let caretLayer = StillLayer()
     private var compositionUnderline: RectGroup!
     private var caretFrame: CGRect = .null
+    private let caretGlyph = CaretGlyphLayer()
+    /// What the block caret's character layer shows: the character, where in the layer, and in what face and colour.
+    private var caretGlyphKey: String?
+    private var caretGlyphText: String?
+    /// The editing caret's shape (#128).
+    var caretStyle = CodeCursor.bar {
+        didSet {
+            guard caretStyle != oldValue else { return }
+            caretFrame = .null
+            updateCaret()
+        }
+    }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -730,6 +771,10 @@ final class CodeCanvasView: NSView {
         // Above the glyphs (z 5), so it shows on top of the text it sits in.
         caretLayer.zPosition = 6
         caretLayer.isHidden = true
+        caretGlyph.anchorPoint = .zero
+        caretGlyph.contentsFormat = .RGBA8Uint
+        caretGlyph.isHidden = true
+        caretLayer.addSublayer(caretGlyph)
         panes[1].text.addSublayer(caretLayer)
         compositionUnderline = RectGroup(host: panes[1].text, z: 7)
     }
@@ -1977,10 +2022,9 @@ final class CodeCanvasView: NSView {
             compositionUnderline.clear()
             return
         }
-        let lh = codeFont.lineHeight
-        let point = wrappedPoint(.right, src.line, column: sel.head.column)
-        let x = textInset + point.x
-        let frame = CGRect(x: pixelRound(x - 1), y: rowY(.right, sel.head.row) + point.y, width: 2, height: lh)
+        let shape = caretShape(line: src.line, column: sel.head.column, top: rowY(.right, sel.head.row))
+        let frame = shape.rect
+        showCaretGlyph(shape, line: src.line)
         if frame != caretFrame || caretLayer.isHidden {
             caretFrame = frame
             caretLayer.frame = frame
@@ -2008,6 +2052,76 @@ final class CodeCanvasView: NSView {
         } else {
             compositionUnderline.clear()
         }
+    }
+
+    /// Where the caret at `column` of the right side's `line` is drawn (#128), in the right pane's text, the line's
+    /// first row starting at `top`. A bar 2 wide just before the character; a block over the character, as wide as it
+    /// is laid out (a wide one takes two cells), or one cell where there is none (at the end of the line, and for a
+    /// tab, whose room may be wide); an underline under that cell. For a block, the character (as a range of the line,
+    /// in UTF-16) and where it starts, to show it inverted.
+    func caretShape(line: Int, column: Int, top: CGFloat) -> (rect: CGRect, glyph: NSRange?, glyphX: CGFloat) {
+        let lh = codeFont.lineHeight
+        let point = wrappedPoint(.right, line, column: column)
+        let x = textInset + point.x
+        let y = top + point.y
+        guard caretStyle != .bar else {
+            return (CGRect(x: pixelRound(x - 1), y: y, width: 2, height: lh), nil, x)
+        }
+        let lines = document?.right.lines ?? []
+        let text = line < lines.count ? Self.displayText(lines[line]) as NSString : ""
+        var glyph: NSRange?
+        if column < text.length {
+            let range = text.rangeOfComposedCharacterSequence(at: column)
+            if text.character(at: range.location) != 9 { glyph = range }
+        }
+        // As far as the character goes in its row, as laid out: a wide character's two cells, the last of a wrapped
+        // row's included.
+        var end = point.x
+        if let glyph {
+            let layout = ctLine(.right, line)
+            end = CTLineGetOffsetForStringIndex(layout, glyph.upperBound, nil)
+            if let wrap, wrap.rows(.right, line) > 1 {
+                let sub = wrap.sub(.right, line, column: column)
+                end -= rowPlacement(.right, line, layout, wrap.span(.right, line, sub: sub), sub: sub).origin
+            }
+        }
+        let width = end > point.x ? end - point.x : codeFont.charWidth
+        let left = pixelRound(x), right = pixelRound(x + width)
+        let rect = caretStyle == .underline
+            ? CGRect(x: left, y: y + lh - 2, width: right - left, height: 2)
+            : CGRect(x: left, y: y, width: right - left, height: lh)
+        return (rect, caretStyle == .block ? glyph : nil, x)
+    }
+
+    /// The character under a block caret, in the background's colour on it; nothing on another shape.
+    private func showCaretGlyph(_ shape: (rect: CGRect, glyph: NSRange?, glyphX: CGFloat), line: Int) {
+        guard let range = shape.glyph, let lines = document?.right.lines, line < lines.count else {
+            caretGlyph.isHidden = true
+            caretGlyph.line = nil
+            caretGlyphKey = nil
+            caretGlyphText = nil
+            return
+        }
+        let character = (Self.displayText(lines[line]) as NSString).substring(with: range)
+        let origin = CGPoint(x: shape.glyphX - shape.rect.minX, y: codeFont.baseline)
+        let key = "\(character)|\(origin.x)|\(shape.rect.size)|\(codeFont.font.fontName)|\(codeFont.size)|\(theme.revision)|\(theme.isDark)|\(backingScale)"
+        caretGlyph.isHidden = false
+        guard key != caretGlyphKey else { return }
+        caretGlyphKey = key
+        caretGlyphText = character
+        caretGlyph.line = CTLineCreateWithAttributedString(NSAttributedString(string: character, attributes: [
+            .font: codeFont.font, Self.colorKey: theme.background, .ligature: 0,
+        ]))
+        caretGlyph.origin = origin
+        caretGlyph.frame = CGRect(origin: .zero, size: shape.rect.size)
+        caretGlyph.contentsScale = backingScale
+        caretGlyph.setNeedsDisplay()
+    }
+
+    /// What the block caret shows of its character, for tests: the character, and where it starts in the caret.
+    var caretCharacter: (text: String, x: CGFloat)? {
+        guard !caretLayer.isHidden, !caretGlyph.isHidden, let text = caretGlyphText else { return nil }
+        return (text, caretGlyph.origin.x)
     }
 
     /// Lets a test run that the system keeps in the background show its caret anyway. Set only by the debug hooks.

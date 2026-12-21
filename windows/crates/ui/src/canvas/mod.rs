@@ -50,6 +50,24 @@ pub enum Mode {
     Single,
 }
 
+/// The editing caret's shape (#128): a bar between two characters, or a block or an underline on the character after
+/// the caret.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretStyle {
+    #[default]
+    Bar,
+    Block,
+    Underline,
+}
+
+/// Where the caret is drawn, on screen: its rectangle, and for a block the character it covers (the bytes of the
+/// line, and where to draw them), which it shows in the background's colour.
+#[derive(Clone, Debug, PartialEq)]
+struct CaretShape {
+    rect: Rect,
+    glyph: Option<(Range<usize>, Point)>,
+}
+
 /// A selection in the rows of one pane. Columns are byte offsets in the row's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextSel {
@@ -293,6 +311,8 @@ pub struct CodeCanvas {
     wrap_anchor: Option<(usize, f32)>,
     /// How much of the room the two sides share the left one takes, side by side.
     split: f32,
+    /// The editing caret's shape (#128).
+    caret_style: CaretStyle,
     /// The file in miniature beside the ruler (#126).
     shows_minimap: bool,
     minimap: minimap::Minimap,
@@ -370,6 +390,7 @@ impl CodeCanvas {
             conflict_hits: Vec::new(),
             annotation_hover: None,
             blink_from: Instant::now(),
+            caret_style: CaretStyle::Bar,
             actions: Vec::new(),
             ime_cancel: false,
             wraps_lines: false,
@@ -1030,6 +1051,56 @@ impl CodeCanvas {
             let row = self.row_for_line(line, side);
             self.scroll_to_row(row, 0.3, false);
         }
+    }
+
+    // MARK: Caret
+
+    pub fn caret_style(&self) -> CaretStyle {
+        self.caret_style
+    }
+
+    /// The editing caret's shape (#128): drawn so from the next frame, solid at first as after a move.
+    pub fn set_caret_style(&mut self, style: CaretStyle) {
+        if style != self.caret_style {
+            self.caret_style = style;
+            self.blink_from = Instant::now();
+        }
+    }
+
+    /// Where the caret at `column` of the right side's `line` is drawn, the line's first row starting at `top` and its
+    /// text at `x0` (the inset included). A bar 2 wide just before the character; a block over the character, as wide
+    /// as it is laid out (a wide one takes two cells), or one cell where there is none (at the end of the line, and
+    /// for a tab, whose room may be wide); an underline under that cell.
+    fn caret_shape(&self, ui: &mut Ui, line: usize, column: usize, x0: f32, top: f32) -> CaretShape {
+        let lh = self.lh();
+        let (x, sub) = self.wrapped_point(ui, Side::Right, line, column);
+        let y = top + sub as f32 * lh;
+        if self.caret_style == CaretStyle::Bar {
+            return CaretShape { rect: Rect::new((x0 + x - 1.0).round(), y, 2.0, lh), glyph: None };
+        }
+        let text = self.line_text(Side::Right, line);
+        let column = column.min(text.len());
+        let next = text_editing::character_boundary(text, column, true);
+        let glyph = (next > column && !text[column..next].starts_with('\t')).then_some(column..next);
+        // As far as the character goes in its row, as laid out: a wide character's two cells, the last of a wrapped
+        // row's included.
+        let end = match (&glyph, self.wrapped_line(Side::Right, line)) {
+            (None, _) => x,
+            (Some(_), None) => self.x_of(ui, Side::Right, line, next),
+            (Some(_), Some(w)) => {
+                let span = w.span(Side::Right, line, sub);
+                let layout = self.part_layout(ui, Side::Right, line, span.clone());
+                layout.caret(next.min(span.end).saturating_sub(span.start)).x + self.row_indent(Side::Right, line, sub)
+            }
+        };
+        let width = if end > x { end - x } else { self.font().char_width };
+        let (left, right) = ((x0 + x).round(), (x0 + x + width).round());
+        let rect = match self.caret_style {
+            CaretStyle::Underline => Rect::new(left, y + lh - 2.0, right - left, 2.0),
+            _ => Rect::new(left, y, right - left, lh),
+        };
+        let glyph = if self.caret_style == CaretStyle::Block { glyph.map(|g| (g, Point::new(x0 + x, y))) } else { None };
+        CaretShape { rect, glyph }
     }
 
     // MARK: Folding
@@ -2955,7 +3026,18 @@ impl CodeCanvas {
                         let elapsed = self.blink_from.elapsed().as_millis() as u64;
                         let on = elapsed < 550 || ((elapsed - 550) / 530) % 2 == 1;
                         if on {
-                            ui.fill(Rect::new((text.x - sx + TEXT_INSET + x - 1.0).round(), y, 2.0, lh), c.text);
+                            let shape = self.caret_shape(ui, line, sel.head.column, text.x - sx + TEXT_INSET, y_of(sel.head.row));
+                            ui.fill(shape.rect, c.text);
+                            // A block shows the character it covers inverted, as it is drawn in the line.
+                            if let Some((bytes, at)) = shape.glyph {
+                                let mut style = TextStyle::new(self.font().font);
+                                style.tab_width = 4;
+                                let request = TextRequest { text: Arc::from(&self.line_text(Side::Right, line)[bytes]), style, runs: Vec::new(), bold_ranges: Vec::new() };
+                                let layout = ui.layout(request);
+                                ui.push_clip(shape.rect);
+                                ui.painter.text(layout.as_ref(), Point::new(at.x, at.y + baseline - layout.baseline()), c.background);
+                                ui.pop_clip();
+                            }
                         }
                         let wait = if elapsed < 550 { 550 - elapsed } else { 530 - (elapsed - 550) % 530 };
                         ui.repaint_after(Duration::from_millis(wait.max(1)));
@@ -3678,6 +3760,130 @@ mod tests {
         assert!(canvas.run_rect().is_some());
         canvas.set_document(None, Mode::Unified, false);
         assert_eq!(canvas.run_rect(), None);
+    }
+
+    /// Records the rectangles filled and the text drawn, with their colours.
+    #[derive(Default)]
+    struct Recorder {
+        rects: Vec<(Rect, Color)>,
+        texts: Vec<(Point, Color)>,
+    }
+
+    impl crate::paint::Painter for Recorder {
+        fn scale(&self) -> f32 {
+            2.0
+        }
+        fn fill_rect(&mut self, r: Rect, color: Color) {
+            self.rects.push((r, color));
+        }
+        fn fill_round_rect(&mut self, _: Rect, _: f32, _: Color) {}
+        fn stroke_rect(&mut self, _: Rect, _: f32, _: Color) {}
+        fn stroke_round_rect(&mut self, _: Rect, _: f32, _: f32, _: Color) {}
+        fn line(&mut self, _: Point, _: Point, _: f32, _: Color) {}
+        fn dashed_line(&mut self, _: Point, _: Point, _: f32, _: f32, _: Color) {}
+        fn fill_path(&mut self, _: &VectorPath, _: crate::paint::Placement, _: Color) {}
+        fn stroke_path(&mut self, _: &VectorPath, _: crate::paint::Placement, _: f32, _: Color) {}
+        fn fill_ellipse(&mut self, _: Point, _: f32, _: f32, _: Color) {}
+        fn stroke_ellipse(&mut self, _: Point, _: f32, _: f32, _: f32, _: Color) {}
+        fn text(&mut self, _: &dyn TextLayout, origin: Point, color: Color) {
+            self.texts.push((origin, color));
+        }
+        fn image(&mut self, _: &crate::paint::ImageSource, _: Rect) {}
+        fn shadow(&mut self, _: Rect, _: f32, _: f32, _: Color) {}
+        fn push_clip(&mut self, _: Rect) {}
+        fn pop_clip(&mut self) {}
+    }
+
+    /// A file that can be edited: a line with a wide character and a tab in it, and an empty one.
+    fn caret_canvas() -> CodeCanvas {
+        let lines = vec!["a中\tb".to_string(), String::new()];
+        let mut doc = DiffDocument::new(TextBuffer::new(Vec::new()), TextBuffer::new(lines), Vec::new(), crate::core::syntax::detect("a.txt"));
+        doc.is_plain_file = true;
+        doc.editing = Some(crate::core::diff::EditInfo { fingerprint: Some([0; 32]), ..Default::default() });
+        let mut canvas = CodeCanvas::new();
+        canvas.set_document(Some(doc), Mode::Single, false);
+        canvas.bounds = Rect::new(0.0, 0.0, 800.0, 400.0);
+        canvas.editor = EditorSession::new(canvas.document().unwrap(), std::path::PathBuf::from("/nowhere"), "a.txt".into(), false);
+        assert!(canvas.editor.is_some());
+        canvas
+    }
+
+    /// The editing caret's shapes (#128). The bar, as it always was; a block over the character after the caret, as
+    /// wide as it is laid out (a wide one two cells), with that character to show; one cell on a tab, at the end of
+    /// the line and on an empty one; an underline along the bottom of that cell. (The fake text is 6 to a character, 12
+    /// to a wide one; a cell is the font's 7.2.)
+    #[test]
+    fn the_caret_is_a_bar_a_block_or_an_underline() {
+        let theme = Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        let mut st = crate::ui::UiState::default();
+        let mut painter = Recorder::default();
+        let mut ui = Ui::begin(&mut st, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, None, Size::new(800.0, 400.0));
+        let mut canvas = caret_canvas();
+        let lh = canvas.lh();
+        assert_eq!(lh, 18.0);
+        let mut shape = |canvas: &CodeCanvas, line: usize, column: usize| canvas.caret_shape(&mut ui, line, column, 100.0, 40.0);
+        assert_eq!(canvas.caret_style(), CaretStyle::Bar);
+        assert_eq!(shape(&canvas, 0, 1), CaretShape { rect: Rect::new(105.0, 40.0, 2.0, lh), glyph: None });
+        assert_eq!(shape(&canvas, 0, 0), CaretShape { rect: Rect::new(99.0, 40.0, 2.0, lh), glyph: None });
+
+        canvas.set_caret_style(CaretStyle::Block);
+        let block = |x: f32, w: f32, glyph: Option<Range<usize>>| CaretShape {
+            rect: Rect::new(x, 40.0, w, lh),
+            glyph: glyph.map(|g| (g, Point::new(x, 40.0))),
+        };
+        assert_eq!(shape(&canvas, 0, 0), block(100.0, 6.0, Some(0..1)));
+        assert_eq!(shape(&canvas, 0, 1), block(106.0, 12.0, Some(1..4)), "the wide character's two cells");
+        assert_eq!(shape(&canvas, 0, 4), block(118.0, 7.0, None), "a tab: one cell, nothing to show");
+        assert_eq!(shape(&canvas, 0, 5), block(124.0, 6.0, Some(5..6)));
+        assert_eq!(shape(&canvas, 0, 6), block(130.0, 7.0, None), "the end of the line");
+        assert_eq!(shape(&canvas, 1, 0), block(100.0, 7.0, None), "an empty line");
+
+        canvas.set_caret_style(CaretStyle::Underline);
+        let under = |x: f32, w: f32| CaretShape { rect: Rect::new(x, 40.0 + lh - 2.0, w, 2.0), glyph: None };
+        assert_eq!(shape(&canvas, 0, 1), under(106.0, 12.0));
+        assert_eq!(shape(&canvas, 0, 6), under(130.0, 7.0));
+        assert_eq!(shape(&canvas, 1, 0), under(100.0, 7.0));
+        ui.finish();
+    }
+
+    /// As the canvas draws it: the block in the text's colour, the character under it drawn again in the background's
+    /// (#128); the bar alone, as before.
+    #[test]
+    fn a_block_caret_shows_its_character_inverted() {
+        let theme = Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        let c = theme.canvas.clone();
+        let draw = |style: CaretStyle, column: usize| {
+            let mut canvas = caret_canvas();
+            canvas.set_caret_style(style);
+            canvas.set_selection(TextPosition::new(0, column), TextPosition::new(0, column));
+            let mut st = crate::ui::UiState::default();
+            let mut painter = Recorder::default();
+            let id = Id::new("canvas");
+            st.focus = Some(id);
+            let mut ui = Ui::begin(&mut st, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, None, Size::new(800.0, 400.0));
+            canvas.show(&mut ui, id, Rect::new(0.0, 0.0, 800.0, 400.0), true);
+            ui.finish();
+            painter
+        };
+        let bar = draw(CaretStyle::Bar, 1);
+        let carets: Vec<Rect> = bar.rects.iter().filter(|(r, color)| *color == c.text && r.w == 2.0).map(|(r, _)| *r).collect();
+        assert_eq!(carets.len(), 1, "{:?}", bar.rects);
+        assert!(bar.texts.iter().all(|(_, color)| *color != c.background));
+
+        let block = draw(CaretStyle::Block, 1);
+        // The face drawn in here is the theme's, 13: a character 6.5 wide, a wide one 13.
+        let carets: Vec<Rect> = block.rects.iter().filter(|(r, color)| *color == c.text && r.w == 13.0).map(|(r, _)| *r).collect();
+        assert_eq!(carets.len(), 1, "{:?}", block.rects);
+        let inverted: Vec<Point> = block.texts.iter().filter(|(_, color)| *color == c.background).map(|(p, _)| *p).collect();
+        assert_eq!(inverted.len(), 1, "the wide character, drawn again");
+        let line = block.texts.iter().find(|(_, color)| *color == c.text).expect("the line").0;
+        assert_eq!(inverted[0], Point::new(line.x + 6.5, line.y), "where it is in the line, after the a");
+        assert!((inverted[0].x - carets[0].x).abs() <= 0.5, "the block rounded to a whole point");
+        assert_eq!(carets[0].x - carets_bar_x(&bar, &c), 1.0, "the block starts where the bar is centred");
+    }
+
+    fn carets_bar_x(p: &Recorder, c: &CanvasColors) -> f32 {
+        p.rects.iter().find(|(r, color)| *color == c.text && r.w == 2.0).map_or(f32::NAN, |(r, _)| r.x)
     }
 
     /// Folding unchanged code (#22): the canvas folds, passes over folds with the caret, and unfolds them.

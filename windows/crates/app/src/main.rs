@@ -129,7 +129,7 @@ fn main() {
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
     eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals|terminal-tabs] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--ctrlmouse x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--open path] [--open-keep path] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--annotate] [--zh] [--dark]");
-    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--timing] [--dark]");
+    eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--code-cursor bar|block|underline] [--timing] [--dark]");
 }
 
 /// `--print file.md --pages out`: the file as Export as PDF prints it, a PNG a sheet (out-1.png, out-2.png…).
@@ -554,6 +554,12 @@ fn render_diff(args: &[String], out: &str, dark: bool) {
     }
     canvas.set_wraps_lines(has("--wrap"));
     canvas.set_shows_minimap(has("--minimap"));
+    // Settings › Fonts › Code cursor (#128).
+    canvas.set_caret_style(match flag("--code-cursor").as_deref() {
+        Some("block") => diffcode_ui::canvas::CaretStyle::Block,
+        Some("underline") => diffcode_ui::canvas::CaretStyle::Underline,
+        _ => diffcode_ui::canvas::CaretStyle::Bar,
+    });
     if let Some(context) = flag("--fold").and_then(|n| n.parse().ok()) {
         canvas.set_fold_context(context);
         canvas.set_folds_unchanged(true);

@@ -123,6 +123,47 @@ impl TerminalCursor {
     }
 }
 
+/// The editing caret's shape in code (#128): a bar between characters, as it always was, or a block or an underline
+/// on the character after it. In the order of the terminal's, so the two rows of Settings line up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeCursor {
+    Block,
+    Bar,
+    Underline,
+}
+
+impl CodeCursor {
+    pub const ALL: [CodeCursor; 3] = [CodeCursor::Block, CodeCursor::Bar, CodeCursor::Underline];
+
+    pub fn title(self) -> String {
+        match self {
+            CodeCursor::Block => TerminalCursor::Block.title(),
+            CodeCursor::Bar => TerminalCursor::Bar.title(),
+            CodeCursor::Underline => TerminalCursor::Underline.title(),
+        }
+    }
+
+    pub fn caret(self) -> crate::canvas::CaretStyle {
+        match self {
+            CodeCursor::Block => crate::canvas::CaretStyle::Block,
+            CodeCursor::Bar => crate::canvas::CaretStyle::Bar,
+            CodeCursor::Underline => crate::canvas::CaretStyle::Underline,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            CodeCursor::Block => "block",
+            CodeCursor::Bar => "bar",
+            CodeCursor::Underline => "underline",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<CodeCursor> {
+        CodeCursor::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
 /// What stands for a commit's author in the Log and the Git graph (#82).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthorAvatars {
@@ -303,6 +344,8 @@ pub struct Settings {
     pub terminal_font: Option<String>,
     /// The cursor's shape in terminals, unless the program there chooses one (#121).
     pub terminal_cursor: TerminalCursor,
+    /// The editing caret's shape in code (#128).
+    pub code_cursor: CodeCursor,
     pub unified: bool,
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
     pub wrap_lines: bool,
@@ -522,6 +565,7 @@ impl Default for Settings {
             code_font: None,
             terminal_font: None,
             terminal_cursor: TerminalCursor::Block,
+            code_cursor: CodeCursor::Bar,
             unified: false,
             wrap_lines: false,
             markdown_file_view: MarkdownMode::Rendered,
@@ -701,6 +745,7 @@ impl Settings {
         s.code_font = name("codeFont");
         s.terminal_font = name("terminalFont");
         s.terminal_cursor = map.get("terminalCursor").and_then(|v| TerminalCursor::from_key(v)).unwrap_or(TerminalCursor::Block);
+        s.code_cursor = map.get("codeCursor").and_then(|v| CodeCursor::from_key(v)).unwrap_or(CodeCursor::Bar);
         s.unified = b("unified").unwrap_or(false);
         s.wrap_lines = b("wrapLines").unwrap_or(false);
         let view = |k: &str| map.get(k).and_then(|v| MarkdownMode::named(v));
@@ -850,6 +895,7 @@ impl Settings {
             put("terminalFont", v.clone());
         }
         put("terminalCursor", self.terminal_cursor.key().into());
+        put("codeCursor", self.code_cursor.key().into());
         put("unified", self.unified.to_string());
         put("wrapLines", self.wrap_lines.to_string());
         put("markdownFileView", self.markdown_file_view.name().to_string());
@@ -1126,6 +1172,8 @@ mod tests {
         s.terminal_font = Some("Cascadia Mono NF".into());
         assert_eq!(s.terminal_cursor, TerminalCursor::Block);
         s.terminal_cursor = TerminalCursor::Bar;
+        assert_eq!(s.code_cursor, CodeCursor::Bar);
+        s.code_cursor = CodeCursor::Block;
         s.editor = Some(ExternalEditor {
             name: "GoLand".into(),
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
@@ -1157,6 +1205,9 @@ mod tests {
         // And a terminal cursor it does not offer (#121).
         std::fs::write(&file, "terminalCursor=star\n").unwrap();
         assert_eq!(Settings::load(&file).terminal_cursor, TerminalCursor::Block);
+        // Or a code cursor (#128).
+        std::fs::write(&file, "codeCursor=star\n").unwrap();
+        assert_eq!(Settings::load(&file).code_cursor, CodeCursor::Bar);
     }
 
     #[test]
@@ -1338,6 +1389,25 @@ mod tests {
         assert!(!app.settings.show_minimap);
         app.toggle_minimap();
         assert!(Settings::load(&dir.path().join("settings.ini")).show_minimap);
+    }
+
+    /// The editing caret in code (#128) is the bar it always was until another is picked; the pick is kept, and the
+    /// viewer's canvas draws it.
+    #[test]
+    fn the_code_cursor_is_a_bar_by_default_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut app = crate::app::App::new(Settings::load(&file));
+        assert_eq!(app.settings.code_cursor, CodeCursor::Bar);
+        assert_eq!(app.viewer.canvas.caret_style(), crate::canvas::CaretStyle::Bar);
+        app.set_code_cursor(CodeCursor::Bar);
+        app.toggle_minimap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("codeCursor"), "only written once changed");
+        app.set_code_cursor(CodeCursor::Underline);
+        assert_eq!(app.viewer.canvas.caret_style(), crate::canvas::CaretStyle::Underline);
+        assert_eq!(Settings::load(&file).code_cursor, CodeCursor::Underline);
+        let app = crate::app::App::new(Settings::load(&file));
+        assert_eq!(app.viewer.canvas.caret_style(), crate::canvas::CaretStyle::Underline);
     }
 
     #[test]

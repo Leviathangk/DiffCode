@@ -140,6 +140,8 @@ final class Settings {
     var terminalFontFamily: String?
     /// The cursor's shape in terminals, unless the program there chooses one (#121).
     var terminalCursor: TerminalCursor
+    /// The editing caret's shape in code (#128).
+    var codeCursor: CodeCursor
     var unified: Bool
     var ignoreWhitespace: Bool
     /// Soft-wrap long lines in the viewer instead of scrolling sideways.
@@ -295,6 +297,7 @@ final class Settings {
         codeFontFamily = defaults.string(forKey: "codeFontFamily").flatMap { $0.isEmpty ? nil : $0 }
         terminalFontFamily = defaults.string(forKey: "terminalFontFamily").flatMap { $0.isEmpty ? nil : $0 }
         terminalCursor = TerminalCursor(rawValue: defaults.string(forKey: "terminalCursor") ?? "") ?? .block
+        codeCursor = CodeCursor(rawValue: defaults.string(forKey: "codeCursor") ?? "") ?? .bar
         unified = defaults.bool(forKey: "unified")
         ignoreWhitespace = defaults.bool(forKey: "ignoreWhitespace")
         wrapLines = defaults.bool(forKey: "wrapLines")
@@ -378,6 +381,7 @@ final class Settings {
         defaults.set(codeFontFamily, forKey: "codeFontFamily")  // nil removes the key
         defaults.set(terminalFontFamily, forKey: "terminalFontFamily")
         defaults.set(terminalCursor.rawValue, forKey: "terminalCursor")
+        defaults.set(codeCursor.rawValue, forKey: "codeCursor")
         defaults.set(unified, forKey: "unified")
         defaults.set(ignoreWhitespace, forKey: "ignoreWhitespace")
         defaults.set(wrapLines, forKey: "wrapLines")
@@ -509,6 +513,20 @@ final class Settings {
         if dark != false { darkScheme = key }
         save()
         ThemeLibrary.shared.use(lightScheme, dark: darkScheme)
+    }
+}
+
+/// The editing caret's shape in code (#128): a bar between characters, as it always was, or a block or an underline
+/// on the character after it. In the order of the terminal's, so the two rows of Settings line up.
+enum CodeCursor: String, CaseIterable {
+    case block, bar, underline
+
+    var title: String {
+        switch self {
+        case .block: return TerminalCursor.block.title
+        case .bar: return TerminalCursor.bar.title
+        case .underline: return TerminalCursor.underline.title
+        }
     }
 }
 

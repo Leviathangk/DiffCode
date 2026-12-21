@@ -1268,7 +1268,7 @@ pub fn frag_request(piece: &Piece, frag: &Frag, text: &str, block_start: usize) 
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::paint::{Caret, FontMetrics, ImageSource, TextLayout};
     use std::any::Any;

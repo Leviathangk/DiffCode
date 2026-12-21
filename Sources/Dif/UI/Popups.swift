@@ -1094,6 +1094,15 @@ struct SettingsView: View {
                     .frame(width: UI.s(240), alignment: .trailing)
                 }
             }
+            // Right under the terminal's, so the two line up (#128).
+            row(L("Code cursor", "代码光标")) {
+                Picker("", selection: Binding(get: { settings.codeCursor }, set: { store.viewer.setCodeCursor($0) })) {
+                    ForEach(CodeCursor.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
         }
         .padding(20)
     }

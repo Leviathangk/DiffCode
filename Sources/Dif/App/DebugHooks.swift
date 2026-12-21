@@ -1153,6 +1153,7 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data("  dividers: \(lines) key=\(key)\n".utf8))
             }
         case "minimap": if store.settings.showMinimap != (argument != "off") { store.viewer.toggleMinimap() } // "minimap:on|off" (#126)
+        case "codecursor": if let cursor = CodeCursor(rawValue: argument) { store.viewer.setCodeCursor(cursor) } // "codecursor:block|bar|underline" (#128)
         case "wrap": if store.settings.wrapLines != (argument != "off") { store.viewer.toggleWrap() }
         case "foldlines": if store.settings.foldUnchanged != (argument != "off") { store.viewer.toggleFolding() } // "foldlines:on|off" (#22)
         case "foldcontext":

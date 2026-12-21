@@ -435,6 +435,7 @@ impl App {
         viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
         viewer.canvas.set_shows_minimap(settings.show_minimap);
+        viewer.canvas.set_caret_style(settings.code_cursor.caret());
         viewer.canvas.set_fold_context(settings.fold_context);
         viewer.canvas.set_folds_unchanged(settings.fold_unchanged);
         viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
@@ -2339,6 +2340,15 @@ impl App {
     pub fn set_prominent_scrollbars(&mut self, on: bool) {
         self.settings.prominent_scrollbars = on;
         self.settings.save();
+    }
+
+    /// Settings › Fonts › Code cursor (#128): the editing caret's shape in code.
+    pub fn set_code_cursor(&mut self, cursor: settings::CodeCursor) {
+        if cursor != self.settings.code_cursor {
+            self.settings.code_cursor = cursor;
+            self.settings.save();
+            self.viewer.canvas.set_caret_style(cursor.caret());
+        }
     }
 
     /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).

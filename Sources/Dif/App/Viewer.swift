@@ -173,6 +173,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.foldContext = settings.foldContext
         container.canvas.prominentScrollbar = settings.prominentScrollbars
         container.canvas.showsMinimap = settings.showMinimap
+        container.canvas.caretStyle = settings.codeCursor
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.canvas.splitFraction = settings.diffSplit ?? 0.5
         container.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
@@ -587,6 +588,14 @@ final class ViewerModel: CodeCanvasDelegate {
         settings.prominentScrollbars = on
         settings.save()
         container?.canvas.prominentScrollbar = on
+    }
+
+    /// Settings › Fonts › Code cursor (#128): the editing caret's shape in code.
+    func setCodeCursor(_ cursor: CodeCursor) {
+        guard cursor != settings.codeCursor else { return }
+        settings.codeCursor = cursor
+        settings.save()
+        container?.canvas.caretStyle = cursor
     }
 
     /// Changes how many unchanged lines stay around each change when folding.
