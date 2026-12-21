@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.50.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.50.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>在项目菜单里拉取、推送、获取。</b>右键侧栏里的项目或顶部的项目标签：「更新项目 (拉取)」「推送…」「获取远程更新」作用于这个项目的当前分支，不用先选中它。</li>
+  <li><b>搜索项目时也能折叠。</b>搜索时 worktree 和仓库里面的仓库照样可以折叠，匹配的字会高亮。搜索按钮旁新增两个按钮，一次全部展开或全部折叠。点一下项目列表，直接打字就能搜索。</li>
+  <li><b>分支列表记住折叠状态。</b>分支弹窗里哪些分组、文件夹是展开的，每个仓库分别记住，重新启动后也保留。</li>
+  <li><b>双击分支查看变更。</b>「设置 › Git 与工具 › 双击分支」：检出（和原来一样）或查看变更，列出当前分支自与它分叉以来改了什么。</li>
+  <li><b>Git › 合并…。</b>从可搜索的列表里选一个本地或远程分支，合并到当前分支，可选「不快进」「压缩」「不自动提交」。Windows 和 Linux 上在「查找操作」里。合并后的提示里可以撤销。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>检出另一个 worktree 正在用的分支。</b>不再显示 git 的报错，而是切到那个 worktree 的项目，列表里没有的会先加进来。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Pull, push and fetch from a project's menu.</b> Right-click a project in the sidebar, or its tab at the top: Update Project (Pull), Push… and Fetch act on that project's current branch, without selecting it first.</li>
+  <li><b>Searching the project list keeps its folds.</b> Work trees and repositories inside a repository can still be folded while you search, and the matching letters are highlighted. Two new buttons beside the search button expand or fold everything at once. Click the project list and start typing to search it.</li>
+  <li><b>The branch list remembers its folds.</b> In the branch popup, which sections and folders are open is kept for each repository, also after a restart.</li>
+  <li><b>Double-click a branch to see its changes.</b> Settings › Git &amp; Tools › Double-click a branch: Check out (as before) or Show changes, which lists what the current branch has changed since it forked from that branch.</li>
+  <li><b>Git › Merge….</b> Pick a local or remote branch to merge into the current one from a list you can search, with No fast-forward, Squash and Don't commit options. On Windows and Linux it is in Find Action. The notice afterwards has Undo.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>Checking out a branch that another work tree has.</b> Instead of git's error, DiffCode switches to that work tree's project, adding it to the list if it is not there.</li>
+</ul>
+</body>
+</html>
