@@ -66,6 +66,8 @@ const WM_WAKE: u32 = WM_APP + 1;
 /// From the common controls headers; the same value everywhere.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_REPAINT: usize = 1;
+/// Stands in for the WM_PAINT a wake asked for, should none come.
+const TIMER_WAKE: usize = 2;
 
 /// Holds this DiffCode's locks while it runs: its window's, and the one every DiffCode holds.
 pub struct Instance(Vec<HANDLE>);
@@ -413,6 +415,14 @@ impl Window {
             self.st.observe(e);
         }
         self.st.held = modifiers();
+        // The frame takes in all there is so far; what comes from here on wakes the window anew.
+        if let Some(p) = &self.platform {
+            if p.wake.swap(false, Ordering::SeqCst) {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_WAKE);
+                }
+            }
+        }
         let pixels = self.client_pixels();
         let scale = self.scale();
         let size = Size::new(pixels.0 as f32 / scale, pixels.1 as f32 / scale);
@@ -1167,6 +1177,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     LRESULT(0)
                 }
+                // For the frame after this one: a wake lost here would hold back every later one, up to the next frame.
+                WM_WAKE => {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    LRESULT(0)
+                }
                 WM_ERASEBKGND => LRESULT(1),
                 WM_NCCALCSIZE => client_area(hwnd, wparam, lparam),
                 WM_COPYDATA => match received_folder(lparam) {
@@ -1225,10 +1240,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 w.frame(None);
                 LRESULT(0)
             }
+            // Posted messages come before the mouse and the keyboard, and WM_PAINT after them. Drawn right here, a
+            // terminal that prints without end has the next wake waiting by the time the frame is done, and what the
+            // user does waits for as long as it prints (#137).
             WM_WAKE => {
-                if let Some(p) = &w.platform {
-                    p.wake.store(false, Ordering::SeqCst);
+                if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+                    w.frame(None);
+                } else {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    SetTimer(Some(hwnd), TIMER_WAKE, 200, None);
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_WAKE => {
+                let _ = KillTimer(Some(hwnd), TIMER_WAKE);
                 w.frame(None);
                 LRESULT(0)
             }
