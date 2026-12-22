@@ -20,6 +20,20 @@ use crate::platform::FileKind;
 impl App {
     // MARK: Tags
 
+    /// "New Tag…" (#158): at the commit that is checked out. The Log's and the graph's menus tag any other.
+    pub fn new_tag_at_head(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
+        self.jobs.spawn(
+            move || history::commit("HEAD", &url),
+            move |app: &mut App, head: Option<Commit>| match head {
+                Some(commit) => app.new_tag(commit, id),
+                None if app.project(id).is_some_and(|p| p.status.is_initial) => app.show_toast(l("There are no commits yet", "还没有提交")),
+                None => app.show_toast(l("Could not read the last commit", "无法读取上次提交")),
+            },
+        );
+    }
+
     /// "New Tag Here…": a tag with just a name, as the IDE's; it can go to the remote straight away.
     pub fn new_tag(&mut self, commit: Commit, id: ProjectId) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };

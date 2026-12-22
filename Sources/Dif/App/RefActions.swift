@@ -5,6 +5,19 @@ import AppKit
 extension AppStore {
     // MARK: Tags
 
+    /// "New Tag…" (#158): at the commit that is checked out. The Log's and the graph's menus tag any other.
+    func newTag() {
+        guard let project = currentProject else { return }
+        Task { @MainActor [weak self] in
+            guard let head = await Git.commit("HEAD", in: project.url) else {
+                self?.showToast(project.status.isInitial ? L("There are no commits yet", "还没有提交")
+                                                         : L("Could not read the last commit", "无法读取上次提交"))
+                return
+            }
+            self?.newTag(at: head, in: project)
+        }
+    }
+
     /// "New Tag Here…": a tag with just a name, as the IDE's; it can go to the remote straight away.
     func newTag(at commit: Commit, in project: Project) {
         Task { @MainActor [weak self] in

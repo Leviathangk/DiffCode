@@ -491,6 +491,37 @@ mod tests {
         assert!(s.app.dialog.is_none());
     }
 
+    /// "New Tag…" in Find Action (#158): the last commit gets it, and so does the remote when ticked.
+    #[test]
+    fn the_tag_command_tags_the_last_commit_and_pushes_it_when_ticked() {
+        let mut s = shop();
+        let command = crate::app::commands::default_commands(&s.app).into_iter().find(|c| c.id == "git.newTag").unwrap();
+        assert!(command.shortcut.is_none(), "no key until the user gives it one");
+        assert!(command.title.to_lowercase().contains("tag"), "what is typed in Find Action, whichever the language");
+        commit(&s.shop, "b.txt", "Second");
+        let head = git(&s.shop, &["rev-parse", "HEAD"]);
+        (command.action)(&mut s.app);
+        s.wait("asked", |a| a.dialog.is_some());
+        let dialog = s.app.dialog.as_mut().unwrap();
+        assert!(dialog.title.contains(&head[..7]) && dialog.message == "Second");
+        dialog.input.as_mut().unwrap().field.set_text("v1.0");
+        assert!(!std::mem::replace(&mut dialog.option.as_mut().unwrap().is_on, true));
+        s.app.answer_dialog(true);
+        s.told("v1.0");
+        assert_eq!(git(&s.shop, &["rev-parse", "v1.0"]), head);
+        assert_eq!(git(&s.root.join("origin.git"), &["rev-parse", "v1.0"]), head);
+
+        // Nothing to tag in a repository without a commit.
+        git(&s.root, &["init", "-q", "-b", "main", "empty"]);
+        s.app.projects = vec![Project::new(1, s.root.join("empty"))];
+        s.read();
+        s.app.toast = None;
+        (command.action)(&mut s.app);
+        s.wait("told", |a| a.toast.is_some());
+        assert_eq!(s.app.toast.as_ref().unwrap().text, l("There are no commits yet", "还没有提交"));
+        assert!(s.app.dialog.is_none());
+    }
+
     #[test]
     fn a_new_branch_is_typed_and_followed_when_ticked() {
         let mut s = shop();

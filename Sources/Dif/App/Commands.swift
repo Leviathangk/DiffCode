@@ -405,6 +405,9 @@ extension AppStore {
             AppCommand(id: "git.renameBranch", title: L("Rename Current Branch…", "重命名当前分支…"), symbol: "pencil", group: .git) { [weak self] in
                 self?.renameCurrentBranch()
             },
+            // The word as well where the title is Chinese: 标签 is a tab too, and "tag" is what is typed in Find Action (#158).
+            AppCommand(id: "git.newTag", title: L("New Tag…", "新建标签 (Tag)…"), symbol: "tag", group: .git,
+                       isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.newTag() },
             // As the IDE's Git ▸ Merge… (#133): pick a branch, tick git's options.
             AppCommand(id: "git.merge", title: L("Merge…", "合并…"), symbol: "arrow.triangle.merge", group: .git,
                        isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.showMergePicker() },

@@ -423,6 +423,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("git.remotes", l("Manage Remotes…", "管理远程仓库…"), Icon::Globe, Git, |a| a.manage_remotes()),
         Command::new("git.newBranch", l("New Branch…", "新建分支…"), Icon::Branch, Git, |a| a.new_branch()),
         Command::new("git.renameBranch", l("Rename Current Branch…", "重命名当前分支…"), Icon::Edit, Git, |a| a.rename_current_branch()),
+        // The word as well where the title is Chinese: 标签 is a tab too, and "tag" is what is typed in Find Action (#158).
+        Command::new("git.newTag", l("New Tag…", "新建标签 (Tag)…"), Icon::Tag, Git, |a| a.new_tag_at_head()),
         // As the IDE's Git ▸ Merge… (#133): pick a branch, tick git's options.
         Command::new("git.merge", l("Merge…", "合并…"), Icon::Merge, Git, |a| a.show_merge_picker()),
         // Git Flow (#116): no menu bar here, so Find Action and the keymap list them under one prefix.

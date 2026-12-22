@@ -128,6 +128,40 @@ final class PushTargetTests: XCTestCase {
         XCTAssertNil(store.dialog)
     }
 
+    /// "New Tag…" in Find Action and the Git menu (#158): the last commit gets it, and so does the remote when ticked.
+    func testTheTagCommandTagsTheLastCommitAndPushesItWhenTicked() async throws {
+        let command = try XCTUnwrap(store.commands.first { $0.id == "git.newTag" })
+        XCTAssertEqual(command.key, "", "no key until the user gives it one")
+        XCTAssertTrue(command.title.lowercased().contains("tag"), "what is typed in Find Action, whichever the language")
+        XCTAssertEqual(command.isEnabled?(), true)
+        try commit("b.txt", "Second", in: project.url)
+        let head = try git(project.url, "rev-parse", "HEAD")
+        command.action()
+        try await wait("asked") { store.dialog != nil }
+        XCTAssertEqual(store.dialog?.message, "Second")
+        XCTAssertEqual(store.dialog?.title.contains(head.prefix(7)), true)
+        XCTAssertEqual(store.dialog?.option?.isOn, false)
+        store.toggleDialogOption()
+        store.answerDialog(confirmed: true, text: "v1.0")
+        try await wait("tagged") { store.toast?.contains("v1.0") == true && project.activity == nil }
+        XCTAssertEqual(try git(project.url, "rev-parse", "v1.0"), head)
+        XCTAssertEqual(try git(origin, "rev-parse", "v1.0"), head)
+
+        // Nothing to tag in a repository without a commit.
+        try git(folder, "init", "-q", "-b", "main", "empty")
+        project = Project(url: folder.appendingPathComponent("empty"))
+        store.projects = [project]
+        store.selectedProjectID = project.id
+        try await read()
+        store.toast = nil
+        command.action()
+        try await wait("told") { store.toast != nil }
+        XCTAssertEqual(store.toast, L("There are no commits yet", "还没有提交"))
+        XCTAssertNil(store.dialog)
+        store.projects = []
+        XCTAssertEqual(command.isEnabled?(), false)
+    }
+
     func testANewBranchIsTypedAndFollowedWhenTicked() async throws {
         try git(project.url, "remote", "add", "mirror", folder.appendingPathComponent("mirror.git").path)
         // Nothing to push to the one it follows; the message leads on.
