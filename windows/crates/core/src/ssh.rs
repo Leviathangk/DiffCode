@@ -647,15 +647,23 @@ const STALE_AFTER: Duration = Duration::from_secs(60);
 /// follow each other faster than this, so they still share a connection.
 const CLOSE_AFTER: Duration = Duration::from_millis(500);
 
-/// One ssh process and the shell it runs there. Used by one command at a time.
-struct Session {
-    target: Target,
+/// How long ssh may take to end by itself once a connection is closed.
+const CLOSING: Duration = Duration::from_secs(3);
+
+/// An ssh process and the pipes to it.
+struct Ssh {
     child: Child,
     stdin: ChildStdin,
     stdout: ChildStdout,
+}
+
+/// One ssh process and the shell it runs there. Used by one command at a time.
+struct Session {
+    target: Target,
+    /// None once the connection has ended.
+    ssh: Option<Ssh>,
     pending: Vec<u8>,
     errors: Arc<Mutex<Vec<u8>>>,
-    alive: bool,
     /// By the wall clock, which counts the time the computer slept.
     last_used: std::time::SystemTime,
     /// How long it may wait for the next command: `STALE_AFTER`, or `CLOSE_AFTER`.
@@ -731,20 +739,17 @@ impl Session {
         }
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
+        let pid = child.id();
         let mut session = Session {
             target: target.clone(),
-            child,
-            stdin,
-            stdout,
+            ssh: Some(Ssh { child, stdin, stdout }),
             pending: Vec::new(),
             errors,
-            alive: true,
             last_used: std::time::SystemTime::now(),
             patience: STALE_AFTER,
         };
         // A login that never finishes (a prompt nobody sees, a shell profile that hangs) is given up.
         let (done, watched) = std::sync::mpsc::channel::<()>();
-        let pid = session.child.id();
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gave_up = timed_out.clone();
         std::thread::spawn(move || {
@@ -767,8 +772,7 @@ impl Session {
         match ready {
             Ok(()) => Ok(session),
             Err(_) => {
-                session.alive = false;
-                let status = session.child.wait().ok().and_then(|s| s.code());
+                let status = session.ssh.take().and_then(|mut ssh| ssh.child.wait().ok()).and_then(|s| s.code());
                 // Its last words come a moment after the pipe closes.
                 std::thread::sleep(Duration::from_millis(50));
                 let said = String::from_utf8_lossy(&session.errors.lock().unwrap()).trim().to_string();
@@ -794,18 +798,20 @@ impl Session {
     /// Worth using for the next command: ssh is still running, and the connection was used lately.
     fn is_fresh(&mut self) -> bool {
         let recent = self.last_used.elapsed().is_ok_and(|idle| idle < self.patience);
-        self.alive && recent && matches!(self.child.try_wait(), Ok(None))
+        recent && self.ssh.as_mut().is_some_and(|ssh| matches!(ssh.child.try_wait(), Ok(None)))
     }
 
     fn send(&mut self, text: &str) -> std::io::Result<()> {
-        self.stdin.write_all(text.as_bytes())?;
-        self.stdin.flush()
+        let Some(ssh) = &mut self.ssh else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
+        ssh.stdin.write_all(text.as_bytes())?;
+        ssh.stdin.flush()
     }
 
     fn fill(&mut self) -> std::io::Result<()> {
+        let Some(ssh) = &mut self.ssh else { return Err(std::io::ErrorKind::UnexpectedEof.into()) };
         let mut buf = [0u8; 65536];
         loop {
-            match self.stdout.read(&mut buf) {
+            match ssh.stdout.read(&mut buf) {
                 Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => {
                     self.pending.extend_from_slice(&buf[..n]);
@@ -867,13 +873,24 @@ impl Session {
         }
     }
 
+    /// Ends the connection: the shell there is told to end and takes its folder away, and ssh ends with it. ssh is
+    /// killed only if that takes longer than `CLOSING`, as on a network that is gone: at once, it could end the shell
+    /// before the folder is gone.
     fn close(&mut self) {
-        if !self.alive {
-            return;
-        }
-        self.alive = false;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Some(Ssh { mut child, mut stdin, stdout }) = self.ssh.take() else { return };
+        std::thread::spawn(move || {
+            // Told, as the end of its input may not reach it: a program started at the same moment can hold the pipe too.
+            let _ = stdin.write_all(format!("{PAD}exit\n").as_bytes());
+            drop(stdin);
+            let start = Instant::now();
+            while matches!(child.try_wait(), Ok(None)) && start.elapsed() < CLOSING {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            // Kept until now, for whatever ssh still had to say.
+            drop(stdout);
+        });
     }
 }
 
@@ -966,7 +983,7 @@ impl Connection {
 
     fn release(&self, session: Session) {
         let mut state = self.state.lock().unwrap();
-        if session.alive {
+        if session.ssh.is_some() {
             if session.patience == CLOSE_AFTER {
                 let target = self.target.clone();
                 std::thread::spawn(move || {
@@ -1553,16 +1570,44 @@ pub(crate) mod tests {
         let mut got: Vec<String> = handles.into_iter().map(|h| h.join().unwrap().trim().to_string()).collect();
         got.sort();
         assert_eq!(got, (0..9).map(|i| i.to_string()).collect::<Vec<_>>());
-        // The shell there ends, as when the network goes away: the next command connects again.
+        // The shell there ends, as when the network goes away: the next command connects again. Killed, it cannot take
+        // its folder with it.
+        let folder = || PathBuf::from(run(&target, "printf %s \"$__dc_d\"", None).unwrap().output_text());
+        let killed = folder();
         let _ = run(&target, "kill -9 $$", None);
+        std::fs::remove_dir_all(killed).unwrap();
         assert_eq!(run(&target, "echo again", None).unwrap().output_text(), "again\n");
         // A connection that ended while nothing ran on it is not used: no command fails for it.
+        let killed = folder();
         let pid = run(&target, "echo $$", None).unwrap().output_text().trim().to_string();
         std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
+        std::fs::remove_dir_all(killed).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(run(&target, "echo fresh", None).unwrap().output_text(), "fresh\n");
         drop_idle(&target);
         assert_eq!(run(&target, "echo fine", None).unwrap().output_text(), "fine\n");
+    }
+
+    /// The folder a connection has there for the outputs goes with it, also when the connection waited for a while.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_connection_leaves_nothing_there() {
+        stand_in();
+        let target = Target::parse("test@stand-in-closing").unwrap();
+        let folders: Vec<PathBuf> = (0..5)
+            .map(|_| {
+                let folder = PathBuf::from(run(&target, "printf %s \"$__dc_d\"", None).unwrap().output_text());
+                assert!(folder.is_dir(), "{folder:?}");
+                std::thread::sleep(Duration::from_millis(100));
+                drop_idle(&target);
+                folder
+            })
+            .collect();
+        let start = Instant::now();
+        while folders.iter().any(|f| f.exists()) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(folders.iter().filter(|f| f.exists()).count(), 0, "of {}", folders.len());
     }
 
     /// A repository "on another computer" (a folder here, reached through the stand-in): what DiffCode does with one.

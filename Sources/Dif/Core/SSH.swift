@@ -660,7 +660,7 @@ final class SSHSession: @unchecked Sendable {
             writer = nil
             let deadline = Date().addingTimeInterval(3)
             while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
-            close()
+            close(patience: 0)
             process.waitUntilExit()
             // Its last words come a moment after the pipe closes.
             Thread.sleep(forTimeInterval: 0.05)
@@ -701,11 +701,22 @@ final class SSHSession: @unchecked Sendable {
         }
     }
 
-    func close() {
+    /// Ends the connection: the shell there is told to end and takes its folder away, and ssh ends with it. ssh is ended
+    /// from here only after `patience` seconds, as on a network that is gone: at once, it could end the shell before the
+    /// folder is gone.
+    func close(patience: TimeInterval = 3) {
         guard isAlive else { return }
         isAlive = false
+        try? send(SSH.pad + "exit\n")
         try? writer?.close()
-        if process.isRunning { process.terminate() }
+        let process = self.process
+        guard patience > 0 else {
+            if process.isRunning { process.terminate() }
+            return
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + patience) {
+            if process.isRunning { process.terminate() }
+        }
     }
 
     private func send(_ text: String) throws {

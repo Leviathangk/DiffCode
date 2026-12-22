@@ -363,7 +363,9 @@ final class SSHTests: XCTestCase {
 
     func testAConnectionThatDropsIsMadeAgain() async throws {
         let first = try await SSH.run("echo $$", on: target)
-        // The shell there ends, as when the network goes away.
+        // The shell there ends, as when the network goes away. Killed, it cannot take its folder with it.
+        let folder = try await folderThere(target)
+        defer { try? fm.removeItem(atPath: folder) }
         _ = try? await SSH.run("kill -9 $$", on: target)
         let again = try await SSH.run("echo $$", on: target)
         XCTAssertEqual(again.status, 0)
@@ -371,6 +373,33 @@ final class SSHTests: XCTestCase {
         SSH.dropAllConnections()
         let afterDrop = try await SSH.run("echo fine", on: target)
         XCTAssertEqual(String(decoding: afterDrop.output, as: UTF8.self), "fine\n")
+    }
+
+    /// The folder a connection has there for its outputs.
+    private func folderThere(_ target: SSHTarget) async throws -> String {
+        let folder = String(decoding: try await SSH.run("printf %s \"$__dc_d\"", on: target).output, as: UTF8.self)
+        XCTAssertTrue(fm.fileExists(atPath: folder), folder)
+        return folder
+    }
+
+    private func waitUntilGone(_ folders: [String]) async throws {
+        let start = Date()
+        while folders.contains(where: { fm.fileExists(atPath: $0) }), Date().timeIntervalSince(start) < 10 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(folders.filter { fm.fileExists(atPath: $0) }, [])
+    }
+
+    /// The folder goes with the connection, also when that waited for a while before it was closed.
+    func testAClosedConnectionLeavesNothingThere() async throws {
+        var folders: [String] = []
+        for _ in 0..<6 {
+            folders.append(try await folderThere(target))
+            try await Task.sleep(for: .milliseconds(100))
+            SSH.dropAllConnections()
+        }
+        XCTAssertEqual(Set(folders).count, 6)
+        try await waitUntilGone(folders)
     }
 
     func testGitBashBefore36WaitsBadly() {
@@ -401,6 +430,7 @@ final class SSHTests: XCTestCase {
         let first = try await shell(old), second = try await shell(old)
         XCTAssertEqual(first, second)
         XCTAssertEqual(SSHConnection.shared(old).openCount, 1)
+        let folder = try await folderThere(old)
         // Left alone it is closed, and the next command makes another.
         let start = Date()
         while SSHConnection.shared(old).openCount > 0, Date().timeIntervalSince(start) < 10 { try await Task.sleep(for: .milliseconds(20)) }
@@ -409,6 +439,7 @@ final class SSHTests: XCTestCase {
         let next = try await shell(old), still = try await shell(target)
         XCTAssertNotEqual(next, first)
         XCTAssertEqual(still, kept)
+        try await waitUntilGone([folder])
     }
 
     /// On Unix a connection takes the PATH its login shell has, from `~/.profile` and the interactive `~/.bashrc` both
