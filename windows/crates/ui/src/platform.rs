@@ -151,6 +151,12 @@ pub trait Platform {
             let _ = std::process::Command::new(exe).arg(folder).spawn();
         }
     }
+    /// Opens a DiffCode window that compares two texts (#135): DiffCode started again, as for a folder.
+    fn open_text_comparison(&mut self) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(crate::app::text_comparison::ARGUMENT).spawn();
+        }
+    }
     fn open_url(&mut self, url: &str);
     /// Shows the file selected in the file manager.
     fn reveal(&mut self, path: &Path);

@@ -39,4 +39,5 @@ pub mod fuzzy;
 pub mod code_blocks;
 pub mod watcher;
 pub mod editor_session;
+pub mod text_comparison;
 pub mod external_editor;

@@ -11,6 +11,8 @@ pub enum Launch {
     Main(Option<PathBuf>),
     /// A folder's repositories in a window of their own.
     Single(SingleRepository),
+    /// Two texts to compare, in a window of their own (#135).
+    Texts,
 }
 
 /// What a launch with these arguments, in that working directory, opens (see `requested_path`). Looks for the
@@ -19,6 +21,9 @@ pub enum Launch {
 /// which opens it as one dropped on it: with the repository it is in, or on its own, never with the repositories
 /// beside it.
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
+    if args.iter().any(|a| a == super::text_comparison::ARGUMENT) {
+        return Launch::Texts;
+    }
     let Some(folder) = requested_path(args, cwd, home, inside) else { return Launch::Main(None) };
     if folder.is_file() {
         return Launch::Main(Some(folder));
@@ -194,6 +199,16 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Asked to compare two texts (#135), it does, whatever folder it is started in.
+    #[test]
+    fn a_launch_can_ask_for_two_texts_to_compare() {
+        let dir = tempfile::tempdir().unwrap();
+        let ask = |a: &[&str]| decide(&args(a), Some(dir.path()), None, &[], 3);
+        assert!(matches!(ask(&[super::super::text_comparison::ARGUMENT]), Launch::Texts));
+        assert!(matches!(ask(&[dir.path().to_str().unwrap(), "--compare-text"]), Launch::Texts));
+        assert!(!matches!(ask(&[]), Launch::Texts));
     }
 
     /// A folder named on the command line, or the folder a terminal is in; not where a plain launch starts.

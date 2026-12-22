@@ -130,6 +130,13 @@ pub fn single_window(key: u64, relaunch: bool) -> Option<Instance> {
     }
 }
 
+/// A window that compares two texts (#135): it needs no lock of its own, only the one the installer looks for, and is
+/// not taken for the main window.
+pub fn text_window() -> Instance {
+    WINDOW_KEY.store(u64::MAX, Ordering::Relaxed);
+    Instance(Vec::new()).running()
+}
+
 /// The named lock, taken at once or within a few seconds of a restarting copy closing; `Err` when another copy
 /// holds it, `None` when it cannot be made at all.
 fn take_lock(name: &HSTRING, relaunch: bool) -> Option<Result<Instance, ()>> {
@@ -145,7 +152,7 @@ fn take_lock(name: &HSTRING, relaunch: bool) -> Option<Result<Instance, ()>> {
     }
 }
 
-/// The key of this process's window of one folder's repositories; 0 for the main window.
+/// The key of this process's window of one folder's repositories; 0 for the main window, all ones for two texts.
 static WINDOW_KEY: AtomicU64 = AtomicU64::new(0);
 /// The window property holding that key, so that another copy can find the window.
 const KEY_PROPERTY: PCWSTR = w!("DiffCodeRepository");

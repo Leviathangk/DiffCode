@@ -182,7 +182,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let icon = t.s(16.0);
     ui.icon(Icon::Search, Rect::new(header.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);
     let mut right = header.right() - t.s(16.0);
-    if matches!(scope, QuickOpenMode::All | QuickOpenMode::Files | QuickOpenMode::Actions) {
+    if matches!(scope, QuickOpenMode::All | QuickOpenMode::Files | QuickOpenMode::Actions) && !app.compares_texts() {
         let tabs = [(QuickOpenMode::All, l("All", "全部")), (QuickOpenMode::Files, l("Files", "文件")), (QuickOpenMode::Actions, l("Actions", "操作"))];
         let total: f32 = tabs.iter().map(|(s, title)| scope_tab_width(ui, title, *s == scope)).sum::<f32>() + t.s(2.0) * 2.0;
         let mut x = right - total;
@@ -308,8 +308,13 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         }
         _ => {
             x = hint(ui, x, fcy, "Enter", &l("Open", "打开"));
-            x = hint(ui, x, fcy, "Tab", &l("Switch tab", "切换标签"));
-            l("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行")
+            if app.compares_texts() {
+                // Only actions to find there (#135).
+                String::new()
+            } else {
+                x = hint(ui, x, fcy, "Tab", &l("Switch tab", "切换标签"));
+                l("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行")
+            }
         }
     };
     let tw = (footer.right() - t.s(14.0) - x).max(0.0);

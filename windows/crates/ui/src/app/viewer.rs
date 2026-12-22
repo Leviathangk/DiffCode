@@ -123,7 +123,7 @@ pub struct Viewer {
     pending_origin: Option<Point>,
     pub land_on_last_hunk: bool,
     detached_from_focus: bool,
-    armed: Option<(i32, Instant)>,
+    pub(super) armed: Option<(i32, Instant)>,
     signature: Option<String>,
     base_stamp: Option<String>,
     /// The base the document on screen was loaded against.
@@ -137,8 +137,8 @@ pub struct Viewer {
     /// Moves on whenever the diff of the text being edited is recomputed.
     pub diff_revision: u64,
     save_at: Option<Instant>,
-    diff_at: Option<Instant>,
-    diff_generation: u64,
+    pub(super) diff_at: Option<Instant>,
+    pub(super) diff_generation: u64,
     /// Undo histories of files edited earlier, most recent last, so Ctrl+Z still works after coming back to one.
     histories: Vec<(String, History)>,
     /// Typing that could not be written when its file was left, kept until the file is opened again.
@@ -156,6 +156,8 @@ pub struct Viewer {
     blame_generation: u64,
     /// Width of the last column shown, kept for the next file so its text does not move when its blame arrives.
     annotation_columns: Option<usize>,
+    /// Two texts of the user's own are compared, and no file (#135).
+    pub(super) texts: Option<super::text_comparison::Texts>,
     /// The file on screen was opened on its own, from outside any repository (a file dropped on the window): git has
     /// nothing to tell of it.
     pub loose: bool,
@@ -204,6 +206,7 @@ impl Default for Viewer {
             remote_writes: HashMap::new(),
             remote_writes_refused: Vec::new(),
             annotating: false,
+            texts: None,
             loose: false,
             is_blaming: false,
             blame_at: None,
@@ -800,6 +803,8 @@ impl Viewer {
         }
         let target: i64 = match self.canvas.focused_hunk {
             Some(current) if !self.detached_from_focus => current as i64 + delta as i64,
+            // Two texts just pasted are where the pasting left them: the differences are gone through from the start.
+            None if self.texts.is_some() && !self.detached_from_focus => if delta > 0 { 0 } else { count as i64 - 1 },
             _ if delta > 0 => {
                 // After manual scrolling, continue from what is on screen rather than the old focus.
                 let top = self.canvas.top_row();
@@ -828,6 +833,10 @@ impl Viewer {
 
     /// At the last change the first press only hints; a second press moves to the next file.
     fn step_file_with_confirmation(&mut self, delta: i32) {
+        if self.texts.is_some() {
+            self.step_round_texts(delta);
+            return;
+        }
         let armed = self.armed.is_some_and(|(d, at)| d == delta && at.elapsed() < Duration::from_secs(3));
         if self.hunk_count() == 0 || armed {
             self.armed = None;
@@ -865,6 +874,10 @@ impl Viewer {
 
     /// Ignore Whitespace changed: the document is read again with the new setting.
     pub fn set_ignore_whitespace(&mut self, ignore: bool) {
+        if self.texts.is_some() {
+            self.ignore_whitespace_in_texts(ignore);
+            return;
+        }
         let Some(mut request) = self.request.clone() else { return };
         if request.ignore_whitespace == ignore {
             return;
@@ -912,7 +925,8 @@ impl Viewer {
             if side == Side::Left && doc.is_plain_file {
                 continue;
             }
-            // The left side repeats every unchanged line; only its changed lines are navigation stops.
+            // The left side repeats every unchanged line; only its changed lines are navigation stops (all of them while
+            // a text to compare it with has yet to be pasted).
             let mut hunk = 0;
             let hunks = doc.hunks();
             for (index, line) in doc.buffer(side).lines().iter().enumerate() {
@@ -923,7 +937,7 @@ impl Viewer {
                 if ranges.is_empty() {
                     continue;
                 }
-                let stop = if side == Side::Right {
+                let stop = if side == Side::Right || doc.right.is_blank() {
                     true
                 } else {
                     while hunk < hunks.len() && hunks[hunk].left_start + hunks[hunk].left_count <= index {
@@ -1156,6 +1170,10 @@ impl Viewer {
     }
 
     fn did_edit(&mut self) {
+        if self.texts.is_some() {
+            self.texts_edited();
+            return;
+        }
         // Typing in the preview tab keeps it open (#120).
         self.events.push(ViewerEvent::Edited);
         self.update_dirty();
@@ -1373,11 +1391,15 @@ impl Viewer {
     // MARK: Editing: keeping the diff current
 
     /// Works the diff out again after a pause in the typing. Until then the changes are moved along by the edits.
-    fn schedule_diff(&mut self) {
+    pub(super) fn schedule_diff(&mut self) {
         self.diff_at = Some(Instant::now() + DIFF_DELAY);
     }
 
     fn rediff(&mut self) {
+        if self.texts.is_some() {
+            self.rediff_texts();
+            return;
+        }
         let (Some(editor), Some(doc)) = (self.canvas.editor.as_ref(), self.canvas.document()) else { return };
         if doc.is_plain_file {
             return;

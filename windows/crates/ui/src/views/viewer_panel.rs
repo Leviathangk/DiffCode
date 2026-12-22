@@ -120,7 +120,7 @@ fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
 
 /// The text of a file or of a comparison: the code view, and for Markdown (#42) what it reads as, in the code's
 /// place or beside it.
-fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Rect) {
+pub(super) fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Rect) {
     let t = ui.theme;
     app.viewer.prepare_markdown(t);
     let mode = app.viewer.markdown_mode.filter(|_| app.viewer.markdown.is_some()).unwrap_or(MarkdownMode::Source);
@@ -168,14 +168,14 @@ fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: R
             let bar = code.take_top(t.s(22.0));
             // The canvas below is as wide as the bar: the titles follow the line between the sides wherever it was dragged.
             let half = app.viewer.canvas.pane_width_in(bar.w);
-            pane_titles(ui, bar, &left, &right, app.settings.unified, half);
+            pane_titles(ui, bar, &left, &right, app.viewer.unified, half);
         }
         let focused = ui.has_focus(ids::canvas());
         if focused {
             app.viewer.canvas.handle_input(ui, platform.clipboard());
         }
         // Turning the wheel on past an end moves to the file beyond it (PR #50): named as a turn reaches an end.
-        app.viewer.canvas.set_pulls_into_files(app.settings.scroll_into_next_file);
+        app.viewer.canvas.set_pulls_into_files(app.settings.scroll_into_next_file && !app.compares_texts());
         if matches!(ui.event, Some(crate::input::Event::Wheel { .. })) && app.viewer.canvas.wheel_may_pull() {
             app.viewer.canvas.neighbour_files = (app.peek_file(-1), app.peek_file(1));
         }
@@ -400,19 +400,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
 
     // What follows the name, measured first so the name gets what is left.
     let doc_stats = app.viewer.document().filter(|d| matches!(d.content, Content::Text) && !d.is_plain_file).map(|d| (d.additions(), d.deletions()));
-    let difference = if app.viewer.hunk_count() > 0 && doc_stats.is_some() {
-        let total = app.viewer.hunk_count();
-        Some(match app.viewer.focused_hunk() {
-            Some(f) => {
-                let n = f + 1;
-                lf!("{n} of {total} differences", "第 {n} / {total} 处差异")
-            }
-            None if total == 1 => l("1 difference", "1 处差异"),
-            None => lf!("{total} differences", "{total} 处差异"),
-        })
-    } else {
-        None
-    };
+    let difference = doc_stats.and_then(|_| difference_label(app));
     let small = t.font(11.0);
     let name = crate::core::util::file_name(&request.path).to_string();
     // A file opened on its own is named with the folder it is in, as it is in no project.
@@ -519,25 +507,47 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         ui.label_with(Rect::new(chip.x + t.s(6.0) + icon + t.s(3.0), chip.y, w + 1.0, chip.h), reason, font, t.text3, Align::Left, Overflow::Ellipsis);
         x = chip.right() + t.s(8.0);
     }
-    if let Some((added, deleted)) = doc_stats {
-        let font = t.mono(11.0).weight(Weight::Medium);
-        let mut parts: Vec<(String, Color)> = Vec::new();
-        if added > 0 {
-            parts.push((format!("+{added}"), t.added));
-        }
-        if deleted > 0 {
-            parts.push((format!("−{deleted}"), t.removed));
-        }
-        for (text, color) in parts {
-            let w = ui.text_width(&text, font).ceil();
-            ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &text, font, color, Align::Left, Overflow::Clip);
-            x += w + t.s(5.0);
-        }
-        x += t.s(3.0);
+    if let Some(counts) = doc_stats {
+        x = line_counts(ui, x, rect, counts);
     }
     if let Some(d) = difference {
         ui.label(Rect::new(x, rect.y, (end - x).max(0.0), rect.h), &d, small, t.text3);
     }
+}
+
+/// "3 differences", or which of them F7 is at; None when there are none.
+pub(super) fn difference_label(app: &App) -> Option<String> {
+    let total = app.viewer.hunk_count();
+    if total == 0 {
+        return None;
+    }
+    Some(match app.viewer.focused_hunk() {
+        Some(f) => {
+            let n = f + 1;
+            lf!("{n} of {total} differences", "第 {n} / {total} 处差异")
+        }
+        None if total == 1 => l("1 difference", "1 处差异"),
+        None => lf!("{total} differences", "{total} 处差异"),
+    })
+}
+
+/// The lines added and deleted, "+5 −2", in a header's line from `x`; returns where what follows them goes.
+pub(super) fn line_counts(ui: &mut Ui, mut x: f32, rect: Rect, (added, deleted): (usize, usize)) -> f32 {
+    let t = ui.theme;
+    let font = t.mono(11.0).weight(Weight::Medium);
+    let mut parts: Vec<(String, Color)> = Vec::new();
+    if added > 0 {
+        parts.push((format!("+{added}"), t.added));
+    }
+    if deleted > 0 {
+        parts.push((format!("−{deleted}"), t.removed));
+    }
+    for (text, color) in parts {
+        let w = ui.text_width(&text, font).ceil();
+        ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &text, font, color, Align::Left, Overflow::Clip);
+        x += w + t.s(5.0);
+    }
+    x + t.s(3.0)
 }
 
 // MARK: - Tabs (#120)
@@ -923,7 +933,7 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, path: &str, rect: Rec
     }
 }
 
-fn find_bar(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
+pub(super) fn find_bar(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let t = ui.theme;
     ui.fill(rect, t.panel);
     ui.hline(rect.x, rect.bottom() - 1.0, rect.w, t.hairline);

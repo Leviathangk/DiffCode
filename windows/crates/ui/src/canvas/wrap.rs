@@ -68,8 +68,8 @@ pub(super) struct WrapLayout {
     pub widths: [f32; 2],
     /// Per side, per line.
     pub breaks: [Vec<Breaks>; 2],
-    /// Lines of the right side whose text changed since their breaks were found.
-    pub dirty: Option<Range<usize>>,
+    /// Per side, lines whose text changed since their breaks were found.
+    pub dirty: [Option<Range<usize>>; 2],
     /// The rows below are out of date (the breaks, the hunks or the mode changed).
     pub needs_layout: bool,
     /// The rows were laid out at least once, so they can stand in until they are brought up to date.
@@ -93,7 +93,7 @@ impl Default for WrapLayout {
         WrapLayout {
             widths: [-1.0; 2],
             breaks: [Vec::new(), Vec::new()],
-            dirty: None,
+            dirty: [None, None],
             needs_layout: true,
             built: false,
             measured: Measured::default(),
@@ -112,7 +112,7 @@ impl WrapLayout {
     pub fn invalidate(&mut self) {
         self.widths = [-1.0; 2];
         self.breaks = [Vec::new(), Vec::new()];
-        self.dirty = None;
+        self.dirty = [None, None];
         self.needs_layout = true;
     }
 
@@ -123,19 +123,20 @@ impl WrapLayout {
         self.built = false;
     }
 
-    /// Edits of the right side: the lines they rewrote are broken again, the rest keep their breaks.
-    pub fn note_edits(&mut self, edits: &[LineEdit]) {
+    /// Edits of a side: the lines they rewrote are broken again, the rest keep their breaks.
+    pub fn note_edits(&mut self, side: Side, edits: &[LineEdit]) {
         self.needs_layout = true;
-        let breaks = &mut self.breaks[Side::Right as usize];
+        let breaks = &mut self.breaks[side as usize];
+        let dirty = &mut self.dirty[side as usize];
         // Several edits at once each count lines as they were before the next: those are found again in full.
         match edits {
-            [e] if self.dirty.is_none() && e.start + e.removed <= breaks.len() => {
+            [e] if dirty.is_none() && e.start + e.removed <= breaks.len() => {
                 breaks.splice(e.start..e.start + e.removed, std::iter::repeat_n(None, e.inserted));
-                self.dirty = Some(e.start..e.start + e.inserted);
+                *dirty = Some(e.start..e.start + e.inserted);
             }
             _ => {
                 breaks.clear();
-                self.dirty = None;
+                *dirty = None;
             }
         }
     }
@@ -701,14 +702,14 @@ mod tests {
     fn edits_break_again_only_what_they_rewrote() {
         let d = doc(3, 3, Vec::new());
         let mut w = layout(&d, Mode::SideBySide, &[], &[1, 2, 1]);
-        w.note_edits(&[LineEdit { start: 1, removed: 1, inserted: 2 }]);
+        w.note_edits(Side::Right, &[LineEdit { start: 1, removed: 1, inserted: 2 }]);
         assert_eq!(w.breaks[1].len(), 4);
-        assert_eq!(w.dirty, Some(1..3));
+        assert_eq!(w.dirty, [None, Some(1..3)]);
         assert!(w.needs_layout);
         // A second edit before the first was taken in: everything again.
-        w.note_edits(&[LineEdit { start: 0, removed: 1, inserted: 1 }]);
+        w.note_edits(Side::Right, &[LineEdit { start: 0, removed: 1, inserted: 1 }]);
         assert!(w.breaks[1].is_empty());
-        assert_eq!(w.dirty, None);
+        assert_eq!(w.dirty, [None, None]);
     }
 
     #[test]

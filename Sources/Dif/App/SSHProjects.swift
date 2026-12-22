@@ -79,7 +79,7 @@ extension AppStore {
     /// Adds the repositories found inside a folder there, each in its own right, and keeps the folder as their group
     /// (#32), as a folder on this Mac is kept: in the main window, where a window of one folder is that group already.
     private func addSSHWorkspace(_ folder: URL, repositories: [URL], label: String) {
-        if single == nil, !projectGroups.contains(folder.projectKey) { projectGroups.append(folder.projectKey) }
+        if isMainWindow, !projectGroups.contains(folder.projectKey) { projectGroups.append(folder.projectKey) }
         var added = 0
         var landed: Project?
         var listed: [Project] = []

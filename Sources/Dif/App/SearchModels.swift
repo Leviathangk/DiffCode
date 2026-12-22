@@ -103,7 +103,7 @@ final class QuickOpenModel {
         var actions: [Item] = []
         if scope == .actions || scope == .all {
             let needle = text.lowercased()
-            let matched = (store.commands + store.scriptCommands).filter { command in
+            let matched = store.offeredCommands.filter { command in
                 needle.isEmpty ? scope == .actions : command.title.lowercased().contains(needle)
             }
             actions = matched.map { Item.action($0) }

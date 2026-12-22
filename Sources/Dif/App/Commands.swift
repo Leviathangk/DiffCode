@@ -166,6 +166,9 @@ extension AppStore {
             // A folder's repositories in a window of their own, leaving this window's list as it is (#27).
             AppCommand(id: "project.openWindow", title: L("Open Folder in New Window…", "在新窗口中打开文件夹…"), symbol: "macwindow.badge.plus",
                        group: .file) { [weak self] in self?.presentOpenFolderWindow() },
+            // Two texts pasted or typed, in a window of their own (#135).
+            AppCommand(id: "file.compareText", title: L("Compare Text…", "比较文本…"), symbol: "arrow.left.arrow.right", group: .file,
+                       key: "n", modifiers: [.command, .option]) { [weak self] in self?.presentTextComparison() },
             AppCommand(id: "git.refresh", title: L("Refresh", "刷新"), symbol: "arrow.clockwise", group: .file,
                        key: "r", modifiers: .command) { [weak self] in self?.refreshCurrent() },
             // The name the project on screen goes by in DiffCode (#127); its folder keeps its own.

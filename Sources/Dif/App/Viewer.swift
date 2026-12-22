@@ -49,7 +49,7 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored private var pendingLine: Int?
     @ObservationIgnored private var landOnLastHunk = false
     @ObservationIgnored var detachedFromFocus = false
-    @ObservationIgnored private var armed: (delta: Int, at: Date)?
+    @ObservationIgnored var armed: (delta: Int, at: Date)?
     @ObservationIgnored var signature: String?
     @ObservationIgnored private var magnification: CGFloat = 0
 
@@ -118,6 +118,12 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Export as HTML or PDF was picked on the Markdown page (#42).
     @ObservationIgnored var onExportMarkdown: ((MarkdownExportFormat) -> Void)?
 
+    // Two texts compared with each other, and no file (see ViewerTexts.swift).
+    @ObservationIgnored var texts: Texts?
+    /// What the sides are called, and whether anything is written in either: what the window's header shows of them.
+    var textTitles = ["", ""]
+    var hasTexts = false
+
     // Tabs (#120).
     /// The text on screen was typed in.
     @ObservationIgnored var onEdit: (() -> Void)?
@@ -126,7 +132,8 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Where the next document goes back to, rather than its first change: a tab coming back.
     @ObservationIgnored private var pendingOrigin: CGPoint?
 
-    var canvasMode: CodeCanvasView.Mode { settings.unified ? .unified : .sideBySide }
+    /// Two texts (#135) are always side by side: that is where they are typed.
+    var canvasMode: CodeCanvasView.Mode { settings.unified && texts == nil ? .unified : .sideBySide }
 
     var isTextDocument: Bool {
         if let doc = document, case .text = doc.content { return true }
@@ -186,6 +193,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.show(document, mode: canvasMode, preserveScroll: false)
         container.canvas.showsRevertButtons = canRevertHunks
         container.canvas.editor = editor
+        editTexts(in: container.canvas)
         if let doc = document { position(doc) }
         observeFocusChanges()
     }
@@ -412,14 +420,18 @@ final class ViewerModel: CodeCanvasDelegate {
 
     /// Scrolls to a 1-based line of the new side and tints it.
     func reveal(line: Int) {
-        guard let container, let doc = document, case .text = doc.content, !doc.right.lines.isEmpty else { return }
-        let index = max(0, min(line - 1, doc.right.lines.count - 1))
+        guard let container, let doc = document, case .text = doc.content else { return }
+        // The new side, but for two texts (#135): there, the one being typed in.
+        let side = container.canvas.editSide
+        let count = doc.buffer(side).lines.count
+        guard count > 0 else { return }
+        let index = max(0, min(line - 1, count - 1))
         // A line folded away comes out of its fold, caret or not (a file that cannot be edited has none).
-        container.canvas.unfold(line: index, side: .right)
+        container.canvas.unfold(line: index, side: side)
         container.canvas.placeCaret(line: index)
         revealInMarkdown(line: index)
-        container.canvas.focusLine = (.right, index)
-        container.scroll(toRow: container.canvas.row(forLine: index, side: .right), fraction: 0.35, animated: false)
+        container.canvas.focusLine = (side, index)
+        container.scroll(toRow: container.canvas.row(forLine: index, side: side), fraction: 0.35, animated: false)
         detachedFromFocus = true
     }
 
@@ -433,6 +445,9 @@ final class ViewerModel: CodeCanvasDelegate {
         var target: Int
         if let current = focusedHunk, !detachedFromFocus {
             target = current + delta
+        } else if focusedHunk == nil, texts != nil, !detachedFromFocus {
+            // Two texts just pasted are where the pasting left them: the differences are gone through from the start.
+            target = delta > 0 ? 0 : count - 1
         } else if delta > 0 {
             // After manual scrolling, continue from what is on screen rather than the old focus.
             let top = container.topRow
@@ -456,7 +471,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container.canvas.focusedHunk = index
         if let doc = document, doc.hunks.indices.contains(index) {
             container.canvas.unfold(hunk: index)
-            container.canvas.placeCaret(line: doc.hunks[index].rightStart)
+            container.canvas.placeCaret(line: container.canvas.editSide == .left ? doc.hunks[index].leftStart : doc.hunks[index].rightStart)
             revealInMarkdown(line: doc.hunks[index].rightStart)
         }
         container.scroll(toRow: container.canvas.hunkRow(index), fraction: 0.25, animated: animated)
@@ -464,6 +479,7 @@ final class ViewerModel: CodeCanvasDelegate {
 
     /// At the last change the first press only hints; a second press moves to the next file.
     private func stepFileWithConfirmation(_ delta: Int) {
+        if texts != nil { return stepRoundTexts(delta) }
         if hunkCount == 0 || (armed?.delta == delta && Date().timeIntervalSince(armed!.at) < 3) {
             armed = nil
             landOnLastHunk = delta < 0
@@ -503,6 +519,7 @@ final class ViewerModel: CodeCanvasDelegate {
     func toggleWhitespace() {
         settings.ignoreWhitespace.toggle()
         settings.save()
+        if texts != nil { return ignoreWhitespaceInTexts(settings.ignoreWhitespace) }
         guard var request else { return }
         request.ignoreWhitespace = settings.ignoreWhitespace
         load(request, line: nil, preserveScroll: true)
@@ -516,7 +533,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let line = container.canvas.currentLineNumber() - 1
         container.canvas.wrapsLines = settings.wrapLines
         container.updateDocumentSize()
-        container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+        container.scroll(toRow: container.canvas.row(forLine: line, side: container.canvas.editSide), fraction: 0.3, animated: false)
     }
 
     /// Whether holding the scroll past the end of a diff moves to the next or previous file (a setting, off by default).
@@ -541,7 +558,7 @@ final class ViewerModel: CodeCanvasDelegate {
     private func applyScrollIntoNextFile() {
         guard let container else { return }
         container.stopOverscroll()
-        container.onOverscroll = settings.scrollIntoNextFile ? { [weak self] delta in self?.stepFileByPulling(delta) } : nil
+        container.onOverscroll = settings.scrollIntoNextFile && texts == nil ? { [weak self] delta in self?.stepFileByPulling(delta) } : nil
     }
 
     /// Folds unchanged code away, or shows it all again (#22).
@@ -553,7 +570,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let line = container.canvas.currentLineNumber() - 1
         container.canvas.foldsUnchanged = settings.foldUnchanged
         container.updateDocumentSize()
-        container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+        container.scroll(toRow: container.canvas.row(forLine: line, side: container.canvas.editSide), fraction: 0.3, animated: false)
     }
 
     // MARK: Folding code (#114)
@@ -573,7 +590,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let line = container.canvas.currentLineNumber() - 1
         change(container.canvas)
         container.updateDocumentSize()
-        container.scroll(toRow: container.canvas.row(forLine: line, side: .right), fraction: 0.3, animated: false)
+        container.scroll(toRow: container.canvas.row(forLine: line, side: container.canvas.editSide), fraction: 0.3, animated: false)
     }
 
     /// Shows or hides the file in miniature beside the code (#126).
@@ -673,7 +690,8 @@ final class ViewerModel: CodeCanvasDelegate {
         for side in [Side.left, Side.right] {
             if side == .left, doc.isPlainFile { continue }
             let lines = doc.buffer(side).lines
-            // The left side repeats every unchanged line; only its changed lines are navigation stops.
+            // The left side repeats every unchanged line; only its changed lines are navigation stops (all of them while a
+            // text to compare it with has yet to be pasted, #135).
             var hunkIndex = 0
             for (index, line) in lines.enumerated() where line.utf8.count >= queryBytes {
                 let text = line as NSString
@@ -688,8 +706,8 @@ final class ViewerModel: CodeCanvasDelegate {
                 }
                 guard !ranges.isEmpty else { continue }
                 bySide[side.rawValue][index] = ranges
-                var isStop = side == .right
-                if side == .left {
+                var isStop = side == .right || (texts != nil && doc.right.isBlank)
+                if !isStop {
                     while hunkIndex < doc.hunks.count, doc.hunks[hunkIndex].leftStart + doc.hunks[hunkIndex].leftCount <= index { hunkIndex += 1 }
                     isStop = hunkIndex < doc.hunks.count && doc.hunks[hunkIndex].leftStart <= index
                 }

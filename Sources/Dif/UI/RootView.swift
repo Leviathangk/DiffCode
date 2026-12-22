@@ -31,43 +31,7 @@ struct RootView: View {
                 }
             }
 
-            if let popup = store.popup {
-                PopupLayer(popup: popup)
-                    .transition(.opacity.animation(.easeOut(duration: 0.1)))
-                    .zIndex(10)
-            }
-
-            if let toast = store.toast {
-                VStack {
-                    Spacer()
-                    HStack(spacing: 12) {
-                        Text(toast)
-                            .font(.ui(size: 12.5, weight: .medium))
-                            .foregroundStyle(Color.difText)
-                        if let action = store.toastAction {
-                            Button {
-                                store.dismissToast()
-                                action.handler()
-                            } label: {
-                                Text(action.title)
-                                    .font(.ui(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(Color.difAccent)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.difElevated).shadow(color: .black.opacity(0.3), radius: 12, y: 4))
-                    .overlay(Capsule().strokeBorder(Color.difHairline, lineWidth: 1))
-                    .padding(.bottom, 28)
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                // Only a toast with a button takes clicks; a plain one never gets in the way of what is under it.
-                .allowsHitTesting(store.toastAction != nil)
-                .zIndex(20)
-            }
+            WindowOverlays()
 
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -148,6 +112,51 @@ struct RootView: View {
         }
         .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
         .clipped()
+    }
+}
+
+/// What floats over a window of any kind: the popup that is open, and the toast.
+struct WindowOverlays: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if let popup = store.popup {
+            PopupLayer(popup: popup)
+                .transition(.opacity.animation(.easeOut(duration: 0.1)))
+                .zIndex(10)
+        }
+
+        if let toast = store.toast {
+            VStack {
+                Spacer()
+                HStack(spacing: 12) {
+                    Text(toast)
+                        .font(.ui(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.difText)
+                    if let action = store.toastAction {
+                        Button {
+                            store.dismissToast()
+                            action.handler()
+                        } label: {
+                            Text(action.title)
+                                .font(.ui(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Color.difAccent)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color.difElevated).shadow(color: .black.opacity(0.3), radius: 12, y: 4))
+                .overlay(Capsule().strokeBorder(Color.difHairline, lineWidth: 1))
+                .padding(.bottom, 28)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            // Only a toast with a button takes clicks; a plain one never gets in the way of what is under it.
+            .allowsHitTesting(store.toastAction != nil)
+            .zIndex(20)
+        }
     }
 }
 

@@ -90,21 +90,28 @@ struct ViewerPanel: View {
                 EmptyListState(symbol: "doc.questionmark", title: title, detail: detail).background(Color.difWindow)
             case .text:
                 let _ = viewer.diffRevision
-                if let note = doc.note {
-                    VStack {
-                        Text(note)
-                            .font(.ui(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.difText2)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.difElevated).shadow(color: .black.opacity(0.2), radius: 6, y: 2))
-                            .padding(.top, 10)
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                }
+                if let note = doc.note { DocumentNote(text: note) }
             }
         }
+    }
+}
+
+/// What there is to say of a comparison without differences, over its text: "Contents are identical".
+struct DocumentNote: View {
+    let text: String
+
+    var body: some View {
+        VStack {
+            Text(text)
+                .font(.ui(size: 11.5, weight: .medium))
+                .foregroundStyle(Color.difText2)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.difElevated).shadow(color: .black.opacity(0.2), radius: 6, y: 2))
+                .padding(.top, 10)
+            Spacer()
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -337,14 +344,6 @@ private struct ViewerHeader: View {
     private var leadingInset: CGFloat {
         store.isUnderTrafficLights(.viewer) ? 84 : 14
     }
-
-    private func differenceLabel(_ viewer: ViewerModel) -> String {
-        let total = viewer.hunkCount
-        if let focused = viewer.focusedHunk {
-            return L("\(focused + 1) of \(total) differences", "第 \(focused + 1) / \(total) 处差异")
-        }
-        return total == 1 ? L("1 difference", "1 处差异") : L("\(total) differences", "\(total) 处差异")
-    }
 }
 
 private struct PathLabel: View {
@@ -464,7 +463,7 @@ private struct TabDetailLine: View {
 }
 
 /// How far through the differences the diff is: "第 1 / 6 处差异".
-@MainActor private func differenceLabel(_ viewer: ViewerModel) -> String {
+@MainActor func differenceLabel(_ viewer: ViewerModel) -> String {
     let total = viewer.hunkCount
     if let focused = viewer.focusedHunk {
         return L("\(focused + 1) of \(total) differences", "第 \(focused + 1) / \(total) 处差异")
@@ -721,7 +720,7 @@ private struct AnnotationCard: View {
 }
 
 /// Revision labels above each pane.
-private struct PaneTitles: View {
+struct PaneTitles: View {
     var left: String
     var right: String
     var unified: Bool
@@ -759,7 +758,7 @@ private struct PaneTitles: View {
     }
 }
 
-private struct FindBar: View {
+struct FindBar: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {

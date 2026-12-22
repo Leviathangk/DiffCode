@@ -208,6 +208,10 @@ impl App {
 
     /// A part with the keyboard was hidden: the keyboard goes to what shows, the viewer first.
     pub fn focus_after_hiding(&mut self) {
+        if self.compares_texts() {
+            self.focus_request = Some(ids::canvas());
+            return;
+        }
         let shown = self.shown_regions();
         if shown.contains(&Region::Viewer) && self.viewer_visible {
             self.focus_viewer();

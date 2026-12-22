@@ -245,6 +245,9 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("project.openWindow", l("Open Folder in New Window…", "在新窗口中打开文件夹…"), Icon::FolderOpen, File, |a| {
             a.present_open_window()
         }),
+        // Not Ctrl+Alt+N, which types ń in Polish and ñ in US International (AltGr is Ctrl+Alt).
+        Command::new("file.compareText", l("Compare Text…", "比较文本…"), Icon::ArrowSwap, File, |a| a.present_text_comparison())
+            .key(Char('d'), CTRL_SHIFT),
         Command::new("git.refresh", l("Refresh", "刷新"), Icon::ArrowClockwise, File, |a| a.refresh_current())
             .key(Char('y'), CTRL_ALT)
             .also(F(5), NONE),
@@ -536,8 +539,16 @@ fn terminal_keeps(key: Key, mods: Modifiers) -> bool {
     }
 }
 
+/// Whether a command is for this window: one comparing two texts (#135) has no project for most to act on.
+pub fn belongs(app: &App, id: &str) -> bool {
+    !app.compares_texts() || super::text_comparison::COMMANDS.contains(&id)
+}
+
 /// Whether a command can run now; while it can't, its keys go on to the view with the keyboard.
 fn ready(app: &App, id: &str) -> bool {
+    if !belongs(app, id) {
+        return false;
+    }
     match id {
         "nav.nextTab" | "nav.prevTab" => app.uses_tabs(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
@@ -588,8 +599,10 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
         return;
     }
     if double_shift(&mut app.last_shift, &event, Instant::now(), app.popup == Some(Popup::Dialog)) {
-        app.show_quick_open(QuickOpenMode::All);
-        ui.consume();
+        if belongs(app, "nav.everywhere") {
+            app.show_quick_open(QuickOpenMode::All);
+            ui.consume();
+        }
         return;
     }
     let Event::Key { key, mods, .. } = event else { return };
@@ -612,6 +625,9 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
                 return;
             }
             ui.consume();
+            if app.compares_texts() {
+                return;
+            }
             app.undo_in_context();
             return;
         }

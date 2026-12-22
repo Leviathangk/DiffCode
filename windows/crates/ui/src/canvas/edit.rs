@@ -1,6 +1,7 @@
-//! Typing into the right side of the canvas, when it is a file of the working tree that can be edited.
+//! Typing into the right side of the canvas, when it is a file of the working tree that can be edited, or into either
+//! side when they are two texts compared with each other (#135).
 //!
-//! Positions here are lines and byte columns of the right side; the canvas maps them to its rows. An input
+//! Positions here are lines and byte columns of the side being edited; the canvas maps them to its rows. An input
 //! method composes in place: its text sits in the line, unrecorded, until it is committed.
 
 use std::time::Instant;
@@ -14,8 +15,94 @@ use crate::text_field::Clipboard;
 use crate::ui::Ui;
 
 impl CodeCanvas {
+    /// The side typing goes into: the right one, but for two texts compared with each other.
+    pub fn edit_side(&self) -> Side {
+        self.editor.as_ref().map_or(Side::Right, |e| e.side)
+    }
+
+    // MARK: Two texts (#135)
+
+    /// Both sides of the document can be typed into, the left one first.
+    pub fn edit_both_sides(&mut self) {
+        self.editor = Some(EditorSession::loose_text(Side::Left));
+        self.other_editor = Some(EditorSession::loose_text(Side::Right));
+        self.other_selection = Selection::default();
+        self.set_caret(TextPosition::default());
+    }
+
+    pub fn edits_both_sides(&self) -> bool {
+        self.other_editor.is_some()
+    }
+
+    /// The session of a side, when both have one.
+    pub fn text_editor(&self, side: Side) -> Option<&EditorSession> {
+        self.editor.iter().chain(&self.other_editor).find(|e| e.side == side)
+    }
+
+    pub fn text_editor_mut(&mut self, side: Side) -> Option<&mut EditorSession> {
+        self.editor.iter_mut().chain(&mut self.other_editor).find(|e| e.side == side)
+    }
+
+    /// Typing goes into `side` from now on, with the caret where it was there.
+    pub fn take_side(&mut self, side: Side) {
+        if self.other_editor.is_none() || side == self.edit_side() {
+            return;
+        }
+        self.commit_composition();
+        if let Some(e) = self.editor.as_mut() {
+            e.close_group();
+        }
+        let here = self.edit_selection().unwrap_or(self.other_selection);
+        std::mem::swap(&mut self.editor, &mut self.other_editor);
+        let there = std::mem::replace(&mut self.other_selection, here);
+        self.goal_x = None;
+        self.set_selection(there.anchor, there.head);
+    }
+
+    /// Replaces the whole text of a side, as one step Ctrl+Z takes back there; the caret goes to its start.
+    pub fn replace_side(&mut self, side: Side, text: &str) {
+        if self.other_editor.is_none() {
+            return;
+        }
+        self.take_side(side);
+        self.commit_composition();
+        self.apply_command_edit(TextPosition::default(), self.document_end(), text, Some(TextPosition::default()));
+        if let Some(e) = self.editor.as_mut() {
+            e.close_group();
+        }
+    }
+
+    /// Exchanges the two texts; each keeps its history, and the caret goes with the text it is in.
+    pub fn swap_sides(&mut self) {
+        if self.other_editor.is_none() {
+            return;
+        }
+        self.commit_composition();
+        let caret = self.edit_selection().unwrap_or_default();
+        let Some(doc) = self.doc.as_mut() else { return };
+        doc.swap_sides();
+        for e in self.editor.iter_mut().chain(&mut self.other_editor) {
+            e.close_group();
+            e.side = e.side.other();
+        }
+        // What was folded, unfolded, found or measured was so by its side.
+        self.matches.clear();
+        self.matches_by_line = [Default::default(), Default::default()];
+        self.current_match = None;
+        self.focus_line = None;
+        self.fold_expansions.clear();
+        self.folded_blocks.clear();
+        self.block_cache = Default::default();
+        self.wrap.invalidate();
+        self.edit_count += 1;
+        self.rebuild_hunk_rows();
+        self.set_selection(caret.anchor, caret.head);
+        self.goal_x = None;
+        self.clamp_scroll();
+    }
+
     fn lines(&self) -> &[String] {
-        self.doc.as_ref().map_or(&[], |d| d.right.lines())
+        self.doc.as_ref().map_or(&[], |d| d.buffer(self.edit_side()).lines())
     }
 
     fn last_row(&self) -> usize {
@@ -118,6 +205,12 @@ impl CodeCanvas {
             // is Ctrl+Shift+Z).
             Key::Char('y') if mods == Modifiers::CTRL => {
                 self.delete_lines(ui);
+                return true;
+            }
+            // From one text to the other (Tab itself is typed).
+            Key::Tab if mods.ctrl && !mods.alt && self.other_editor.is_some() => {
+                self.take_side(self.edit_side().other());
+                self.reveal_pending = true;
                 return true;
             }
             Key::Up | Key::Down if mods == Modifiers::CTRL => {
@@ -303,15 +396,15 @@ impl CodeCanvas {
         self.set_selection(p, p);
     }
 
-    /// Selects between two positions of the right side's lines.
+    /// Selects between two positions of the lines of the side being edited.
     pub fn set_selection(&mut self, anchor: TextPosition, head: TextPosition) {
         let lines = self.lines();
         let (a, b) = (text_editing::clamp(anchor, lines), text_editing::clamp(head, lines));
-        self.selection = Some(TextSel { pane: Side::Right, anchor: self.row_position(a), head: self.row_position(b) });
+        self.selection = Some(TextSel { pane: self.edit_side(), anchor: self.row_position(a), head: self.row_position(b) });
         self.blink_from = Instant::now();
     }
 
-    /// Puts the caret on a line of the right side, e.g. at a change F7 moved to or a line jumped to.
+    /// Puts the caret on a line of the side being edited, e.g. at a change F7 moved to or a line jumped to.
     pub fn place_caret(&mut self, line: usize, column: usize) {
         if self.editor.is_none() || self.lines().is_empty() {
             return;
@@ -321,7 +414,7 @@ impl CodeCanvas {
             e.close_group();
         }
         // A line jumped to never stays folded away; where it is waits for the rows to be laid out again.
-        self.unfold_line(line, Side::Right);
+        self.unfold_line(line, self.edit_side());
         self.set_caret(TextPosition::new(line, column));
         self.goal_x = None;
     }
@@ -358,7 +451,7 @@ impl CodeCanvas {
         let head = sel.head;
         if self.wrapping().is_some() {
             // Wrapped lines are stepped through a visual row at a time, keeping to the place along the row.
-            let x = self.goal_x.unwrap_or_else(|| self.wrapped_point(ui, Side::Right, head.row, head.column).0);
+            let x = self.goal_x.unwrap_or_else(|| self.wrapped_point(ui, self.edit_side(), head.row, head.column).0);
             let target = self.wrapped_vertical_target(ui, head, delta, x);
             if extend {
                 self.set_selection(sel.anchor, target);
@@ -369,7 +462,8 @@ impl CodeCanvas {
             self.reveal_pending = true;
             return;
         }
-        let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, Side::Right, head.row, head.column));
+        let side = self.edit_side();
+        let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, side, head.row, head.column));
         let row = self.line_stepping(head.row, delta);
         let target = if row < 0 {
             TextPosition::new(0, 0)
@@ -377,7 +471,7 @@ impl CodeCanvas {
             self.document_end()
         } else {
             let row = row as usize;
-            TextPosition::new(row, self.column_at(ui, Side::Right, row, x))
+            TextPosition::new(row, self.column_at(ui, side, row, x))
         };
         if extend {
             self.set_selection(sel.anchor, target);
@@ -388,19 +482,20 @@ impl CodeCanvas {
         self.reveal_pending = true;
     }
 
-    /// With wrapping, where a caret `delta` visual rows above or below `head` (a position in the right side) lands,
+    /// With wrapping, where a caret `delta` visual rows above or below `head` (a position in the side edited) lands,
     /// keeping to `x` along its row.
     fn wrapped_vertical_target(&self, ui: &mut Ui, head: TextPosition, delta: isize, x: f32) -> TextPosition {
         let lines = self.lines();
         let Some(last) = lines.len().checked_sub(1) else { return TextPosition::new(0, 0) };
         let w = &self.wrap;
+        let side = self.edit_side();
         let mut line = head.row.min(last);
-        let mut sub = w.sub(Side::Right, line, head.column);
+        let mut sub = w.sub(side, line, head.column);
         let mut steps = delta;
         while steps > 0 {
             // Folded lines are passed over; a fold that runs to the end stops the caret before it.
             let next = self.line_stepping(line, 1);
-            if sub + 1 < w.rows(Side::Right, line) {
+            if sub + 1 < w.rows(side, line) {
                 sub += 1;
             } else if next == line as isize {
                 break;
@@ -420,13 +515,13 @@ impl CodeCanvas {
                 break;
             } else if next >= 0 {
                 line = next as usize;
-                sub = w.rows(Side::Right, line) - 1;
+                sub = w.rows(side, line) - 1;
             } else {
                 return TextPosition::new(0, 0);
             }
             steps += 1;
         }
-        TextPosition::new(line, self.column_in_row(ui, Side::Right, line, sub, x))
+        TextPosition::new(line, self.column_in_row(ui, side, line, sub, x))
     }
 
     fn move_page(&mut self, ui: &mut Ui, direction: isize, extend: bool) {
@@ -445,7 +540,7 @@ impl CodeCanvas {
     }
 
     pub fn select_all(&mut self) {
-        let editable = self.editor.is_some() && (self.mode() != Mode::SideBySide || self.selection.is_none_or(|s| s.pane != Side::Left));
+        let editable = self.editor.is_some() && (self.mode() != Mode::SideBySide || self.selection.is_none_or(|s| s.pane == self.edit_side()));
         if editable {
             self.commit_composition();
             let last = self.lines().len();
@@ -466,11 +561,11 @@ impl CodeCanvas {
 
     // MARK: Changing the text
 
-    /// Runs an edit of the right side. `anchor_line` (a line above the edit, or its first line) stays where it is
+    /// Runs an edit of the side being edited. `anchor_line` (a line above the edit, or its first line) stays where it is
     /// on screen: side by side the panes are lined up through the changes, and a change growing by a line must
     /// not make the text being typed jump.
     pub fn perform_edit(&mut self, anchor_line: usize, edit: impl FnOnce(&mut EditorSession, &mut DiffDocument) -> Vec<Outcome>) {
-        let before = self.row_y(Side::Right, self.edit_row(anchor_line)) - self.resolve().right;
+        let before = self.edit_line_y(anchor_line);
         let outcomes = match (self.editor.as_mut(), self.doc.as_mut()) {
             (Some(e), Some(d)) => edit(e, d),
             _ => return,
@@ -500,6 +595,7 @@ impl CodeCanvas {
         if self.focused_hunk.is_some_and(|h| h >= hunks) {
             self.focused_hunk = None;
         }
+        let side = self.edit_side();
         if let Some(a) = self.annotations.as_mut() {
             // Changed lines are not committed any more; the rest keep their commit (the next save blames again).
             for outcome in outcomes {
@@ -508,11 +604,12 @@ impl CodeCanvas {
         }
         if self.wraps_lines {
             let edits: Vec<_> = outcomes.iter().map(|o| o.raw).collect();
-            self.wrap.note_edits(&edits);
+            self.wrap.note_edits(side, &edits);
         }
         if self.folds_unchanged {
-            // What was unfolded by hand moves with the lines around it, and the folds follow the changes.
-            for outcome in outcomes {
+            // What was unfolded by hand (lines of the right side) moves with the lines around it, and the folds follow
+            // the changes.
+            for outcome in outcomes.iter().filter(|_| side == Side::Right) {
                 for range in self.fold_expansions.iter_mut() {
                     *range = super::fold::shift(range, &outcome.raw);
                 }
@@ -520,17 +617,17 @@ impl CodeCanvas {
             self.wrap.needs_layout = true;
         }
         // Blocks of code are found again in the new text; those folded by hand move with the lines around them (#114).
-        self.block_cache[Side::Right as usize] = Default::default();
+        self.block_cache[side as usize] = Default::default();
         self.update_run();
         if !self.folded_blocks.is_empty() {
             self.folded_blocks = std::mem::take(&mut self.folded_blocks)
                 .into_iter()
                 .filter_map(|key| {
-                    if key.side != Side::Right {
+                    if key.side != side {
                         return Some(key);
                     }
                     let line = outcomes.iter().fold(key.header..key.header + 1, |line, outcome| super::fold::shift(&line, &outcome.raw));
-                    (!line.is_empty()).then_some(crate::core::code_blocks::BlockKey { side: Side::Right, header: line.start })
+                    (!line.is_empty()).then_some(crate::core::code_blocks::BlockKey { side, header: line.start })
                 })
                 .collect();
             self.wrap.needs_layout = true;
@@ -548,8 +645,9 @@ impl CodeCanvas {
         }
         let lh = self.lh();
         let caret = self.edit_selection();
-        let anchor_line = caret.map_or(self.row_at(Side::Right, self.resolve().right + lh / 2.0).max(0) as usize, |c| c.head.row);
-        let before = self.row_y(Side::Right, self.edit_row(anchor_line)) - self.resolve().right;
+        let side = self.edit_side();
+        let anchor_line = caret.map_or(self.row_at(side, self.pane_scroll(side) + lh / 2.0).max(0) as usize, |c| c.head.row);
+        let before = self.edit_line_y(anchor_line);
         if let Some(doc) = self.doc.as_mut() {
             doc.set_hunks(hunks);
         }
@@ -561,7 +659,7 @@ impl CodeCanvas {
         }
         self.rebuild_hunk_rows();
         if let Some(c) = caret {
-            self.selection = Some(TextSel { pane: Side::Right, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
+            self.selection = Some(TextSel { pane: side, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
         }
         self.clamp_scroll();
         if self.wraps_lines || self.folding() {
@@ -809,7 +907,7 @@ impl CodeCanvas {
         if upper.row > lower.row && upper.column == 0 {
             last -= 1;
         }
-        let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, Side::Right, sel.head.row, sel.head.column));
+        let x = self.goal_x.unwrap_or_else(|| self.x_of(ui, self.edit_side(), sel.head.row, sel.head.column));
         let (from, to) = if last < self.last_row() {
             (TextPosition::new(lower.row, 0), TextPosition::new(last + 1, 0))
         } else if lower.row > 0 {
@@ -823,7 +921,7 @@ impl CodeCanvas {
         self.replace_text(from, to, "", EditKind::Other, None);
         // The caret keeps its column, on the line that moved up into the deleted one's place.
         let row = lower.row.min(self.last_row());
-        let column = self.column_at(ui, Side::Right, row, x);
+        let column = self.column_at(ui, self.edit_side(), row, x);
         self.set_caret(TextPosition::new(row, column));
         self.goal_x = Some(x);
         self.reveal_pending = true;
@@ -969,18 +1067,19 @@ impl CodeCanvas {
     /// Scrolls just enough to bring the caret into view, with a little room around it.
     pub(super) fn reveal_caret(&mut self, ui: &mut Ui) {
         let Some(sel) = self.selection else { return };
-        if self.editor.is_none() || (self.mode() == Mode::SideBySide && sel.pane != Side::Right) {
+        let side = self.edit_side();
+        if self.editor.is_none() || (self.mode() == Mode::SideBySide && sel.pane != side) {
             return;
         }
         let lh = self.lh();
         let margin = self.font().char_width * 4.0;
-        let width = self.text_rect(Side::Right).w;
+        let width = self.text_rect(side).w;
         let line = self.line_position(sel.head);
-        let (x, sub) = self.wrapped_point(ui, Side::Right, line.row, line.column);
+        let (x, sub) = self.wrapped_point(ui, side, line.row, line.column);
         let x_text = super::TEXT_INSET + x;
         for _ in 0..4 {
             let scroll = self.resolve();
-            let y = self.row_y(Side::Right, sel.head.row) + sub as f32 * lh - scroll.right;
+            let y = self.row_y(side, sel.head.row) + sub as f32 * lh - self.pane_scroll(side);
             let dy = if y < lh * 0.5 {
                 y - lh * 0.5
             } else if y + lh * 1.5 > self.bounds.h {

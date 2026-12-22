@@ -1,8 +1,9 @@
 import Foundation
 
 /// The editing state of the file on screen: undo history, what has been written, and what it takes to
-/// write the text back exactly. The text itself is the document's right buffer, which the canvas draws,
-/// so an edit changes what is on screen with no copy in between.
+/// write the text back exactly. The text itself is one of the document's buffers, which the canvas draws,
+/// so an edit changes what is on screen with no copy in between: the right one, or, comparing two texts (#135),
+/// either, each with a session of its own.
 final class EditorSession {
     typealias Selection = (anchor: TextPosition, head: TextPosition)
 
@@ -44,7 +45,13 @@ final class EditorSession {
     let root: URL
     let path: String
     let document: DiffDocument
-    var buffer: TextBuffer { document.right }
+    /// The side of the document it edits.
+    private(set) var side = Side.right
+    /// One of two texts compared with each other (#135): it is in no file, and is never written.
+    let isLooseText: Bool
+    /// What the text is coloured as, when it is not what the document is.
+    var language: LanguageSpec?
+    var buffer: TextBuffer { document.buffer(side) }
     private(set) var format: TextFormat
     private(set) var crlf: [Bool]?
     /// The left side's bytes, which the text is diffed against as it changes.
@@ -73,6 +80,8 @@ final class EditorSession {
     private var groupOpen = false
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
+    /// How many steps there are to undo.
+    var undoDepth: Int { undoStack.count }
 
     /// Text an input method is composing. It sits in the buffer so that it is drawn in place,
     /// but it is not part of the file: nothing is saved or diffed while it is there.
@@ -91,6 +100,7 @@ final class EditorSession {
         guard let info = document.editing, info.readOnlyReason == nil, case .text = document.content,
               document.right !== TextBuffer.empty, !document.right.lines.isEmpty else { return nil }
         self.document = document
+        isLooseText = false
         self.root = root
         self.path = path
         self.ignoreWhitespace = ignoreWhitespace
@@ -100,6 +110,25 @@ final class EditorSession {
         diskFingerprint = info.fingerprint
         diskChecksum = info.checksum
         confirmed = info.checksum.map { (info.fingerprint, $0) }
+    }
+
+    /// A session for a side of two texts compared with each other (#135).
+    init(looseText side: Side, of document: DiffDocument) {
+        self.document = document
+        self.side = side
+        isLooseText = true
+        root = URL(fileURLWithPath: "/")
+        path = ""
+        ignoreWhitespace = false
+        format = TextFormat()
+        base = nil
+        diskFingerprint = Data()
+    }
+
+    /// The document's sides were exchanged: the text it edits is on the other one now.
+    func followSwap() {
+        closeGroup()
+        side = side.other
     }
 
     // MARK: Editing
@@ -273,7 +302,7 @@ final class EditorSession {
         return (outcomes, true)
     }
 
-    private var endOfText: TextPosition {
+    var endOfText: TextPosition {
         let last = buffer.lines.count - 1
         return TextPosition(row: last, column: buffer.lines[last].utf16.count)
     }
@@ -407,6 +436,8 @@ final class EditorSession {
     /// Changes the text without recording it, keeping everything that follows from the text in step:
     /// colours, line endings, the diff's hunks (moved until the real diff is back), the offsets.
     private func apply(from: TextPosition, to: TextPosition, text: String) -> Outcome {
+        // Texts compared with each other have no differences worth moving along until both are there.
+        let nothingToMove = isLooseText && document.hasBlankSide
         let result = buffer.replace(from: from, to: to, with: text)
         let raw = result.raw
         if crlf != nil, raw.start + raw.removed <= crlf!.count {
@@ -417,11 +448,18 @@ final class EditorSession {
         }
         var recoloured = raw.start..<(raw.start + raw.inserted)
         if buffer.states != nil, buffer.spans.count == buffer.lines.count {
-            let range = Highlighter.rehighlight(buffer.lines, language: document.language, from: raw.start, count: raw.inserted,
+            let range = Highlighter.rehighlight(buffer.lines, language: language ?? document.language, from: raw.start, count: raw.inserted,
                                                 spans: &buffer.spans, states: &buffer.states!)
             recoloured = min(recoloured.lowerBound, range.lowerBound)..<max(recoloured.upperBound, range.upperBound)
         }
-        if !document.isPlainFile { document.setHunks(TextEditing.adjust(document.hunks, for: result.change)) }
+        if nothingToMove || (isLooseText && document.hasBlankSide) {
+            document.setHunks([])
+        } else if side == .left {
+            // The same, seen from the other side.
+            document.setHunks(TextEditing.adjust(document.hunks.map(\.mirrored), for: result.change).map(\.mirrored))
+        } else if !document.isPlainFile {
+            document.setHunks(TextEditing.adjust(document.hunks, for: result.change))
+        }
         version += 1
         validStarts = min(validStarts, raw.start + 1)
         return Outcome(raw: raw, change: result.change, recoloured: recoloured, end: result.end)

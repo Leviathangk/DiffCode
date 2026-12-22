@@ -66,7 +66,7 @@ pub struct TabsState {
 impl App {
     /// Whether the projects show as tabs: as set, in the main window (a window of one folder keeps its list).
     pub fn uses_tabs(&self) -> bool {
-        self.settings.project_tabs && self.single.is_none()
+        self.settings.project_tabs && self.is_main_window()
     }
 
     pub fn set_project_tabs(&mut self, on: bool) {

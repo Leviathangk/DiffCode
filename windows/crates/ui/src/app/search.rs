@@ -152,7 +152,8 @@ impl App {
     }
 
     pub fn set_quick_open_scope(&mut self, scope: QuickOpenMode) {
-        if scope != self.quick_open.scope {
+        // With no project there are only actions to find.
+        if scope != self.quick_open.scope && !self.compares_texts() {
             self.quick_open.scope = scope;
             self.update_quick_open();
         }
@@ -188,7 +189,8 @@ impl App {
         let mut actions = Vec::new();
         if matches!(scope, QuickOpenMode::Actions | QuickOpenMode::All) {
             let needle = text.to_lowercase();
-            let list = commands(self);
+            let mut list = commands(self);
+            list.retain(|c| super::commands::belongs(self, c.id));
             let mut matched: Vec<&super::commands::Command> = list
                 .iter()
                 .filter(|c| if needle.is_empty() { scope == QuickOpenMode::Actions } else { c.title.to_lowercase().contains(&needle) })

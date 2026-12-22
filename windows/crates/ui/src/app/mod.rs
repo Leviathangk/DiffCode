@@ -44,6 +44,7 @@ pub mod stash_actions;
 pub mod staging_actions;
 pub mod worktrees;
 pub mod terminal;
+pub mod text_comparison;
 pub mod themes;
 pub mod update;
 pub mod viewer;
@@ -255,6 +256,8 @@ pub enum PlatformRequest {
     OpenFolder(PathBuf),
     /// A folder's repositories in a window of their own.
     NewWindow(PathBuf),
+    /// Two texts to compare, in a window of their own (#135).
+    NewTextComparison,
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -594,6 +597,11 @@ impl App {
         self.jobs.set_waker(waker.clone());
         self.terminals.set_waker(waker.clone());
         self.viewer.jobs.set_waker(waker);
+        if self.compares_texts() {
+            // Two texts and nothing else: no projects, terminals or update checks.
+            self.start_text_comparison();
+            return;
+        }
         // A window of one folder lists its repositories alone, and none of the project list; no more of them than a
         // folder adds (#113), saying so when there were more.
         let (listed, cut) = match &self.single {
@@ -740,7 +748,7 @@ impl App {
 
     pub fn persist_projects(&mut self) {
         // A window of one folder's repositories leaves the list alone: what is added there is for that window.
-        if self.single.is_some() {
+        if !self.is_main_window() {
             return;
         }
         // Work trees listed by git are not the user's list: they come back from git.
@@ -836,6 +844,8 @@ impl App {
     fn viewer_event(&mut self, event: ViewerEvent) {
         match event {
             ViewerEvent::Toast(text) => self.show_toast(text),
+            // Comparing two texts, there is nowhere to go back to.
+            ViewerEvent::Exit if self.compares_texts() => {}
             ViewerEvent::Exit => {
                 // Escape returns to wherever the file was picked: the tree, the commit's file list in Log, else the
                 // changes list.
@@ -2884,6 +2894,9 @@ impl App {
     }
 
     pub fn viewer_context_menu(&mut self) -> Vec<MenuItem> {
+        if self.compares_texts() {
+            return self.text_context_menu();
+        }
         if self.viewer.request.is_none() {
             return Vec::new();
         }
@@ -3163,7 +3176,10 @@ impl Program for App {
         }
         if let Some(Event::Files(paths)) = &ui.event {
             self.drop_targeted = false;
-            let paths = paths.clone();
+            let mut paths = paths.clone();
+            if self.compares_texts() {
+                self.drop_texts(std::mem::take(&mut paths), ui.mouse());
+            }
             // Dropped on a terminal: typed in as quoted paths. Pictures dropped on a Markdown page: shown there (#42).
             // Anywhere else: added as projects.
             let mouse = ui.mouse();
@@ -3181,6 +3197,7 @@ impl Program for App {
                         s.write_input(format!("{} ", text.join(" ")).into_bytes());
                         self.focus_terminal_session(id);
                     }
+                    None if paths.is_empty() => {}
                     None => self.add_projects(paths),
                 }
             }
@@ -3262,6 +3279,7 @@ impl Program for App {
                 }
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),
+                PlatformRequest::NewTextComparison => platform.open_text_comparison(),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
@@ -3277,6 +3295,10 @@ impl Program for App {
         // A request made by one just run (a folder picked for a new window) runs in the next frame.
         if !self.requests.is_empty() {
             ui.request_repaint();
+        }
+        if self.compares_texts() {
+            platform.set_title(&format!("{} — DiffCode", l("Compare Text", "比较文本")));
+            return;
         }
         let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
         // A file opened on its own is titled with its folder in the project's place.
@@ -3321,12 +3343,12 @@ impl Program for App {
     }
 
     fn window_placement(&self) -> Option<WindowPlace> {
-        // A window of one folder opens where the system puts new windows, not over the main one.
-        if self.single.is_some() { None } else { self.settings.window }
+        // A window of one folder, or of two texts, opens where the system puts new windows, not over the main one.
+        if self.is_main_window() { self.settings.window } else { None }
     }
 
     fn save_window_placement(&mut self, placement: WindowPlace) {
-        if self.single.is_some() {
+        if !self.is_main_window() {
             return;
         }
         self.settings.window = Some(placement);
@@ -3359,6 +3381,10 @@ impl App {
 
     /// The language picked differs from the one the interface was started in.
     pub fn language_needs_restart(&self) -> bool {
+        // Not one comparing two texts, which would be lost: the next such window is in it.
+        if self.compares_texts() {
+            return false;
+        }
         self.settings.language.is_chinese(self.system_chinese) != crate::core::lang::is_chinese()
     }
 

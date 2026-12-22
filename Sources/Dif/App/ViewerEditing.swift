@@ -110,6 +110,7 @@ extension ViewerModel {
     // MARK: Canvas
 
     func canvasDidEdit(_ canvas: CodeCanvasView) {
+        if texts != nil { return textsEdited() }
         onEdit?()
         syncMarkdown(takingCaret: true)
         updateDirty()
@@ -325,6 +326,7 @@ extension ViewerModel {
     }
 
     private func rediff() {
+        if texts != nil { return rediffTexts() }
         guard let editor, let doc = document, doc === editor.document, !doc.isPlainFile else { return }
         if editor.marked != nil {
             scheduleDiff()

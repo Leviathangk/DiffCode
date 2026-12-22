@@ -187,6 +187,42 @@ enum DebugHooks {
         return find(content)
     }
 
+    private static func pasteText(_ argument: String, store: AppStore) {
+        let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
+        guard halves.count == 2, let canvas = store.viewer.container?.canvas,
+              let text = try? String(contentsOfFile: halves[1], encoding: .utf8) else { return }
+        let board = NSPasteboard(name: NSPasteboard.Name("app.dif.tests"))
+        board.clearContents()
+        board.setString(text, forType: .string)
+        canvas.pasteboard = board
+        canvas.takeSide(halves[0] == "left" ? .left : .right)
+        let revision = store.viewer.diffRevision
+        let started = CACurrentMediaTime()
+        canvas.paste(nil)
+        canvas.flush()
+        CATransaction.flush()
+        let pasted = CACurrentMediaTime()
+        // The gaps between the ticks of a quick timer are what the main thread was busy with.
+        var last = pasted, longest = 0.0
+        let timer = Timer(timeInterval: 0.002, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = CACurrentMediaTime()
+                longest = max(longest, now - last)
+                last = now
+                let compared = store.viewer.diffRevision > revision
+                guard compared || now - pasted > 5 else { return }
+                pasteTimer?.invalidate()
+                pasteTimer = nil
+                FileHandle.standardError.write(Data(String(format: "textpaste %@: paste %.1f ms, longest hold-up after it %.1f ms, %@ after %.0f ms\n",
+                    halves[0], (pasted - started) * 1000, longest * 1000, compared ? "compared" : "NOT compared", (now - started) * 1000).utf8))
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pasteTimer = timer
+    }
+
+    private static var pasteTimer: Timer?
+
     private static func perform(_ action: String, store: AppStore) {
         let parts = action.split(separator: ":", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
@@ -210,6 +246,28 @@ enum DebugHooks {
         case "folderwindow":
             // "folderwindow:/path": as `diffcode /path` opens it (#27).
             (NSApp.delegate as? AppDelegate)?.openFolderWindow(URL(fileURLWithPath: argument))
+        case "comparetext":
+            // File ▸ Compare Text… (#135); `inwindow:1` then takes later actions to its window.
+            store.presentTextComparison()
+        case "textload":
+            // "textload:left|/path": a file dropped on that side.
+            let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            if halves.count == 2 { store.readText(URL(fileURLWithPath: halves[1]), on: halves[0] == "left" ? .left : .right) }
+        case "textpaste":
+            // "textpaste:left|/path": what the file holds, pasted into that side from a pasteboard of the tests' own;
+            // prints how long the window was held up and when the differences were there.
+            pasteText(argument, store: store)
+        case "textswap": store.swapTexts()
+        case "textclear": store.clearTexts()
+        case "textstate":
+            let viewer = store.viewer, doc = viewer.document, canvas = viewer.container?.canvas
+            FileHandle.standardError.write(Data("""
+                texts: titles=\(viewer.textTitles) lines=\(doc?.left.lines.count ?? 0),\(doc?.right.lines.count ?? 0) \
+                hunks=\(viewer.hunkCount) focused=\(viewer.focusedHunk.map(String.init) ?? "-") side=\(canvas?.editSide == .left ? "left" : "right") \
+                caret=\(canvas?.editSelection.map { "\($0.head.row + 1):\($0.head.column)" } ?? "-") note=\(doc?.note ?? "-") \
+                key=\(store.window?.isKeyWindow == true) responder=\(store.window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-") toast=\(store.toast ?? "-")
+
+                """.utf8))
         case "openurl":
             // "openurl:diffcode://open/<id>": a link, as the `diffcode` command hands one over.
             if let url = URL(string: argument) { (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [url]) }

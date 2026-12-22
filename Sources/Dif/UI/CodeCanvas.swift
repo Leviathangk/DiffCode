@@ -687,12 +687,22 @@ final class CodeCanvasView: NSView {
     private var tileWidth: CGFloat = 512
     private var dirty: Dirty = .everything
 
-    /// Set while the right side can be edited: the canvas then has a caret there and takes typing.
+    /// Set while the right side can be edited: the canvas then has a caret there and takes typing. Of two texts
+    /// compared with each other (#135), the session of the side with the caret.
     var editor: EditorSession? {
         didSet {
             goalX = nil
             invalidate(.selection)
         }
+    }
+    /// The other side's session, when both can be typed into; and where the caret or the selection was there.
+    private var otherEditor: EditorSession?
+    private var otherSelection: EditorSession.Selection = (TextPosition(row: 0, column: 0), TextPosition(row: 0, column: 0))
+    /// The side typing goes into: the right one, but for two texts.
+    var editSide: Side { editor?.side ?? .right }
+    /// Said in a side of two texts while there is nothing in it.
+    var placeholder: String? {
+        didSet { if placeholder != oldValue { invalidate(.selection) } }
     }
     /// Where vertical caret moves try to stay, so passing a short line does not pull the caret left for good.
     var goalX: CGFloat?
@@ -701,7 +711,10 @@ final class CodeCanvasView: NSView {
     /// Where cut, copy and paste go: the clipboard (tests swap in a pasteboard of their own).
     var pasteboard = NSPasteboard.general
     private let caretLayer = StillLayer()
-    private var compositionUnderline: RectGroup!
+    /// One in each pane: the caret and what is composed are in the side being edited.
+    private var compositionUnderlines: [RectGroup] = []
+    private let placeholders = [CaretGlyphLayer(), CaretGlyphLayer()]
+    private var placeholderKey: String?
     private var caretFrame: CGRect = .null
     private let caretGlyph = CaretGlyphLayer()
     /// What the block caret's character layer shows: the character, where in the layer, and in what face and colour.
@@ -776,7 +789,13 @@ final class CodeCanvasView: NSView {
         caretGlyph.isHidden = true
         caretLayer.addSublayer(caretGlyph)
         panes[1].text.addSublayer(caretLayer)
-        compositionUnderline = RectGroup(host: panes[1].text, z: 7)
+        compositionUnderlines = panes.map { RectGroup(host: $0.text, z: 7) }
+        for (pane, layer) in zip(panes, placeholders) {
+            layer.anchorPoint = .zero
+            layer.zPosition = 5
+            layer.isHidden = true
+            pane.text.addSublayer(layer)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -812,6 +831,7 @@ final class CodeCanvasView: NSView {
         hoveredRun = false
         updateRunMark()
         editor = nil
+        otherEditor = nil
         annotations = nil
         requestedMode = mode
         selection = nil
@@ -1194,20 +1214,21 @@ final class CodeCanvasView: NSView {
         return column
     }
 
-    /// With wrapping, where a caret `delta` visual rows above or below `head` (a position in the right side) lands,
+    /// With wrapping, where a caret `delta` visual rows above or below `head` (a position in the side being edited) lands,
     /// keeping to `x` from the start of its row.
     func wrappedVerticalTarget(from head: TextPosition, delta: Int, x: CGFloat) -> TextPosition? {
-        guard let wrap, let doc = document, !doc.right.lines.isEmpty else { return nil }
-        var line = head.row, sub = wrap.sub(.right, head.row, column: head.column)
-        let last = doc.right.lines.count - 1
+        let side = editSide
+        guard let wrap, let lines = document?.buffer(side).lines, !lines.isEmpty else { return nil }
+        var line = head.row, sub = wrap.sub(side, head.row, column: head.column)
+        let last = lines.count - 1
         var steps = delta
         while steps > 0 {
             let next = lineStepping(from: line, by: 1)
-            if sub + 1 < wrap.rows(.right, line) { sub += 1 } else if next == line { break } else if next <= last {
+            if sub + 1 < wrap.rows(side, line) { sub += 1 } else if next == line { break } else if next <= last {
                 line = next
                 sub = 0
             } else {
-                return TextPosition(row: last, column: doc.right.lines[last].utf16.count)
+                return TextPosition(row: last, column: lines[last].utf16.count)
             }
             steps -= 1
         }
@@ -1215,17 +1236,17 @@ final class CodeCanvasView: NSView {
             let next = lineStepping(from: line, by: -1)
             if sub > 0 { sub -= 1 } else if next == line { break } else if next >= 0 {
                 line = next
-                sub = wrap.rows(.right, line) - 1
+                sub = wrap.rows(side, line) - 1
             } else {
                 return TextPosition(row: 0, column: 0)
             }
             steps += 1
         }
-        return TextPosition(row: line, column: min(column(.right, line, sub: sub, x: x), doc.right.lines[line].utf16.count))
+        return TextPosition(row: line, column: min(column(side, line, sub: sub, x: x), lines[line].utf16.count))
     }
 
-    /// With wrapping, how far a column of the right side is from the start of its visual row.
-    func wrappedX(line: Int, column: Int) -> CGFloat { wrappedPoint(.right, line, column: column).x }
+    /// With wrapping, how far a column of the side being edited is from the start of its visual row.
+    func wrappedX(line: Int, column: Int) -> CGFloat { wrappedPoint(editSide, line, column: column).x }
 
     /// A row of the scroll space as it is without wrapping (see `row(forLine:side:)`, `hunkRow`), as a height in it.
     func scrollY(forRow row: Int) -> CGFloat {
@@ -2005,24 +2026,118 @@ final class CodeCanvasView: NSView {
         updateSidewaysThumb(scroll)
         updateRevertButtons(doc, scroll)
         updateConflictButtons(doc, scroll)
+        updatePlaceholders(doc)
         updateCaret()
     }
 
+    // MARK: Two texts (#135)
+
+    /// Both sides of the document can be typed into, the left one first.
+    func editBothSides(_ left: EditorSession, _ right: EditorSession) {
+        editor = left
+        otherEditor = right
+        otherSelection = (TextPosition(row: 0, column: 0), TextPosition(row: 0, column: 0))
+        setCaret(TextPosition(row: 0, column: 0))
+    }
+
+    var editsBothSides: Bool { otherEditor != nil }
+
+    /// Typing goes into `side` from now on, with the caret where it was there.
+    func takeSide(_ side: Side) {
+        guard otherEditor != nil, side != editSide else { return }
+        commitComposition()
+        editor?.closeGroup()
+        let here = editSelection ?? otherSelection
+        swap(&editor, &otherEditor)
+        let there = otherSelection
+        otherSelection = here
+        setSelection(there)
+    }
+
+    /// Exchanges the two texts; each keeps its history, and the caret goes with the text it is in.
+    func swapSides() {
+        guard let otherEditor, let editor, let doc = document else { return }
+        commitComposition()
+        let caret = editSelection
+        doc.swapSides()
+        editor.followSwap()
+        otherEditor.followSwap()
+        // What was drawn, folded, unfolded, found or measured was so by its side.
+        foldExpansions = []
+        foldedBlocks = []
+        blockCache = [nil, nil]
+        hoveredArrow = nil
+        matches = []
+        matchesByLine = [[:], [:]]
+        currentMatch = -1
+        focusLine = nil
+        goalX = nil
+        invalidateTextCaches()
+        wrapStore.reset()
+        wrapStale = true
+        editCount += 1
+        rebuildHunkRows()
+        if let caret { setSelection(caret) }
+        invalidate(.everything)
+        container?.updateDocumentSize()
+    }
+
+    /// The text is drawn again, its colours having changed.
+    func invalidateText() { invalidate(.everything) }
+
+    /// The side of two texts under a point of the canvas, for a file dropped there.
+    func textSide(at point: CGPoint) -> Side? { editsBothSides && bounds.contains(point) ? pane(at: point) : nil }
+
+    /// Where a side's text and its line numbers are, in the canvas's coordinates.
+    func sideRect(_ side: Side) -> CGRect { bandRect(side) }
+
+    /// What an empty side of two texts is for, said on its first line.
+    private func updatePlaceholders(_ doc: DiffDocument) {
+        guard editsBothSides || placeholdersShown.contains(true) else { return }
+        for (pane, layer) in zip(panes, placeholders) {
+            layer.isHidden = placeholder == nil || !editsBothSides || !doc.buffer(pane.side).isBlank
+            layer.frame = CGRect(x: textInset, y: 0, width: max(0, textRect(pane.side).width - textInset * 2), height: codeFont.lineHeight)
+        }
+        guard editsBothSides, let placeholder else { return }
+        let key = "\(placeholder)|\(codeFont.font.fontName)|\(codeFont.size)|\(theme.revision)|\(theme.isDark)|\(backingScale)|\(placeholders.map(\.bounds.width))"
+        guard key != placeholderKey else { return }
+        placeholderKey = key
+        let color = theme.text.copy(alpha: 0.42) ?? theme.text
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: placeholder, attributes: [
+            .font: codeFont.font, Self.colorKey: color, .ligature: 0,
+        ]))
+        for layer in placeholders {
+            layer.line = line
+            layer.origin = CGPoint(x: 0, y: codeFont.baseline)
+            layer.contentsScale = backingScale
+            layer.setNeedsDisplay()
+        }
+    }
+
+    /// Which sides say what they are for now, for tests.
+    var placeholdersShown: [Bool] { placeholders.map { !$0.isHidden } }
+
     // MARK: Caret
 
-    /// The caret: at the moving end of the selection in the right side, while the keyboard is here and
+    /// The caret: at the moving end of the selection in the side being edited, while the keyboard is here and
     /// the text can be edited. It blinks on the compositor, so a blinking caret costs the app nothing.
     private func updateCaret() {
+        let side = editSide
         guard let editor, let doc = document, case .text = doc.content, let sel = selection,
-              mode != .sideBySide || sel.pane == .right, let src = source(pane: .right, row: sel.head.row), src.side == .right,
+              mode != .sideBySide || sel.pane == side, let src = source(pane: side, row: sel.head.row), src.side == side,
               let window, window.isKeyWindow || Self.assumeKeyWindow, window.firstResponder === self else {
             caretLayer.isHidden = true
             caretLayer.removeAllAnimations()
             caretFrame = .null
-            compositionUnderline.clear()
+            compositionUnderlines.forEach { $0.clear() }
             return
         }
-        let shape = caretShape(line: src.line, column: sel.head.column, top: rowY(.right, sel.head.row))
+        let host = panes[side.rawValue].text
+        if caretLayer.superlayer !== host {
+            host.addSublayer(caretLayer)
+            caretFrame = .null
+        }
+        let shape = caretShape(line: src.line, column: sel.head.column, top: rowY(side, sel.head.row))
         let frame = shape.rect
         showCaretGlyph(shape, line: src.line)
         if frame != caretFrame || caretLayer.isHidden {
@@ -2047,27 +2162,29 @@ final class CodeCanvasView: NSView {
         if let marked = editor.marked {
             let row = editRow(forLine: marked.row)
             var rects: [CGRect] = []
-            appendRects([marked.range], side: .right, line: marked.row, row: row, pane: .right, to: &rects)
-            compositionUnderline.set(rects.map { CGRect(x: $0.minX, y: $0.maxY - 1.5, width: $0.width, height: 1.5) }, color: theme.text)
+            appendRects([marked.range], side: side, line: marked.row, row: row, pane: side, to: &rects)
+            compositionUnderlines[side.other.rawValue].clear()
+            compositionUnderlines[side.rawValue].set(rects.map { CGRect(x: $0.minX, y: $0.maxY - 1.5, width: $0.width, height: 1.5) }, color: theme.text)
         } else {
-            compositionUnderline.clear()
+            compositionUnderlines.forEach { $0.clear() }
         }
     }
 
-    /// Where the caret at `column` of the right side's `line` is drawn (#128), in the right pane's text, the line's
+    /// Where the caret at `column` of `line`, in the side being edited, is drawn (#128), in its pane's text, the line's
     /// first row starting at `top`. A bar 2 wide just before the character; a block over the character, as wide as it
     /// is laid out (a wide one takes two cells), or one cell where there is none (at the end of the line, and for a
     /// tab, whose room may be wide); an underline under that cell. For a block, the character (as a range of the line,
     /// in UTF-16) and where it starts, to show it inverted.
     func caretShape(line: Int, column: Int, top: CGFloat) -> (rect: CGRect, glyph: NSRange?, glyphX: CGFloat) {
         let lh = codeFont.lineHeight
-        let point = wrappedPoint(.right, line, column: column)
+        let side = editSide
+        let point = wrappedPoint(side, line, column: column)
         let x = textInset + point.x
         let y = top + point.y
         guard caretStyle != .bar else {
             return (CGRect(x: pixelRound(x - 1), y: y, width: 2, height: lh), nil, x)
         }
-        let lines = document?.right.lines ?? []
+        let lines = document?.buffer(side).lines ?? []
         let text = line < lines.count ? Self.displayText(lines[line]) as NSString : ""
         var glyph: NSRange?
         if column < text.length {
@@ -2078,11 +2195,11 @@ final class CodeCanvasView: NSView {
         // row's included.
         var end = point.x
         if let glyph {
-            let layout = ctLine(.right, line)
+            let layout = ctLine(side, line)
             end = CTLineGetOffsetForStringIndex(layout, glyph.upperBound, nil)
-            if let wrap, wrap.rows(.right, line) > 1 {
-                let sub = wrap.sub(.right, line, column: column)
-                end -= rowPlacement(.right, line, layout, wrap.span(.right, line, sub: sub), sub: sub).origin
+            if let wrap, wrap.rows(side, line) > 1 {
+                let sub = wrap.sub(side, line, column: column)
+                end -= rowPlacement(side, line, layout, wrap.span(side, line, sub: sub), sub: sub).origin
             }
         }
         let width = end > point.x ? end - point.x : codeFont.charWidth
@@ -2095,7 +2212,7 @@ final class CodeCanvasView: NSView {
 
     /// The character under a block caret, in the background's colour on it; nothing on another shape.
     private func showCaretGlyph(_ shape: (rect: CGRect, glyph: NSRange?, glyphX: CGFloat), line: Int) {
-        guard let range = shape.glyph, let lines = document?.right.lines, line < lines.count else {
+        guard let range = shape.glyph, let lines = document?.buffer(editSide).lines, line < lines.count else {
             caretGlyph.isHidden = true
             caretGlyph.line = nil
             caretGlyphKey = nil
@@ -2135,17 +2252,17 @@ final class CodeCanvasView: NSView {
 
     // MARK: Editing support
 
-    /// The selection as lines of the right side, when it is somewhere that can be edited.
+    /// The selection as lines of the side being edited, when it is somewhere that can be edited.
     var editSelection: EditorSession.Selection? {
-        guard editor != nil, let sel = selection, mode != .sideBySide || sel.pane == .right else { return nil }
+        guard editor != nil, let sel = selection, mode != .sideBySide || sel.pane == editSide else { return nil }
         return (linePosition(sel.anchor), linePosition(sel.head))
     }
 
-    /// A row of the right pane as a line of the right side. In the unified view a row of removed lines
-    /// stands for the start of the next line that is still there.
+    /// A row of the pane being edited (the right one, but for two texts) as a line of its side. In the unified view a
+    /// row of removed lines stands for the start of the next line that is still there.
     func linePosition(_ position: TextPosition) -> TextPosition {
-        guard let doc = document, !doc.right.lines.isEmpty else { return TextPosition(row: 0, column: 0) }
-        guard mode == .unified else { return TextEditing.clamp(position, in: doc.right.lines) }
+        guard let doc = document, !doc.buffer(editSide).lines.isEmpty else { return TextPosition(row: 0, column: 0) }
+        guard mode == .unified else { return TextEditing.clamp(position, in: doc.buffer(editSide).lines) }
         let rows = doc.unifiedRows
         guard !rows.isEmpty else { return TextPosition(row: 0, column: 0) }
         var row = min(max(0, position.row), rows.count - 1)
@@ -2156,7 +2273,7 @@ final class CodeCanvasView: NSView {
         return TextPosition(row: last, column: doc.right.lines[last].utf16.count)
     }
 
-    /// A position in the right side as a row of the right pane.
+    /// A position in the side being edited as a row of its pane.
     func rowPosition(_ position: TextPosition) -> TextPosition {
         TextPosition(row: editRow(forLine: position.row), column: position.column)
     }
@@ -2166,31 +2283,32 @@ final class CodeCanvasView: NSView {
         return doc.unifiedRow(ofLine: line, side: .right)
     }
 
-    /// Distance of a column from the start of the right side's line, as laid out.
+    /// Distance of a column from the start of its line in the side being edited, as laid out.
     func xOffset(line: Int, column: Int) -> CGFloat {
-        CTLineGetOffsetForStringIndex(ctLine(.right, line), column, nil)
+        CTLineGetOffsetForStringIndex(ctLine(editSide, line), column, nil)
     }
 
-    /// The column nearest to a distance from the start of the right side's line.
+    /// The column nearest to a distance from the start of a line of the side being edited.
     func column(line: Int, atX x: CGFloat) -> Int {
-        let index = CTLineGetStringIndexForPosition(ctLine(.right, line), CGPoint(x: x, y: 0))
-        let length = document.map { line < $0.right.lines.count ? $0.right.lines[line].utf16.count : 0 } ?? 0
+        let index = CTLineGetStringIndexForPosition(ctLine(editSide, line), CGPoint(x: x, y: 0))
+        let lines = document?.buffer(editSide).lines ?? []
+        let length = line < lines.count ? lines[line].utf16.count : 0
         return index == kCFNotFound ? 0 : min(max(0, index), length)
     }
 
-    /// The right side's position under a point of the canvas.
+    /// The position in the side being edited under a point of the canvas.
     func editPosition(at point: CGPoint) -> TextPosition? {
-        position(at: point, pane: .right).map(linePosition)
+        position(at: point, pane: editSide).map(linePosition)
     }
 
-    /// Where part of a line of the right side is on screen, in the canvas's coordinates.
+    /// Where part of a line of the side being edited is on screen, in the canvas's coordinates.
     func viewRect(line: Int, from: Int, to: Int) -> CGRect {
         let lh = codeFont.lineHeight
         let scroll = resolveScroll()
-        let text = textRect(.right)
-        let start = wrappedPoint(.right, line, column: from)
+        let text = textRect(editSide)
+        let start = wrappedPoint(editSide, line, column: from)
         let x0 = start.x, x1 = max(x0, start.x + xOffset(line: line, column: to) - xOffset(line: line, column: from))
-        return CGRect(x: text.minX + textInset + x0 - scroll.x, y: rowY(.right, editRow(forLine: line)) + start.y - scroll.right,
+        return CGRect(x: text.minX + textInset + x0 - scroll.x, y: editLineY(line) + start.y,
                       width: max(1, x1 - x0), height: lh)
     }
 
@@ -2198,28 +2316,34 @@ final class CodeCanvasView: NSView {
 
     var gutterDigits: Int { document.map { digits(max($0.left.lines.count, $0.right.lines.count)) } ?? 3 }
 
-    /// Runs an edit of the right side and redraws what it touched. `anchorLine` (a line above the edit, or
+    /// How far below the top of the view a line of the side being edited is.
+    private func editLineY(_ line: Int) -> CGFloat {
+        let scroll = resolveScroll()
+        return rowY(editSide, editRow(forLine: line)) - (editSide == .left ? scroll.left : scroll.right)
+    }
+
+    /// Runs an edit of the side being edited and redraws what it touched. `anchorLine` (a line above the edit, or
     /// its first line) stays where it is on screen: in the side-by-side view the panes are lined up through
     /// the changes, and a change growing by a line must not make the text being typed jump.
     func performEdit(anchorLine: Int, _ edit: () -> [EditorSession.Outcome]) {
-        let before = rowY(.right, editRow(forLine: anchorLine)) - resolveScroll().right
+        let before = editLineY(anchorLine)
         let digitsBefore = gutterDigits
         let outcomes = edit()
         guard !outcomes.isEmpty else { return }
         textDidChange(outcomes, gutterDigitsBefore: digitsBefore)
-        guard mode == .sideBySide, let count = document?.right.lines.count, anchorLine < count else { return }
+        guard mode == .sideBySide, let count = document?.buffer(editSide).lines.count, anchorLine < count else { return }
         for _ in 0..<4 {
-            let after = rowY(.right, editRow(forLine: anchorLine)) - resolveScroll().right
+            let after = editLineY(anchorLine)
             guard abs(after - before) >= 0.5 else { break }
             container?.scrollBy(dx: 0, dy: after - before)
         }
     }
 
-    /// Redraws what edits of the right side touched, and only that: the rewritten lines' tiles, the
+    /// Redraws what edits of the side being edited touched, and only that: the rewritten lines' tiles, the
     /// tiles below when lines came or went, and the overlays.
     private func textDidChange(_ outcomes: [EditorSession.Outcome], gutterDigitsBefore: Int) {
         guard let doc = document, !outcomes.isEmpty else { return }
-        let right = panes[1]
+        let side = editSide, edited = panes[side.rawValue]
         var firstShifted = Int.max
         var rows = IndexSet()
         for outcome in outcomes {
@@ -2230,21 +2354,21 @@ final class CodeCanvasView: NSView {
         }
         // Laid-out lines are cached by line number: those that changed, and every one below a shift, are stale.
         let stale: (Int) -> Bool = { line in line >= firstShifted || rows.contains(line) }
-        for key in Array(lineCacheNew.keys) where key & 1 == Side.right.rawValue && stale(key >> 1) { lineCacheNew.removeValue(forKey: key) }
-        for key in Array(lineCacheOld.keys) where key & 1 == Side.right.rawValue && stale(key >> 1) { lineCacheOld.removeValue(forKey: key) }
+        for key in Array(lineCacheNew.keys) where key & 1 == side.rawValue && stale(key >> 1) { lineCacheNew.removeValue(forKey: key) }
+        for key in Array(lineCacheOld.keys) where key & 1 == side.rawValue && stale(key >> 1) { lineCacheOld.removeValue(forKey: key) }
 
-        if foldsUnchanged {
-            // What was unfolded by hand moves with the lines around it.
+        if foldsUnchanged, side == .right {
+            // What was unfolded by hand moves with the lines around it (it is known by the right side's).
             for outcome in outcomes { foldExpansions = foldExpansions.map { Self.shift($0, by: outcome.raw) } }
         }
         // Blocks of code are found again in the new text; those folded by hand move with the lines around them.
-        blockCache[Side.right.rawValue] = nil
+        blockCache[side.rawValue] = nil
         if !foldedBlocks.isEmpty {
             foldedBlocks = Set(foldedBlocks.compactMap { key in
-                guard key.side == .right else { return key }
+                guard key.side == side else { return key }
                 var line = key.header..<(key.header + 1)
                 for outcome in outcomes { line = Self.shift(line, by: outcome.raw) }
-                return line.isEmpty ? nil : CodeBlock.Key(side: .right, header: line.lowerBound)
+                return line.isEmpty ? nil : CodeBlock.Key(side: side, header: line.lowerBound)
             })
         }
         updateRunMark()
@@ -2259,28 +2383,28 @@ final class CodeCanvasView: NSView {
             panes.forEach { $0.dropTiles() }
         } else if mode == .unified || gutterDigits != gutterDigitsBefore {
             // Rows of the unified view interleave both sides and move with every hunk; a wider gutter moves everything.
-            right.dropTiles()
-            if gutterDigits != gutterDigitsBefore { panes[0].dropTiles() }
+            edited.dropTiles()
+            if gutterDigits != gutterDigitsBefore { panes[side.other.rawValue].dropTiles() }
         } else {
             let tileRows = Self.tileRows
             var tiles = Set(rows.map { $0 / tileRows })
             if firstShifted != Int.max {
                 let from = firstShifted / tileRows
-                tiles.formUnion(right.textTiles.keys.map(\.index).filter { $0 >= from })
-                for (index, tile) in right.gutterTiles where index >= from {
+                tiles.formUnion(edited.textTiles.keys.map(\.index).filter { $0 >= from })
+                for (index, tile) in edited.gutterTiles where index >= from {
                     tile.removeFromSuperlayer()
-                    right.gutterTiles.removeValue(forKey: index)
+                    edited.gutterTiles.removeValue(forKey: index)
                 }
-                for index in right.contentWidths.keys where index >= from { right.contentWidths.removeValue(forKey: index) }
+                for index in edited.contentWidths.keys where index >= from { edited.contentWidths.removeValue(forKey: index) }
             }
-            for (key, tile) in right.textTiles where tiles.contains(key.index) {
+            for (key, tile) in edited.textTiles where tiles.contains(key.index) {
                 tile.removeFromSuperlayer()
-                right.textTiles.removeValue(forKey: key)
+                edited.textTiles.removeValue(forKey: key)
             }
-            for index in tiles { right.contentWidths.removeValue(forKey: index) }
+            for index in tiles { edited.contentWidths.removeValue(forKey: index) }
         }
         // Search hits and a "go to line" tint describe the text as it was.
-        if !matchesByLine[1].isEmpty || !matches.isEmpty {
+        if !matchesByLine[side.rawValue].isEmpty || !matches.isEmpty {
             matches = []
             matchesByLine = [[:], [:]]
             currentMatch = -1
@@ -2299,7 +2423,7 @@ final class CodeCanvasView: NSView {
         container?.updateDocumentSize()
     }
 
-    /// A range of lines of the right side, after an edit of them.
+    /// A range of lines of a side, after an edit of them.
     static func shift(_ range: Range<Int>, by edit: LineEdit) -> Range<Int> {
         let end = edit.start + edit.removed
         func map(_ line: Int, upper: Bool) -> Int {
@@ -2311,18 +2435,22 @@ final class CodeCanvasView: NSView {
         return lower..<max(lower, map(range.upperBound, upper: true))
     }
 
-    /// The line of the right side `delta` lines up or down from `line`, passing over folded lines; like
+    /// The line of the side being edited `delta` lines up or down from `line`, passing over folded lines; like
     /// `line + delta` (it may be past either end) when nothing is folded. A fold that runs to either end of the
     /// file stops it at the last line before.
     func lineStepping(from line: Int, by delta: Int) -> Int {
         guard let wrap, !wrap.folds.isEmpty, let doc = document else { return line + delta }
         var line = line, steps = delta
-        let last = doc.right.lines.count - 1
+        let side = editSide
+        let last = doc.buffer(side).lines.count - 1
         while steps != 0 {
             let step = steps > 0 ? 1 : -1
             var next = line + step
-            if let index = wrap.fold(rightLine: next) {
-                next = step > 0 ? wrap.folds[index].lines.upperBound : wrap.folds[index].lines.lowerBound - 1
+            // Side by side, where alone the left side can be edited, a pane's rows are its side's lines.
+            let folded = side == .left ? wrap.fold(side, row: next).map { wrap.folds[$0].rows[side.rawValue] }
+                                       : wrap.fold(rightLine: next).map { wrap.folds[$0].lines }
+            if let folded {
+                next = step > 0 ? folded.upperBound : folded.lowerBound - 1
                 if next < 0 || next > last { return line }
             }
             line = next
@@ -2335,23 +2463,24 @@ final class CodeCanvasView: NSView {
     /// Finds again where the lines that edits rewrote break; the rest keep theirs.
     private func updateWrap(after outcomes: [EditorSession.Outcome]) {
         guard let doc = document else { return }
-        let width = wrapStore.widths[Side.right.rawValue]
+        let side = editSide
+        let width = wrapStore.widths[side.rawValue]
         // Several edits at once each count lines as they were before the next: those are found again in full.
         if width > 0, outcomes.count == 1 {
-            var breaks = wrapStore.breaks[Side.right.rawValue]
+            var breaks = wrapStore.breaks[side.rawValue]
             for outcome in outcomes {
                 let raw = outcome.raw
-                guard raw.start + raw.removed <= breaks.count, raw.start + raw.inserted <= doc.right.lines.count else {
+                guard raw.start + raw.removed <= breaks.count, raw.start + raw.inserted <= doc.buffer(side).lines.count else {
                     breaks = []
                     break
                 }
                 breaks.replaceSubrange(raw.start..<(raw.start + raw.removed),
-                                       with: (raw.start..<(raw.start + raw.inserted)).map { lineBreaks(.right, $0, width: width) })
+                                       with: (raw.start..<(raw.start + raw.inserted)).map { lineBreaks(side, $0, width: width) })
             }
             // Anything that does not add up is found again in full.
-            wrapStore.breaks[Side.right.rawValue] = breaks
+            wrapStore.breaks[side.rawValue] = breaks
         } else {
-            wrapStore.breaks[Side.right.rawValue] = []
+            wrapStore.breaks[side.rawValue] = []
         }
         wrapStore.needsLayout = true
         wrapStale = true
@@ -2363,8 +2492,9 @@ final class CodeCanvasView: NSView {
         guard let doc = document else { change(); return }
         let lh = codeFont.lineHeight
         let caret = editSelection
-        let anchorLine = caret?.head.row ?? max(0, rowAt(.right, y: resolveScroll().right + lh / 2))
-        let before = rowY(.right, editRow(forLine: anchorLine)) - resolveScroll().right
+        let top = editSide == .left ? resolveScroll().left : resolveScroll().right
+        let anchorLine = caret?.head.row ?? max(0, rowAt(editSide, y: top + lh / 2))
+        let before = editLineY(anchorLine)
         change()
         if let focused = focusedHunk, focused >= doc.hunks.count { focusedHunk = nil }
         rebuildHunkRows()
@@ -2375,11 +2505,11 @@ final class CodeCanvasView: NSView {
             wrapStale = true
             panes.forEach { $0.dropTiles() }
         }
-        if let caret { selection = TextSelection(pane: .right, anchor: rowPosition(caret.anchor), head: rowPosition(caret.head)) }
+        if let caret { selection = TextSelection(pane: editSide, anchor: rowPosition(caret.anchor), head: rowPosition(caret.head)) }
         invalidate([.decor, .selection, .scroll])
         container?.updateDocumentSize()
         for _ in 0..<4 {
-            let after = rowY(.right, editRow(forLine: anchorLine)) - resolveScroll().right
+            let after = editLineY(anchorLine)
             guard abs(after - before) >= 0.5 else { break }
             container?.scrollBy(dx: 0, dy: after - before)
         }
@@ -2387,14 +2517,15 @@ final class CodeCanvasView: NSView {
 
     /// Scrolls just enough to bring the caret into view, with a little room around it.
     func revealCaret() {
-        guard let container, let sel = selection, editor != nil, mode != .sideBySide || sel.pane == .right else { return }
+        let side = editSide
+        guard let container, let sel = selection, editor != nil, mode != .sideBySide || sel.pane == side else { return }
         let lh = codeFont.lineHeight
         let margin = codeFont.charWidth * 4
-        let width = textRect(.right).width
+        let width = textRect(side).width
         for _ in 0..<4 {
             let scroll = resolveScroll()
             let line = linePosition(sel.head)
-            let y = rowY(.right, sel.head.row) + wrappedPoint(.right, line.row, column: line.column).y - scroll.right
+            let y = rowY(side, sel.head.row) + wrappedPoint(side, line.row, column: line.column).y - (side == .left ? scroll.left : scroll.right)
             var dy: CGFloat = 0
             if y < lh * 0.5 {
                 dy = y - lh * 0.5
@@ -3392,6 +3523,11 @@ final class CodeCanvasView: NSView {
     /// Remembers what the pointer is over, for the context menu that is about to be built.
     func noteContextMenu(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let side = textSide(at: point), side != editSide {
+            // The menu's Paste goes to the text it was opened on.
+            takeSide(side)
+            if let at = position(at: point, pane: side) { setCaret(at) }
+        }
         contextHunk = hunkIndex(at: point)
         contextEditorLocation = editorLocation(at: point)
         contextInAnnotations = annotationWidth > 0 && point.x >= annotationX && point.x < annotationX + annotationWidth
@@ -3820,7 +3956,7 @@ final class CodeCanvasView: NSView {
         }
         if let divider = dividerRect, divider.contains(point) {
             // The strip between the sides moves the line between them; a double click puts it back in the middle.
-            selection = nil
+            if !editsBothSides { selection = nil }
             if event.clickCount == 2 {
                 splitFraction = 0.5
                 delegate?.canvas(self, didMoveDividerTo: nil)
@@ -3853,6 +3989,8 @@ final class CodeCanvasView: NSView {
             return
         }
         let side = pane(at: point)
+        // Of two texts, the one clicked takes the typing.
+        takeSide(side)
         guard let pos = position(at: point, pane: side) else { selection = nil; return }
         switch event.clickCount {
         case 2:
@@ -3948,7 +4086,7 @@ final class CodeCanvasView: NSView {
             return
         }
         guard let current = selection else { return }
-        if editor != nil, mode != .sideBySide || current.pane == .right {
+        if editor != nil, mode != .sideBySide || current.pane == editSide {
             // In the text that can be edited an empty selection is the caret. In the unified view a click on a
             // removed line (which is not in the file any more) lands on the line that follows it.
             if mode == .unified, current.isEmpty {
@@ -4088,12 +4226,12 @@ final class CodeCanvasView: NSView {
     }
 
     override func selectAll(_ sender: Any?) {
-        if let doc = document, editor != nil, mode != .sideBySide || selection?.pane != .left {
+        if let doc = document, editor != nil, mode != .sideBySide || selection?.pane != editSide.other {
             commitComposition()
-            let last = doc.right.lines.count - 1
+            let lines = doc.buffer(editSide).lines, last = lines.count - 1
             guard last >= 0 else { return }
-            selection = TextSelection(pane: .right, anchor: rowPosition(TextPosition(row: 0, column: 0)),
-                                      head: rowPosition(TextPosition(row: last, column: doc.right.lines[last].utf16.count)))
+            selection = TextSelection(pane: editSide, anchor: rowPosition(TextPosition(row: 0, column: 0)),
+                                      head: rowPosition(TextPosition(row: last, column: lines[last].utf16.count)))
             return
         }
         let side = selection?.pane ?? .right
@@ -4104,6 +4242,17 @@ final class CodeCanvasView: NSView {
     }
 
     // MARK: Keyboard
+
+    /// ⌃⇥ goes from one of two texts to the other (#135). Taken here: a window makes it a step to its next view before
+    /// any view gets it as a key press.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard editsBothSides, event.type == .keyDown, event.keyCode == 48, flags.subtracting(.shift) == .control,
+              window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        takeSide(editSide.other)
+        revealCaret()
+        return true
+    }
 
     override func keyDown(with event: NSEvent) {
         if editor != nil, handleEditingKey(event) { return }

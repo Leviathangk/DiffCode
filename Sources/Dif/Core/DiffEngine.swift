@@ -31,6 +31,9 @@ final class TextBuffer {
         return cols
     }
 
+    /// Nothing is written in it: no lines, or the one empty line of a text being typed.
+    var isBlank: Bool { lines.count <= 1 && lines.first?.isEmpty != false }
+
     func spans(at line: Int) -> [SyntaxSpan] {
         line < spans.count ? spans[line] : []
     }
@@ -42,6 +45,8 @@ final class TextBuffer {
         let count = lines.count
         let result = TextEditing.replace(&lines, from: from, to: to, with: text)
         let raw = result.raw
+        // With every line replaced, none of the old ones is the widest any more.
+        if raw.removed == count { maxColumns = 0 }
         for row in raw.start..<(raw.start + raw.inserted) {
             maxColumns = max(maxColumns, Self.columns(of: lines[row]))
         }
@@ -91,6 +96,12 @@ struct Hunk: Equatable {
         if rightCount == 0 { return .deleted }
         return .modified
     }
+
+    /// The same change with its sides exchanged.
+    var mirrored: Hunk {
+        Hunk(leftStart: rightStart, leftCount: rightCount, rightStart: leftStart, rightCount: leftCount,
+             leftInline: rightInline, rightInline: leftInline)
+    }
 }
 
 /// A run of lines that scrolls as a unit. Unchanged runs have equal counts on both sides;
@@ -115,7 +126,11 @@ struct UnifiedRow {
     var hunk: Int32
 }
 
-enum Side: Int { case left = 0, right = 1 }
+enum Side: Int {
+    case left = 0, right = 1
+
+    var other: Side { self == .left ? .right : .left }
+}
 
 /// What `git diff` tells of a side of a comparison besides its lines (#115).
 struct SideFile: Equatable {
@@ -139,8 +154,8 @@ final class DiffDocument {
         case message(title: String, detail: String)
     }
 
-    let left: TextBuffer
-    let right: TextBuffer
+    private(set) var left: TextBuffer
+    private(set) var right: TextBuffer
     private(set) var hunks: [Hunk]
     private(set) var segments: [Segment]
     private(set) var virtualLineCount: Int
@@ -182,6 +197,30 @@ final class DiffDocument {
     func setHunks(_ hunks: [Hunk]) {
         (self.hunks, segments, virtualLineCount) = Self.layout(hunks, leftCount: left.lines.count, rightCount: right.lines.count)
         unifiedCache = nil
+    }
+
+    /// One side has no text at all.
+    var hasBlankSide: Bool { left.isBlank || right.isBlank }
+
+    /// Exchanges the two sides (#135), their titles and their changes with them.
+    func swapSides() {
+        swap(&left, &right)
+        swap(&leftTitle, &rightTitle)
+        swap(&leftFile, &rightFile)
+        setHunks(hunks.map(\.mirrored))
+    }
+
+    /// Colours a side as `language`, whatever the other one is: each of two texts has its own (#135).
+    func colour(_ side: Side, as language: LanguageSpec) {
+        let buffer = buffer(side)
+        guard language.family != .plain else {
+            buffer.spans = []
+            buffer.states = nil
+            return
+        }
+        let colours = Highlighter.highlightTracking(buffer.lines, language: language)
+        buffer.spans = colours.spans
+        buffer.states = colours.states
     }
 
     private static func layout(_ hunks: [Hunk], leftCount: Int, rightCount: Int) -> ([Hunk], [Segment], Int) {

@@ -613,7 +613,8 @@ struct GoToLineView: View {
     @State private var text = ""
 
     var body: some View {
-        let total = store.viewer.document?.right.lines.count ?? 0
+        let side = store.viewer.container?.canvas.editSide ?? .right
+        let total = store.viewer.document?.buffer(side).lines.count ?? 0
         HStack(spacing: 10) {
             Image(systemName: "arrow.right.to.line").font(.ui(size: 14, weight: .medium)).foregroundStyle(Color.difText2)
             SearchField(text: $text, placeholder: L("Line number (1–\(total))", "行号 (1–\(total))"), font: .systemFont(ofSize: 15 * UI.scale),

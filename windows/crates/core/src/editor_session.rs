@@ -1,12 +1,14 @@
 //! The editing state of the file on screen: undo history, what has been written, and what it takes to write the
-//! text back exactly. The text itself is the document's right buffer, which the canvas draws, so an edit changes
-//! what is on screen with no copy in between. Methods take the document they edit.
+//! text back exactly. The text itself is one of the document's buffers, which the canvas draws, so an edit changes
+//! what is on screen with no copy in between: the right one, or, comparing two texts (#135), either, each with a session
+//! of its own. Methods take the document they edit.
 
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::diff::{join_repo_path, Content, DiffDocument};
+use crate::diff::{join_repo_path, Content, DiffDocument, Hunk, Side};
+use crate::syntax::LanguageSpec;
 use crate::text_codec::{self, EditableText, TextFormat};
 use crate::text_editing::{self, LineEdit, TextPosition};
 
@@ -100,6 +102,12 @@ pub struct EditorSession {
     pub id: u64,
     pub root: PathBuf,
     pub path: String,
+    /// The side of the document it edits.
+    pub side: Side,
+    /// One of two texts compared with each other (#135): it is in no file, and is never written.
+    pub is_loose_text: bool,
+    /// What the text is coloured as, when it is not what the document is.
+    pub language: Option<&'static LanguageSpec>,
     format: TextFormat,
     crlf: Option<Vec<bool>>,
     /// The left side's bytes, which the text is diffed against as it changes.
@@ -137,11 +145,13 @@ impl EditorSession {
         if info.read_only_reason.is_some() || !matches!(document.content, Content::Text) || document.right.is_empty() {
             return None;
         }
-        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Some(EditorSession {
-            id: SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            id: next_id(),
             root,
             path,
+            side: Side::Right,
+            is_loose_text: false,
+            language: None,
             format: info.format.clone(),
             crlf: info.crlf.clone(),
             base: info.base.clone(),
@@ -160,6 +170,40 @@ impl EditorSession {
             indent_unit: None,
             is_plain_file: document.is_plain_file,
         })
+    }
+
+    /// A session for a side of two texts compared with each other (#135).
+    pub fn loose_text(side: Side) -> Self {
+        EditorSession {
+            id: next_id(),
+            root: PathBuf::new(),
+            path: String::new(),
+            side,
+            is_loose_text: true,
+            language: None,
+            format: TextFormat::default(),
+            crlf: None,
+            base: None,
+            ignore_whitespace: false,
+            disk_fingerprint: None,
+            disk_checksum: None,
+            confirmed: None,
+            remote_writes_sent: 0,
+            version: 0,
+            saved_version: 0,
+            has_edits: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            group_open: false,
+            marked: None,
+            indent_unit: None,
+            is_plain_file: false,
+        }
+    }
+
+    /// The text it edits.
+    fn lines<'a>(&self, doc: &'a DiffDocument) -> &'a [String] {
+        doc.buffer(self.side).lines()
     }
 
     pub fn full_path(&self) -> PathBuf {
@@ -190,13 +234,19 @@ impl EditorSession {
         !self.redo_stack.is_empty()
     }
 
+    /// How many steps there are to undo.
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.len()
+    }
+
     pub fn marked(&self) -> Option<&(usize, Range<usize>)> {
         self.marked.as_ref()
     }
 
     /// What one press of Tab inserts in this file.
     pub fn indent_unit(&mut self, doc: &DiffDocument) -> &str {
-        self.indent_unit.get_or_insert_with(|| text_editing::indent_unit(doc.right.lines()))
+        let side = self.side;
+        self.indent_unit.get_or_insert_with(|| text_editing::indent_unit(doc.buffer(side).lines()))
     }
 
     // MARK: Editing
@@ -211,7 +261,7 @@ impl EditorSession {
         kind: EditKind,
         selection: Selection,
     ) -> Outcome {
-        let lines = doc.right.lines();
+        let lines = self.lines(doc);
         let a = text_editing::clamp(from.min(to), lines);
         let b = text_editing::clamp(from.max(to), lines);
         let removed = text_editing::text(lines, a, b);
@@ -240,7 +290,7 @@ impl EditorSession {
         let mut changes = Vec::new();
         let mut outcomes = Vec::new();
         for (from, to, text) in edits {
-            let lines = doc.right.lines();
+            let lines = self.lines(doc);
             let a = text_editing::clamp((*from).min(*to), lines);
             let b = text_editing::clamp((*from).max(*to), lines);
             let removed = text_editing::text(lines, a, b);
@@ -323,7 +373,7 @@ impl EditorSession {
         data: &[u8],
         selection: Selection,
     ) -> Outcome {
-        let end = end_of_text(doc);
+        let end = self.end_of_text(doc);
         let outcome = self.replace(doc, TextPosition::default(), end, &text.lines.join("\n"), EditKind::Other, selection);
         self.close_group();
         self.take_format(doc, text);
@@ -335,7 +385,7 @@ impl EditorSession {
     /// The text was changed by something else, while nothing here was unsaved: it is simply the new text,
     /// and the history (which describes the old one) is dropped.
     pub fn replace_without_history(&mut self, doc: &mut DiffDocument, text: &EditableText, data: &[u8]) -> Outcome {
-        let end = end_of_text(doc);
+        let end = self.end_of_text(doc);
         let outcome = self.apply(doc, TextPosition::default(), end, &text.lines.join("\n"));
         self.take_format(doc, text);
         self.undo_stack.clear();
@@ -348,7 +398,7 @@ impl EditorSession {
 
     fn take_format(&mut self, doc: &DiffDocument, text: &EditableText) {
         self.format = text.format.clone();
-        self.crlf = text.crlf.clone().filter(|c| c.len() == doc.right.len());
+        self.crlf = text.crlf.clone().filter(|c| c.len() == self.lines(doc).len());
     }
 
     // MARK: History across sessions
@@ -377,7 +427,7 @@ impl EditorSession {
             return None;
         }
         Some(Unsaved {
-            lines: doc.right.lines().to_vec(),
+            lines: self.lines(doc).to_vec(),
             format: self.format.clone(),
             crlf: self.crlf.clone(),
             undo: self.undo_stack.clone(),
@@ -393,10 +443,10 @@ impl EditorSession {
         if self.has_edits || self.marked.is_some() {
             return (Vec::new(), false);
         }
-        let disk_lines = doc.right.lines().join("\n");
+        let disk_lines = self.lines(doc).join("\n");
         let disk_format = self.format.clone();
         let disk_crlf = self.crlf.clone();
-        let end = end_of_text(doc);
+        let end = self.end_of_text(doc);
         let mut outcomes = vec![self.apply(doc, TextPosition::default(), end, &unsaved.lines.join("\n"))];
         self.format = unsaved.format;
         self.crlf = unsaved.crlf;
@@ -407,7 +457,7 @@ impl EditorSession {
         if unsaved.fingerprint == self.disk_fingerprint {
             return (outcomes, false);
         }
-        let end = end_of_text(doc);
+        let end = self.end_of_text(doc);
         outcomes.push(self.replace(doc, TextPosition::default(), end, &disk_lines, EditKind::Other, selection));
         self.close_group();
         self.format = disk_format;
@@ -426,7 +476,7 @@ impl EditorSession {
         let (start, end) = match &self.marked {
             Some((row, range)) => (TextPosition::new(*row, range.start), TextPosition::new(*row, range.end)),
             None => {
-                let p = text_editing::clamp(position, doc.right.lines());
+                let p = text_editing::clamp(position, self.lines(doc));
                 (p, p)
             }
         };
@@ -440,7 +490,7 @@ impl EditorSession {
         let (row, range) = self.marked.clone()?;
         let start = TextPosition::new(row, range.start);
         let end = TextPosition::new(row, range.end);
-        let text = text_editing::text(doc.right.lines(), start, end);
+        let text = text_editing::text(self.lines(doc), start, end);
         let outcome = self.apply(doc, start, end, "");
         self.marked = None;
         Some((text, start, outcome))
@@ -454,7 +504,7 @@ impl EditorSession {
         if self.marked.is_some() {
             return None;
         }
-        text_codec::encode(doc.right.lines(), &self.format, self.crlf.as_deref())
+        text_codec::encode(self.lines(doc), &self.format, self.crlf.as_deref())
     }
 
     /// `data` is now what the file holds and what is on screen.
@@ -522,10 +572,18 @@ impl EditorSession {
 
     // MARK: Plumbing
 
+    pub fn end_of_text(&self, doc: &DiffDocument) -> TextPosition {
+        let lines = self.lines(doc);
+        let last = lines.len().saturating_sub(1);
+        TextPosition::new(last, lines.get(last).map_or(0, String::len))
+    }
+
     /// Changes the text without recording it, keeping everything that follows from the text in step:
     /// colours, line endings, the diff's hunks (moved until the real diff is back).
     fn apply(&mut self, doc: &mut DiffDocument, from: TextPosition, to: TextPosition, text: &str) -> Outcome {
-        let result = doc.right.replace(from, to, text);
+        // Texts compared with each other have no differences worth moving along until both are there.
+        let nothing_to_move = self.is_loose_text && doc.has_blank_side();
+        let result = doc.buffer_mut(self.side).replace(from, to, text);
         let raw = result.raw;
         if let Some(crlf) = &mut self.crlf {
             if raw.start + raw.removed <= crlf.len() && raw.removed > 0 {
@@ -537,12 +595,22 @@ impl EditorSession {
             }
         }
         let mut recoloured = raw.start..raw.start + raw.inserted;
-        if doc.right.states.is_some() {
-            let range = doc.right.rehighlight(doc.language, raw.start, raw.inserted);
+        let language = self.language.unwrap_or(doc.language);
+        let buffer = doc.buffer_mut(self.side);
+        if buffer.states.is_some() {
+            let range = buffer.rehighlight(language, raw.start, raw.inserted);
             recoloured = recoloured.start.min(range.start)..recoloured.end.max(range.end);
         }
         if !doc.is_plain_file {
-            let hunks = text_editing::adjust(doc.hunks(), result.change);
+            let hunks = if nothing_to_move || (self.is_loose_text && doc.has_blank_side()) {
+                Vec::new()
+            } else if self.side == Side::Right {
+                text_editing::adjust(doc.hunks(), result.change)
+            } else {
+                // The same, seen from the other side.
+                let mirrored: Vec<Hunk> = doc.hunks().iter().map(Hunk::mirrored).collect();
+                text_editing::adjust(&mirrored, result.change).iter().map(Hunk::mirrored).collect()
+            };
             doc.set_hunks(hunks);
         }
         self.version += 1;
@@ -588,10 +656,9 @@ impl EditorSession {
     }
 }
 
-fn end_of_text(doc: &DiffDocument) -> TextPosition {
-    let lines = doc.right.lines();
-    let last = lines.len().saturating_sub(1);
-    TextPosition::new(last, lines.get(last).map_or(0, String::len))
+fn next_id() -> u64 {
+    static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Typing goes on where the last keystroke left the caret; deleting backwards ends where the last deletion
@@ -721,5 +788,31 @@ mod tests {
         assert!(!s2.is_dirty());
         s2.undo(&mut d2);
         assert_eq!(d2.right.lines()[0], "one!");
+    }
+
+    #[test]
+    fn a_text_on_the_left_is_edited_with_the_changes_moved_along_from_its_side() {
+        let lines = |l: &[&str]| TextBuffer::new(l.iter().map(|s| s.to_string()).collect());
+        let hunks = vec![Hunk::lines(1, 1, 1, 1), Hunk::lines(3, 1, 3, 1)];
+        let mut d = DiffDocument::new(lines(&["a", "x", "c", "d"]), lines(&["a", "b", "c", "e"]), hunks, &syntax::PLAIN);
+        let mut left = EditorSession::loose_text(Side::Left);
+        let mut right = EditorSession::loose_text(Side::Right);
+        // Two lines typed above both changes, on the left alone.
+        left.replace(&mut d, at(0, 0), at(0, 0), "1\n2\n", EditKind::Other, Selection::default());
+        assert_eq!(d.left.lines(), &["1", "2", "a", "x", "c", "d"]);
+        assert_eq!(d.right.lines(), &["a", "b", "c", "e"], "the other side is as it was");
+        assert_eq!(d.hunks(), &[Hunk::lines(0, 2, 0, 0), Hunk::lines(3, 1, 1, 1), Hunk::lines(5, 1, 3, 1)]);
+        // Each side takes back its own.
+        right.replace(&mut d, at(3, 1), at(3, 1), "!", EditKind::Typing, Selection::caret(at(3, 1)));
+        left.undo(&mut d).unwrap();
+        assert_eq!(d.left.lines(), &["a", "x", "c", "d"]);
+        assert_eq!(d.right.lines(), &["a", "b", "c", "e!"]);
+        assert!(!left.can_undo() && right.can_undo());
+        // With one side empty there is nothing to compare, nor just after it is filled again.
+        let end = left.end_of_text(&d);
+        left.replace(&mut d, at(0, 0), end, "", EditKind::Other, Selection::default());
+        assert!(d.has_blank_side() && d.hunks().is_empty());
+        left.replace(&mut d, at(0, 0), at(0, 0), "a\nb", EditKind::Other, Selection::default());
+        assert!(!d.has_blank_side() && d.hunks().is_empty());
     }
 }

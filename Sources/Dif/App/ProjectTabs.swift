@@ -33,7 +33,7 @@ struct TopTab: Identifiable {
 /// order, its groups and what is set aside as less used.
 extension AppStore {
     /// Whether the projects show as tabs: as set, in the main window (a window of one folder keeps its list).
-    var usesTabs: Bool { settings.projectTabs && single == nil }
+    var usesTabs: Bool { settings.projectTabs && isMainWindow }
 
     /// The height of the row of tabs (nothing without it): the title bar's, the traffic lights' row.
     var tabsHeight: CGFloat { usesTabs ? titlebarHeight : 0 }

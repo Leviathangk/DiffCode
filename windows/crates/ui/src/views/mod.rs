@@ -17,6 +17,7 @@ mod project_panel;
 mod commit_panel;
 mod sidebar;
 mod terminal_panel;
+mod text_comparison;
 mod themes;
 mod viewer_panel;
 
@@ -56,6 +57,19 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     app.caption_width = if tabs { 0.0 } else { caption_w };
     if caption {
         ui.window_drag_area(Rect::new(0.0, 0.0, bounds.w, caption::bar_height(ui)));
+    }
+    if app.compares_texts() {
+        // Two texts, and nothing of a project's (#135).
+        text_comparison::text_comparison(app, ui, platform, bounds);
+        popups::popups(app, &mut vs, ui, platform);
+        menu::menu(app, ui);
+        if caption {
+            caption::caption_buttons(app, ui, platform);
+        }
+        toast(app, ui);
+        vs.end_frame();
+        app.views = vs;
+        return;
     }
     let content = Rect::new(bounds.x, bounds.y + app.tabs_height, bounds.w, (bounds.h - app.tabs_height).max(0.0));
     if tabs {

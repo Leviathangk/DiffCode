@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The main window, with the user's project list.
     private var window: NSWindow!
     private let mainStore = AppStore()
-    /// The windows of one folder's repositories, oldest first (#27).
+    /// The windows of one folder's repositories (#27), and those comparing two texts (#135), oldest first.
     private var folderWindows: [(window: NSWindow, store: AppStore)] = []
     /// Folders being looked at for a window of their own, so that asking twice opens one.
     private var opening: Set<String> = []
@@ -359,12 +359,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = store.single?.title ?? appName
+        window.title = store.comparesTexts ? L("Compare Text", "比较文本") : store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.minSize = NSSize(width: 880, height: 520)
+        window.minSize = store.comparesTexts ? NSSize(width: 560, height: 320) : NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
         window.depthLimit = .twentyfourBitRGB
@@ -378,9 +378,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.toolbarStyle = .unifiedCompact
         }
 
-        let host = NSHostingView(rootView: RootView().environment(store))
-        host.sizingOptions = []
-        window.contentView = host
+        if store.comparesTexts {
+            let host = NSHostingView(rootView: TextComparisonView().environment(store))
+            host.sizingOptions = []
+            window.contentView = host
+        } else {
+            let host = NSHostingView(rootView: RootView().environment(store))
+            host.sizingOptions = []
+            window.contentView = host
+        }
         window.delegate = self
 
         store.window = window
@@ -435,14 +441,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// A new window of one folder: as big as the window in front, a step down and to the right of it.
-    private func place(_ new: NSWindow) {
+    /// Opens a window that compares two texts (#135). Each time a new one: closing it drops its texts.
+    func openTextComparison() {
+        let store = AppStore(comparesTexts: true)
+        let window = makeWindow(for: store)
+        place(window, size: NSSize(width: 1100, height: 700))
+        folderWindows.append((window, store))
+        store.bootstrap()
+        window.makeKeyAndOrderFront(nil)
+        // Ready to paste into the left side.
+        DispatchQueue.main.async { store.viewer.focusCanvas() }
+    }
+
+    /// A new window of one folder: as big as the window in front, a step down and to the right of it. One of another
+    /// kind has a `size` of its own.
+    private func place(_ new: NSWindow, size: NSSize? = nil) {
         let front = store(for: NSApp.keyWindow)?.window ?? (window.isVisible ? window : folderWindows.last?.window)
+        if let size { new.setContentSize(size) }
         guard let front, front.isVisible, !front.styleMask.contains(.fullScreen) else {
             new.center()
             return
         }
         var frame = front.frame
+        if size != nil {
+            frame.origin.y = frame.maxY - new.frame.height
+            frame.size = new.frame.size
+        }
         frame.origin.x += 28
         frame.origin.y -= 28
         new.setFrame(new.constrainFrameRect(frame, to: front.screen), display: false)
@@ -687,7 +711,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let id = command.id
             let item = ClosureMenuItem(title, key: key, modifiers: modifiers) { [weak self] in self?.command(id)?.action() }
             if command.isEnabled != nil {
-                item.enabledWhen = { [weak self] in self?.command(id)?.isEnabled?() ?? false }
+                item.enabledWhen = { [weak self] in self?.store.offers(id) == true && self?.command(id)?.isEnabled?() ?? false }
+            } else {
+                item.enabledWhen = { [weak self] in self?.store.offers(id) == true }
             }
             target.addItem(item)
         }

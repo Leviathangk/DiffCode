@@ -1274,7 +1274,7 @@ final class TerminalManager {
     /// shows (#88); without them (saved by an older version), a shell in the current project.
     func restoreAtLaunch() {
         guard AppEnvironment.hasTerminal, let store else { return }
-        savesTabs = store.single == nil
+        savesTabs = store.isMainWindow
         let ready = store.settings.terminalVisible && store.currentProject.map { !$0.needsAccess } == true
         if savesTabs, let saved = store.settings.terminalTabs {
             pendingTabs = saved

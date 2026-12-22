@@ -1,12 +1,13 @@
 import AppKit
 
-/// Typing into the right side of the canvas, when it is a file of the working tree that can be edited.
+/// Typing into the right side of the canvas, when it is a file of the working tree that can be edited, or into either
+/// of two texts compared with each other (#135).
 ///
 /// Keys go through the text input system: input methods (Pinyin, Japanese…) compose in place through
 /// NSTextInputClient, and the key bindings come back as the standard commands (moveLeft:, deleteBackward:…).
-/// Positions here are lines and UTF-16 columns of the right side; the canvas maps them to its rows.
+/// Positions here are lines and UTF-16 columns of the side being edited; the canvas maps them to its rows.
 extension CodeCanvasView: @preconcurrency NSTextInputClient {
-    private var lines: [String] { document?.right.lines ?? [] }
+    private var lines: [String] { document?.buffer(editSide).lines ?? [] }
     private var lastRow: Int { max(0, lines.count - 1) }
 
     private func lineLength(_ row: Int) -> Int {
@@ -112,7 +113,7 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         case "scrollToBeginningOfDocument:": container?.scroll(toY: 0, animated: true)
         case "scrollToEndOfDocument:": container?.scroll(toY: .greatestFiniteMagnitude, animated: true)
         case "centerSelectionInVisibleArea:":
-            if let head = editSelection?.head { container?.scroll(toRow: row(forLine: head.row, side: .right), fraction: 0.5, animated: true) }
+            if let head = editSelection?.head { container?.scroll(toRow: row(forLine: head.row, side: editSide), fraction: 0.5, animated: true) }
         case "deleteBackward:", "deleteBackwardByDecomposingPreviousCharacter:":
             deleteSelection(orTo: { self.backspaceTarget($0) })
         case "deleteForward:":
@@ -197,10 +198,10 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
 
     func setSelection(_ sel: EditorSession.Selection) {
         let a = TextEditing.clamp(sel.anchor, in: lines), b = TextEditing.clamp(sel.head, in: lines)
-        selection = TextSelection(pane: .right, anchor: rowPosition(a), head: rowPosition(b))
+        selection = TextSelection(pane: editSide, anchor: rowPosition(a), head: rowPosition(b))
     }
 
-    /// Puts the caret on a line of the right side, e.g. at a change F7 moved to or a line jumped to.
+    /// Puts the caret on a line of the side being edited, e.g. at a change F7 moved to or a line jumped to.
     func placeCaret(line: Int, column: Int = 0) {
         guard let editor, !lines.isEmpty else { return }
         commitComposition()
@@ -289,6 +290,22 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         if editSelection == nil { setCaret(from) }
         editor.closeGroup()
         replaceText(from, to, with: text, kind: .other, caret: caret)
+    }
+
+    /// Replaces the whole text of a side of two texts (#135), as one step ⌘Z takes back there, coloured as `language`
+    /// from then on (nil keeps what it was coloured as); the caret goes to its start.
+    func replaceSide(_ side: Side, with text: String, language: LanguageSpec? = nil) {
+        guard editsBothSides, let document else { return }
+        takeSide(side)
+        // Coloured in one go once it is there, not first as what was there before.
+        if language != nil { document.colour(side, as: .plain) }
+        let start = TextPosition(row: 0, column: 0)
+        applyCommandEdit(from: start, to: documentEnd, text: text, caret: start)
+        editor?.closeGroup()
+        guard let language else { return }
+        editor?.language = language
+        document.colour(side, as: language)
+        invalidateText()
     }
 
     /// A change made in the rendered view of the same text (#42), recorded as the same typing would be here:

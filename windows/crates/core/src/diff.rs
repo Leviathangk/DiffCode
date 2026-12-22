@@ -55,6 +55,11 @@ impl TextBuffer {
         self.lines.is_empty()
     }
 
+    /// Nothing is written in it: no lines, or the one empty line of a text being typed.
+    pub fn is_blank(&self) -> bool {
+        self.lines.len() <= 1 && self.lines.first().is_none_or(|l| l.is_empty())
+    }
+
     pub fn max_columns(&self) -> usize {
         self.max_columns
     }
@@ -81,6 +86,10 @@ impl TextBuffer {
         let count = self.lines.len();
         let result = text_editing::replace(&mut self.lines, from, to, text);
         let raw = result.raw;
+        // With every line replaced, none of the old ones is the widest any more.
+        if raw.removed == count {
+            self.max_columns = 0;
+        }
         for row in raw.start..raw.start + raw.inserted {
             self.max_columns = self.max_columns.max(Self::columns(&self.lines[row]));
         }
@@ -171,6 +180,18 @@ impl Hunk {
     pub fn right_end(&self) -> usize {
         self.right_start + self.right_count
     }
+
+    /// The same change with its sides exchanged.
+    pub fn mirrored(&self) -> Hunk {
+        Hunk {
+            left_start: self.right_start,
+            left_count: self.right_count,
+            right_start: self.left_start,
+            right_count: self.left_count,
+            left_inline: self.right_inline.clone(),
+            right_inline: self.left_inline.clone(),
+        }
+    }
 }
 
 /// A run of lines that scrolls as a unit. Unchanged runs have equal counts on both sides;
@@ -212,6 +233,15 @@ pub struct UnifiedRow {
 pub enum Side {
     Left,
     Right,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -323,6 +353,40 @@ impl DiffDocument {
             Side::Left => &self.left,
             Side::Right => &self.right,
         }
+    }
+
+    pub fn buffer_mut(&mut self, side: Side) -> &mut TextBuffer {
+        match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
+        }
+    }
+
+    /// Colours a side as `language`, keeping what editing it needs to colour it on; plain text has no colours.
+    pub fn colour(&mut self, side: Side, language: &'static LanguageSpec) {
+        let buffer = self.buffer_mut(side);
+        if std::ptr::eq(language, &*syntax::PLAIN) {
+            buffer.spans = Vec::new();
+            buffer.states = None;
+        } else {
+            let (spans, states) = syntax::highlight_tracking(&buffer.lines, language);
+            buffer.spans = spans;
+            buffer.states = Some(states);
+        }
+    }
+
+    /// One side has no text at all.
+    pub fn has_blank_side(&self) -> bool {
+        self.left.is_blank() || self.right.is_blank()
+    }
+
+    /// Exchanges the two sides, their titles and their changes with them.
+    pub fn swap_sides(&mut self) {
+        std::mem::swap(&mut self.left, &mut self.right);
+        std::mem::swap(&mut self.left_title, &mut self.right_title);
+        std::mem::swap(&mut self.left_file, &mut self.right_file);
+        let hunks = self.hunks.iter().map(Hunk::mirrored).collect();
+        self.set_hunks(hunks);
     }
 
     /// New hunks for the same two sides, e.g. after the right side was edited.

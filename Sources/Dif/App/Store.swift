@@ -28,6 +28,10 @@ struct RecentFile: Hashable {
 final class AppStore {
     /// The folder this window lists the repositories of; nil for the main window.
     let single: SingleRepository?
+    /// This window compares two texts of the user's own (#135): it has no projects.
+    let comparesTexts: Bool
+    /// The window with the user's project list, which alone saves it: not one folder's, nor one comparing two texts.
+    var isMainWindow: Bool { single == nil && !comparesTexts }
     let settings = Settings.shared
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
@@ -148,8 +152,9 @@ final class AppStore {
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
 
-    init(single: SingleRepository? = nil) {
+    init(single: SingleRepository? = nil, comparesTexts: Bool = false) {
         self.single = single
+        self.comparesTexts = comparesTexts
         Git.proxy = settings.networkProxy
         viewer.settings = settings
         viewer.onExit = { [weak self] in
@@ -195,6 +200,7 @@ final class AppStore {
         finder.store = self
         terminals.store = self
         gitGraph.store = self
+        if comparesTexts { setUpTextComparison() }
     }
 
     var currentProject: Project? {
@@ -208,6 +214,8 @@ final class AppStore {
 
     func bootstrap() {
         gitMissing = !Git.isAvailable
+        // Two texts (#135): no projects, no terminals, nothing to fetch.
+        guard !comparesTexts else { return viewer.compareTexts() }
         if let single {
             bootstrapSingle(single)
         } else {
@@ -295,6 +303,7 @@ final class AppStore {
     /// The app came to the front or went to the back, or the window was covered or uncovered. Periodic work runs
     /// only while it can be seen, so an idle DiffCode in the background never wakes up.
     func visibilityChanged() {
+        guard !comparesTexts else { return }
         let visible = isWindowVisible
         // The memory readout: live while DiffCode is in front, one last reading when it goes to the back.
         if visible, NSApp.isActive {
@@ -401,7 +410,7 @@ final class AppStore {
 
     func persistProjects() {
         // A window of one folder's repositories leaves the user's list alone: what is added there is for that window.
-        guard single == nil else { return }
+        guard isMainWindow else { return }
         let defaults = UserDefaults.standard
         // Work trees listed by git are not the user's list: they come back from git.
         defaults.set(projects.filter { !$0.isDerived }.map(\.key), forKey: "projects")
@@ -495,7 +504,7 @@ final class AppStore {
                 }
                 // A plain folder stays in the list as the group of its repositories (#32), in the main window: a
                 // window of one folder is that group already.
-                if !roots.isEmpty, isDirectory.boolValue, self.single == nil,
+                if !roots.isEmpty, isDirectory.boolValue, self.isMainWindow,
                    await Git.chosenRepository(for: directory, depth: self.settings.scanDepth) == nil {
                     let folder = directory.standardizedFileURL.path
                     if !self.projectGroups.contains(folder) { self.projectGroups.append(folder) }
@@ -656,9 +665,9 @@ final class AppStore {
         project.stopWatching()
         projects.removeAll { $0.id == project.id }
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
-        if single == nil { forgetDisplayName(of: project) }
+        if isMainWindow { forgetDisplayName(of: project) }
         // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
-        if single == nil, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
+        if isMainWindow, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
         if selectedProjectID == project.id {
             // A work tree that went: back to its repository.
             let owner = project.worktreeOf.flatMap { id in projects.first { $0.id == id } }
@@ -1605,6 +1614,8 @@ final class AppStore {
     }
 
     func showQuickOpen(_ scope: QuickOpenModel.Scope) {
+        // The window of two texts has commands to find, and no files.
+        if comparesTexts, scope != .actions { return }
         guard currentProject != nil || scope == .actions else {
             presentAddProject()
             return
@@ -1706,6 +1717,7 @@ final class AppStore {
     }
 
     func viewerContextMenu() -> NSMenu? {
+        if comparesTexts { return textContextMenu() }
         guard viewer.request != nil else { return nil }
         // The Annotate column has a menu of its own (#119).
         if let canvas = viewer.container?.canvas, canvas.contextInAnnotations, canvas.annotations != nil {

@@ -842,15 +842,19 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if let Some(single) = flag("--single").and_then(|f| diffcode_ui::app::launch::SingleRepository::find(PathBuf::from(f), app.settings.scan_depth as usize)) {
         app.open_single(single);
     }
+    // Two texts to compare (#135), as a launch with the same argument opens; `--paste` and `--drop` fill them.
+    if args.iter().any(|a| a == "--compare-text") {
+        app.open_text_comparison();
+    }
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
-    let mut platform = Harness(
+    let platform = std::cell::RefCell::new(Harness(
         Clip(None),
         flag("--update-json").and_then(|p| std::fs::read_to_string(p).ok()),
         flag("--pick-file").map(PathBuf::from),
         flag("--save-file").map(PathBuf::from),
         flag("--update-package").map(PathBuf::from),
-    );
+    ));
 
     let mut run = |app: &mut App, st: &mut UiState, event: Option<Event>, write: bool| {
         if let Some(e) = &event {
@@ -859,7 +863,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         let theme = app.theme(dark);
         let mut painter = mac::MacPainter::new(&backend, size, 2.0);
         let mut ui = Ui::begin(st, &mut painter, &backend, &theme, event, size);
-        app.frame(&mut ui, &mut platform);
+        app.frame(&mut ui, &mut *platform.borrow_mut());
         ui.finish();
         if write && !painter.write_png(Path::new(out)) {
             eprintln!("could not write {out}");
@@ -965,7 +969,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         .filter(|w| {
             matches!(
                 w[0].as_str(),
-                "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--shiftclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait" | "--ctrlmouse" | "--drop" | "--open" | "--open-keep"
+                "--type" | "--key" | "--click" | "--altclick" | "--ctrlclick" | "--shiftclick" | "--dclick" | "--rclick" | "--drag" | "--drag-hold" | "--wheel" | "--wheel-hold" | "--wait" | "--ctrlmouse" | "--drop" | "--paste" | "--open" | "--open-keep"
             )
         })
         .map(|w| (w[0].clone(), w[1].clone()))
@@ -1034,6 +1038,24 @@ fn render_app(args: &[String], out: &str, dark: bool) {
                 let paths: Vec<PathBuf> = value.split('|').map(PathBuf::from).collect();
                 run(&mut app, &mut st, Some(Event::Files(paths)), false);
                 settle(&mut app, &mut st, &mut run, 2500);
+            }
+            // `--paste file`: Ctrl+V with that file's text on the harness's own clipboard; says how long the frame took,
+            // and how long until what differs showed.
+            "--paste" => {
+                platform.borrow_mut().0 .0 = std::fs::read_to_string(&value).ok();
+                let (start, revision) = (Instant::now(), app.viewer.diff_revision);
+                run(&mut app, &mut st, Some(Event::Key { key: Key::Char('v'), mods: Modifiers::CTRL, repeat: false }), false);
+                let frame = start.elapsed().as_secs_f64() * 1000.0;
+                let mut longest = 0f64;
+                while app.viewer.diff_revision == revision && start.elapsed() < Duration::from_secs(10) {
+                    let next = Instant::now();
+                    run(&mut app, &mut st, None, false);
+                    longest = longest.max(next.elapsed().as_secs_f64() * 1000.0);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let all = start.elapsed().as_secs_f64() * 1000.0;
+                eprintln!("paste {value}: frame {frame:.1} ms, longest after it {longest:.1} ms, compared after {all:.0} ms");
+                settle(&mut app, &mut st, &mut run, 300);
             }
             // `--ctrlmouse x,y`: the pointer there with Ctrl held, as over a link in the terminal (#106).
             "--ctrlmouse" => {
@@ -1110,7 +1132,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         settle(&mut app, &mut st, &mut run, 900);
     }
     run(&mut app, &mut st, None, true);
-    if let Some(text) = &platform.0 .0 {
+    if let Some(text) = platform.borrow().0 .0.as_ref().filter(|_| !args.iter().any(|a| a == "--paste")) {
         eprintln!("clipboard: {text}");
     }
     diffcode_ui::app::update::run_after_exit();
@@ -1146,7 +1168,7 @@ fn main() {
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
-    let (mut single, mut handed) = (None, None);
+    let (mut single, mut handed, mut texts) = (None, None, false);
     let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
@@ -1158,6 +1180,11 @@ fn main() {
             handed = folder;
             instance
         }
+        // Every one of them its own: no lock to take, and none to come forward (#135).
+        Launch::Texts => {
+            texts = true;
+            win::text_window()
+        }
     };
     let _ = std::fs::create_dir_all(&dir);
     let settings = Settings::load(&dir.join("settings.ini"));
@@ -1168,6 +1195,9 @@ fn main() {
     app.system_chinese = system_chinese;
     if let Some(repository) = single {
         app.open_single(repository);
+    }
+    if texts {
+        app.open_text_comparison();
     }
     // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
     if let Some(folder) = handed {
@@ -1211,16 +1241,18 @@ fn main() {
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
-    let (single, handed, instance) = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
+    let (single, handed, texts, instance) = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
         Launch::Single(repository) => {
             let name = format!("folder-{:016x}", repository.key());
             let Some(instance) = Instance::take(&name, relaunch, &Message::new(None)) else { return };
-            (Some(repository), None, instance)
+            (Some(repository), None, false, Some(instance))
         }
         Launch::Main(folder) => {
             let Some(instance) = Instance::take("main", relaunch, &Message::new(folder.clone())) else { return };
-            (None, folder, instance)
+            (None, folder, false, Some(instance))
         }
+        // Every one of them its own: no lock to take, and none to come forward (#135).
+        Launch::Texts => (None, None, true, None),
     };
     let _ = std::fs::create_dir_all(&dir);
     let settings = Settings::load(&dir.join("settings.ini"));
@@ -1231,11 +1263,14 @@ fn main() {
     if let Some(repository) = single {
         app.open_single(repository);
     }
+    if texts {
+        app.open_text_comparison();
+    }
     // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
     if let Some(folder) = handed {
         app.open_folders(vec![folder]);
     }
-    linux::run(Box::new(app), Some(instance));
+    linux::run(Box::new(app), instance);
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
