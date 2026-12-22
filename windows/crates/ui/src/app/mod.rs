@@ -29,6 +29,7 @@ pub mod partial;
 pub mod patch_actions;
 pub mod project;
 pub mod project_names;
+pub mod project_order;
 pub mod project_folding;
 pub mod project_picks;
 pub mod project_scripts;
@@ -426,6 +427,8 @@ pub struct App {
     pub reveal_selected_project: bool,
     /// A project or group being dragged in the sidebar's list (#64), once it has moved.
     pub project_drag: Option<ProjectDrag>,
+    /// The projects' order is about to be read again (#142).
+    reorder: Option<project_order::Reorder>,
     /// Several rows of the list picked at once, to remove them together (#121).
     pub project_picks: project_picks::ProjectPicks,
     /// The system's language is Chinese (for the Language setting's System choice).
@@ -542,6 +545,7 @@ impl App {
             project_search_from_list: false,
             reveal_selected_project: false,
             project_drag: None,
+            reorder: None,
             project_picks: Default::default(),
             system_chinese: false,
             single: None,
@@ -632,6 +636,7 @@ impl App {
         for p in self.projects.iter_mut().filter(|p| Some(p.id) != selected) {
             p.refresh();
         }
+        self.reorder_projects(Duration::ZERO, Duration::from_secs(5));
         self.sync_viewer();
         // Without Git a project here has nothing to show: the panels make way for how to get it. One inside WSL has its
         // distro's git, and shows (#112).
@@ -740,6 +745,7 @@ impl App {
         }
         project.shows_ignored = self.settings.show_ignored_files;
         project.uses_staging_area = self.settings.use_staging_area;
+        project.tracks_last_change = !self.orders_projects_by_hand();
         self.apply_display_name(&mut project);
         project.start_watching();
         self.projects.push(project);
@@ -1317,6 +1323,7 @@ impl App {
         }
         project.shows_ignored = self.settings.show_ignored_files;
         project.uses_staging_area = self.settings.use_staging_area;
+        project.tracks_last_change = !self.orders_projects_by_hand();
         project.worktree_of = Some(owner);
         project.is_derived = true;
         self.apply_display_name(&mut project);
@@ -1348,7 +1355,7 @@ impl App {
 
     /// The sidebar's rows: a repository inside another one listed sits under it.
     pub fn project_rows(&self) -> Vec<project_tree::Row> {
-        project_tree::rows(&self.project_keys(), &self.project_owners(), &self.collapsed_keys())
+        project_tree::rows_in(&self.project_keys(), &self.project_owners(), &self.collapsed_keys(), self.project_reading_order().as_deref())
     }
 
     /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
@@ -1383,7 +1390,8 @@ impl App {
 
     /// The sidebar's rows while searching: the projects `found`, and those above them; folded as `collapsed`.
     pub fn project_rows_matching(&self, found: &HashSet<usize>, collapsed: &[String]) -> Vec<project_tree::Row> {
-        project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i), collapsed)
+        let order = self.project_reading_order();
+        project_tree::rows_matching(&self.project_keys(), &self.project_owners(), |i| found.contains(&i), collapsed, order.as_deref())
     }
 
     // Groups (#32).
@@ -1718,6 +1726,9 @@ impl App {
     }
 
     pub fn can_move_project(&self, id: ProjectId, delta: isize) -> bool {
+        if !self.orders_projects_by_hand() {
+            return false;
+        }
         let siblings = self.siblings(id);
         siblings.iter().position(|s| *s == id).is_some_and(|p| {
             let target = p as isize + delta;
@@ -1813,10 +1824,10 @@ impl App {
         if self.projects.is_empty() {
             return;
         }
-        let n = self.projects.len() as isize;
-        let index = self.projects.iter().position(|p| Some(p.id) == self.selected).unwrap_or(0) as isize;
-        let id = self.projects[((index + offset) % n + n) as usize % n as usize].id;
-        self.select(id);
+        let listed = self.projects_as_listed();
+        let n = listed.len() as isize;
+        let index = listed.iter().position(|id| Some(*id) == self.selected).unwrap_or(0) as isize;
+        self.select(listed[((index + offset) % n + n) as usize % n as usize]);
     }
 
     pub fn refresh_current(&mut self) {
@@ -3166,6 +3177,7 @@ impl Program for App {
             for p in &mut self.projects {
                 p.poll_soon();
             }
+            self.reorder_projects(Duration::from_millis(300), Duration::from_secs(2));
         }
         if let Some(Event::FocusChanged(false)) = &ui.event {
             // Typing goes to the file when the window loses the keyboard, as the IDE does.
@@ -3219,6 +3231,7 @@ impl Program for App {
                 }
             }
         }
+        self.step_project_order(ui.st.buttons.contains(&true));
         self.update_memory(platform);
         self.update_commit_ticks();
         self.drain_terminal_events();
@@ -3382,7 +3395,7 @@ impl App {
 
     fn tick_deadline(&self) -> Option<Instant> {
         let log = self.log_search_at.map(|(_, at)| at);
-        [self.find_in_path.search_at, log, self.terminal_deadline()].into_iter().flatten().min()
+        [self.find_in_path.search_at, log, self.terminal_deadline(), self.project_order_deadline()].into_iter().flatten().min()
     }
 
     /// The language picked differs from the one the interface was started in.

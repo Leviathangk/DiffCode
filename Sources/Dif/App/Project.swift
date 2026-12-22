@@ -383,6 +383,12 @@ final class Project: Identifiable {
     @ObservationIgnored var showsIgnored = false
     /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
     var usesStagingArea = false
+    /// When the project last changed, in seconds since 1970: the commit checked out was made, or a file not committed yet
+    /// was written, whichever is later. Found by each refresh, only while the list is ordered by it (#142).
+    @ObservationIgnored private(set) var lastChange: TimeInterval?
+    @ObservationIgnored private var headTime: (oid: String, time: TimeInterval?)?
+    /// Whether a refresh is on its way or due, so that `lastChange` may be about to move.
+    var isBeingRead: Bool { !needsAccess && !isDormant && (isRefreshing || refreshScheduled || needsRefreshWhenVisible) }
     /// In the mode, once the status has been read split: until then the list stays as it was rather than empty.
     var isStaging: Bool { usesStagingArea && status.isSplit }
 
@@ -621,6 +627,7 @@ final class Project: Identifiable {
                     self.excludedLines = self.excludedLines.filter { paths.contains($0.key) }
                 }
                 self.errorMessage = nil
+                if Settings.shared.projectOrder == .recent { await self.findLastChange(fresh) }
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -641,6 +648,14 @@ final class Project: Identifiable {
                 self.scheduleRefresh()
             }
         }
+    }
+
+    private func findLastChange(_ status: RepoStatus) async {
+        if let oid = status.headOID, headTime?.oid != oid { headTime = (oid, await Git.headTime(in: url)) }
+        let written = await HostFiles.lastModified(status.changes.map(\.path), in: url)
+        // A clock that is ahead, or a file dated in the future, does not keep a project first for good.
+        let times = [status.headOID == nil ? nil : headTime?.time, written].compactMap { $0 }
+        lastChange = times.max().map { min($0, Date().timeIntervalSince1970) }
     }
 
     // MARK: Requests

@@ -281,7 +281,7 @@ pub fn tab_bar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
                 break;
             }
         }
-        if !onto_aside {
+        if !onto_aside && app.orders_projects_by_hand() {
             let kept_end = shown.iter().enumerate().filter(|(_, tab)| !tab.aside).map(|(i, _)| lefts[i] + widths[i] + GAP).fold(0.0, f32::max);
             let x = area.x - offset + before.map_or(kept_end, |i| lefts[i]) - GAP / 2.0;
             if x >= area.x - 1.0 && x <= area.right() + 1.0 {
@@ -300,7 +300,9 @@ pub fn tab_bar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
                     app.set_aside(drag.path.clone(), false);
                 }
                 let target = before.map(|i| shown[i].roots[0]);
-                app.move_projects_before(&drag.roots, target);
+                if app.orders_projects_by_hand() {
+                    app.move_projects_before(&drag.roots, target);
+                }
             }
         }
     }

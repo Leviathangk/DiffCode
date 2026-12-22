@@ -205,7 +205,8 @@ struct SidebarView: View {
                                            focusesList: tab == nil,
                                            parent: row.parent.map { store.projects[$0] },
                                            groupFolder: group.map { store.projectGroups[$0] },
-                                           canMoveUp: !firstSiblings.contains(row.index), canMoveDown: !lastSiblings.contains(row.index),
+                                           canMoveUp: store.ordersProjectsByHand && !firstSiblings.contains(row.index),
+                                           canMoveDown: store.ordersProjectsByHand && !lastSiblings.contains(row.index),
                                            shown: shown, picked: picked)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
@@ -217,7 +218,7 @@ struct SidebarView: View {
                 }
                 .overlay(alignment: .topLeading) {
                     // Where a drop would go.
-                    if let y = target?.lineY {
+                    if let y = target?.lineY, store.ordersProjectsByHand {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(Color.difAccent)
                             .frame(height: 2)
@@ -324,7 +325,8 @@ struct SidebarView: View {
         self.drag = nil
         let target = Self.dropTarget(at: drag.pointer.y + listScroll.offset, in: layout)
         if store.isSetAside(drag.key) != target.aside { store.setAside(drag.key, target.aside) }
-        store.moveProjects(drag.roots, before: target.before)
+        // Ordered by the last change (#142), a drag only takes a project across the divider.
+        if store.ordersProjectsByHand { store.moveProjects(drag.roots, before: target.before) }
     }
 
     /// Near the list's top or bottom edge during a drag, the list scrolls along.

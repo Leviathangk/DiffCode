@@ -1073,6 +1073,11 @@ pub fn status(dir: &Path, git_directory: Option<&Path>) -> Result<RepoStatus> {
     status_with(dir, git_directory, false)
 }
 
+/// When the commit checked out was made, in seconds since 1970.
+pub fn head_time(dir: &Path) -> Option<f64> {
+    run_string(dir, ["-c", "log.showSignature=false", "log", "-1", "--format=%ct", "HEAD"]).ok()?.trim().parse().ok()
+}
+
 /// `staging`: also split the changes into staged and unstaged ones, for the staging-area mode (#35).
 pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> Result<RepoStatus> {
     let data = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;

@@ -29,17 +29,18 @@ enum ProjectTree {
     }
 
     /// The rows to show, top to bottom: each project followed by its work trees and then the repositories inside it.
-    /// What is inside a collapsed project is left out.
-    static func rows(paths: [String], owners: [Int?] = [], collapsed: Set<String> = []) -> [Row] {
-        rows(paths: paths, owners: owners, parents: parents(paths, owners: owners), collapsed: collapsed) { _ in true }
+    /// What is inside a collapsed project is left out. `order`: the indices in the order to list them at each level,
+    /// instead of the list's own (#142).
+    static func rows(paths: [String], owners: [Int?] = [], collapsed: Set<String> = [], order: [Int]? = nil) -> [Row] {
+        rows(paths: paths, owners: owners, parents: parents(paths, owners: owners), collapsed: collapsed, order: order) { _ in true }
     }
 
     /// The rows of the projects `keep` leaves, each under the nearest of its parents, which must be kept too. A row has
     /// children when a kept project is inside it.
-    private static func rows(paths: [String], owners: [Int?], parents: [Int?], collapsed: Set<String>,
+    private static func rows(paths: [String], owners: [Int?], parents: [Int?], collapsed: Set<String>, order: [Int]?,
                              keep: (Int) -> Bool) -> [Row] {
         var children: [Int?: [Int]] = [:]
-        for (index, parent) in parents.enumerated() where keep(index) { children[parent, default: []].append(index) }
+        for index in order ?? Array(parents.indices) where keep(index) { children[parents[index], default: []].append(index) }
         // A repository's own work trees first, then the repositories inside it; each kind in the list's order.
         func isWorktree(_ index: Int) -> Bool { index < owners.count && owners[index] != nil }
         for (parent, inside) in children where parent != nil {
@@ -60,14 +61,14 @@ enum ProjectTree {
     /// its place. What the list has folded is open meanwhile (#132): `collapsed` is what was folded during the search,
     /// and a row has an arrow when a project found, or one above a project found, is inside it.
     static func rows(paths: [String], owners: [Int?] = [], matching matches: (Int) -> Bool,
-                     collapsed: Set<String> = []) -> [Row] {
+                     collapsed: Set<String> = [], order: [Int]? = nil) -> [Row] {
         let parents = parents(paths, owners: owners)
         var kept = Set<Int>()
         for index in paths.indices where matches(index) {
             kept.insert(index)
             kept.formUnion(ancestors(of: index, parents: parents))
         }
-        return rows(paths: paths, owners: owners, parents: parents, collapsed: collapsed) { kept.contains($0) }
+        return rows(paths: paths, owners: owners, parents: parents, collapsed: collapsed, order: order) { kept.contains($0) }
     }
 
     /// Where the words of `query` are in `name` (#132), to mark them: the first place of each, whatever the case and

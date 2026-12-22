@@ -1095,6 +1095,24 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
+            // As dragged, or the one changed last first, which is read again on coming back to DiffCode (#142).
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Order projects by", "项目排序")) {
+                    Picker("", selection: Binding(get: { settings.projectOrder }, set: { store.setProjectOrder($0) })) {
+                        Text(L("My Order", "手动")).tag(ProjectOrder.manual)
+                        Text(L("Last Change", "最近修改")).tag(ProjectOrder.recent)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                if settings.projectOrder == .recent {
+                    Text(L("Counts edits not committed yet · sorted again when you come back to DiffCode",
+                           "包括还没提交的修改 · 切回 DiffCode 时重新排序"))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                }
+            }
             // How far down an added folder that is not a repository is searched for repositories (D#101).
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Search added folders", "添加文件夹时往下找")) {

@@ -202,6 +202,8 @@ final class Settings {
     var projectsHeight: Double?
     /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
     var projectTabs: Bool
+    /// The projects as the user dragged them, or the one changed last first (#142).
+    var projectOrder: ProjectOrder
     /// What stands for a commit's author in the Log and the Git graph (#82).
     var authorAvatars: AuthorAvatars
     /// How tall the selected commit's details are under the Log's commits, as the user dragged them; nil is the
@@ -366,6 +368,7 @@ final class Settings {
         scanDepth = Self.scanDepths.contains(depth) ? depth : Self.defaultScanDepth
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
         projectTabs = defaults.bool(forKey: "projectTabs")
+        projectOrder = ProjectOrder(rawValue: defaults.string(forKey: "projectOrder") ?? "") ?? .manual
         authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
         branchDoubleClick = BranchDoubleClick(rawValue: defaults.string(forKey: "branchDoubleClick") ?? "") ?? .checkout
         notifyCommandEnd = defaults.bool(forKey: "notifyCommandEnd")
@@ -451,6 +454,7 @@ final class Settings {
         defaults.set(scanDepth, forKey: "scanDepth")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
         defaults.set(projectTabs, forKey: "projectTabs")
+        defaults.set(projectOrder.rawValue, forKey: "projectOrder")
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(branchDoubleClick.rawValue, forKey: "branchDoubleClick")
         defaults.set(notifyCommandEnd, forKey: "notifyCommandEnd")

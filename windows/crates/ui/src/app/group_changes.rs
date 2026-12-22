@@ -148,7 +148,7 @@ impl App {
         let parents = self.project_parents();
         let groups = self.group_keys();
         let target = project_tree::key(folder);
-        project_tree::rows(&keys, &self.project_owners(), &[])
+        project_tree::rows_in(&keys, &self.project_owners(), &[], self.project_reading_order().as_deref())
             .into_iter()
             .filter_map(|r| {
                 let top = project_tree::ancestors(r.index, &parents).last().copied().unwrap_or(r.index);

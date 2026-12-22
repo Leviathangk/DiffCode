@@ -367,7 +367,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                 }
             }
         }
-        if let Some(line_y) = drop_line {
+        if let Some(line_y) = drop_line.filter(|_| app.orders_projects_by_hand()) {
             ui.round(Rect::new(rect.x + t.s(10.0), line_y - 1.0, rect.w - t.s(20.0), 2.0), 1.0, t.accent);
         }
     });
@@ -378,7 +378,10 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                 if app.is_set_aside(&drag.path) != drag.aside {
                     app.set_aside(drag.path.clone(), drag.aside);
                 }
-                app.move_projects_before(&drag.roots, drag.before);
+                // Ordered by the last change (#142), a drag only takes a project across the divider.
+                if app.orders_projects_by_hand() {
+                    app.move_projects_before(&drag.roots, drag.before);
+                }
             }
         }
     }

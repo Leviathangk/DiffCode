@@ -204,6 +204,35 @@ impl AuthorAvatars {
     }
 }
 
+/// How the projects are listed (#142): as the user dragged them, or the one changed last first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectOrder {
+    Manual,
+    Recent,
+}
+
+impl ProjectOrder {
+    pub const ALL: [ProjectOrder; 2] = [ProjectOrder::Manual, ProjectOrder::Recent];
+
+    pub fn title(self) -> String {
+        match self {
+            ProjectOrder::Manual => l("My Order", "手动"),
+            ProjectOrder::Recent => l("Last Change", "最近修改"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ProjectOrder::Manual => "manual",
+            ProjectOrder::Recent => "recent",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<ProjectOrder> {
+        ProjectOrder::ALL.into_iter().find(|o| o.key() == key)
+    }
+}
+
 /// What a double-click on a branch in the Git graph does (#131): check it out, as it always did, or list what the
 /// current branch changed since it forked from that one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,6 +525,11 @@ pub struct Settings {
     pub inactive_folded: bool,
     /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
     pub project_tabs: bool,
+    /// The projects as the user dragged them, or the one changed last first (#142).
+    pub project_order: ProjectOrder,
+    /// When each project last changed, in seconds since 1970, by its folder (`project_tree::key`), as the list goes by it
+    /// when it is ordered so: taken now and then from the projects themselves.
+    pub project_changes: BTreeMap<String, f64>,
     /// What stands for a commit's author in the Log and the Git graph (#82).
     pub author_avatars: AuthorAvatars,
     /// What a double-click on a branch in the Git graph does (#131).
@@ -577,8 +611,18 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 9] =
-    ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window", "terminalTab", "terminalTabsSaved"];
+const MAIN_WINDOW_KEYS: [&str; 10] = [
+    "project",
+    "selectedProject",
+    "collapsed",
+    "group",
+    "inactive",
+    "inactiveFolded",
+    "window",
+    "terminalTab",
+    "terminalTabsSaved",
+    "projectChange",
+];
 
 /// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its folder; empty for a tab of
 /// the home folder), the folder it was opened in, and whether it was the one last used there. One divided into panes
@@ -680,6 +724,8 @@ impl Default for Settings {
             inactive: Vec::new(),
             inactive_folded: false,
             project_tabs: false,
+            project_order: ProjectOrder::Manual,
+            project_changes: BTreeMap::new(),
             author_avatars: AuthorAvatars::GitHub,
             branch_double_click: BranchDoubleClick::Checkout,
             notify_command_end: false,
@@ -789,6 +835,11 @@ impl Settings {
                 }
                 // One line a script: its name, a tab, its command.
                 "globalScript" => s.global_scripts.extend(script_line(v)),
+                "projectChange" => {
+                    if let Some((time, project)) = v.split_once('\t').and_then(|(t, p)| Some((t.parse::<f64>().ok()?, p))) {
+                        s.project_changes.insert(project.to_string(), time);
+                    }
+                }
                 _ if k.starts_with("script.") => {
                     if let (Some(project), Some(script)) = (decode_favorite_key(&k[7..]), script_line(v)) {
                         s.project_scripts.entry(project).or_default().push(script);
@@ -890,6 +941,7 @@ impl Settings {
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
         s.project_tabs = b("projectTabs").unwrap_or(false);
+        s.project_order = map.get("projectOrder").and_then(|v| ProjectOrder::from_key(v)).unwrap_or(ProjectOrder::Manual);
         s.author_avatars = map.get("authorAvatars").and_then(|v| AuthorAvatars::from_key(v)).unwrap_or(AuthorAvatars::GitHub);
         s.branch_double_click = map.get("branchDoubleClick").and_then(|v| BranchDoubleClick::from_key(v)).unwrap_or(BranchDoubleClick::Checkout);
         s.check_updates = b("checkUpdates").unwrap_or(true);
@@ -1117,6 +1169,10 @@ impl Settings {
         }
         put("inactiveFolded", self.inactive_folded.to_string());
         put("projectTabs", self.project_tabs.to_string());
+        put("projectOrder", self.project_order.key().to_string());
+        for (project, time) in &self.project_changes {
+            put("projectChange", format!("{time}\t{project}"));
+        }
         put("authorAvatars", self.author_avatars.key().into());
         put("branchDoubleClick", self.branch_double_click.key().into());
         for a in &self.recent_actions {

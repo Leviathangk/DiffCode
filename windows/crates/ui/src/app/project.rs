@@ -217,6 +217,13 @@ pub struct Project {
     pub commit_overrides: HashMap<String, bool>,
     /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
     pub uses_staging_area: bool,
+    /// Whether each refresh also finds `last_change`: only while the list is ordered by it (#142).
+    pub tracks_last_change: bool,
+    /// When the project last changed, in seconds since 1970: the commit checked out was made, or a file not committed yet
+    /// was written, whichever is later.
+    pub last_change: Option<f64>,
+    /// When a commit that was checked out was made, by its hash.
+    head_time: Option<(String, Option<f64>)>,
     /// Changed lines left out of the next commit, by file: the rest of a ticked file goes in.
     pub excluded_lines: HashMap<String, HashSet<ChangeLine>>,
     pub commit_message: crate::text_field::TextField,
@@ -364,6 +371,23 @@ pub struct Project {
     pub shows_ignored: bool,
 }
 
+/// What `find_last_change` gives: when the commit checked out was made (by its hash), and the project's last change.
+type LastChange = (Option<(String, Option<f64>)>, Option<f64>);
+
+/// When a project last changed (#142), off the main thread. `known`: when the commit checked out before was made.
+fn find_last_change(root: &Path, status: &RepoStatus, known: Option<(String, Option<f64>)>) -> LastChange {
+    let head = status.head_oid.as_ref().map(|oid| match known {
+        Some((hash, time)) if hash == *oid => (hash, time),
+        _ => (oid.clone(), git::head_time(root)),
+    });
+    let paths: Vec<String> = status.changes.iter().map(|c| c.path.clone()).collect();
+    let written = crate::core::host::last_modified(root, &paths);
+    // A clock that is ahead, or a file dated in the future, does not keep a project first for good.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(f64::INFINITY, |d| d.as_secs_f64());
+    let last = [head.as_ref().and_then(|h| h.1), written].into_iter().flatten().max_by(f64::total_cmp).map(|t| t.min(now));
+    (head, last)
+}
+
 impl Project {
     pub fn new(id: ProjectId, url: PathBuf) -> Self {
         let name = url.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| url.display().to_string());
@@ -386,6 +410,9 @@ impl Project {
             filter: Default::default(),
             commit_overrides: HashMap::new(),
             uses_staging_area: false,
+            tracks_last_change: false,
+            last_change: None,
+            head_time: None,
             excluded_lines: HashMap::new(),
             commit_message: crate::text_field::TextField::multiline(),
             is_committing: false,
@@ -532,6 +559,11 @@ impl Project {
         }
         let flash = self.tree_flash.as_ref().map(|(_, at)| *at + Duration::from_millis(900));
         [self.refresh_at, flash, poll_at].into_iter().flatten().min()
+    }
+
+    /// Whether a refresh is on its way or due, so that `last_change` may be about to move.
+    pub fn is_being_read(&self) -> bool {
+        !self.is_dormant && (self.refresh_running || self.refresh_at.is_some() || self.needs_refresh_when_visible || (self.polls && self.poll_due))
     }
 
     /// The window came back to the front: a repository that is not watched is looked at straight away, for what changed
@@ -727,16 +759,22 @@ impl Project {
         let url = self.url.clone();
         let known = self.git_directory.clone();
         let staging = self.uses_staging_area;
+        let (tracks, head_time) = (self.tracks_last_change, self.head_time.clone());
         self.jobs.spawn(
             move || {
                 let _turn = StatusTurn::take();
                 let directory = known.or_else(|| remote::git_directory(&url));
                 let status = git::status_with(&url, directory.as_deref(), staging);
                 let prepared = directory.as_deref().and_then(remote::prepared_message);
-                (directory, status, prepared)
+                let change = status.as_ref().ok().filter(|_| tracks).map(|status| find_last_change(&url, status, head_time));
+                (directory, status, prepared, change)
             },
-            |p: &mut Project, (directory, status, prepared): (Option<PathBuf>, git::Result<RepoStatus>, Option<String>)| {
+            |p: &mut Project, (directory, status, prepared, change): (Option<PathBuf>, git::Result<RepoStatus>, Option<String>, Option<LastChange>)| {
                 p.git_directory = directory;
+                if let Some((head_time, last_change)) = change {
+                    p.head_time = head_time;
+                    p.last_change = last_change;
+                }
                 match status {
                     Ok(fresh) => {
                         // A merge that stopped for conflicts has its commit message ready; it goes in the box, as in the IDE.

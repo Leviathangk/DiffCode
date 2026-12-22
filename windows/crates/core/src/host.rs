@@ -336,6 +336,29 @@ pub fn remote_stamp(root: &Path, path: &str) -> Option<String> {
     stamps().lock().unwrap().get(&format!("{}/{path}", key(root))).cloned()
 }
 
+/// When the newest of `paths` (files git calls changed) was written, in seconds since 1970; for a deleted one, when its
+/// folder last changed. On another computer it is what the last look at the repository found, so nothing is asked.
+pub fn last_modified(root: &Path, paths: &[String]) -> Option<f64> {
+    let remote = ssh::is_remote(root);
+    let modified = |path: &Path| {
+        let time = std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok()?;
+        time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
+    };
+    // Inside WSL every file asked about goes through the share, a millisecond or so each.
+    let limit = if crate::wsl::location(root).is_some() { 200 } else { SURVEY_LIMIT };
+    paths
+        .iter()
+        .take(limit)
+        .filter_map(|path| {
+            if remote {
+                return remote_stamp(root, path)?.split('|').next()?.parse().ok();
+            }
+            let file = root.join(path);
+            modified(&file).or_else(|| modified(file.parent()?))
+        })
+        .max_by(f64::total_cmp)
+}
+
 /// Scratch files for git beside a repository (a commit message, an index of DiffCode's own): on this computer for a
 /// repository here, in the temporary folder of the computer the repository is on otherwise, since git reads them
 /// there. Removed when dropped.

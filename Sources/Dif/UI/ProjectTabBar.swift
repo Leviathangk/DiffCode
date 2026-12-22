@@ -71,7 +71,7 @@ struct ProjectTabBar: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.difBorder).frame(height: 1) }
         .overlay(alignment: .topLeading) {
             // Where a dragged tab would go.
-            if let x = target?.x {
+            if let x = target?.x, store.ordersProjectsByHand {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(Color.difAccent)
                     .frame(width: 2, height: UI.s(20))
@@ -160,7 +160,7 @@ struct ProjectTabBar: View {
             if !drag.aside { store.setAside(drag.key, true) }
         } else {
             if drag.aside { store.setAside(drag.key, false) }
-            store.moveProjects(drag.roots, before: target.before)
+            if store.ordersProjectsByHand { store.moveProjects(drag.roots, before: target.before) }
         }
     }
 }

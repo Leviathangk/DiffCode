@@ -243,7 +243,7 @@ impl App {
     /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
     /// they were opened.
     pub fn terminal_tabs(&self) -> Vec<TabId> {
-        let order: HashMap<ProjectId, usize> = self.projects.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        let order: HashMap<ProjectId, usize> = self.projects_as_listed().into_iter().enumerate().map(|(i, p)| (p, i)).collect();
         let mut tabs: Vec<(usize, usize, TabId)> = self
             .terminals
             .tabs

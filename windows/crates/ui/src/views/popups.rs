@@ -7,7 +7,7 @@ use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
-use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, SettingsSection, TerminalCursor};
+use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1242,6 +1242,23 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 let current = usize::from(app.settings.project_tabs);
                 if let Some(i) = segmented(ui, Id::new("set-project-tabs"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
                     app.set_project_tabs(i == 1);
+                }
+
+                // As dragged, or the one changed last first, which is read again on coming back to DiffCode (#142).
+                let r = row(ui, &mut y, &l("Order projects by", "项目排序"));
+                let titles: Vec<String> = ProjectOrder::ALL.iter().map(|o| o.title()).collect();
+                let current = ProjectOrder::ALL.iter().position(|o| *o == app.settings.project_order).unwrap_or(0);
+                if let Some(i) = segmented(ui, Id::new("set-project-order"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.set_project_order(ProjectOrder::ALL[i]);
+                }
+                if app.settings.project_order == ProjectOrder::Recent {
+                    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                    let note = l(
+                        "Counts edits not committed yet · sorted again when you come back to DiffCode",
+                        "包括还没提交的修改 · 切回 DiffCode 时重新排序",
+                    );
+                    ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                    y += t.s(28.0);
                 }
 
                 // How deep a folder added is searched for repositories (D#101).

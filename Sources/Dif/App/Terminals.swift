@@ -1064,7 +1064,7 @@ final class TerminalManager {
     /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
     /// they were opened.
     var tabs: [TerminalTab] {
-        let order = Dictionary((store?.projects ?? []).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let order = Dictionary((store?.projectsAsListed ?? []).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         return openTabs.enumerated().sorted { a, b in
             let first = a.element.projectID.flatMap { order[$0] } ?? Int.max
             let second = b.element.projectID.flatMap { order[$0] } ?? Int.max

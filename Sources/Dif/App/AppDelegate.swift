@@ -328,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         stores.forEach { $0.visibilityChanged() }
+        stores.forEach { $0.reorderProjects(after: 0.3, within: 2) }
         CommandNotifier.shared.clear()
         CommandNotifier.shared.refresh()
         // A theme file edited meanwhile shows its new colours; one added to the folder is listed.

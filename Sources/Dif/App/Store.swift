@@ -56,6 +56,11 @@ final class AppStore {
     /// The top-level projects and groups set aside below the divider as less used (#64), by path, in the order they
     /// were put there; and whether they are folded away under it.
     var setAsideProjects: [String] = []
+    /// When each project last changed, by its key, as the list goes by it when it is ordered so (#142): taken now and then
+    /// from the projects themselves (`takeProjectChanges`).
+    var projectChanges: [String: TimeInterval] = [:]
+    @ObservationIgnored var reorderTask: Task<Void, Never>?
+    @ObservationIgnored var reorderEnd = Date.distantPast
     var setAsideFolded = false
     /// What the projects are searched for; nil while there is no search field. In the store, so that typing in the list
     /// opens it (#132).
@@ -243,6 +248,7 @@ final class AppStore {
         }
         selectedProjectID = projects.first?.id
         projects.forEach { $0.refresh() }
+        reorderProjects(within: 5)
         syncViewer()
         for project in projects {
             Task { @MainActor in
@@ -277,6 +283,7 @@ final class AppStore {
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
         setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
         setAsideFolded = defaults.bool(forKey: "setAsideFolded")
+        projectChanges = defaults.dictionary(forKey: "projectChanges") as? [String: TimeInterval] ?? [:]
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if let last, !projects.contains(where: { $0.key == last }) { awaitedSelection = last }
@@ -285,6 +292,7 @@ final class AppStore {
         let selected = selectedProjectID
         projects.filter { $0.id == selected }.forEach { $0.refresh() }
         projects.filter { $0.id != selected }.forEach { $0.refresh() }
+        reorderProjects(within: 5)
         syncViewer()
     }
 
@@ -296,6 +304,7 @@ final class AppStore {
         projects.forEach { $0.stopWatching() }
         memoryTimer?.invalidate()
         memoryTimer = nil
+        reorderTask?.cancel()
         autoFetcher.stop()
         toastWork?.cancel()
     }
@@ -688,7 +697,7 @@ final class AppStore {
     /// The sidebar's rows: a repository inside another one listed sits under it, a work tree under its repository.
     var projectRows: [ProjectTree.Row] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, collapsed: collapsedProjects)
+        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, collapsed: collapsedProjects, order: projectReadingOrder)
     }
 
     /// The sidebar's lines: the rows, with the groups of plain folders among them.
@@ -720,7 +729,8 @@ final class AppStore {
     /// The sidebar's rows while searching: the projects `found`, and those above them.
     func projectRows(matching found: Set<Int>, collapsed: Set<String> = []) -> [ProjectTree.Row] {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
-        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, matching: { found.contains($0) }, collapsed: collapsed)
+        return ProjectTree.rows(paths: projects.map(\.key), owners: owners, matching: { found.contains($0) }, collapsed: collapsed,
+                                order: projectReadingOrder)
     }
 
     /// The sidebar's lines while searching: the projects `found`, those above them, and their groups; folded as the
@@ -992,8 +1002,9 @@ final class AppStore {
 
     func selectProject(offset: Int) {
         guard !projects.isEmpty else { return }
-        let index = projects.firstIndex { $0.id == selectedProjectID } ?? 0
-        select(projects[(index + offset + projects.count) % projects.count])
+        let listed = projectsAsListed
+        let index = listed.firstIndex { $0.id == selectedProjectID } ?? 0
+        select(listed[(index + offset + listed.count) % listed.count])
     }
 
     func refreshCurrent() {

@@ -38,18 +38,46 @@ pub fn parents(keys: &[String], owners: &[Option<usize>]) -> Vec<Option<usize>> 
 /// The rows to show, top to bottom: each project followed by its work trees and then the repositories inside it.
 /// What is inside a collapsed project is left out.
 pub fn rows(keys: &[String], owners: &[Option<usize>], collapsed: &[String]) -> Vec<Row> {
-    rows_kept(keys, owners, &parents(keys, owners), collapsed, &vec![true; keys.len()])
+    rows_in(keys, owners, collapsed, None)
+}
+
+/// As `rows`; `order`: the indices in the order to list them at each level, instead of the list's own (#142).
+pub fn rows_in(keys: &[String], owners: &[Option<usize>], collapsed: &[String], order: Option<&[usize]>) -> Vec<Row> {
+    rows_kept(keys, owners, &parents(keys, owners), collapsed, &vec![true; keys.len()], order)
+}
+
+/// The order in which `rows_in` lists projects by their last change: the newest first, a repository or a group being as new
+/// as the newest thing inside it. `changed`: seconds since 1970, None for one that has not been looked at yet; at the top
+/// level that is one just added, which goes first. Ties keep the list's own order.
+pub fn recent_order(changed: &[Option<f64>], parents: &[Option<usize>]) -> Vec<usize> {
+    let own: Vec<f64> = (0..parents.len()).map(|i| changed[i].unwrap_or(if parents[i].is_none() { f64::INFINITY } else { 0.0 })).collect();
+    let mut latest = own.clone();
+    for (i, time) in own.iter().enumerate() {
+        for up in ancestors(i, parents) {
+            latest[up] = latest[up].max(*time);
+        }
+    }
+    let mut order: Vec<usize> = (0..parents.len()).collect();
+    order.sort_by(|a, b| latest[*b].total_cmp(&latest[*a]));
+    order
 }
 
 /// The rows of the projects `kept` leaves, each under the nearest of its parents, which must be kept too. A row has
 /// children when a kept project is inside it.
-fn rows_kept(keys: &[String], owners: &[Option<usize>], parents: &[Option<usize>], collapsed: &[String], kept: &[bool]) -> Vec<Row> {
-    type Ctx<'a> = (&'a [String], &'a [Option<usize>], &'a [Option<usize>], &'a [String], &'a [bool]);
+fn rows_kept(
+    keys: &[String],
+    owners: &[Option<usize>],
+    parents: &[Option<usize>],
+    collapsed: &[String],
+    kept: &[bool],
+    order: Option<&[usize]>,
+) -> Vec<Row> {
+    type Ctx<'a> = (&'a [String], &'a [Option<usize>], &'a [Option<usize>], &'a [String], &'a [usize]);
     fn add(index: usize, depth: usize, ctx: Ctx, rows: &mut Vec<Row>) {
-        let (keys, parents, owners, collapsed, kept) = ctx;
+        let (keys, parents, owners, collapsed, listed) = ctx;
         // A repository's own work trees first, then the repositories inside it; each kind in the list's order.
         let is_worktree = |i: &usize| owners.get(*i).copied().flatten().is_some();
-        let inside: Vec<usize> = (0..keys.len()).filter(|i| kept[*i] && parents[*i] == Some(index)).collect();
+        let inside: Vec<usize> = listed.iter().copied().filter(|i| parents[*i] == Some(index)).collect();
         let children: Vec<usize> =
             inside.iter().copied().filter(|i| is_worktree(i)).chain(inside.iter().copied().filter(|i| !is_worktree(i))).collect();
         rows.push(Row { index, depth, has_children: !children.is_empty(), parent: parents[index] });
@@ -60,9 +88,11 @@ fn rows_kept(keys: &[String], owners: &[Option<usize>], parents: &[Option<usize>
             add(child, depth + 1, ctx, rows);
         }
     }
+    let own: Vec<usize> = (0..keys.len()).collect();
+    let listed: Vec<usize> = order.unwrap_or(&own).iter().copied().filter(|i| kept[*i]).collect();
     let mut rows = Vec::new();
-    for root in (0..keys.len()).filter(|i| kept[*i] && parents[*i].is_none()) {
-        add(root, 0, (keys, parents, owners, collapsed, kept), &mut rows);
+    for root in listed.iter().copied().filter(|i| parents[*i].is_none()) {
+        add(root, 0, (keys, parents, owners, collapsed, &listed), &mut rows);
     }
     rows
 }
@@ -70,7 +100,13 @@ fn rows_kept(keys: &[String], owners: &[Option<usize>], parents: &[Option<usize>
 /// The rows a search leaves: the projects `found` picks, each with the projects above it so that it shows in its
 /// place. What the list has folded is open meanwhile (#132): `collapsed` is what was folded during the search, and a
 /// row has an arrow when a project found, or one above a project found, is inside it.
-pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(usize) -> bool, collapsed: &[String]) -> Vec<Row> {
+pub fn rows_matching(
+    keys: &[String],
+    owners: &[Option<usize>],
+    found: impl Fn(usize) -> bool,
+    collapsed: &[String],
+    order: Option<&[usize]>,
+) -> Vec<Row> {
     let parents = parents(keys, owners);
     let mut kept = vec![false; keys.len()];
     for i in (0..keys.len()).filter(|i| found(*i)) {
@@ -79,7 +115,7 @@ pub fn rows_matching(keys: &[String], owners: &[Option<usize>], found: impl Fn(u
             kept[up] = true;
         }
     }
-    rows_kept(keys, owners, &parents, collapsed, &kept)
+    rows_kept(keys, owners, &parents, collapsed, &kept, order)
 }
 
 /// The keys of the lines that can fold (#132): the groups (by `groups`), and the projects with others under them.
@@ -256,9 +292,9 @@ mod tests {
     #[test]
     fn a_search_shows_what_it_finds_in_its_place() {
         let keys = keys();
-        let shown: Vec<(usize, usize)> = rows_matching(&keys, &[], |i| i == 4 || i == 5, &[]).iter().map(|r| (r.index, r.depth)).collect();
+        let shown: Vec<(usize, usize)> = rows_matching(&keys, &[], |i| i == 4 || i == 5, &[], None).iter().map(|r| (r.index, r.depth)).collect();
         assert_eq!(shown, vec![(0, 0), (2, 1), (4, 2), (5, 0)]);
-        assert!(rows_matching(&keys, &[], |_| false, &[]).is_empty());
+        assert!(rows_matching(&keys, &[], |_| false, &[], None).is_empty());
     }
 
     /// The arrows stay while searching (#132), for what is still under a row: a project found with nothing found
@@ -268,7 +304,7 @@ mod tests {
         let keys = keys();
         let shown = |found: &[usize], collapsed: &[usize]| -> Vec<(usize, usize, bool)> {
             let collapsed: Vec<String> = collapsed.iter().map(|i| keys[*i].clone()).collect();
-            rows_matching(&keys, &[], |i| found.contains(&i), &collapsed).iter().map(|r| (r.index, r.depth, r.has_children)).collect()
+            rows_matching(&keys, &[], |i| found.contains(&i), &collapsed, None).iter().map(|r| (r.index, r.depth, r.has_children)).collect()
         };
         assert_eq!(shown(&[4, 5], &[]), vec![(0, 0, true), (2, 1, true), (4, 2, false), (5, 0, false)]);
         assert_eq!(shown(&[4, 5], &[2]), vec![(0, 0, true), (2, 1, true), (5, 0, false)]);
