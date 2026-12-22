@@ -18,8 +18,9 @@ use crate::geom::Point;
 pub const ARGUMENT: &str = "--compare-text";
 
 /// The commands that do something in the window; the rest are for projects and stay out of its way.
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 23] = [
     "file.compareText",
+    "file.compareFolders",
     "app.settings",
     "view.whitespace",
     "view.wrap",
@@ -248,9 +249,14 @@ impl App {
         self.viewer.compares_texts()
     }
 
-    /// The window with the project list: not a folder's (#27), nor one comparing two texts.
+    /// Two texts or two folders (#146) beside each other: no projects, no terminals.
+    pub fn is_comparison_window(&self) -> bool {
+        self.compares_texts() || self.folders.is_some()
+    }
+
+    /// The window with the project list: not a folder's (#27), nor one comparing two things.
     pub fn is_main_window(&self) -> bool {
-        self.single.is_none() && !self.compares_texts()
+        self.single.is_none() && !self.is_comparison_window()
     }
 
     pub(super) fn start_text_comparison(&mut self) {

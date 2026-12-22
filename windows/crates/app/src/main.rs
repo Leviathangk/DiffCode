@@ -846,6 +846,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if args.iter().any(|a| a == "--compare-text") {
         app.open_text_comparison();
     }
+    // Two folders (#146): `--compare-folders <left> <right>`.
+    if let Some(at) = args.iter().position(|a| a == "--compare-folders") {
+        app.open_folder_comparison(args[at + 1..].iter().take_while(|a| !a.starts_with('-')).take(2).map(PathBuf::from).collect());
+    }
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
     let platform = std::cell::RefCell::new(Harness(
@@ -1177,7 +1181,7 @@ fn main() {
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
-    let (mut single, mut handed, mut texts) = (None, None, false);
+    let (mut single, mut handed, mut texts, mut folders) = (None, None, false, None);
     let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
@@ -1192,7 +1196,11 @@ fn main() {
         // Every one of them its own: no lock to take, and none to come forward (#135).
         Launch::Texts => {
             texts = true;
-            win::text_window()
+            win::comparison_window()
+        }
+        Launch::Folders(named) => {
+            folders = Some(named);
+            win::comparison_window()
         }
     };
     let _ = std::fs::create_dir_all(&dir);
@@ -1207,6 +1215,9 @@ fn main() {
     }
     if texts {
         app.open_text_comparison();
+    }
+    if let Some(named) = folders {
+        app.open_folder_comparison(named);
     }
     // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
     if let Some(folder) = handed {
@@ -1250,18 +1261,28 @@ fn main() {
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
-    let (single, handed, texts, instance) = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
+    let (mut single, mut handed, mut texts, mut folders) = (None, None, false, None);
+    let instance = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
         Launch::Single(repository) => {
             let name = format!("folder-{:016x}", repository.key());
             let Some(instance) = Instance::take(&name, relaunch, &Message::new(None)) else { return };
-            (Some(repository), None, false, Some(instance))
+            single = Some(repository);
+            Some(instance)
         }
         Launch::Main(folder) => {
             let Some(instance) = Instance::take("main", relaunch, &Message::new(folder.clone())) else { return };
-            (None, folder, false, Some(instance))
+            handed = folder;
+            Some(instance)
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
-        Launch::Texts => (None, None, true, None),
+        Launch::Texts => {
+            texts = true;
+            None
+        }
+        Launch::Folders(named) => {
+            folders = Some(named);
+            None
+        }
     };
     let _ = std::fs::create_dir_all(&dir);
     let settings = Settings::load(&dir.join("settings.ini"));
@@ -1274,6 +1295,9 @@ fn main() {
     }
     if texts {
         app.open_text_comparison();
+    }
+    if let Some(named) = folders {
+        app.open_folder_comparison(named);
     }
     // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
     if let Some(folder) = handed {

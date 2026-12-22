@@ -248,6 +248,7 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         // Not Ctrl+Alt+N, which types ń in Polish and ñ in US International (AltGr is Ctrl+Alt).
         Command::new("file.compareText", l("Compare Text…", "比较文本…"), Icon::ArrowSwap, File, |a| a.present_text_comparison())
             .key(Char('d'), CTRL_SHIFT),
+        Command::new("file.compareFolders", l("Compare Folders…", "比较文件夹…"), Icon::Folder, File, |a| a.present_folder_comparison()),
         Command::new("git.refresh", l("Refresh", "刷新"), Icon::ArrowClockwise, File, |a| a.refresh_current())
             .key(Char('y'), CTRL_ALT)
             .also(F(5), NONE),
@@ -545,7 +546,11 @@ fn terminal_keeps(key: Key, mods: Modifiers) -> bool {
 
 /// Whether a command is for this window: one comparing two texts (#135) has no project for most to act on.
 pub fn belongs(app: &App, id: &str) -> bool {
-    !app.compares_texts() || super::text_comparison::COMMANDS.contains(&id)
+    let compares = super::text_comparison::COMMANDS.contains(&id);
+    match app.folders {
+        Some(_) => compares || super::folder_comparison::COMMANDS.contains(&id),
+        None => compares || !app.compares_texts(),
+    }
 }
 
 /// Whether a command can run now; while it can't, its keys go on to the view with the keyboard.
@@ -629,7 +634,7 @@ pub fn handle_shortcuts(app: &mut App, ui: &mut Ui) {
                 return;
             }
             ui.consume();
-            if app.compares_texts() {
+            if app.is_comparison_window() {
                 return;
             }
             app.undo_in_context();

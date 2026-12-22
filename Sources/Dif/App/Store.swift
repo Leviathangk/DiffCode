@@ -30,8 +30,12 @@ final class AppStore {
     let single: SingleRepository?
     /// This window compares two texts of the user's own (#135): it has no projects.
     let comparesTexts: Bool
-    /// The window with the user's project list, which alone saves it: not one folder's, nor one comparing two texts.
-    var isMainWindow: Bool { single == nil && !comparesTexts }
+    /// This window compares two folders (#146), and has no projects either; nil for every other.
+    let folders: FolderComparisonModel?
+    /// Two texts or two folders beside each other: no projects, no terminals.
+    var isComparisonWindow: Bool { comparesTexts || folders != nil }
+    /// The window with the user's project list, which alone saves it: not one folder's, nor one comparing things.
+    var isMainWindow: Bool { single == nil && !isComparisonWindow }
     let settings = Settings.shared
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
@@ -157,9 +161,10 @@ final class AppStore {
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
 
-    init(single: SingleRepository? = nil, comparesTexts: Bool = false) {
+    init(single: SingleRepository? = nil, comparesTexts: Bool = false, comparesFolders: Bool = false) {
         self.single = single
         self.comparesTexts = comparesTexts
+        folders = comparesFolders ? FolderComparisonModel() : nil
         Git.proxy = settings.networkProxy
         viewer.settings = settings
         viewer.onExit = { [weak self] in
@@ -221,6 +226,7 @@ final class AppStore {
         gitMissing = !Git.isAvailable
         // Two texts (#135): no projects, no terminals, nothing to fetch.
         guard !comparesTexts else { return viewer.compareTexts() }
+        guard folders == nil else { return }
         if let single {
             bootstrapSingle(single)
         } else {
@@ -299,6 +305,7 @@ final class AppStore {
     /// The window of one folder is closing: what it typed goes to the files, its terminals end, and nothing of it
     /// keeps watching or ticking.
     func closeDown() {
+        stopComparingFolders()
         _ = viewer.saveEdits()
         terminals.terminateAll()
         projects.forEach { $0.stopWatching() }
@@ -312,7 +319,7 @@ final class AppStore {
     /// The app came to the front or went to the back, or the window was covered or uncovered. Periodic work runs
     /// only while it can be seen, so an idle DiffCode in the background never wakes up.
     func visibilityChanged() {
-        guard !comparesTexts else { return }
+        guard !isComparisonWindow else { return }
         let visible = isWindowVisible
         // The memory readout: live while DiffCode is in front, one last reading when it goes to the back.
         if visible, NSApp.isActive {
@@ -1008,6 +1015,7 @@ final class AppStore {
     }
 
     func refreshCurrent() {
+        if folders != nil { return compareFolders() }
         if let folder = groupInView {
             refreshGroup(folder)
             return
@@ -1351,11 +1359,12 @@ final class AppStore {
     }
 
     /// The path of the file Next (1) or Previous (-1) File would show, for a hint before moving; nil at either end.
-    func peekFile(_ delta: Int) -> String? { fileStepTarget(delta)?.path }
+    func peekFile(_ delta: Int) -> String? { folders != nil ? folderStepTarget(delta)?.path : fileStepTarget(delta)?.path }
 
     /// Moves to the next/previous file in the active list. Returns false at either end.
     @discardableResult
     func stepFile(_ delta: Int) -> Bool {
+        if folders != nil { return stepFolderFile(delta) }
         guard let project = currentProject, let target = fileStepTarget(delta) else { return false }
         project.followsList = true
         switch target {
@@ -1625,8 +1634,8 @@ final class AppStore {
     }
 
     func showQuickOpen(_ scope: QuickOpenModel.Scope) {
-        // The window of two texts has commands to find, and no files.
-        if comparesTexts, scope != .actions { return }
+        // The window of two texts, or two folders, has commands to find, and no files of a project's.
+        if isComparisonWindow, scope != .actions { return }
         guard currentProject != nil || scope == .actions else {
             presentAddProject()
             return
@@ -1729,6 +1738,7 @@ final class AppStore {
 
     func viewerContextMenu() -> NSMenu? {
         if comparesTexts { return textContextMenu() }
+        if folders != nil { return folderViewerMenu() }
         guard viewer.request != nil else { return nil }
         // The Annotate column has a menu of its own (#119).
         if let canvas = viewer.container?.canvas, canvas.contextInAnnotations, canvas.annotations != nil {

@@ -675,6 +675,9 @@ struct DiffRequest: Equatable {
         case file
         /// A file as commit `hash` has it, on its own as a plain file shows (#119); never edited.
         case revision(hash: String)
+        /// The file of that path in the folder `left` against the one in `root` (#146), both as they are on disk;
+        /// never edited.
+        case folders(left: URL)
     }
 
     var root: URL
@@ -735,6 +738,13 @@ enum DiffLoader {
 
     private static func readWorktree(_ root: URL, _ path: String) async -> Data? {
         await HostFiles.read(root.appendingPathComponent(path))
+    }
+
+    /// A file in a folder being compared (#146); of a link, where it leads, as git keeps one.
+    private static func readOrLink(_ folder: URL, _ path: String) -> Data? {
+        let file = folder.appendingPathComponent(path).path
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: file) { return Data(target.utf8) }
+        return try? Data(contentsOf: URL(fileURLWithPath: file), options: .mappedIfSafe)
     }
 
     private static func build(_ request: DiffRequest) async -> DiffDocument {
@@ -820,6 +830,14 @@ enum DiffLoader {
             newData = await new
             leftTitle = parent.map { String($0.prefix(7)) } ?? L("Empty", "空")
             rightTitle = String(hash.prefix(7))
+
+        case .folders(let left):
+            let missing = L("Not in this folder", "这个文件夹里没有")
+            if request.kind != .added { oldData = readOrLink(left, request.path) }
+            if request.kind != .deleted { newData = readOrLink(root, request.path) }
+            let names = FolderComparison.names(left.path, root.path)
+            leftTitle = request.kind == .added ? missing : names.0
+            rightTitle = request.kind == .deleted ? missing : names.1
         }
 
         func finish(_ doc: DiffDocument) -> DiffDocument {

@@ -44,6 +44,8 @@ extension ViewerModel {
         case .commit(let hash, _):
             if request.kind == .deleted { return nil }
             return (request.path, hash)
+        case .folders:
+            return nil
         case .revision(let hash):
             return (request.path, hash)
         case .staged:

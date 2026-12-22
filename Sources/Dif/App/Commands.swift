@@ -178,6 +178,10 @@ extension AppStore {
             // Two texts pasted or typed, in a window of their own (#135).
             AppCommand(id: "file.compareText", title: L("Compare Text…", "比较文本…"), symbol: "arrow.left.arrow.right", group: .file,
                        key: "n", modifiers: [.command, .option]) { [weak self] in self?.presentTextComparison() },
+            // Two folders, file by file, in a window of their own (#146).
+            AppCommand(id: "file.compareFolders", title: L("Compare Folders…", "比较文件夹…"), symbol: "folder", group: .file) { [weak self] in
+                self?.presentFolderComparison()
+            },
             AppCommand(id: "git.refresh", title: L("Refresh", "刷新"), symbol: "arrow.clockwise", group: .file,
                        key: "r", modifiers: .command) { [weak self] in self?.refreshCurrent() },
             // The name the project on screen goes by in DiffCode (#127); its folder keeps its own.

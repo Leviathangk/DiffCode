@@ -5,16 +5,19 @@ import AppKit
 extension AppStore {
     /// The commands that do something in the window; the rest are for projects and stay out of its way.
     static let textComparisonCommands: Set<String> = [
-        "file.compareText", "view.whitespace", "view.wrap", "view.minimap", "view.fold", "view.foldBlock", "view.unfoldBlock",
+        "file.compareText", "file.compareFolders", "view.whitespace", "view.wrap", "view.minimap", "view.fold", "view.foldBlock", "view.unfoldBlock",
         "view.foldAll", "view.unfoldAll", "view.fontUp", "view.fontDown", "view.uiFontUp", "view.uiFontDown", "view.theme",
         "nav.action", "nav.line", "nav.nextDiff", "nav.prevDiff",
     ]
 
     /// Whether a command does something in this window.
-    func offers(_ command: String) -> Bool { !comparesTexts || Self.textComparisonCommands.contains(command) }
+    func offers(_ command: String) -> Bool {
+        if folders != nil { return Self.folderComparisonCommands.contains(command) }
+        return !comparesTexts || Self.textComparisonCommands.contains(command)
+    }
 
     /// The commands of this window, for Find Action.
-    var offeredCommands: [AppCommand] { comparesTexts ? commands.filter { offers($0.id) } : commands + scriptCommands }
+    var offeredCommands: [AppCommand] { isComparisonWindow ? commands.filter { offers($0.id) } : commands + scriptCommands }
 
     /// File ▸ Compare Text…: two texts of the user's own compared, in a new window.
     func presentTextComparison() {

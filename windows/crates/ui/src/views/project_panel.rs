@@ -190,6 +190,23 @@ pub(super) fn draw_change_row(
     tick: Option<(Inclusion, bool)>,
     clicks: &mut RowClicks,
 ) {
+    draw_file_row(ui, list, row, index, rect, show_directory, tick, false, clicks);
+}
+
+/// `between_folders`: two folders compared (#146), where a file only one of them has was not deleted or added, and its
+/// group says where it is.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_file_row(
+    ui: &mut Ui,
+    list: Id,
+    row: &ChangeRow,
+    index: usize,
+    rect: Rect,
+    show_directory: bool,
+    tick: Option<(Inclusion, bool)>,
+    between_folders: bool,
+    clicks: &mut RowClicks,
+) {
     let t = ui.theme;
     // Ticking files to commit, not staging them.
     let ticking = matches!(tick, Some((_, false)));
@@ -280,15 +297,17 @@ pub(super) fn draw_change_row(
             components::file_icon(ui, Rect::new(x, rect.y, t.s(17.0), rect.h), &change.path, 12.0);
             x += t.s(17.0) + gap;
             // The end of the row: the counts and the status letter.
-            let letter_w = t.s(14.0);
-            ui.label_with(Rect::new(right - letter_w, rect.y, letter_w, rect.h), change.kind.letter(), t.font_w(10.5, Weight::Bold), t.status(Some(change.kind)), Align::Center, Overflow::Clip);
+            let letter_w = if between_folders { 0.0 } else { t.s(14.0) };
+            if !between_folders {
+                ui.label_with(Rect::new(right - letter_w, rect.y, letter_w, rect.h), change.kind.letter(), t.font_w(10.5, Weight::Bold), t.status(Some(change.kind)), Align::Center, Overflow::Clip);
+            }
             let stats = components::stat_badge(ui, right - letter_w - t.s(4.0), cy, change.additions, change.deletions, 10.5);
             let end = stats - gap;
             let font = t.font(12.5);
             let name = change.name();
             let w = ui.text_width(name, font).ceil().min((end - x).max(0.0));
             let layout = ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), name, font, t.status(Some(change.kind)), Align::Left, Overflow::EllipsisMiddle);
-            if change.kind == ChangeKind::Deleted {
+            if change.kind == ChangeKind::Deleted && !between_folders {
                 ui.hline(x, cy, layout.size().w, t.status(Some(ChangeKind::Deleted)).alpha(0.7));
             }
             x += w + gap;
@@ -428,7 +447,7 @@ pub(super) fn index_share_tip(share: IndexShare) -> String {
 }
 
 /// ← collapses (or moves to the parent row), → expands, Enter opens; shared by the lists of changed files.
-fn tree_key(key: Key, row: Option<&ChangeRow>, rows: &[ChangeRow], collapsed: &mut HashSet<String>) -> Option<TreeKey> {
+pub(super) fn tree_key(key: Key, row: Option<&ChangeRow>, rows: &[ChangeRow], collapsed: &mut HashSet<String>) -> Option<TreeKey> {
     match key {
         Key::Left => {
             let row = row?;
@@ -460,13 +479,13 @@ fn tree_key(key: Key, row: Option<&ChangeRow>, rows: &[ChangeRow], collapsed: &m
     }
 }
 
-enum TreeKey {
+pub(super) enum TreeKey {
     Handled,
     Select(String),
     Open,
 }
 
-fn toggle_collapsed(collapsed: &mut HashSet<String>, row: &ChangeRow) {
+pub(super) fn toggle_collapsed(collapsed: &mut HashSet<String>, row: &ChangeRow) {
     if row.file().is_some() {
         return;
     }

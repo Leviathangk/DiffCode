@@ -47,6 +47,7 @@ pub mod stash_actions;
 pub mod staging_actions;
 pub mod worktrees;
 pub mod terminal;
+pub mod folder_comparison;
 pub mod text_comparison;
 pub mod themes;
 pub mod update;
@@ -261,6 +262,8 @@ pub enum PlatformRequest {
     NewWindow(PathBuf),
     /// Two texts to compare, in a window of their own (#135).
     NewTextComparison,
+    /// A window that compares two folders (#146).
+    NewFolderComparison,
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -349,6 +352,8 @@ pub struct App {
     pub tree_drag: Option<file_tree::TreeDrag>,
     /// The projects as tabs along the top (#64): the row's state.
     pub tabs: project_tabs::TabsState,
+    /// This window compares two folders (#146), and has no projects; None for every other.
+    pub folders: Option<folder_comparison::Folders>,
     /// The row of files open above the viewer (#120).
     pub viewer_strip: viewer_tabs::StripState,
     /// The height of that row this frame (0 without it).
@@ -502,6 +507,7 @@ impl App {
             focus_request: None,
             tree_drag: None,
             tabs: Default::default(),
+            folders: None,
             viewer_strip: Default::default(),
             tabs_height: 0.0,
             focus: None,
@@ -606,6 +612,10 @@ impl App {
         if self.compares_texts() {
             // Two texts and nothing else: no projects, terminals or update checks.
             self.start_text_comparison();
+            return;
+        }
+        if self.folders.is_some() {
+            self.start_folder_comparison();
             return;
         }
         // A window of one folder lists its repositories alone, and none of the project list; no more of them than a
@@ -1833,6 +1843,9 @@ impl App {
     }
 
     pub fn refresh_current(&mut self) {
+        if self.folders.is_some() {
+            return self.compare_folders();
+        }
         if let Some(folder) = self.group_in_view() {
             self.refresh_group_changes(&folder);
             return;
@@ -2259,6 +2272,9 @@ impl App {
 
     /// The path of the file Next (1) or Previous (-1) File would show, for a hint before moving; None at either end.
     pub fn peek_file(&self, delta: i32) -> Option<String> {
+        if self.folders.is_some() {
+            return self.folder_step_target(delta).map(|c| c.path);
+        }
         self.file_step_target(delta).map(|step| match step {
             FileStep::Group(_, change) | FileStep::Compare(change) | FileStep::Changes(change) | FileStep::Log(change) => change.path,
             FileStep::Tree { path, .. } => path,
@@ -2267,6 +2283,9 @@ impl App {
 
     /// Moves to the next/previous file in the active list. Returns false at either end.
     pub fn step_file(&mut self, delta: i32) -> bool {
+        if self.folders.is_some() {
+            return self.step_folder_file(delta);
+        }
         let (Some(id), Some(target)) = (self.selected, self.file_step_target(delta)) else { return false };
         if let Some(p) = self.project_mut(id) {
             p.follows_list = true;
@@ -2535,6 +2554,8 @@ impl App {
         self.settings.ignore_whitespace = !self.settings.ignore_whitespace;
         self.settings.save();
         self.viewer.set_ignore_whitespace(self.settings.ignore_whitespace);
+        // White space counts in which files differ, too.
+        self.compare_folders();
     }
 
     pub fn toggle_sidebar(&mut self) {
@@ -2910,6 +2931,9 @@ impl App {
         if self.compares_texts() {
             return self.text_context_menu();
         }
+        if self.folders.is_some() {
+            return self.folder_viewer_menu();
+        }
         if self.viewer.request.is_none() {
             return Vec::new();
         }
@@ -3194,6 +3218,10 @@ impl Program for App {
             if self.compares_texts() {
                 self.drop_texts(std::mem::take(&mut paths), ui.mouse());
             }
+            if self.folders.is_some() {
+                let side = folder_comparison::side_at(ui.bounds(), ui.mouse());
+                self.drop_folders(std::mem::take(&mut paths), side);
+            }
             // Dropped on a terminal: typed in as quoted paths. Pictures dropped on a Markdown page: shown there (#42).
             // Anywhere else: added as projects.
             let mouse = ui.mouse();
@@ -3295,6 +3323,7 @@ impl Program for App {
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),
                 PlatformRequest::NewTextComparison => platform.open_text_comparison(),
+                PlatformRequest::NewFolderComparison => platform.open_folder_comparison(),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
@@ -3313,6 +3342,10 @@ impl Program for App {
         }
         if self.compares_texts() {
             platform.set_title(&format!("{} — DiffCode", l("Compare Text", "比较文本")));
+            return;
+        }
+        if self.folders.is_some() {
+            platform.set_title(&format!("{} — DiffCode", l("Compare Folders", "比较文件夹")));
             return;
         }
         let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
@@ -3403,7 +3436,7 @@ impl App {
     /// The language picked differs from the one the interface was started in.
     pub fn language_needs_restart(&self) -> bool {
         // Not one comparing two texts, which would be lost: the next such window is in it.
-        if self.compares_texts() {
+        if self.is_comparison_window() {
             return false;
         }
         self.settings.language.is_chinese(self.system_chinese) != crate::core::lang::is_chinese()

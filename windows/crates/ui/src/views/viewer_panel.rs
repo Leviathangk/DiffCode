@@ -35,7 +35,7 @@ pub struct ImageCache {
 pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     // A file opened on its own shows with no project too, where the welcome would be.
     let id = app.selected;
-    if id.is_none() && !app.viewer.loose {
+    if id.is_none() && !app.viewer.loose && app.folders.is_none() {
         return;
     }
     let t = ui.theme;
@@ -77,6 +77,9 @@ fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
     // The canvas.
     let focused = ui.has_focus(ids::canvas());
+    if app.viewer.request.is_none() && app.folders.is_some() {
+        return;
+    }
     if app.viewer.request.is_none() {
         empty_state(app, ui, id, area);
         return;
@@ -295,7 +298,9 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         let shows_code = markdown != Some(MarkdownMode::Rendered);
         let kept = if markdown.is_some() { 4.0 } else { 0.0 };
         let fits = |right: f32, count: f32| fits(right, count + kept);
-        if is_text && shows_code && fits(right, 1.0) {
+        // Two folders (#146) are in no history to blame, and their list has a file picked while it has any.
+        let folders = app.folders.is_some();
+        if is_text && shows_code && !folders && fits(right, 1.0) {
             let annotating = app.viewer.annotating;
             let available = annotating || app.viewer.can_annotate();
             let r = next(&mut right);
@@ -367,7 +372,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
             }
         }
         // Closes the file on screen (#87), as the terminal's ✕ closes its tab; with tabs, their own ✕ do.
-        if tabbed.is_none() && fits(right, 1.0) {
+        if tabbed.is_none() && !folders && fits(right, 1.0) {
             let r = next(&mut right);
             let hover = ui.interact(Id::new("viewer-close"), r);
             if hover.hovered {

@@ -165,7 +165,7 @@ final class ViewerModel: CodeCanvasDelegate {
         guard let request, request.kind != .deleted, !isStandalone, canRunFiles?(request.root) == true else { return nil }
         switch request.source {
         case .worktree, .file: return request.path
-        case .staged, .commit, .revision: return nil
+        case .staged, .commit, .revision, .folders: return nil
         }
     }
 

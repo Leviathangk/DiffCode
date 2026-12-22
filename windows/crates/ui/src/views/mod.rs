@@ -7,6 +7,7 @@ mod caption;
 pub mod components;
 mod dialog;
 mod file_tree;
+mod folder_comparison;
 mod git_graph;
 mod menu;
 mod popups;
@@ -74,6 +75,19 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     }
     // Or their pictures (#148): a column at the left edge, beside every panel.
     let rail = if app.uses_rail() { project_rail::width(ui) } else { 0.0 };
+    if app.folders.is_some() {
+        // Two folders, and nothing of a project's (#146).
+        folder_comparison::folder_comparison(app, &mut vs, ui, platform, bounds);
+        popups::popups(app, &mut vs, ui, platform);
+        menu::menu(app, ui);
+        if caption {
+            caption::caption_buttons(app, ui, platform);
+        }
+        toast(app, ui);
+        vs.end_frame();
+        app.views = vs;
+        return;
+    }
     let content = Rect::new(bounds.x + rail, bounds.y + app.tabs_height, (bounds.w - rail).max(0.0), (bounds.h - app.tabs_height).max(0.0));
     if tabs {
         project_tabs::tab_bar(app, &mut vs, ui, platform, Rect::new(bounds.x, bounds.y, bounds.w, app.tabs_height), caption_w);

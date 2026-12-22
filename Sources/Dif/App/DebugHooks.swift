@@ -273,6 +273,24 @@ enum DebugHooks {
         case "comparetext":
             // File ▸ Compare Text… (#135); `inwindow:1` then takes later actions to its window.
             store.presentTextComparison()
+        case "comparefolders":
+            // "comparefolders:/a|/b": File ▸ Compare Folders… with both picked (#146); `inwindow:1` then takes later actions
+            // to its window. Without an argument the window stays empty.
+            let compared = (NSApp.delegate as? AppDelegate)?.openFolderComparison()
+            let picked = argument.split(separator: "|").map { URL(fileURLWithPath: String($0)) }
+            if picked.count > 0 { compared?.setComparedFolder(picked[0], .left) }
+            if picked.count > 1 { compared?.setComparedFolder(picked[1], .right) }
+        case "folderpick":
+            // "folderpick:path": the file's row, as a click on it.
+            store.folders?.selectedID = ChangeRow.fileID(argument)
+        case "folderignored": store.toggleIgnoredInFolders()
+        case "folderstate":
+            let folders = store.folders, outcome = folders?.outcome
+            FileHandle.standardError.write(Data("""
+                folders: comparing=\(folders?.isComparing ?? false) changes=\(outcome?.changes.count ?? -1) same=\(outcome?.same ?? -1) \
+                ignored=\(outcome?.ignored ?? -1) picked=\(folders?.selectedID ?? "-") hunks=\(store.viewer.hunkCount) \
+                titles=\(store.viewer.document?.leftTitle ?? "-")|\(store.viewer.document?.rightTitle ?? "-")\n
+                """.utf8))
         case "textload":
             // "textload:left|/path": a file dropped on that side.
             let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
@@ -2111,6 +2129,7 @@ enum DebugHooks {
         case .commit(let hash, let parent): source = "commit(\(hash.prefix(7))<-\(parent?.prefix(7) ?? "root"))"
         case .staged(let base): source = "staged(\(base.prefix(7)))"
         case .revision(let hash): source = "revision(\(hash.prefix(7)))"
+        case .folders(let left): source = "folders(\(left.lastPathComponent))"
         }
         let doc = store.viewer.document
         return "\(request.path) \(source) \(doc?.leftTitle ?? "")→\(doc?.rightTitle ?? "") hunks=\(store.viewer.hunkCount)"

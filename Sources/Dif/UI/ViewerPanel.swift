@@ -267,7 +267,7 @@ private struct ViewerHeader: View {
             if tabs == nil { Spacer(minLength: 8) }
             if viewer.request != nil {
                 // Closes the file on screen (#87), as the terminal's × closes its tab; with tabs, their own × do.
-                if tabs == nil {
+                if tabs == nil, store.folders == nil {
                     IconButton(symbol: "xmark", help: store.tip(L("Close File", "关闭文件"), "view.closeFile"), size: 11) {
                         store.closeViewerFile()
                     }
@@ -312,7 +312,7 @@ private struct ViewerHeader: View {
                         viewer.toggleWrap()
                     }
                 }
-                if viewer.isTextDocument, shed < .buttons, showsCode {
+                if viewer.isTextDocument, shed < .buttons, showsCode, store.folders == nil {
                     let available = viewer.annotating || viewer.canAnnotate
                     IconButton(symbol: "person.text.rectangle", help: L("Annotate with Git Blame", "逐行追溯 (Blame)：每行最后由谁在何时修改"),
                                isActive: viewer.annotating, size: 12.5) {
@@ -330,7 +330,7 @@ private struct ViewerHeader: View {
                     IconButton(symbol: "magnifyingglass", help: L("Find in File (⌘F)", "在文件中查找 (⌘F)"), isActive: viewer.findVisible) {
                         if viewer.findVisible { viewer.hideFind() } else { viewer.showFind() }
                     }
-                    Divider().frame(height: 14)
+                    if store.folders == nil { Divider().frame(height: 14) }
                 }
             }
             // What the window shows, and the floor plan it lies by (#43): here while the viewer shows.

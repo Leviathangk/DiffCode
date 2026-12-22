@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 use std::time::Instant;
 
+use crate::folder_comparison;
 use crate::git::{self, ChangeKind, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
 use crate::remote::ConflictBase;
@@ -1009,6 +1010,9 @@ pub enum Source {
     File,
     /// A file as commit `hash` has it, on its own as a plain file shows (#119); never edited.
     Revision { hash: String },
+    /// The file of that path in the folder `left` against the one in `root` (#146), both as they are on disk; never
+    /// edited.
+    Folders { left: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1214,6 +1218,16 @@ fn build(request: &DiffRequest) -> DiffDocument {
             });
             left_title = parent.as_ref().map(|p| p.chars().take(7).collect()).unwrap_or_else(|| l("Empty", "空"));
             right_title = hash.chars().take(7).collect();
+        }
+        Source::Folders { left } => {
+            let read = |folder: &Path, there: bool| if there { folder_comparison::read_or_link(folder, &request.path) } else { None };
+            let (on_left, on_right) = (request.kind != Some(ChangeKind::Added), request.kind != Some(ChangeKind::Deleted));
+            old_data = read(left, on_left);
+            new_data = read(root, on_right);
+            let names = folder_comparison::names(left, root);
+            let missing = || l("Not in this folder", "这个文件夹里没有");
+            left_title = if on_left { names.0 } else { missing() };
+            right_title = if on_right { names.1 } else { missing() };
         }
     }
 

@@ -29,7 +29,7 @@ impl TabContent {
                 TabContent::Live(request.path.clone())
             }
             Source::Staged { .. } => TabContent::Staged(request.path.clone()),
-            Source::Worktree { .. } | Source::Commit { .. } | Source::Revision { .. } => TabContent::Fixed(request.clone()),
+            Source::Worktree { .. } | Source::Commit { .. } | Source::Revision { .. } | Source::Folders { .. } => TabContent::Fixed(request.clone()),
         }
     }
 

@@ -130,9 +130,9 @@ pub fn single_window(key: u64, relaunch: bool) -> Option<Instance> {
     }
 }
 
-/// A window that compares two texts (#135): it needs no lock of its own, only the one the installer looks for, and is
-/// not taken for the main window.
-pub fn text_window() -> Instance {
+/// A window that compares two texts (#135) or two folders (#146): it needs no lock of its own, only the one the
+/// installer looks for, and is not taken for the main window.
+pub fn comparison_window() -> Instance {
     WINDOW_KEY.store(u64::MAX, Ordering::Relaxed);
     Instance(Vec::new()).running()
 }

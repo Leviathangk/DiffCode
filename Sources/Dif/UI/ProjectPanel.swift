@@ -844,6 +844,8 @@ struct ChangeRowView: View {
     /// The staging-area mode (#35): the tick stages and unstages.
     var staging = false
     var onToggleInclusion: () -> Void = {}
+    /// Two folders compared (#146): a file only one of them has was not deleted or added, and its group says where it is.
+    var isBetweenFolders = false
     var onToggle: () -> Void
 
     var body: some View {
@@ -883,7 +885,7 @@ struct ChangeRowView: View {
                 Text(change.name)
                     .font(.ui(size: 12.5))
                     .foregroundStyle(Color.status(change.kind))
-                    .strikethrough(change.kind == .deleted, color: Color.status(.deleted).opacity(0.7))
+                    .strikethrough(change.kind == .deleted && !isBetweenFolders, color: Color.status(.deleted).opacity(0.7))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
@@ -896,10 +898,12 @@ struct ChangeRowView: View {
                 }
                 Spacer(minLength: 4)
                 StatBadge(additions: change.additions, deletions: change.deletions, size: 10.5)
-                Text(change.kind.letter)
-                    .font(.ui(size: 10.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(Color.status(change.kind))
-                    .frame(width: UI.s(14))
+                if !isBetweenFolders {
+                    Text(change.kind.letter)
+                        .font(.ui(size: 10.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.status(change.kind))
+                        .frame(width: UI.s(14))
+                }
             }
         }
         .padding(.trailing, 14)

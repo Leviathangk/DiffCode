@@ -173,7 +173,7 @@ impl App {
 
     pub fn set_quick_open_scope(&mut self, scope: QuickOpenMode) {
         // With no project there are only actions to find.
-        if scope != self.quick_open.scope && !self.compares_texts() {
+        if scope != self.quick_open.scope && !self.is_comparison_window() {
             self.quick_open.scope = scope;
             self.update_quick_open();
         }

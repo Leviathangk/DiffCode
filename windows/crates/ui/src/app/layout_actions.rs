@@ -47,17 +47,17 @@ impl App {
 
     /// The part's header carries the switches: the viewer's, or with the viewer hidden, the top right one.
     pub fn hosts_switches(&self, region: Region) -> bool {
-        self.layout_shape().switches_host() == Some(region)
+        self.folders.is_none() && self.layout_shape().switches_host() == Some(region)
     }
 
     /// The part's top edge is the window's, so its header lies in the top bar's row.
     pub fn is_at_top(&self, region: Region) -> bool {
-        self.layout_shape().at_top(region)
+        self.folders.is_none() && self.layout_shape().at_top(region)
     }
 
     /// The part's header reaches the window's top right corner, where the caption buttons are.
     pub fn is_top_right(&self, region: Region) -> bool {
-        self.layout_shape().top_right() == Some(region)
+        self.folders.is_none() && self.layout_shape().top_right() == Some(region)
     }
 
     // MARK: Switching
@@ -208,7 +208,7 @@ impl App {
 
     /// A part with the keyboard was hidden: the keyboard goes to what shows, the viewer first.
     pub fn focus_after_hiding(&mut self) {
-        if self.compares_texts() {
+        if self.is_comparison_window() {
             self.focus_request = Some(ids::canvas());
             return;
         }

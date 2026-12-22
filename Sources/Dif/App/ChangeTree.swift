@@ -62,9 +62,22 @@ enum ChangeTree {
         let groups: [(String, String)] = staging
             ? [("staged", L("Staged", "已暂存")), ("changes", L("Unstaged", "未暂存")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
             : [("changes", L("Changes", "变更")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
+        return grouped(visible, groups, flat: flat, collapsed: collapsed, by: group(of:))
+    }
+
+    /// The rows of two folders compared (#146): what differs, then what only one of them has.
+    static func sideRows(changes: [FileChange], flat: Bool, collapsed: Set<String>, filter: String) -> [ChangeRow] {
+        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let visible = needle.isEmpty ? changes : changes.filter { $0.path.lowercased().contains(needle) }
+        let groups = [("differ", L("Different", "内容不同")), ("left", L("Only on the Left", "只在左侧")), ("right", L("Only on the Right", "只在右侧"))]
+        return grouped(visible, groups, flat: flat, collapsed: collapsed) { $0.kind == .deleted ? "left" : $0.kind == .added ? "right" : "differ" }
+    }
+
+    private static func grouped(_ visible: [FileChange], _ groups: [(String, String)], flat: Bool, collapsed: Set<String>,
+                                by group: (FileChange) -> String) -> [ChangeRow] {
         var rows: [ChangeRow] = []
         for (key, title) in groups {
-            let list = visible.filter { group(of: $0) == key }
+            let list = visible.filter { group($0) == key }
             guard !list.isEmpty else { continue }
             let id = "g:" + key
             let expanded = !collapsed.contains(id)

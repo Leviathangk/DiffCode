@@ -33,7 +33,7 @@ struct TextComparisonView: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .onDrop(of: [UTType.fileURL], delegate: TextDropDelegate(side: $dropSide, sideAt: { point in
+                    .onDrop(of: [UTType.fileURL], delegate: FileDropDelegate(side: $dropSide, sideAt: { point in
                         viewer.container?.canvas.textSide(at: point)
                     }) { urls, side in store.dropTexts(urls, on: side) })
                 }
@@ -108,8 +108,8 @@ private struct TextComparisonHeader: View {
     }
 }
 
-/// Files dropped on a side are read into it; the side lights up under them.
-private struct TextDropDelegate: DropDelegate {
+/// Files dropped on a side of a comparison; the side lights up under them.
+struct FileDropDelegate: DropDelegate {
     @Binding var side: Side?
     var sideAt: (CGPoint) -> Side?
     var drop: ([URL], Side?) -> Void

@@ -13,6 +13,8 @@ pub enum Launch {
     Single(SingleRepository),
     /// Two texts to compare, in a window of their own (#135).
     Texts,
+    /// Two folders to compare, in a window of their own (#146); the ones named, if any were.
+    Folders(Vec<PathBuf>),
 }
 
 /// What a launch with these arguments, in that working directory, opens (see `requested_path`). Looks for the
@@ -23,6 +25,10 @@ pub enum Launch {
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
     if args.iter().any(|a| a == super::text_comparison::ARGUMENT) {
         return Launch::Texts;
+    }
+    if let Some(at) = args.iter().position(|a| a == super::folder_comparison::ARGUMENT) {
+        let named = args[at + 1..].iter().filter(|a| !a.starts_with('-')).map(|a| cwd.map_or_else(|| PathBuf::from(a), |cwd| cwd.join(a)));
+        return Launch::Folders(named.take(2).collect());
     }
     let Some(folder) = requested_path(args, cwd, home, inside) else { return Launch::Main(None) };
     if folder.is_file() {
@@ -209,6 +215,19 @@ mod tests {
         assert!(matches!(ask(&[super::super::text_comparison::ARGUMENT]), Launch::Texts));
         assert!(matches!(ask(&[dir.path().to_str().unwrap(), "--compare-text"]), Launch::Texts));
         assert!(!matches!(ask(&[]), Launch::Texts));
+    }
+
+    #[test]
+    fn a_launch_can_ask_for_two_folders_to_compare() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |a: &[&str]| match decide(&args(a), Some(dir.path()), None, &[], 3) {
+            Launch::Folders(named) => named,
+            _ => panic!("not asked for"),
+        };
+        let argument = super::super::folder_comparison::ARGUMENT;
+        assert!(named(&[argument]).is_empty(), "both are picked in the window");
+        // Named from where the terminal is.
+        assert_eq!(named(&[argument, "old", "new"]), [dir.path().join("old"), dir.path().join("new")]);
     }
 
     /// A folder named on the command line, or the folder a terminal is in; not where a plain launch starts.

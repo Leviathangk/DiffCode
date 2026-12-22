@@ -96,9 +96,25 @@ pub fn rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, fil
     } else {
         vec![("changes", l("Changes", "变更")), ("unversioned", l("Unversioned Files", "未跟踪文件"))]
     };
+    grouped(&visible, groups, flat, collapsed, group_of)
+}
+
+/// The rows of two folders compared (#146): what differs, then what only one of them has.
+pub fn side_rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, filter: &str) -> Vec<ChangeRow> {
+    let needle = filter.trim().to_lowercase();
+    let visible: Vec<&FileChange> = changes.iter().filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle)).collect();
+    let groups = vec![("differ", l("Different", "内容不同")), ("left", l("Only on the Left", "只在左侧")), ("right", l("Only on the Right", "只在右侧"))];
+    grouped(&visible, groups, flat, collapsed, |c| match c.kind {
+        ChangeKind::Deleted => "left",
+        ChangeKind::Added => "right",
+        _ => "differ",
+    })
+}
+
+fn grouped(visible: &[&FileChange], groups: Vec<(&str, String)>, flat: bool, collapsed: &HashSet<String>, group: impl Fn(&FileChange) -> &'static str) -> Vec<ChangeRow> {
     let mut out = Vec::new();
     for (key, title) in groups {
-        let list: Vec<&FileChange> = visible.iter().copied().filter(|c| group_of(c) == key).collect();
+        let list: Vec<&FileChange> = visible.iter().copied().filter(|c| group(c) == key).collect();
         if list.is_empty() {
             continue;
         }

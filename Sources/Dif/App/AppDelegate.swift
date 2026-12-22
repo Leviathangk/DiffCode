@@ -360,12 +360,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
-        window.title = store.comparesTexts ? L("Compare Text", "比较文本") : store.single?.title ?? appName
+        window.title = store.comparesTexts ? L("Compare Text", "比较文本")
+            : store.folders != nil ? L("Compare Folders", "比较文件夹") : store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.minSize = store.comparesTexts ? NSSize(width: 560, height: 320) : NSSize(width: 880, height: 520)
+        window.minSize = store.comparesTexts ? NSSize(width: 560, height: 320)
+            : store.folders != nil ? NSSize(width: 720, height: 400) : NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
         window.depthLimit = .twentyfourBitRGB
@@ -381,6 +383,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         if store.comparesTexts {
             let host = NSHostingView(rootView: TextComparisonView().environment(store))
+            host.sizingOptions = []
+            window.contentView = host
+        } else if let folders = store.folders {
+            let host = NSHostingView(rootView: FolderComparisonView(folders: folders).environment(store))
             host.sizingOptions = []
             window.contentView = host
         } else {
@@ -452,6 +458,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         // Ready to paste into the left side.
         DispatchQueue.main.async { store.viewer.focusCanvas() }
+    }
+
+    /// Opens a window that compares two folders (#146), empty: they are picked or dropped there.
+    @discardableResult
+    func openFolderComparison() -> AppStore {
+        let store = AppStore(comparesFolders: true)
+        let window = makeWindow(for: store)
+        place(window, size: NSSize(width: 1240, height: 780))
+        folderWindows.append((window, store))
+        store.bootstrap()
+        window.makeKeyAndOrderFront(nil)
+        return store
     }
 
     /// A new window of one folder: as big as the window in front, a step down and to the right of it. One of another
