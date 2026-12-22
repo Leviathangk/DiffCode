@@ -394,6 +394,11 @@ mod tests {
         app.poll_terminals(&mut desk);
         assert!(app.terminal_deadline().is_some());
         assert!(app.terminals.session(id).unwrap().watch.is_open());
+        // The next look comes when it is due, not with the next automatic fetch minutes later.
+        assert_eq!(app.next_frame_at(Some(Instant::now() + Duration::from_secs(600))), app.terminal_deadline());
+        assert_eq!(app.next_frame_at(None), app.terminal_deadline());
+        let sooner = Instant::now();
+        assert_eq!(app.next_frame_at(Some(sooner)), Some(sooner));
 
         // The window goes: read on while the command runs, and a little longer.
         assert!(app.watch_in_background(&mut desk));

@@ -3235,7 +3235,7 @@ impl Program for App {
             ui.focus(id);
             ui.request_repaint();
         }
-        if let Some(t) = next.or_else(|| self.tick_deadline()) {
+        if let Some(t) = self.next_frame_at(next) {
             ui.repaint_after(t.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
         }
         if self.jobs.busy() || self.viewer.jobs.busy() || self.viewer.is_loading {
@@ -3374,6 +3374,12 @@ impl Program for App {
 
 impl App {
     /// The next moment something is due without an event: a search after typing stops.
+    /// When the next frame is due if nothing happens: what `tick` asked for or a deadline of ours, whichever comes first.
+    /// The next automatic fetch is minutes away, and a look at the terminals does not wait for it.
+    pub(super) fn next_frame_at(&self, ticked: Option<Instant>) -> Option<Instant> {
+        [ticked, self.tick_deadline()].into_iter().flatten().min()
+    }
+
     fn tick_deadline(&self) -> Option<Instant> {
         let log = self.log_search_at.map(|(_, at)| at);
         [self.find_in_path.search_at, log, self.terminal_deadline()].into_iter().flatten().min()
