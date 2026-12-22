@@ -146,4 +146,28 @@ final class ProjectListSearchTests: XCTestCase {
         XCTAssertTrue(store.projectSearchFromList)
         XCTAssertEqual(store.projectSearchFocusToken, token + 1)
     }
+
+    /// The command for a key of the user's own (#155): it opens the search, or goes back to one already open with what was
+    /// typed.
+    @MainActor func testACommandOpensTheSearchAndKeepsWhatWasTyped() throws {
+        let (store, _) = makeStore()
+        let command = try XCTUnwrap(store.commands.first { $0.id == "nav.searchProjects" })
+        XCTAssertEqual(command.key, "", "no key until the user gives it one")
+        XCTAssertEqual(command.isEnabled?(), true)
+        store.sidebarVisible = false
+        let token = store.projectSearchFocusToken
+        command.action()
+        XCTAssertTrue(store.sidebarVisible, "the search is in the sidebar")
+        XCTAssertEqual(store.projectSearch, "")
+        XCTAssertEqual(store.projectSearchFocusToken, token + 1)
+        store.projectSearch = "core"
+        store.projectSearchFromList = true
+        command.action()
+        XCTAssertEqual(store.projectSearch, "core")
+        XCTAssertEqual(store.projectSearchFocusToken, token + 2)
+        XCTAssertFalse(store.projectSearchFromList, "Escape goes on to the changes, not to the list")
+        XCTAssertFalse(store.allProjectsShown)
+        store.projects = []
+        XCTAssertEqual(command.isEnabled?(), false)
+    }
 }

@@ -86,6 +86,8 @@ final class AppStore {
     @ObservationIgnored var projectSearchKey: NSEvent?
     /// The search was opened by typing in the list, so Escape takes the keyboard back there.
     @ObservationIgnored var projectSearchFromList = false
+    /// The list of every project is open, at the end of the tabs or under the pictures.
+    var allProjectsShown = false
     /// The work tree that was selected when DiffCode last quit, until git lists it again.
     @ObservationIgnored private var awaitedSelection: String?
     var selectedProjectID: UUID? {

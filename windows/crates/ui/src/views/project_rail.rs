@@ -3,7 +3,7 @@
 //! used, and every project, searched.
 
 use super::components;
-use super::project_tabs::{aside_menu, close_list, look, tab_menu, Look};
+use super::project_tabs::{all_projects_button, aside_menu, look, tab_menu, Look};
 use crate::app::project_tabs::{initials, Tab, TabDrag};
 use crate::app::{App, MenuItem};
 use crate::core::lang::l;
@@ -40,16 +40,7 @@ pub fn rail(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect)
 
     // At the bottom: every project, searched.
     let all = Rect::new(cx - t.s(16.0), rect.bottom() - t.s(6.0) - t.s(26.0), t.s(32.0), t.s(26.0));
-    let open = app.tabs.list.is_some();
-    if icon_button(ui, Id::new("tabs-all"), all, Icon::Search, &l("All Projects", "所有项目"), true, open).clicked {
-        if open {
-            close_list(app);
-        } else {
-            app.tabs.list = Some(all);
-            app.project_search = Some(Default::default());
-            app.focus_request = Some(crate::app::ids::project_search());
-        }
-    }
+    all_projects_button(app, ui, all, Icon::Search);
     let mut bottom = all.y;
 
     // The less used, behind a button that lists them; a picture dropped on it goes there.

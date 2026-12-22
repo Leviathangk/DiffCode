@@ -388,6 +388,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             .key(Char(']'), CTRL_ALT),
         Command::new("nav.prevProject", l("Previous Project", "上一个项目"), Icon::ChevronRight, Navigate, |a| a.select_project_offset(-1))
             .key(Char('['), CTRL_ALT),
+        // No key of its own: one can be given in Settings (#155).
+        Command::new("nav.searchProjects", l("Search Projects…", "搜索项目…"), Icon::Search, Navigate, |a| a.search_projects()),
         // As in a browser, while the projects show as tabs (#64); else the keys go on to the view with the keyboard.
         Command::new("nav.nextTab", l("Next Project Tab", "下一个项目标签"), Icon::ArrowRight, Navigate, |a| a.select_tab_offset(1))
             .key(Key::PageDown, CTRL),
@@ -560,6 +562,7 @@ fn ready(app: &App, id: &str) -> bool {
     }
     match id {
         "nav.nextTab" | "nav.prevTab" => app.has_project_tabs(),
+        "nav.searchProjects" => !app.projects.is_empty(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
         "view.closeFile" => app.viewer.request.is_some(),
         "projects.expandAll" => app.can_expand_all_projects(),

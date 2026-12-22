@@ -22,7 +22,6 @@ struct ProjectRail: View {
     @Environment(AppStore.self) private var store
     @State private var drag: RailDrag?
     @State private var frames = RailFrames()
-    @State private var listOpen = false
 
     static let space = "projectRail"
 
@@ -69,9 +68,9 @@ struct ProjectRail: View {
             }
             VStack(spacing: UI.s(4)) {
                 if !aside.isEmpty || drag != nil { lessUsed(aside, targeted: target?.aside == true) }
-                IconButton(symbol: "magnifyingglass", help: L("All Projects", "所有项目"), isActive: listOpen, size: 12) { listOpen.toggle() }
-                    .popover(isPresented: $listOpen, arrowEdge: .trailing) {
-                        AllProjectsList { listOpen = false }.environment(store)
+                IconButton(symbol: "magnifyingglass", help: L("All Projects", "所有项目"), isActive: store.allProjectsShown, size: 12) { store.allProjectsShown.toggle() }
+                    .popover(isPresented: Bindable(store).allProjectsShown, arrowEdge: .trailing) {
+                        AllProjectsList { store.allProjectsShown = false }.environment(store)
                     }
             }
             .padding(.vertical, 6)

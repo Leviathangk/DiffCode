@@ -141,6 +141,22 @@ impl App {
         }
     }
 
+    /// Search Projects… (#155): the search over the list, with the keyboard in it. One already open keeps what was typed.
+    /// Where the projects are tabs or pictures, it is the list of all of them that is searched.
+    pub fn search_projects(&mut self) {
+        if self.has_project_tabs() {
+            // It hangs from its button, which opens it as it is drawn.
+            self.tabs.opens_list = self.tabs.list.is_none();
+        } else {
+            // The terminals over the whole window would hide it.
+            self.leave_maximized_terminal();
+            self.sidebar_visible = true;
+            self.project_search_from_list = false;
+            self.project_search.get_or_insert_with(Default::default);
+        }
+        self.focus_request = Some(ids::project_search());
+    }
+
     /// Text typed in the projects' list, or an input method starting to compose there: the search opens with it
     /// typed in, and takes the keyboard (#132). False for what does not start a search.
     pub fn type_into_project_search(&mut self, event: &Event) -> bool {
@@ -283,5 +299,39 @@ mod tests {
         let field = app.project_search.as_ref().unwrap();
         assert!(field.is_composing());
         assert_eq!(field.text, "", "not the text until the input method commits it");
+    }
+
+    /// The command of a key of the user's own (#155): it opens the search, or goes back to one already open with what was
+    /// typed; the projects as pictures are searched in the list of all of them.
+    #[test]
+    fn a_command_opens_the_search_and_keeps_what_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with(dir.path());
+        let command = crate::app::commands::default_commands(&app).into_iter().find(|c| c.id == "nav.searchProjects").unwrap();
+        assert!(command.shortcut.is_none(), "no key until the user gives it one");
+        app.sidebar_visible = false;
+        (command.action)(&mut app);
+        assert!(app.sidebar_visible, "the search is in the sidebar");
+        assert_eq!(app.project_search.as_ref().map(|f| f.text.as_str()), Some(""));
+        assert_eq!(app.focus_request, Some(ids::project_search()));
+
+        search(&mut app, "core");
+        app.project_search_from_list = true;
+        app.focus_request = None;
+        (command.action)(&mut app);
+        assert_eq!(app.project_query(), "core");
+        assert_eq!(app.focus_request, Some(ids::project_search()));
+        assert!(!app.project_search_from_list, "Escape goes on to the changes, not to the list");
+        app.end_project_search();
+
+        app.settings.project_place = crate::app::settings::ProjectPlace::Rail;
+        app.sidebar_visible = false;
+        (command.action)(&mut app);
+        assert!(app.tabs.opens_list, "its button opens the list as it is drawn");
+        assert!(!app.sidebar_visible && app.project_search.is_none());
+        // Open already: it stays, with the keyboard back in its field.
+        app.tabs = crate::app::project_tabs::TabsState { list: Some(crate::geom::Rect::default()), ..Default::default() };
+        (command.action)(&mut app);
+        assert!(app.tabs.list.is_some() && !app.tabs.opens_list);
     }
 }

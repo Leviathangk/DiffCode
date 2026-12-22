@@ -713,6 +713,11 @@ impl App {
     /// Closes a terminal, and its tab if it was the only one there, asking first when that would end a running program.
     pub fn close_terminal_session(&mut self, id: SessionId) {
         self.close_terminals(&[id], move |app| app.remove_terminal(id));
+    /// Back at once, for something else in the window to show.
+    pub fn leave_maximized_terminal(&mut self) {
+        self.restore_terminals(false);
+    }
+
     }
 
     /// Closes a tab with every pane in it, asking first when programs are running there.

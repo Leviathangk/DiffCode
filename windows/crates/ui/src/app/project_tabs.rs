@@ -82,6 +82,8 @@ pub struct TabsState {
     pub drag: Option<TabDrag>,
     /// Every project, searched, dropped down from the button at the row's end: the button's place while open.
     pub list: Option<Rect>,
+    /// The list was asked for by its command (#155): its button opens it when next drawn.
+    pub opens_list: bool,
     pub last: HashMap<String, TabPick>,
     /// The tab last brought into sight: another one coming active scrolls the row to it.
     pub revealed: Option<String>,

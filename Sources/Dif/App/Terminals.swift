@@ -1541,6 +1541,9 @@ final class TerminalManager {
     /// ⌘D and ⇧⌘D, or the right-click menu: divides the terminal that has the keyboard (else the one used last) in two
     /// halves, side by side or one above the other. The new one starts in the same folder and takes the keyboard.
     @discardableResult
+    /// Back at once, for something else in the window to show.
+    func leaveMaximized() { restore(animated: false) }
+
     func split(_ axis: PaneAxis) -> TerminalSession? {
         guard AppEnvironment.hasTerminal, still == nil, let session = focused ?? shown(in: store?.currentProject),
               let index = openTabs.firstIndex(where: { $0.panes.contains(session.id) }) else { return nil }

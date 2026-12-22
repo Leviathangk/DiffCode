@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// The projects' list folded while searching, all at once, and typed into (#132).
 extension AppStore {
@@ -85,6 +86,21 @@ extension AppStore {
     func focusProjects() {
         projectsFocusToken += 1
         KeyCatcher.pending = (projectsFocusToken, CACurrentMediaTime())
+    }
+
+    /// Search Projects… (#155): the search over the list, with the keyboard in it. One already open keeps what was typed.
+    /// Where the projects are tabs or pictures, it is the list of all of them that is searched.
+    func searchProjects() {
+        if hasProjectTabs {
+            allProjectsShown = true
+            return
+        }
+        // The terminals over the whole window would hide it.
+        terminals.leaveMaximized()
+        if !sidebarVisible { withAnimation(.snappy(duration: 0.2)) { sidebarVisible = true } }
+        projectSearchFromList = false
+        if projectSearch == nil { projectSearch = "" }
+        projectSearchFocusToken += 1
     }
 
     /// A key pressed while the projects' list has the keyboard: Up and Down move through the rows, Return takes the

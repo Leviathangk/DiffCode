@@ -357,6 +357,9 @@ extension AppStore {
                        key: "]", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: 1) },
             AppCommand(id: "nav.prevProject", title: L("Previous Project", "上一个项目"), symbol: "chevron.up.square", group: .navigate,
                        key: "[", modifiers: [.command, .option]) { [weak self] in self?.selectProject(offset: -1) },
+            // No key of its own: one can be given in Settings (#155).
+            AppCommand(id: "nav.searchProjects", title: L("Search Projects…", "搜索项目…"), symbol: "magnifyingglass", group: .navigate,
+                       isEnabled: { [weak self] in self?.projects.isEmpty == false }) { [weak self] in self?.searchProjects() },
             // As in a browser, while the projects show as tabs (#64); else the keys go on to the view with the keyboard.
             AppCommand(id: "nav.nextTab", title: L("Next Project Tab", "下一个项目标签"), symbol: "chevron.right.square", group: .navigate,
                        key: KeyLabel.rightArrow, modifiers: [.command, .option],

@@ -29,7 +29,6 @@ struct ProjectTabBar: View {
     @Environment(AppStore.self) private var store
     @State private var drag: TabBarDrag?
     @State private var frames = TabFrames()
-    @State private var listOpen = false
 
     static let space = "projectTabs"
 
@@ -59,9 +58,9 @@ struct ProjectTabBar: View {
             if !aside.isEmpty || drag != nil {
                 lessUsed(aside, targeted: target?.aside == true)
             }
-            IconButton(symbol: "chevron.down", help: L("All Projects", "所有项目"), isActive: listOpen, size: 11) { listOpen.toggle() }
-                .popover(isPresented: $listOpen, arrowEdge: .bottom) {
-                    AllProjectsList { listOpen = false }.environment(store)
+            IconButton(symbol: "chevron.down", help: L("All Projects", "所有项目"), isActive: store.allProjectsShown, size: 11) { store.allProjectsShown.toggle() }
+                .popover(isPresented: Bindable(store).allProjectsShown, arrowEdge: .bottom) {
+                    AllProjectsList { store.allProjectsShown = false }.environment(store)
                 }
         }
         .padding(.trailing, 8)

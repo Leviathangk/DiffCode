@@ -153,16 +153,7 @@ pub fn tab_bar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     // At the end: every project, searched.
     let mut right = rect.right() - caption_w - t.s(6.0);
     let all = Rect::new(right - t.s(28.0), cy - t.s(13.0), t.s(28.0), t.s(26.0));
-    let open = app.tabs.list.is_some();
-    if icon_button(ui, Id::new("tabs-all"), all, Icon::ChevronDown, &l("All Projects", "所有项目"), true, open).clicked {
-        if open {
-            close_list(app);
-        } else {
-            app.tabs.list = Some(all);
-            app.project_search = Some(Default::default());
-            app.focus_request = Some(crate::app::ids::project_search());
-        }
-    }
+    all_projects_button(app, ui, all, Icon::ChevronDown);
     right = all.x - t.s(4.0);
 
     // The less used, behind a button that lists them; a tab dropped on it goes there.
@@ -441,12 +432,26 @@ pub(super) fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
     items
 }
 
+/// The button that lists every project, searched: a click opens the list or closes it, and its command opens it (#155).
+pub(super) fn all_projects_button(app: &mut App, ui: &mut Ui, rect: Rect, icon: Icon) {
+    let open = app.tabs.list.is_some();
+    let clicked = icon_button(ui, Id::new("tabs-all"), rect, icon, &l("All Projects", "所有项目"), true, open).clicked;
+    if clicked && open {
+        close_list(app);
+    } else if clicked || std::mem::take(&mut app.tabs.opens_list) {
+        app.tabs.list = Some(rect);
+        app.project_search = Some(Default::default());
+        app.focus_request = Some(crate::app::ids::project_search());
+    }
+}
+
 pub(super) fn close_list(app: &mut App) {
     app.tabs.list = None;
     app.end_project_search();
 }
 
-/// Every project, dropped down from the arrow at the row's end, or beside the button under the pictures (#148): the sidebar's list with its search, over the window.
+/// Every project, dropped down from the arrow at the row's end, or beside the button under the pictures (#148): the
+/// sidebar's list with its search, over the window.
 pub fn all_projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let Some(anchor) = app.tabs.list else { return };
     if !app.has_project_tabs() {
