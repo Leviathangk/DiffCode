@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.54.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.54.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>比较两个文件夹。</b>「文件 → 比较文件夹…」或「查找操作」里的同名操作打开一个窗口，两边各选一个文件夹，也可以直接拖进去：列出内容不同的文件、只在左侧和只在右侧的文件，点一个就能看两边的差异。不需要是 Git 仓库，也不会改动文件夹里的任何东西；被 Git 忽略的文件默认不比较，可以打开。</li>
+  <li><b>项目可以显示成左侧图标栏。</b>「设置 → 通用 → 项目显示在」除了侧边栏列表和顶部标签，多了「左侧图标栏」：窗口最左边一列图标，带每个项目的改动数，隐藏侧边栏时也在。</li>
+  <li><b>「查找操作」里可以「搜索项目…」。</b>不管项目显示在哪里，都能直接打开项目搜索。默认没有快捷键，可以在快捷键面板里设一个。</li>
+  <li><b>脚本再次运行时用回原来的终端标签。</b>上次运行已经结束时，清空那个标签、在里面重跑，不再多开一个；还在运行时，照旧新开一个。</li>
+  <li><b>连续暂存文件更顺手。</b>使用暂存区时，勾选文件后列表不再跳到顶部的「已暂存」，而是停在原处，并自动选中下一个还没暂存的文件。</li>
+  <li><b>差异的视图按钮合成一个。</b>原来「并排」「合并」两个按钮，现在是一个：图标是当前的视图，点一下换成另一种。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b><code>[id]</code> 这类文件夹里的文件，历史不再混进别的提交。</b>以前方括号被当成通配符，会列出名字相近的其他文件的提交。由 @lucas77778 修复。</li>
+  <li><b>从项目列表移除的仓库，刷新后不再回来。</b>重新添加这个仓库或它所在的文件夹，就会再出现。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Compare two folders.</b> File ▸ Compare Folders…, or Find Action, opens a window with a folder on each side: pick them, or drop them in. It lists the files that differ, those only on the left and those only on the right; pick one to see both sides. The folders need not be repositories, and nothing in them is changed. What Git ignores is left out unless you turn it on.</li>
+  <li><b>Projects as icons down the left edge.</b> A third choice in Settings ▸ General, beside the sidebar list and the tabs along the top: a narrow column with an icon and the number of changes for each project. It stays when the sidebar is hidden.</li>
+  <li><b>Search Projects… in Find Action.</b> It opens the project search wherever the projects are shown. It has no shortcut until you give it one in the keymap.</li>
+  <li><b>A script runs in the same terminal tab again.</b> Once the last run is over, running the script again clears its tab and uses it, instead of opening another. While it is still running, a new tab opens as before.</li>
+  <li><b>Staging files one after another.</b> With the staging area in use, ticking a file no longer takes the list up to Staged: the list stays where it is and the next file that is not staged yet is selected.</li>
+  <li><b>One button for the diff's view.</b> The side-by-side and unified buttons are now one: its icon is the view you are in, and a click changes to the other.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>The history of files in folders such as <code>[id]</code>.</b> It also listed commits of other files that match the brackets as a pattern. Fixed by @lucas77778.</li>
+  <li><b>Removed repositories stay removed.</b> A repository taken out of the project list no longer comes back with Refresh. Add it, or the folder it is in, to have it again.</li>
+</ul>
+</body>
+</html>
