@@ -122,4 +122,74 @@ final class TickAddsFilesTests: XCTestCase {
         XCTAssertEqual(result.fileCount, 2)
         try await settle(project, ["untracked docs/spec.md"])
     }
+
+    /// In the staging-area mode a tick takes the file to the other part of the list, and the highlight on to the next file
+    /// of its own part (D#156), so that the list stays where it is.
+    @MainActor func testAStagedFilesHighlightGoesOnToTheNextOne() async throws {
+        for name in ["a/one.txt", "a/two.txt", "b.txt", "c.txt"] { try write(name) }
+        try git("add", "a", "b.txt", "c.txt")
+        try git("commit", "-q", "-m", "more")
+        for name in ["a/one.txt", "a/two.txt", "b.txt", "c.txt"] { try write(name, "changed\n") }
+        let store = AppStore(single: SingleRepository(folder: root, roots: [], inRepository: true))
+        let project = Project(url: root)
+        store.addInstalled(project)
+        store.selectedProjectID = project.id
+        project.usesStagingArea = true
+        project.refresh()
+        defer { project.stopWatching() }
+        // In the list: a/one, a/two, app, b, c, then the new files docs/plan and docs/spec.
+        func staged() -> [String] { project.changes.filter { $0.stage == .staged }.map(\.path).sorted() }
+        func wait(_ expected: [String], line: UInt = #line) async throws {
+            for _ in 0..<200 {
+                if !store.isApplyingEdit, !project.isRefreshing, project.isStaging, staged() == expected { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertTrue(project.isStaging, line: line)
+            XCTAssertEqual(staged(), expected, line: line)
+        }
+        func row(_ path: String) -> String { ChangeRow.fileID(path) }
+        func pick(_ id: String) { (project.selectedChangeID, project.selectedChangeIDs) = (id, [id]) }
+        func part(_ path: String, _ stage: FileChange.Stage) throws -> FileChange {
+            try XCTUnwrap(project.changes.first { $0.path == path && $0.stage == stage })
+        }
+        try await wait([])
+
+        pick(row("b.txt"))
+        project.setIncluded(true, [try part("b.txt", .unstaged)])
+        XCTAssertEqual(project.selectedChangeID, row("c.txt"))
+        XCTAssertEqual(project.selectedChangeIDs, [row("c.txt")])
+        XCTAssertEqual(store.viewer.request?.path, "c.txt", "on screen too")
+        try await wait(["b.txt"])
+        XCTAssertEqual(project.selectedChangeID, row("c.txt"))
+        // Another file's tick leaves the highlight where it is.
+        project.setIncluded(true, [try part("a/one.txt", .unstaged)])
+        try await wait(["a/one.txt", "b.txt"])
+        XCTAssertEqual(project.selectedChangeID, row("c.txt"))
+
+        // A folder's row goes with its last file, and the file after it is the next. Past the last file, the one before.
+        pick("d:changes:a")
+        store.toggleIncludedSelection(in: project)
+        try await wait(["a/one.txt", "a/two.txt", "b.txt"])
+        XCTAssertEqual(project.selectedChangeID, row("app.txt"))
+        pick(row("docs/spec.md"))
+        store.toggleIncludedSelection(in: project)
+        try await wait(["a/one.txt", "a/two.txt", "b.txt", "docs/spec.md"])
+        XCTAssertEqual(project.selectedChangeID, row("docs/plan.md"))
+        // A file in a folded folder is taken only when no other is left.
+        project.collapsed.insert("d:unversioned:docs")
+        pick(row("c.txt"))
+        store.toggleIncludedSelection(in: project)
+        XCTAssertEqual(project.selectedChangeID, row("app.txt"))
+        try await wait(["a/one.txt", "a/two.txt", "b.txt", "c.txt", "docs/spec.md"])
+
+        // Taken out of the index, the same the other way; with none left, the file's other half has the highlight.
+        let b = try part("b.txt", .staged)
+        pick(ChangeRow.fileID(b))
+        project.setIncluded(false, [b])
+        try await wait(["a/one.txt", "a/two.txt", "c.txt", "docs/spec.md"])
+        XCTAssertEqual(project.selectedChangeID, ChangeRow.fileID(try part("c.txt", .staged)))
+        project.setIncluded(false, project.changes.filter { $0.stage == .staged })
+        try await wait([])
+        XCTAssertEqual(project.selectedChangeID, row("c.txt"))
+    }
 }

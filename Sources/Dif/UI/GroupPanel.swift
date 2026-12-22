@@ -54,6 +54,7 @@ struct GroupPanel: View {
                             selection: Binding(get: { store.groupSelection }, set: { store.pickInGroup($0) }),
                             multiSelection: $store.groupSelectedIDs,
                             focusToken: store.listFocusToken,
+                            holdsPlace: folder,
                             onKey: { event, row in handleKey(event, row, rows) },
                             onDoubleClick: { row in
                                 if row.file != nil { store.focusViewer() } else { store.toggleGroupRow(row) }

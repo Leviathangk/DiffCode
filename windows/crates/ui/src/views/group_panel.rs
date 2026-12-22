@@ -128,8 +128,8 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let list_id = ids::list();
-    let memory = list_id.with("group-changes");
-    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable();
+    let memory = list_id.with(("group-changes", folder));
+    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((app.group_inclusion(&rows[i], &members, listing), staging)), &mut clicks);
     });

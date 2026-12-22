@@ -41,9 +41,33 @@ extension AppStore {
         // Unstaging a file that was changed again after it was staged drops a version that is nowhere else: say how to
         // get it back. Everything else is plain to see in the list and needs no word.
         let losesVersion = !staged && all.contains { $0.worktreeState != " " }
+        for (project, targets) in work { moveHighlightOn(from: targets, in: project) }
         runStaging(work.map { project, targets in
             (project, { root in staged ? try await WorkingTree.stage(targets, in: root) : try await WorkingTree.unstage(targets, in: root) })
         }, summary: summary, announce: losesVersion)
+    }
+
+    /// Files staged or unstaged in the list leave their part of it for the other. When the highlight was on one of them, it
+    /// goes on to the next file that stays, so that the list keeps its place and the next tick is at hand (D#156); with
+    /// none left there, `syncViewer` lets the file's other half take it.
+    private func moveHighlightOn(from leaving: [FileChange], in project: Project) {
+        guard project.browsedPath == nil, let current = project.selectedChangeID, let stage = leaving.first?.stage else { return }
+        let gone = Set(leaving.map { ChangeRow.fileID($0) })
+        // A folder's row goes with the last file under it.
+        let own = ChangeTree.files(for: [current], in: visibleChanges(in: project))
+        guard !own.isEmpty, own.allSatisfy({ gone.contains(ChangeRow.fileID($0)) }) else { return }
+        func listed(folded: Set<String>) -> [String] {
+            ChangeTree.rows(changes: project.changes, flat: settings.flatList, collapsed: folded, filter: project.filter, splitUnversioned: true)
+                .compactMap(\.file).filter { $0.stage == stage }.map { ChangeRow.fileID($0) }
+        }
+        let all = listed(folded: []), onScreen = Set(listed(folded: project.collapsed))
+        guard let last = all.lastIndex(where: gone.contains) else { return }
+        let order = (all[(last + 1)...] + all[..<last].reversed()).filter { !gone.contains($0) }
+        // One in a folded folder only when no other is left.
+        guard let next = order.first(where: onScreen.contains) ?? order.first else { return }
+        project.selectedChangeIDs = [next]
+        project.selectedChangeID = next
+        if project.id == selectedProjectID, project.tab == .changes { changeSelectionChanged(project) }
     }
 
     /// Stages or unstages some lines of the change on screen: those of an unstaged change go into the index, those of a

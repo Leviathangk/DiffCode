@@ -171,6 +171,7 @@ struct ChangesList: View {
                              }),
                              multiSelection: $project.selectedChangeIDs,
                              focusToken: store.listFocusToken,
+                             holdsPlace: project.id,
                              onKey: { event, row in handleKey(event, row, rows) },
                              onDoubleClick: { row in
                                  // A file's row: its tab is kept open (#120), and the diff takes the keyboard.

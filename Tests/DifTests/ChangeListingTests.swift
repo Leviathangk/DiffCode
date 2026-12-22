@@ -146,4 +146,41 @@ final class ChangeListingTests: XCTestCase {
         XCTAssertEqual(offset(100, centered: true), 1814)
         XCTAssertEqual(offset(2, centered: true), 0)
     }
+
+    /// Files are staged, or come and go, above those on screen: these stay where they are, and the main row in sight (D#156).
+    func testTheRowsOnScreenStayInPlace() {
+        struct Row: Identifiable { var id: String }
+        func files(_ range: ClosedRange<Int>) -> [String] { range.map { "file\($0)" } }
+        // Rows of 20 in a list that shows 200, scrolled by 130: file6, half of it over the edge, to file16.
+        let shown = ListPlace.Shown(owner: 1, offset: 130, first: 6, onScreen: files(6...16), main: "file9")
+        func offset(_ ids: [String], main: String? = "file9", from shown: ListPlace.Shown) -> CGFloat {
+            shown.offset(for: ids.map(Row.init), main: main, rowHeight: 20, height: 200)
+        }
+        XCTAssertTrue(shown.isStill(in: (["changes"] + files(1...40)).map(Row.init)))
+        // file8 goes to the staged ones, with a header and a folder for them: three more rows above file6.
+        let staged = ["staged", "src", "staged file8", "changes"] + files(1...7) + files(9...40)
+        XCTAssertFalse(shown.isStill(in: staged.map(Row.init)))
+        XCTAssertEqual(offset(staged, from: shown), 190)
+        XCTAssertEqual(offset(["changes"] + files(3...40), from: shown), 90)
+        // file6 and file7 are gone: file8 stays where it is, two places on.
+        XCTAssertEqual(offset(["changes"] + files(1...5) + files(8...40), from: shown), 90)
+        // Nothing changed above, or none of them is left: where it was, or as far down as there are rows.
+        XCTAssertEqual(offset(["changes"] + files(1...9) + files(11...60), from: shown), 130)
+        XCTAssertEqual(offset((1...30).map { "other\($0)" }, main: nil, from: shown), 130)
+        XCTAssertEqual(offset((1...12).map { "other\($0)" }, main: nil, from: shown), 48)
+        XCTAssertEqual(offset(["changes", "file9"], from: shown), 0)
+        // The main row would be pushed out of sight, or is another than before: it is shown.
+        XCTAssertEqual(offset(["changes"] + files(1...6) + (1...9).map { "new\($0)" } + files(7...40), from: shown), 188)
+        let without7 = ["changes"] + files(1...6) + files(8...40)
+        XCTAssertEqual(offset(without7, main: "file30", from: shown), 408)
+        // One that was out of sight already stays there.
+        var elsewhere = shown
+        elsewhere.main = "file30"
+        XCTAssertEqual(offset(without7, main: "file30", from: elsewhere), 130)
+        // At its very top a list shows what comes, with the main row in sight all the same.
+        var top = ListPlace.Shown(owner: 1, offset: 0, first: 0, onScreen: ["changes"] + files(1...9), main: "file2")
+        XCTAssertEqual(offset(staged, main: "file2", from: top), 0)
+        top.main = "file9"
+        XCTAssertEqual(offset(staged, main: "file9", from: top), 48)
+    }
 }

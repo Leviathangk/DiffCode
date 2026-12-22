@@ -5,7 +5,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use super::project::ProjectId;
+use super::change_tree::{self, ChangeRow};
+use super::project::{ProjectId, ProjectTab};
 use super::{App, UndoItem, UndoPart};
 use crate::core::commit::ChangeLine;
 use crate::core::git::{ChangeKind, FileChange, Stage};
@@ -107,6 +108,9 @@ impl App {
         // Unstaging a file that was changed again after it was staged drops a version that is nowhere else: say how to
         // get it back. Everything else is plain to see in the list and needs no word.
         let loses_version = !staged && targets.iter().any(|c| c.worktree_state != ' ');
+        for (id, targets) in &work {
+            self.move_highlight_on(targets, *id);
+        }
         let jobs: Vec<(ProjectId, StagingWork)> = work
             .into_iter()
             .map(|(id, targets)| {
@@ -121,6 +125,36 @@ impl App {
             })
             .collect();
         self.run_staging(jobs, summary, loses_version);
+    }
+
+    /// Files staged or unstaged in the list leave their part of it for the other. When the highlight was on one of them, it
+    /// goes on to the next file that stays, so that the list keeps its place and the next tick is at hand (D#156); with
+    /// none left there, `sync_viewer` lets the file's other half take it.
+    fn move_highlight_on(&mut self, leaving: &[FileChange], id: ProjectId) {
+        let Some(p) = self.project(id).filter(|p| p.browsed_path.is_none()) else { return };
+        let (Some(current), Some(stage)) = (p.selected_change_id.clone(), leaving.first().map(|c| c.stage)) else { return };
+        let gone: HashSet<String> = leaving.iter().map(ChangeRow::change_id).collect();
+        // A folder's row goes with the last file under it.
+        let own = change_tree::files_for(&HashSet::from([current]), self.visible_changes(id));
+        if own.is_empty() || !own.iter().all(|c| gone.contains(&ChangeRow::change_id(c))) {
+            return;
+        }
+        let listed = |folded: &HashSet<String>| -> Vec<String> {
+            let rows = change_tree::rows(p.changes(), self.settings.flat_list, folded, &p.filter.text, true);
+            rows.iter().filter_map(ChangeRow::file).filter(|c| c.stage == stage).map(ChangeRow::change_id).collect()
+        };
+        let (all, on_screen) = (listed(&HashSet::new()), listed(&p.collapsed));
+        let Some(last) = all.iter().rposition(|i| gone.contains(i)) else { return };
+        let mut order = all[last + 1..].iter().chain(all[..last].iter().rev()).filter(|i| !gone.contains(*i));
+        // One in a folded folder only when no other is left.
+        let Some(next) = order.clone().find(|i| on_screen.contains(i)).or_else(|| order.next()).cloned() else { return };
+        let shows = self.selected == Some(id) && p.tab == ProjectTab::Changes && p.follows_list;
+        let p = self.project_mut(id).expect("project");
+        p.selected_change_ids = HashSet::from([next.clone()]);
+        p.selected_change_id = Some(next);
+        if shows {
+            self.change_selection_changed(id);
+        }
     }
 
     /// Outside the staging-area mode, a tick on a new file is git's too: ticking an unversioned file adds it to git, and
@@ -395,6 +429,90 @@ mod tests {
         app.undo_edit();
         settle(&mut app, &["Added docs/plan.md", "Modified app.txt", "Untracked docs/spec.md"]);
         assert!(app.projects[0].is_included(&change(&app, "docs/plan.md")));
+    }
+
+    /// A tick in the staging-area mode takes the file to the other part of the list, and the highlight on to the next file
+    /// of its own part (D#156), so that the list stays where it is.
+    #[test]
+    fn a_staged_files_highlight_goes_on_to_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_repo(dir.path());
+        let root = dir.path().join("repo");
+        for name in ["a/one.txt", "a/two.txt", "b.txt", "c.txt"] {
+            write(&root, name, "x\n");
+        }
+        git(&root, &["add", "a", "b.txt", "c.txt"]);
+        git(&root, &["commit", "-q", "-m", "more"]);
+        for name in ["a/one.txt", "a/two.txt", "b.txt", "c.txt"] {
+            write(&root, name, "changed\n");
+        }
+        app.set_staging_area(true);
+        // In the list: a/one, a/two, app, b, c, then the new files docs/plan and docs/spec.
+        let staged = |app: &App| {
+            let mut out: Vec<String> = app.projects[0].changes().iter().filter(|c| c.stage == Some(Stage::Staged)).map(|c| c.path.clone()).collect();
+            out.sort();
+            out
+        };
+        let wait = |app: &mut App, expected: &[&str]| {
+            for _ in 0..300 {
+                app.tick();
+                app.drain_events();
+                if !app.is_applying_edit && !app.projects[0].is_refreshing && app.projects[0].staging() && staged(app) == expected {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(staged(app), expected);
+        };
+        let row = |path: &str| Some(ChangeRow::file_id(path));
+        let pick = |app: &mut App, id: Option<String>| {
+            app.projects[0].selected_change_ids = id.iter().cloned().collect();
+            app.projects[0].selected_change_id = id;
+        };
+        let part = |app: &App, path: &str, stage: Stage| app.projects[0].changes().iter().find(|c| c.path == path && c.stage == Some(stage)).cloned().expect(path);
+        app.selected = Some(1);
+        wait(&mut app, &[]);
+
+        pick(&mut app, row("b.txt"));
+        let b = part(&app, "b.txt", Stage::Unstaged);
+        app.set_ticked(vec![(1, vec![b])], true);
+        assert_eq!(app.projects[0].selected_change_id, row("c.txt"));
+        assert_eq!(app.projects[0].selected_change_ids, HashSet::from([ChangeRow::file_id("c.txt")]));
+        assert!(app.viewer.request.as_ref().is_some_and(|r| r.path == "c.txt"), "on screen too");
+        wait(&mut app, &["b.txt"]);
+        assert_eq!(app.projects[0].selected_change_id, row("c.txt"));
+        // Another file's tick leaves the highlight where it is.
+        let one = part(&app, "a/one.txt", Stage::Unstaged);
+        app.set_ticked(vec![(1, vec![one])], true);
+        wait(&mut app, &["a/one.txt", "b.txt"]);
+        assert_eq!(app.projects[0].selected_change_id, row("c.txt"));
+
+        // A folder's row goes with its last file, and the file after it is the next. Past the last file, the one before.
+        pick(&mut app, Some("d:changes:a".into()));
+        app.toggle_included_selection(1);
+        wait(&mut app, &["a/one.txt", "a/two.txt", "b.txt"]);
+        assert_eq!(app.projects[0].selected_change_id, row("app.txt"));
+        pick(&mut app, row("docs/spec.md"));
+        app.toggle_included_selection(1);
+        wait(&mut app, &["a/one.txt", "a/two.txt", "b.txt", "docs/spec.md"]);
+        assert_eq!(app.projects[0].selected_change_id, row("docs/plan.md"));
+        // A file in a folded folder is taken only when no other is left.
+        app.projects[0].collapsed.insert("d:unversioned:docs".into());
+        pick(&mut app, row("c.txt"));
+        app.toggle_included_selection(1);
+        assert_eq!(app.projects[0].selected_change_id, row("app.txt"));
+        wait(&mut app, &["a/one.txt", "a/two.txt", "b.txt", "c.txt", "docs/spec.md"]);
+
+        // Taken out of the index, the same the other way; with none left, the file's other half has the highlight.
+        let b = part(&app, "b.txt", Stage::Staged);
+        pick(&mut app, Some(ChangeRow::change_id(&b)));
+        app.set_ticked(vec![(1, vec![b])], false);
+        wait(&mut app, &["a/one.txt", "a/two.txt", "c.txt", "docs/spec.md"]);
+        assert_eq!(app.projects[0].selected_change_id, Some(ChangeRow::change_id(&part(&app, "c.txt", Stage::Staged))));
+        let (rest, path) = (app.projects[0].changes().iter().filter(|c| c.stage == Some(Stage::Staged)).cloned().collect::<Vec<_>>(), "c.txt");
+        app.set_ticked(vec![(1, rest)], false);
+        wait(&mut app, &[]);
+        assert_eq!(app.projects[0].selected_change_id, row(path));
     }
 
     #[test]

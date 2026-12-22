@@ -332,11 +332,75 @@ final class ListPlace {
     nonisolated static let padding: CGFloat = 4
 
     func scroll(toRow index: Int, rowHeight: CGFloat, centered: Bool) {
-        guard let clip, let scroll = clip.enclosingScrollView, let document = clip.documentView else { return }
+        guard let clip else { return }
         let visible = clip.bounds.minY...clip.bounds.maxY
         guard let y = Self.offset(forRow: index, rowHeight: rowHeight, visible: visible, centered: centered) else { return }
+        scroll(to: y)
+    }
+
+    private func scroll(to y: CGFloat) {
+        guard let clip, let scroll = clip.enclosingScrollView, let document = clip.documentView else { return }
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: min(y, max(0, document.frame.height - clip.bounds.height))))
         scroll.reflectScrolledClipView(clip)
+    }
+
+    // MARK: Rows that hold their place
+
+    /// What such a list showed last.
+    struct Shown: Equatable {
+        /// Whose rows they were.
+        var owner: AnyHashable
+        var offset: CGFloat
+        /// The place of the first row on screen, and that row and all under it, down to the last one on screen.
+        var first: Int
+        var onScreen: [String]
+        /// The main row, on screen or not.
+        var main: String?
+    }
+
+    private(set) var shown: Shown?
+
+    /// The list scrolled: keeps what is on screen now. Not while its rows are changing: `hold` needs what was there.
+    func note<Row: Identifiable>(_ rows: [Row], of owner: AnyHashable, main: String?, rowHeight: CGFloat) where Row.ID == String {
+        guard let clip, rowHeight > 0, shown.map({ $0.owner != owner || $0.isStill(in: rows) }) ?? true else { return }
+        let offset = clip.bounds.minY
+        let first = min(rows.count, Int(max(0, offset - Self.padding) / rowHeight))
+        let end = min(rows.count, max(first, Int(((offset + clip.bounds.height - Self.padding) / rowHeight).rounded(.up))))
+        shown = Shown(owner: owner, offset: offset, first: first, onScreen: rows[first..<end].map(\.id), main: main)
+    }
+
+    /// The list was laid out, maybe with other rows than before. Those on screen stay where they are when others came or
+    /// went above them, and the main row stays in sight. SwiftUI sees to it only when the number of rows is another.
+    func hold<Row: Identifiable>(_ rows: [Row], of owner: AnyHashable, main: String?, rowHeight: CGFloat) where Row.ID == String {
+        if let clip, let was = shown, was.owner == owner, !was.isStill(in: rows) {
+            shown = nil
+            let y = was.offset(for: rows, main: main, rowHeight: rowHeight, height: clip.bounds.height)
+            if abs(y - clip.bounds.minY) > 0.5 { scroll(to: y) }
+        }
+        note(rows, of: owner, main: main, rowHeight: rowHeight)
+    }
+}
+
+extension ListPlace.Shown {
+    /// The rows that were on screen are the ones at their places still.
+    func isStill<Row: Identifiable>(in rows: [Row]) -> Bool where Row.ID == String {
+        first + onScreen.count <= rows.count && zip(onScreen, rows[first...]).allSatisfy { $0 == $1.id }
+    }
+
+    /// How far a list that shows `height` is to be scrolled now that its rows are `rows`. At its very top it shows what comes.
+    func offset<Row: Identifiable>(for rows: [Row], main now: String?, rowHeight: CGFloat, height: CGFloat) -> CGFloat where Row.ID == String {
+        var y = max(0, offset)
+        if y > 0 {
+            let places = Dictionary(onScreen.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+            // The topmost of them that is still there.
+            let kept = rows.indices.lazy.compactMap { index in places[rows[index].id].map { (was: $0, now: index) } }.min { $0.was < $1.was }
+            if let kept { y += CGFloat(kept.now - first - kept.was) * rowHeight }
+        }
+        y = min(max(0, y), max(0, CGFloat(rows.count) * rowHeight + 2 * ListPlace.padding - height))
+        if let now, now != main || onScreen.contains(now), let index = rows.firstIndex(where: { $0.id == now }) {
+            y = ListPlace.offset(forRow: index, rowHeight: rowHeight, visible: y...(y + height), centered: false) ?? y
+        }
+        return y
     }
 }
 
@@ -350,6 +414,9 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     var focusToken: Int
     var name = KeyboardListName.list
     var rowHeight: CGFloat = 24
+    /// Whose rows they are, for a list whose rows on screen stay in place when others come or go above them, as when a
+    /// file is staged (D#156).
+    var holdsPlace: AnyHashable?
     /// Extra keys (←/→/↩/Esc …). Return true when handled.
     var onKey: (NSEvent, Row?) -> Bool = { _, _ in false }
     /// A single click, after the row has been selected.
@@ -458,11 +525,14 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                 }
                 .padding(.vertical, ListPlace.padding)
                 .background(alignment: .topLeading) {
-                    ScrollProbe { clip in
+                    ScrollProbe(onLayout: holdsPlace.map { owner in
+                        { place.hold(rows, of: owner, main: selection, rowHeight: UI.s(rowHeight)) }
+                    }) { clip in
                         let offset = max(0, clip.bounds.origin.y)
                         place.clip = clip
                         place.top = ListPlace.top(at: offset, rowHeight: UI.s(rowHeight))
                         if rows.count > ListPlace.most, layoutTop != place.top { layoutTop = place.top }
+                        if let holdsPlace { place.note(rows, of: holdsPlace, main: selection, rowHeight: UI.s(rowHeight)) }
                         onScroll?(offset)
                     }
                     .frame(width: 1, height: 1)
@@ -710,13 +780,20 @@ private struct RowMenuCatcher: NSViewRepresentable {
 /// Hands out the clip view of the scroll view around it whenever that scrolls. Sits inside the scrolled content and
 /// listens to the clip view: SwiftUI's own geometry preferences do not change while a list scrolls on macOS.
 private struct ScrollProbe: NSViewRepresentable {
+    /// The content was laid out after it may have changed, and is not on screen yet.
+    var onLayout: (() -> Void)?
     var onScroll: (NSClipView) -> Void
 
     func makeNSView(context: Context) -> ProbeView { ProbeView() }
-    func updateNSView(_ view: ProbeView, context: Context) { view.onScroll = onScroll }
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.onScroll = onScroll
+        view.onLayout = onLayout
+        if onLayout != nil { view.needsLayout = true }
+    }
 
     final class ProbeView: NSView {
         var onScroll: ((NSClipView) -> Void)?
+        var onLayout: (() -> Void)?
         private weak var observed: NSClipView?
 
         override func viewDidMoveToWindow() {
@@ -746,6 +823,11 @@ private struct ScrollProbe: NSViewRepresentable {
         @objc private func boundsChanged() {
             guard let observed else { return }
             onScroll?(observed)
+        }
+
+        override func layout() {
+            super.layout()
+            onLayout?()
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
