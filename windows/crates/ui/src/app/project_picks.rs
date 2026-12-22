@@ -209,6 +209,70 @@ mod tests {
         assert!(picks.picked(&keys(&["a"])).is_empty());
     }
 
+    /// Taken out of the list, a repository is not brought back by the refresh of the group or the project it is in,
+    /// which lists what it finds there (#121); adding the folder again does.
+    #[test]
+    fn a_repository_taken_out_stays_out_until_it_is_added_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Git names a repository by its real path; on Windows without the `\\?\` that `canonicalize` puts in front.
+        let root = std::path::PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string());
+        let work = root.join("work");
+        let make = |name: &str| {
+            std::fs::create_dir_all(work.join(name)).unwrap();
+            crate::core::git::run(&work.join(name), ["init", "-q"]).unwrap();
+        };
+        for name in ["shop", "shop/plugin", "billing"] {
+            make(name);
+        }
+        let file = root.join("settings.ini");
+        let mut app = App::new(Settings::load(&file));
+        let listed = |app: &App| {
+            let folder = project_tree::key(&work) + "/";
+            let mut names: Vec<String> = app.projects.iter().map(|p| project_tree::key(&p.url).replacen(&folder, "", 1)).collect();
+            names.sort();
+            names.join(" ")
+        };
+        let settle = |app: &mut App| {
+            for _ in 0..500 {
+                crate::app::Jobs::run(app, |a| &mut a.jobs);
+                if !app.jobs.busy() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("still at work");
+        };
+        let id = |app: &App, name: &str| app.projects.iter().find(|p| project_tree::key(&p.url) == project_tree::key(&work.join(name))).unwrap().id;
+        app.add_projects(vec![work.clone()]);
+        settle(&mut app);
+        assert_eq!(listed(&app), "billing shop shop/plugin");
+
+        let (billing, plugin) = (id(&app, "billing"), id(&app, "shop/plugin"));
+        app.remove_project(billing);
+        app.remove_project(plugin);
+        make("docs");
+        app.refresh_group(work.clone());
+        settle(&mut app);
+        let shop = id(&app, "shop");
+        app.refresh_and_discover(shop);
+        settle(&mut app);
+        assert_eq!(listed(&app), "docs shop", "only the new one is listed");
+        // After a restart as well.
+        assert_eq!(Settings::load(&file).removed.len(), 2);
+
+        app.add_projects(vec![work.clone()]);
+        settle(&mut app);
+        assert_eq!(listed(&app), "billing docs shop shop/plugin");
+        assert!(app.settings.removed.is_empty());
+
+        // With all of the group gone there is nothing to remember.
+        for name in ["billing", "docs", "shop/plugin", "shop"] {
+            let id = id(&app, name);
+            app.remove_project(id);
+        }
+        assert!(app.settings.groups.is_empty() && app.settings.removed.is_empty());
+    }
+
     #[test]
     fn the_rows_picked_leave_the_list_together_once_confirmed() {
         let dir = tempfile::tempdir().unwrap();

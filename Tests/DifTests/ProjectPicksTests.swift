@@ -37,6 +37,43 @@ final class ProjectPicksTests: XCTestCase {
         XCTAssertNil(picks.extend(to: "gone", current: "a", shown: shown))
     }
 
+    /// Taken out of the list, a repository is not brought back by the refresh of the group or the project it is in,
+    /// which lists what it finds there; adding the folder again does.
+    @MainActor
+    func testARepositoryTakenOutStaysOutUntilItIsAddedAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dif-removed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func make(_ name: String) async throws {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = try await Git.run(["init", "-q"], in: folder)
+        }
+        for name in ["shop", "shop/plugin", "billing"] { try await make(name) }
+        // A window of one folder: the list the user has is not touched.
+        let store = AppStore(single: SingleRepository(folder: root, roots: [], inRepository: false))
+        let listed = { store.projects.map { $0.url.path.components(separatedBy: "\(root.lastPathComponent)/").last! }.sorted() }
+        func settles(_ names: [String]) async throws {
+            for _ in 0..<300 where listed() != names { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(listed(), names)
+        }
+        store.addProjects([root])
+        try await settles(["billing", "shop", "shop/plugin"])
+        let folder = try XCTUnwrap(store.projects.first { $0.name == "billing" }).url.deletingLastPathComponent().path
+
+        for name in ["billing", "plugin"] { store.remove(try XCTUnwrap(store.projects.first { $0.name == name })) }
+        try await make("docs")
+        store.refreshAndDiscover(group: folder)
+        try await settles(["docs", "shop"])
+        try await make("shop/tools")
+        store.refreshAndDiscover(try XCTUnwrap(store.projects.first { $0.name == "shop" }))
+        try await settles(["docs", "shop", "shop/tools"])
+        XCTAssertEqual(store.removedProjects.count, 2)
+
+        store.addProjects([root])
+        try await settles(["billing", "docs", "shop", "shop/plugin", "shop/tools"])
+        XCTAssertTrue(store.removedProjects.isEmpty)
+    }
+
     func testRowsOutOfSightAreNotPicked() {
         var picks = ProjectPicks()
         _ = picks.extend(to: "c", current: "a", shown: ["a", "b", "c"])

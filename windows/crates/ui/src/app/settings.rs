@@ -554,6 +554,9 @@ pub struct Settings {
     /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
     /// a group (#32).
     pub groups: Vec<PathBuf>,
+    /// Repositories taken out of the list that are inside a project or a group still there: a refresh, which lists
+    /// what it finds in it, leaves these out (#121). Adding one again takes it off this list.
+    pub removed: Vec<PathBuf>,
     /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
     pub inactive: Vec<PathBuf>,
     pub inactive_folded: bool,
@@ -645,11 +648,12 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 10] = [
+const MAIN_WINDOW_KEYS: [&str; 11] = [
     "project",
     "selectedProject",
     "collapsed",
     "group",
+    "removed",
     "inactive",
     "inactiveFolded",
     "window",
@@ -769,6 +773,7 @@ impl Default for Settings {
             selected_project: None,
             collapsed: Vec::new(),
             groups: Vec::new(),
+            removed: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
             shortcuts: Vec::new(),
@@ -842,6 +847,7 @@ impl Settings {
                 "project" => s.projects.push(PathBuf::from(v)),
                 "collapsed" => s.collapsed.push(PathBuf::from(v)),
                 "group" => s.groups.push(PathBuf::from(v)),
+                "removed" => s.removed.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
                 "terminalTabsSaved" => {
@@ -1202,6 +1208,9 @@ impl Settings {
         }
         for p in &self.groups {
             put("group", p.display().to_string());
+        }
+        for p in &self.removed {
+            put("removed", p.display().to_string());
         }
         for p in &self.inactive {
             put("inactive", p.display().to_string());

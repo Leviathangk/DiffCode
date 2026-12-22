@@ -89,6 +89,7 @@ impl App {
             self.select(existing);
             self.show_toast(l("Already in the list", "已经在列表里了"));
             // One added before may hold repositories that are not listed yet (#125).
+            self.list_again(&root);
             self.look_inside(vec![existing]);
             return;
         }
@@ -119,6 +120,7 @@ impl App {
         // A window of one folder is that group already.
         if self.single.is_none() {
             let folder = ssh::Location { target: typed.target.clone(), path: typed.path.clone() }.to_path();
+            self.list_again(&folder);
             if !self.settings.groups.iter().any(|g| ssh::location(g) == ssh::location(&folder)) {
                 self.settings.groups.push(folder);
             }

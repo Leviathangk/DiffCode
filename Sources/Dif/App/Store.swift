@@ -57,6 +57,9 @@ final class AppStore {
     /// Plain folders the user added (not repositories themselves), by path: the repositories in each are listed
     /// under it as a group (#32).
     var projectGroups: [String] = []
+    /// Repositories taken out of the list that are inside a project or a group still there, by path: a refresh, which
+    /// lists what it finds in it, leaves these out (#121). Adding one again takes it off this list.
+    @ObservationIgnored var removedProjects: Set<String> = []
     /// The top-level projects and groups set aside below the divider as less used (#64), by path, in the order they
     /// were put there; and whether they are folded away under it.
     var setAsideProjects: [String] = []
@@ -287,6 +290,7 @@ final class AppStore {
         }
         collapsedProjects = Set(defaults.stringArray(forKey: "collapsedProjects") ?? [])
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
+        removedProjects = Set(defaults.stringArray(forKey: "removedProjects") ?? [])
         setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
         setAsideFolded = defaults.bool(forKey: "setAsideFolded")
         projectChanges = defaults.dictionary(forKey: "projectChanges") as? [String: TimeInterval] ?? [:]
@@ -400,6 +404,7 @@ final class AppStore {
     }
 
     private func install(_ project: Project) {
+        removedProjects.remove(project.key)
         project.onRefreshed = { [weak self] p in self?.projectDidRefresh(p) }
         project.onInclusionChanged = { [weak self, weak project] in
             if let self, let project, project === self.currentProject { self.updateCommitTicks() }
@@ -435,6 +440,9 @@ final class AppStore {
         let paths = projects.map(\.key)
         projectGroups.removeAll { folder in !paths.contains { $0.hasPrefix(folder + "/") } }
         defaults.set(projectGroups, forKey: "projectGroups")
+        // With the folder it was found in gone too, nothing would bring it back.
+        removedProjects = removedProjects.filter { key in (paths + projectGroups).contains { key.hasPrefix($0 + "/") } }
+        defaults.set(removedProjects.sorted(), forKey: "removedProjects")
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         defaults.set((paths + projectGroups).filter(collapsedProjects.contains), forKey: "collapsedProjects")
         setAsideProjects.removeAll { !paths.contains($0) && !projectGroups.contains($0) }
@@ -516,7 +524,9 @@ final class AppStore {
                     }
                     if file == nil { file = (url, root) }
                     guard let root else { continue }
+                    // Those in it that were taken out of the list stay out: it is the file that was asked for.
                     roots = await Git.repositories(for: root, depth: self.settings.scanDepth)
+                        .filter { $0.projectKey == root.projectKey || !self.removedProjects.contains($0.projectKey) }
                 }
                 // A plain folder stays in the list as the group of its repositories (#32), in the main window: a
                 // window of one folder is that group already.
@@ -626,7 +636,7 @@ final class AppStore {
         var added = 0
         for root in found {
             let path = root.projectKey
-            guard !projects.contains(where: { $0.key == path }) else { continue }
+            guard !projects.contains(where: { $0.key == path }), !removedProjects.contains(path) else { continue }
             let inner = Project(url: root)
             install(inner)
             // Below the project and the repositories of its already listed.
@@ -638,6 +648,11 @@ final class AppStore {
             added += 1
         }
         return added
+    }
+
+    /// The folder was asked for: what is in it is listed again, taken out before or not.
+    func listAgain(inside folder: String) {
+        removedProjects = removedProjects.filter { !$0.hasPrefix(folder + "/") }
     }
 
     /// Says that a folder holds no repository: git's reason, when it has one.
@@ -679,6 +694,7 @@ final class AppStore {
         }
         terminals.removeAll(for: project)
         project.stopWatching()
+        if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
         if isMainWindow { forgetDisplayName(of: project) }
@@ -779,7 +795,7 @@ final class AppStore {
             var added = 0
             for root in found {
                 let path = root.projectKey
-                guard !paths.contains(path), !self.projects.contains(where: { $0.key == path }),
+                guard !paths.contains(path), !self.projects.contains(where: { $0.key == path }), !self.removedProjects.contains(path),
                       root.isSSH || FolderAccess.shared.covers(path) else { continue }
                 let project = Project(url: root)
                 self.install(project)

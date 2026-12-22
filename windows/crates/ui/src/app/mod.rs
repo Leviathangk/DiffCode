@@ -712,7 +712,7 @@ impl App {
         };
         let mut added = 0;
         for root in found {
-            if self.projects.iter().any(|p| same_path(&p.url, &root)) {
+            if self.projects.iter().any(|p| same_path(&p.url, &root)) || self.was_removed(&root) {
                 continue;
             }
             let inner = self.install(root);
@@ -748,7 +748,19 @@ impl App {
         }
     }
 
+    /// Whether the user took the repository out of the list: what looks for repositories leaves it out (#121).
+    fn was_removed(&self, url: &Path) -> bool {
+        self.settings.removed.iter().any(|r| same_path(r, url))
+    }
+
+    /// The folder was asked for: what is in it is listed again, taken out before or not.
+    fn list_again(&mut self, folder: &Path) {
+        let inside = project_tree::key(folder) + "/";
+        self.settings.removed.retain(|r| !project_tree::key(r).starts_with(&inside));
+    }
+
     fn install(&mut self, url: PathBuf) -> ProjectId {
+        self.settings.removed.retain(|r| !same_path(r, &url));
         let id = self.next_project_id;
         self.next_project_id += 1;
         let mut project = Project::new(id, url);
@@ -779,6 +791,11 @@ impl App {
             listed.iter().any(|k| k.starts_with(&folder))
         });
         listed.extend(self.group_keys());
+        // With the folder it was found in gone too, nothing would bring it back.
+        self.settings.removed.retain(|r| {
+            let key = project_tree::key(r);
+            listed.iter().any(|k| key.starts_with(&(k.clone() + "/")))
+        });
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         self.settings.collapsed.retain(|c| listed.contains(&project_tree::key(c)));
         self.settings.inactive.retain(|c| listed.contains(&project_tree::key(c)));
@@ -997,6 +1014,7 @@ impl App {
     pub fn add_projects(&mut self, paths: Vec<PathBuf>) {
         let depth = self.settings.scan_depth as usize;
         let (folders, file) = dropped_paths(paths);
+        let removed = self.settings.removed.clone();
         self.jobs.spawn(
             move || {
                 let mut roots = Vec::new();
@@ -1025,7 +1043,10 @@ impl App {
                 let file = file.and_then(|file| {
                     let place = git::file_in_repository(&file);
                     match &place {
-                        Some((root, _)) => roots.extend(git::repositories_for(root, depth)),
+                        // Those in it that were taken out of the list stay out: it is the file that was asked for.
+                        Some((root, _)) => roots.extend(
+                            git::repositories_for(root, depth).into_iter().filter(|r| same_path(r, root) || !removed.iter().any(|out| same_path(out, r))),
+                        ),
                         None => {
                             if let Some(reason) = file.parent().and_then(|folder| git::refusal(folder, &[])) {
                                 rejected += 1;
@@ -1214,6 +1235,10 @@ impl App {
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
         if let Some(url) = self.project(id).map(|p| p.url.clone()).filter(|_| self.single.is_none()) {
             self.settings.project_names.remove(&project_tree::key(&url));
+        }
+        if let Some(p) = self.project(id).filter(|p| !p.is_derived) {
+            let url = p.url.clone();
+            self.settings.removed.push(url);
         }
         self.projects.retain(|p| p.id != id);
         if self.selected == Some(id) {
@@ -1579,7 +1604,7 @@ impl App {
             move |app: &mut App, found: Vec<PathBuf>| {
                 let mut added = 0;
                 for root in found {
-                    if app.projects.iter().any(|p| same_path(&p.url, &root)) {
+                    if app.projects.iter().any(|p| same_path(&p.url, &root)) || app.was_removed(&root) {
                         continue;
                     }
                     let id = app.install(root);

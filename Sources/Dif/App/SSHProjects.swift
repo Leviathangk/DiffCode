@@ -59,6 +59,7 @@ extension AppStore {
                     self.select(existing)
                     self.showToast(L("Already in the list", "已经在列表里了"))
                     // One added before may hold repositories that are not listed yet (#125).
+                    self.listAgain(inside: existing.key)
                     self.lookInside([existing])
                     return
                 }
@@ -80,6 +81,7 @@ extension AppStore {
     /// (#32), as a folder on this Mac is kept: in the main window, where a window of one folder is that group already.
     private func addSSHWorkspace(_ folder: URL, repositories: [URL], label: String) {
         if isMainWindow, !projectGroups.contains(folder.projectKey) { projectGroups.append(folder.projectKey) }
+        listAgain(inside: folder.projectKey)
         var added = 0
         var landed: Project?
         var listed: [Project] = []
