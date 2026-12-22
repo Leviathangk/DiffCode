@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import DifKit
 
@@ -82,5 +83,34 @@ final class ProjectTabsTests: XCTestCase {
         store.toastAction?.handler()
         XCTAssertEqual(store.projects.map(\.key), [path("shop"), path("billing"), path("shop/plugins/payments"), path("docs")])
         XCTAssertEqual(store.currentProject?.key, path("shop"))
+    }
+
+    /// How wide a view is when nothing presses on it.
+    @MainActor private func width(_ view: some View) -> CGFloat { NSHostingView(rootView: view.fixedSize()).fittingSize.width }
+
+    /// The tab on screen has room for its × beside the name (#138); the others are as wide as their name, and the ×
+    /// shown under the pointer takes its room from the name's end.
+    @MainActor func testTheTabOnScreenHasRoomForItsCloseButton() throws {
+        let store = try store(["storefront-console"])
+        let tab = try XCTUnwrap(store.projectTabs.first)
+        func tabWidth(active: Bool) -> CGFloat {
+            width(ProjectTabItem(tab: tab, isActive: active, isDragged: false).environment(store))
+        }
+        func nameWidth(_ weight: Font.Weight) -> CGFloat {
+            width(Text(verbatim: "storefront-console").font(.ui(size: 12.5, weight: weight)))
+        }
+        // The picture, the gaps and the margins; then the × and its gap, whose margin is the narrower one.
+        let beside: CGFloat = 10 + UI.s(16) + 14 + 9, close = 7 + UI.s(16) - 3 - 4
+        XCTAssertEqual(tabWidth(active: false), nameWidth(.medium) + beside, accuracy: 1.5)
+        XCTAssertEqual(tabWidth(active: true), nameWidth(.semibold) + beside + close, accuracy: 1.5,
+                       "the name of the tab on screen is cut to make room for the ×")
+    }
+
+    @MainActor func testTabsKeepTheirLeastAndMostWidth() throws {
+        let store = try store(["ab", "a-project-with-a-name-far-too-long-for-a-tab-to-show"])
+        for active in [false, true] {
+            let widths = store.projectTabs.map { width(ProjectTabItem(tab: $0, isActive: active, isDragged: false).environment(store)) }
+            XCTAssertEqual(widths, [UI.s(88), UI.s(232)])
+        }
     }
 }

@@ -189,7 +189,7 @@ extension AppStore {
     }
 }
 
-private struct ProjectTabItem: View {
+struct ProjectTabItem: View {
     let tab: TopTab
     let isActive: Bool
     let isDragged: Bool
@@ -208,8 +208,9 @@ private struct ProjectTabItem: View {
         let project = self.project
         let showsClose = isActive || hovering
         Button { store.pickTab(tab.key) } label: {
-            // The tab is as wide as it is without the ×: shown, the × takes its room from the name, as in Chrome.
-            sized(content(project, changes: changes, waiting: waiting, closeRoom: false)).hidden()
+            // The tab on screen has room for its × (#138). The others are as wide as they are without one: shown under
+            // the pointer, the × takes its room from the name, as in Chrome, and nothing moves (#64).
+            sized(content(project, changes: changes, waiting: waiting, closeRoom: isActive)).hidden()
                 .overlay { sized(content(project, changes: changes, waiting: waiting, closeRoom: showsClose)) }
                 .frame(height: UI.s(28))
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous)

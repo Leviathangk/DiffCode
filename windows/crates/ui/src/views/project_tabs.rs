@@ -19,6 +19,9 @@ use crate::widgets::icon_button;
 const LEAST: f32 = 88.0;
 const MOST: f32 = 232.0;
 const GAP: f32 = 4.0;
+/// The ×: how far from the tab's end, and its side.
+const CLOSE_END: f32 = 4.0;
+const CLOSE_SIDE: f32 = 18.0;
 
 /// The row's height: the top bar's, so the caption buttons sit in it as they do in a panel's header.
 pub fn height(ui: &Ui) -> f32 {
@@ -105,19 +108,27 @@ fn numbers_width(ui: &mut Ui, look: &Look) -> f32 {
     w
 }
 
-/// How wide a tab is: what it holds, within bounds; the name gives way first. The × has no room of its own (#64):
-/// shown, it takes its room from the name, as in Chrome.
+/// What a tab's parts take beside its name, given the scale: the mark, the column of numbers, and at the end the × when
+/// it shows (`close`), else a margin.
+fn beside_name(s: impl Fn(f32) -> f32, numbers: f32, close: bool) -> f32 {
+    let numbers = if numbers > 0.0 { s(7.0) + numbers } else { 0.0 };
+    let end = if close { s(CLOSE_END) + s(CLOSE_SIDE) + s(2.0) } else { s(9.0) };
+    s(10.0) + s(16.0) + s(7.0) + numbers + end
+}
+
+/// How wide a tab is: what it holds, within bounds; the name gives way first. The tab on screen has room for its ×
+/// (#138). On the others the × has none of its own (#64): shown under the pointer, it takes its room from the name, as
+/// in Chrome, and nothing moves.
+fn width_of(s: impl Fn(f32) -> f32, name: f32, numbers: f32, active: bool) -> f32 {
+    (name + beside_name(&s, numbers, active)).clamp(s(LEAST), s(MOST))
+}
+
 fn width(ui: &mut Ui, look: &Look, active: bool) -> f32 {
     let t = ui.theme;
-    let mut w = t.s(10.0) + t.s(16.0) + t.s(7.0);
     let font = name_font(ui, active);
-    w += ui.text_width(&look.name, font).ceil();
+    let name = ui.text_width(&look.name, font).ceil();
     let numbers = numbers_width(ui, look);
-    if numbers > 0.0 {
-        w += t.s(7.0) + numbers;
-    }
-    w += t.s(9.0);
-    w.clamp(t.s(LEAST), t.s(MOST))
+    width_of(|v| t.s(v), name, numbers, active)
 }
 
 fn name_font(ui: &Ui, active: bool) -> crate::paint::Font {
@@ -341,9 +352,10 @@ fn draw_tab(ui: &mut Ui, tab: &Tab, look: &Look, r: Rect, active: bool, dragged:
 
     // From the right: the × on the tab on screen and the one under the pointer, then the changes over ahead and behind
     // (or a warning); the name takes what is left.
-    let close = Rect::new(pill.right() - t.s(4.0) - t.s(18.0), cy - t.s(9.0), t.s(18.0), t.s(18.0));
+    let side = t.s(CLOSE_SIDE);
+    let close = Rect::new(pill.right() - t.s(CLOSE_END) - side, cy - side / 2.0, side, side);
     let shows_close = active || hit.hovered || ui.is_hovered(Id::new("tab-close").with(&tab.key));
-    let mut right = if shows_close { close.x - t.s(2.0) } else { pill.right() - t.s(9.0) };
+    let right = if shows_close { close.x - t.s(2.0) } else { pill.right() - t.s(9.0) };
     let mut close_clicked = false;
     if shows_close {
         let c = ui.interact(Id::new("tab-close").with(&tab.key), close);
@@ -364,7 +376,6 @@ fn draw_tab(ui: &mut Ui, tab: &Tab, look: &Look, r: Rect, active: bool, dragged:
         ui.icon(Icon::Warning, w, Color::hex(0xF0A030));
         let hover = ui.interact(Id::new("tab-error").with(&tab.key), w.inset(-t.s(3.0)));
         ui.tooltip(&hover, message);
-        right = w.x - t.s(6.0);
     } else {
         // One above the other, small (#64); one alone is centred.
         let w = numbers_width(ui, look);
@@ -381,11 +392,12 @@ fn draw_tab(ui: &mut Ui, tab: &Tab, look: &Look, r: Rect, active: bool, dragged:
             if !look.extras.is_empty() {
                 ui.label_with(Rect::new(right - w, bottom, w + 1.0, h), &look.extras, extras_font(ui), t.text2, Align::Right, Overflow::Clip);
             }
-            right -= w + t.s(7.0);
         }
     }
     let x = mark.right() + t.s(7.0);
-    ui.label_with(Rect::new(x, pill.y, (right - x).max(0.0), pill.h), &look.name, name_font(ui, active), t.text, Align::Left, Overflow::Ellipsis);
+    let numbers = numbers_width(ui, look);
+    let room = (pill.w - beside_name(|v| t.s(v), numbers, shows_close)).max(0.0);
+    ui.label_with(Rect::new(x, pill.y, room, pill.h), &look.name, name_font(ui, active), t.text, Align::Left, Overflow::Ellipsis);
     if dragged {
         ui.round(pill, t.s(7.0), t.sidebar.alpha(0.55));
     }
@@ -480,5 +492,42 @@ pub fn all_projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
     let picked = (app.selected, app.group_in_view()) != before;
     if close || picked || app.project_search.is_none() {
         close_list(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room a tab's name has: the tab's width without the rest of what is in it.
+    fn room(width: f32, numbers: f32, close: bool) -> f32 {
+        width - beside_name(|v| v, numbers, close)
+    }
+
+    #[test]
+    fn the_tab_on_screen_shows_a_name_that_fits_whole_beside_its_close_button() {
+        // Four letters and "32" beside them, as in the issue; a longer name; one with no changes.
+        for (name, numbers) in [(26.0, 13.0), (96.0, 13.0), (120.0, 0.0)] {
+            let width = width_of(|v| v, name, numbers, true);
+            assert!(room(width, numbers, true) >= name, "a name of {name} has {} (#138)", room(width, numbers, true));
+        }
+    }
+
+    #[test]
+    fn the_other_tabs_stay_as_wide_as_they_are_when_the_close_button_shows() {
+        let width = width_of(|v| v, 96.0, 13.0, false);
+        assert_eq!(room(width, 13.0, false), 96.0, "the name whole, and no room to spare");
+        // Under the pointer the × takes its room from the name's end; the width knows nothing of the pointer.
+        assert_eq!(room(width, 13.0, true), 96.0 - 15.0);
+        assert_eq!(width_of(|v| v, 96.0, 13.0, true), width + 15.0, "only the tab on screen has room for its ×");
+    }
+
+    #[test]
+    fn tabs_keep_their_least_and_most_width() {
+        assert_eq!(width_of(|v| v, 8.0, 0.0, true), LEAST);
+        assert_eq!(width_of(|v| v, 8.0, 0.0, false), LEAST);
+        assert_eq!(width_of(|v| v, 400.0, 13.0, true), MOST);
+        assert_eq!(width_of(|v| v, 400.0, 13.0, false), MOST);
+        assert_eq!(width_of(|v| (v * 1.25).round(), 400.0, 0.0, true), 290.0);
     }
 }
