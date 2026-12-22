@@ -58,12 +58,22 @@ extension WorkingTree {
             _ = try await Git.run(args, in: root)
         } catch {
             try? await git(["rm", "--cached", "-q", "--ignore-unmatch"], paths: untracked, in: root)
+            // Git before 2.25 takes no list of paths from a file (#145): the same commit, put together in an index of
+            // its own.
+            if lacksPathList(error.localizedDescription) {
+                return try await commit(message: message, whole: changes, partial: [], amend: amend, in: root)
+            }
             throw error
         }
         let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
         let line = try await Git.runString(["rev-list", "--parents", "-n", "1", hash], in: root)
         let isRoot = line.split(separator: " ").count <= 1
         return CommitResult(hash: hash, isRoot: isRoot, fileCount: changes.count, message: text, amended: amended)
+    }
+
+    /// Git's words for an option it does not know: "error: unknown option `pathspec-from-file=…'".
+    static func lacksPathList(_ message: String) -> Bool {
+        message.split(separator: "\n").contains { $0.contains("unknown option") && $0.contains("pathspec-from-file") }
     }
 
     /// The commit an amend replaces: HEAD, which must exist.

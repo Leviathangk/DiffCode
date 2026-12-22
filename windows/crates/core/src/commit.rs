@@ -115,11 +115,20 @@ pub fn commit(message: &str, changes: &[FileChange], amend: bool, root: &Path) -
     }
     if let Err(e) = git::run(root, args) {
         let _ = git_paths(&["rm", "--cached", "-q", "--ignore-unmatch"], &untracked, root, &[]);
+        // Git before 2.25 takes no list of paths from a file (#145): the same commit, put together in an index of its own.
+        if lacks_path_list(&e.message()) {
+            return commit_partial(message, changes, &[], amend, root);
+        }
         return Err(e.into());
     }
     let hash = head(root)?;
     let is_root = is_root_commit(&hash, root)?;
     Ok(CommitResult { hash, is_root, file_count: changes.len(), message: text, amended })
+}
+
+/// Git's words for an option it does not know: "error: unknown option `pathspec-from-file=…'".
+fn lacks_path_list(message: &str) -> bool {
+    message.lines().any(|line| line.contains("unknown option") && line.contains("pathspec-from-file"))
 }
 
 /// A changed line of a file, against HEAD: one that HEAD has and the working tree does not (`removed`), or the other
@@ -593,6 +602,50 @@ mod tests {
         assert_eq!(lost, 0);
         assert!(lines.contains(&added(4, "d")));
         assert!(lines.contains(&removed(1, "b")));
+    }
+
+    /// Git before 2.25 refuses `--pathspec-from-file` (#145), and the commit is put together in an index of its own
+    /// instead: the same commit, with the same left staged and changed.
+    #[test]
+    fn without_a_path_list_the_commit_is_the_same() {
+        assert!(lacks_path_list("error: unknown option `pathspec-from-file=C:\\Temp\\paths'\nusage: git commit [<options>] [--] <pathspec>..."));
+        assert!(!lacks_path_list("lint: unknown option\nerror: pathspec-from-file"));
+        if !git::is_available() {
+            return;
+        }
+        let results: Vec<[String; 5]> = [false, true]
+            .into_iter()
+            .map(|own_index| {
+                let dir = repo();
+                let root = dir.path();
+                for (name, text) in [("a.txt", "a\n"), ("gone.txt", "gone\n"), ("old.txt", "moved as it is\n"), ("staged.txt", "s\n")] {
+                    std::fs::write(root.join(name), text).unwrap();
+                }
+                sh(root, &["add", "."]);
+                sh(root, &["commit", "-q", "-m", "init"]);
+                std::fs::write(root.join("a.txt"), "A\n").unwrap();
+                std::fs::remove_file(root.join("gone.txt")).unwrap();
+                sh(root, &["mv", "old.txt", "new name.txt"]);
+                std::fs::write(root.join("fresh.txt"), "fresh\n").unwrap();
+                std::fs::write(root.join("staged.txt"), "S\n").unwrap();
+                sh(root, &["add", "staged.txt"]);
+                std::fs::write(root.join("left.txt"), "left\n").unwrap();
+                let status = git::status(root, None).unwrap();
+                let ticked: Vec<FileChange> = status.changes.into_iter().filter(|c| !matches!(c.path.as_str(), "staged.txt" | "left.txt")).collect();
+                assert_eq!(ticked.len(), 4, "{ticked:?}");
+                let result = if own_index { commit_partial("Four", &ticked, &[], false, root) } else { commit("Four", &ticked, false, root) }.unwrap();
+                assert_eq!((result.file_count, result.is_root), (4, false));
+                [
+                    sh(root, &["ls-tree", "-r", "HEAD"]),
+                    sh(root, &["log", "--format=%s"]),
+                    sh(root, &["status", "--porcelain"]),
+                    sh(root, &["diff", "--cached", "--name-status"]),
+                    sh(root, &["ls-files", "-s"]),
+                ]
+            })
+            .collect();
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0][3].trim(), "M\tstaged.txt");
     }
 
     #[test]

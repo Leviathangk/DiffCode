@@ -134,9 +134,15 @@ extension Git {
         _ = try await run(["remote", "add", "--", name, url], in: dir)
     }
 
+    /// `git remote <command>` on `names`. Older versions of git take no `--` before them (seen in 2.24); only a name
+    /// that looks like an option needs it.
+    private static func naming(_ command: String, _ names: [String]) -> [String] {
+        ["remote", command] + (names.contains { $0.hasPrefix("-") } ? ["--"] : []) + names
+    }
+
     /// Renames a remote with its remote-tracking branches; the branches that track it follow.
     static func renameRemote(_ name: String, to newName: String, in dir: URL) async throws {
-        _ = try await run(["remote", "rename", "--", name, newName], in: dir)
+        _ = try await run(naming("rename", [name, newName]), in: dir)
     }
 
     /// Points a remote somewhere else; a separate push URL stays as it is.
@@ -157,7 +163,7 @@ extension Git {
         let branchConfig = try await runString(["config", "--local", "-z", "--get-regexp", "^branch\\."], in: dir, okStatuses: [0, 1])
         let refs = try await runString(["for-each-ref", "--format=%(objectname)%00%(refname)%00%(symref)", "refs/remotes/\(name)"], in: dir)
         let removed = removedRemote(name, remoteConfig: remoteConfig, branchConfig: branchConfig, refs: refs)
-        _ = try await run(["remote", "remove", "--", name], in: dir)
+        _ = try await run(naming("remove", [name]), in: dir)
         return removed
     }
 

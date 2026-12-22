@@ -214,6 +214,33 @@ final class CommitTests: XCTestCase {
         XCTAssertEqual(staged, "src/B.kt")
     }
 
+    /// Git before 2.25 refuses `--pathspec-from-file` (#145), and the commit is put together in an index of its own
+    /// instead: the same commit, with the same left staged and changed.
+    func testWithoutAPathListTheCommitIsTheSame() async throws {
+        XCTAssertTrue(WorkingTree.lacksPathList("error: unknown option `pathspec-from-file=/tmp/paths'\nusage: git commit [<options>] [--] <pathspec>..."))
+        XCTAssertFalse(WorkingTree.lacksPathList("lint: unknown option\nerror: pathspec-from-file"))
+        let start = try await output("rev-parse", "HEAD")
+        var results: [[String]] = []
+        for ownIndex in [false, true] {
+            try git("reset", "-q", "--hard", start)
+            try git("clean", "-q", "-fd")
+            try write("src/A.kt", "class A { val x = 1 }\n")
+            try write("src/New.kt", "class New\n")
+            try git("mv", "old.txt", "new name.txt")
+            try write("src/B.kt", "class B { val y = 2 }\n")
+            try git("add", "src/B.kt")             // staged, but not ticked
+            try write("notes.txt", "scratch\n")    // untracked, not ticked
+            let ticked = try await Git.status(in: root).changes.filter { !["src/B.kt", "notes.txt"].contains($0.path) }
+            XCTAssertEqual(ticked.count, 3)
+            _ = ownIndex ? try await WorkingTree.commit(message: "Three", whole: ticked, partial: [], in: root)
+                         : try await WorkingTree.commit(message: "Three", changes: ticked, in: root)
+            results.append([try await output("ls-tree", "-r", "HEAD"), try await output("log", "--format=%s"),
+                            try await output("status", "--porcelain"), try await output("ls-files", "-s")])
+        }
+        XCTAssertEqual(results[0], results[1])
+        XCTAssertTrue(results[0][2].contains("src/B.kt"), results[0][2])
+    }
+
     func testARenameIsCommittedWithItsOldPath() async throws {
         try git("mv", "old.txt", "new.txt")
         let now = try await changes()

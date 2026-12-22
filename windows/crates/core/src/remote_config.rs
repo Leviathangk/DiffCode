@@ -166,9 +166,20 @@ pub fn add_remote(name: &str, url: &str, dir: &Path) -> Result<()> {
     git::run(dir, ["remote", "add", "--", name, url]).map(|_| ())
 }
 
+/// `git remote <command>` on `names`. Older versions of git take no `--` before them (seen in 2.24); only a name that
+/// looks like an option needs it.
+fn naming<'a>(command: &'a str, names: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["remote", command];
+    if names.iter().any(|n| n.starts_with('-')) {
+        args.push("--");
+    }
+    args.extend(names);
+    args
+}
+
 /// Renames a remote with its remote-tracking branches; the branches that track it follow.
 pub fn rename_remote(name: &str, new_name: &str, dir: &Path) -> Result<()> {
-    git::run(dir, ["remote", "rename", "--", name, new_name]).map(|_| ())
+    git::run(dir, naming("rename", &[name, new_name])).map(|_| ())
 }
 
 /// Points a remote somewhere else; a separate push URL stays as it is.
@@ -197,7 +208,7 @@ pub fn remove_remote(name: &str, dir: &Path) -> Result<RemovedRemote> {
     let pattern = format!("refs/remotes/{name}");
     let refs = git::run_string(dir, ["for-each-ref", "--format=%(objectname)%00%(refname)%00%(symref)", pattern.as_str()])?;
     let removed = removed_remote(name, &remote_config, &branch_config, &refs);
-    git::run(dir, ["remote", "remove", "--", name])?;
+    git::run(dir, naming("remove", &[name]))?;
     Ok(removed)
 }
 
