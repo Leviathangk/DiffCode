@@ -6,6 +6,7 @@
 //! so an input method answering synchronously cannot borrow the frame state a second time.
 
 pub mod instance;
+mod notify;
 mod paint;
 mod web;
 
@@ -19,7 +20,7 @@ use std::sync::Arc;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Note, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{Id, Ui, UiState};
 
@@ -93,6 +94,18 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
 
     let waker = start_waker(&area);
     let mono = paint::monospace_families();
+    let clicked: Rc<RefCell<Vec<Note>>> = Rc::default();
+    let notes = {
+        let (window, area, clicked) = (window.clone(), area.clone(), clicked.clone());
+        notify::Notes::new(move |note, token| {
+            if let Some(token) = token {
+                window.set_startup_id(&token);
+            }
+            clicked.borrow_mut().push(note);
+            area.queue_draw();
+            window.present();
+        })
+    };
     let platform = LinuxPlatform {
         window: window.clone(),
         backend: backend.clone(),
@@ -101,6 +114,7 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
         waker,
         mono,
         clipboard: LinuxClipboard,
+        notes,
     };
     let queue = EventQueue::default();
     let handed: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
@@ -118,6 +132,8 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
         events: VecDeque::new(),
         incoming: queue.clone(),
         handed: handed.clone(),
+        clicked,
+        background: None,
         dark: dark.clone(),
         closing: false,
         generation: Rc::new(Cell::new(0)),
@@ -139,6 +155,7 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     }
 
     connect_input(&area, &window, &im_context, &queue, &ime_enabled, &held, &shell);
+    connect_background(&area, &shell);
     connect_draw(&area, &shell);
     setup_drop(&area, &queue);
     setup_ime(&im_context, &queue, &area);
@@ -415,6 +432,43 @@ fn connect_input(
     }
 }
 
+/// A window that is minimised or on another workspace draws no frames, so what goes on without them (#134) has a timer
+/// of its own, from when the window lost the keyboard until the program has nothing left to wait for.
+fn connect_background(area: &gtk::DrawingArea, shell: &Rc<RefCell<Shell>>) {
+    let weak = Rc::downgrade(shell);
+    area.connect_focus_out_event(move |_, _| {
+        let Some(shell) = weak.upgrade() else { return glib::Propagation::Proceed };
+        // Borrowed: a dialog of DiffCode's own took the keyboard, in the middle of a frame.
+        let Ok(mut shell) = shell.try_borrow_mut() else { return glib::Propagation::Proceed };
+        shell.stop_background();
+        let weak = weak.clone();
+        shell.background = Some(glib::timeout_add_local(BACKGROUND, move || {
+            let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let Ok(mut shell) = shell.try_borrow_mut() else { return glib::ControlFlow::Continue };
+            let shell = &mut *shell;
+            if shell.program.background(&mut shell.platform) {
+                return glib::ControlFlow::Continue;
+            }
+            shell.background = None;
+            glib::ControlFlow::Break
+        }));
+        glib::Propagation::Proceed
+    });
+    let weak = Rc::downgrade(shell);
+    area.connect_focus_in_event(move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            if let Ok(mut shell) = shell.try_borrow_mut() {
+                shell.stop_background();
+                shell.platform.notes.clear();
+            }
+        }
+        glib::Propagation::Proceed
+    });
+}
+
+/// How often the program is asked while the window is in the background.
+const BACKGROUND: std::time::Duration = std::time::Duration::from_millis(1500);
+
 fn setup_ime(im_context: &gtk::IMMulticontext, queue: &EventQueue, area: &gtk::DrawingArea) {
     {
         let queue = queue.clone();
@@ -535,6 +589,10 @@ struct Shell {
     events: VecDeque<Event>,
     /// Folders another launch handed over, for the next frame to add.
     handed: Rc<RefCell<Vec<PathBuf>>>,
+    /// Notifications that were clicked, for the next frame to show what they are about (#134).
+    clicked: Rc<RefCell<Vec<Note>>>,
+    /// The timer that stands in for frames in the background.
+    background: Option<glib::SourceId>,
     dark: Rc<Cell<bool>>,
     closing: bool,
     /// Bumped every frame, so a timer scheduled by an earlier frame does nothing when it fires.
@@ -557,6 +615,10 @@ impl Shell {
         let handed = std::mem::take(&mut *self.handed.borrow_mut());
         if !handed.is_empty() {
             self.program.open_folders(handed);
+        }
+        let clicked = std::mem::take(&mut *self.clicked.borrow_mut());
+        for note in &clicked {
+            self.program.note_clicked(note);
         }
         let event = self.events.pop_front();
         if let Some(event) = &event {
@@ -606,6 +668,12 @@ impl Shell {
         }
     }
 
+    fn stop_background(&mut self) {
+        if let Some(timer) = self.background.take() {
+            timer.remove();
+        }
+    }
+
     /// The window is closing: `true` when the program agrees.
     fn close(&mut self) -> bool {
         if self.closing {
@@ -619,6 +687,7 @@ impl Shell {
         // GTK sizes windows in its own units, which follow each monitor's scale: no DPI to keep.
         let maximized = self.window.is_maximized();
         self.program.save_window_placement(WindowPlace { x, y, width: w, height: h, maximized, dpi: 0 });
+        self.platform.notes.clear();
         self.closing = true;
         true
     }
@@ -826,6 +895,8 @@ struct LinuxPlatform {
     waker: Waker,
     mono: (String, Vec<String>),
     clipboard: LinuxClipboard,
+    /// The notifications of finished commands (#134).
+    notes: notify::Notes,
 }
 
 impl LinuxPlatform {
@@ -1007,6 +1078,10 @@ impl Platform for LinuxPlatform {
 
     fn request_attention(&mut self) {
         self.window.set_urgency_hint(true);
+    }
+
+    fn notify(&mut self, note: &Note) {
+        self.notes.show(note);
     }
 
     fn is_maximized(&self) -> bool {

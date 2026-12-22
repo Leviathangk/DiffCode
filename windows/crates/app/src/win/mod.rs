@@ -6,6 +6,7 @@
 //! resize edge and the maximize button (for the Windows 11 snap layouts) back from what the last frame drew.
 
 mod ai;
+mod notify;
 mod print;
 mod render;
 mod update;
@@ -1160,6 +1161,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 wake: waker_flag,
                 pending_drag: None,
                 pending_command: None,
+                notes: notify::Notes::new(hwnd),
             });
             (*w).painter = Some(DxPainter::new((*w).backend.clone(), hwnd));
             set_dark_title_bar(hwnd, (*w).dark);
@@ -1465,7 +1467,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(0)
             }
+            notify::WM_NOTE => {
+                if let Some(note) = w.platform.as_ref().and_then(|p| p.notes.clicked(lparam)) {
+                    if let Some(p) = w.platform.as_mut() {
+                        p.notes.clear();
+                    }
+                    w.program.note_clicked(&note);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    // Last: the window hears of the keyboard while this runs.
+                    bring_forward(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_SETFOCUS => {
+                if let Some(p) = w.platform.as_mut() {
+                    p.notes.clear();
+                }
                 w.frame(Some(Event::FocusChanged(true)));
                 LRESULT(0)
             }
@@ -1508,6 +1525,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 if let Some(p) = w.painter.as_mut() {
                     p.release();
+                }
+                if let Some(p) = w.platform.as_mut() {
+                    p.notes.clear();
                 }
                 let _ = RevokeDragDrop(hwnd);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1751,6 +1771,8 @@ struct WinPlatform {
     pending_drag: Option<Vec<PathBuf>>,
     /// A caption button's command, carried out once the frame that asked has finished.
     pending_command: Option<WindowCommand>,
+    /// The notifications of finished commands (#134).
+    notes: notify::Notes,
 }
 
 impl WinPlatform {
@@ -1998,6 +2020,10 @@ impl Platform for WinPlatform {
         unsafe {
             let _ = FlashWindowEx(&info);
         }
+    }
+
+    fn notify(&mut self, note: &diffcode_ui::platform::Note) {
+        self.notes.show(note, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
     }
 
     fn memory_mb(&self) -> f64 {

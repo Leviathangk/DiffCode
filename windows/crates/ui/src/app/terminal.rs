@@ -69,6 +69,8 @@ pub struct Terminals {
     rx: mpsc::Receiver<(SessionId, TermEvent)>,
     waker: Option<Waker>,
     next_poll: Option<Instant>,
+    /// When the window last lost the keyboard, for the notifications (#134).
+    pub(super) left_front: Option<Instant>,
     /// The terminal that had the keyboard last frame, for focus reports.
     had_focus: Option<SessionId>,
 }
@@ -95,6 +97,7 @@ impl Default for Terminals {
             rx,
             waker: None,
             next_poll: None,
+            left_front: None,
             had_focus: None,
         }
     }
@@ -157,6 +160,11 @@ impl Terminals {
     /// Terminals with a program running in them, for the quit question.
     pub fn busy(&self) -> Vec<&Session> {
         self.sessions.iter().filter(|s| s.is_busy && !s.has_ended).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_now(&mut self) {
+        self.next_poll = None;
     }
 
     pub fn terminate_all(&mut self) {
@@ -299,7 +307,7 @@ impl App {
 
     /// Remembers the terminal's tab as the one picked, and as its project's last used, and the terminal as the pane last
     /// used in it.
-    fn picked_terminal(&mut self, id: SessionId) {
+    pub(super) fn picked_terminal(&mut self, id: SessionId) {
         let Some(tab) = self.terminals.tab_of_mut(id) else { return };
         tab.active = id;
         let (tab, project) = (tab.id, tab.project);
@@ -1056,12 +1064,14 @@ impl App {
                 TermEvent::ChildExit(status) => {
                     let close = self.terminals.session_mut(id).is_some_and(|s| s.exited(status.success()));
                     if close {
+                        self.shell_ended(id, Instant::now());
                         self.terminal_ended(id);
                     }
                 }
                 TermEvent::Exit => {
                     let close = self.terminals.session_mut(id).is_some_and(|s| s.exited(true));
                     if close {
+                        self.shell_ended(id, Instant::now());
                         self.terminal_ended(id);
                     }
                 }
@@ -1093,17 +1103,28 @@ impl App {
         }
     }
 
-    /// Which program each tab is running, checked only while the panel, which lists them all, is on screen.
+    /// Which program each tab is running, checked only while the panel, which lists them all, is on screen, or a command's
+    /// end is waited for (#134).
     pub fn poll_terminals(&mut self, platform: &mut dyn Platform) {
-        if !self.terminals.visible || self.terminals.sessions.is_empty() {
+        let now = Instant::now();
+        let every = match self.terminals.visible {
+            _ if self.terminals.sessions.is_empty() => None,
+            true => Some(POLL),
+            false => self.watches_commands(now).then_some(super::command_watch::POLL_APART),
+        };
+        let Some(every) = every else {
             self.terminals.next_poll = None;
             return;
-        }
-        let now = Instant::now();
-        if self.terminals.next_poll.is_some_and(|t| t > now) {
+        };
+        if self.terminals.next_poll.is_some_and(|t| t > now && t <= now + every) {
             return;
         }
-        self.terminals.next_poll = Some(now + POLL);
+        self.terminals.next_poll = Some(now + every);
+        self.check_terminals(platform);
+        self.read_commands(self.window_active, now);
+    }
+
+    pub(super) fn check_terminals(&mut self, platform: &mut dyn Platform) {
         for s in self.terminals.sessions.iter_mut().filter(|s| !s.has_ended) {
             check_foreground(s, platform);
         }

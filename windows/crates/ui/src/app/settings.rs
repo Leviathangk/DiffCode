@@ -500,6 +500,8 @@ pub struct Settings {
     pub author_avatars: AuthorAvatars,
     /// What a double-click on a branch in the Git graph does (#131).
     pub branch_double_click: BranchDoubleClick,
+    /// A system notification when a command that ran for a while in a terminal finishes in the background (#134).
+    pub notify_command_end: bool,
     /// How each repository's branch list in the Git graph was last folded (#131), by the repository's folder.
     pub branch_folds: HashMap<String, BranchFolds>,
     /// The window's place when it last closed.
@@ -680,6 +682,7 @@ impl Default for Settings {
             project_tabs: false,
             author_avatars: AuthorAvatars::GitHub,
             branch_double_click: BranchDoubleClick::Checkout,
+            notify_command_end: false,
             branch_folds: HashMap::new(),
             projects: Vec::new(),
             selected_project: None,
@@ -882,6 +885,7 @@ impl Settings {
         s.tree_open_app = name("treeOpenApp").map(PathBuf::from);
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.show_minimap = b("showMinimap").unwrap_or(false);
+        s.notify_command_end = b("notifyCommandEnd").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
@@ -1054,6 +1058,7 @@ impl Settings {
         }
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("showMinimap", self.show_minimap.to_string());
+        put("notifyCommandEnd", self.notify_command_end.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         if let Some(tabs) = &self.terminal_tabs {

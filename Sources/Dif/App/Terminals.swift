@@ -711,6 +711,9 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var exitSource: DispatchSourceProcess?
     @ObservationIgnored private var pty: PTYProcess?
     @ObservationIgnored private var startedAt = Date.distantPast
+    /// What the notification of a finished command goes by (#134).
+    @ObservationIgnored var watch = CommandWatch()
+    @ObservationIgnored private var launchedAt: TimeInterval = 0
     @ObservationIgnored private var activity = TerminalActivity()
     @ObservationIgnored private var cursor: TerminalCursor
     @ObservationIgnored private var cursorWatch = TerminalCursorWatch()
@@ -841,6 +844,7 @@ final class TerminalSession: Identifiable {
         }
         self.pty = pty
         startedAt = Date()
+        launchedAt = ProcessInfo.processInfo.systemUptime
         // The pane closes when the shell exits, whatever it leaves running on the terminal behind it.
         let pid = pty.pid
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
@@ -871,7 +875,13 @@ final class TerminalSession: Identifiable {
             couldNotStart()
             return
         }
+        manager?.shellEnded(in: self)
         manager?.sessionEnded(self)
+    }
+
+    /// The name of a command that finished here: the script's, for the first thing a tab opened for one ran.
+    func name(of command: CommandWatch.Finished) -> String {
+        start?.name.flatMap { command.startedAt - launchedAt < 5 ? $0 : nil } ?? command.name
     }
 
     func applyTheme(_ theme: TerminalTheme) {
@@ -1026,6 +1036,10 @@ final class TerminalManager {
     @ObservationIgnored private var quitting = false
     @ObservationIgnored private var focusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pollTimer: Timer?
+    /// When DiffCode went to the background.
+    @ObservationIgnored private var leftFrontAt = -TimeInterval.infinity
+    /// Keeps the timer running in the background while a command does (#134): the system slows down a hidden app's.
+    @ObservationIgnored private var awake: NSObjectProtocol?
 
     func sessions(for project: Project) -> [TerminalSession] {
         sessions.filter { $0.projectID == project.id }
@@ -1132,25 +1146,103 @@ final class TerminalManager {
         }
     }
 
+    /// Tests run without an application.
+    private var isInFront: Bool { NSApp?.isActive ?? false }
+
     /// What every tab is running is polled only while the panel is on screen; with no terminal, a hidden panel or a
-    /// covered window there is nothing to look at and no timer.
+    /// covered window there is nothing to look at and no timer, unless commands are watched for their end (#134).
     func updatePolling() {
-        let needed = isVisible && !openTabs.isEmpty && store?.isWindowVisible == true
-        if needed, pollTimer == nil {
-            let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
-            timer.tolerance = 0.5
-            RunLoop.main.add(timer, forMode: .common)
-            pollTimer = timer
-            poll()
-        } else if !needed, let timer = pollTimer {
-            timer.invalidate()
-            pollTimer = nil
+        let interval = pollInterval(at: ProcessInfo.processInfo.systemUptime, inFront: isInFront)
+        let keepAwake = interval != nil && !isInFront && sessions.contains { $0.watch.isOpen }
+        if keepAwake, awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "A command runs in a terminal")
+        } else if !keepAwake, let token = awake {
+            ProcessInfo.processInfo.endActivity(token)
+            awake = nil
         }
+        guard interval != pollTimer?.timeInterval else { return }
+        pollTimer?.invalidate()
+        pollTimer = nil
+        guard let interval else { return }
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.poll() } }
+        timer.tolerance = interval / 3
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+        poll()
+    }
+
+    /// How often the terminals are asked what they run; nil when nobody wants to know. With the panel out of sight only
+    /// the notifications do: in front always, in the background until the last command there has finished.
+    func pollInterval(at time: TimeInterval, inFront: Bool) -> TimeInterval? {
+        guard !openTabs.isEmpty, let store else { return nil }
+        if isVisible, store.isWindowVisible { return 1.5 }
+        guard store.settings.notifyCommandEnd else { return nil }
+        return inFront || time - leftFrontAt < 5 || sessions.contains { $0.watch.isOpen } ? 3 : nil
     }
 
     private func poll() {
-        guard isVisible, let store, store.isWindowVisible else { return }
         for session in sessions { session.pollForeground() }
+        readCommands(inFront: isInFront, at: ProcessInfo.processInfo.systemUptime)
+        updatePolling()
+    }
+
+    // MARK: Commands that finish (#134)
+
+    /// DiffCode goes to the background: a command that has finished by now did so in front of the user.
+    func leftFront() {
+        guard store?.settings.notifyCommandEnd == true, !sessions.isEmpty else { return }
+        leftFrontAt = ProcessInfo.processInfo.systemUptime
+        for session in sessions { session.pollForeground() }
+        readCommands(inFront: true, at: leftFrontAt)
+    }
+
+    /// The switch in Settings › Git & Tools.
+    func setNotifyCommandEnd(_ on: Bool) {
+        guard let store, store.settings.notifyCommandEnd != on else { return }
+        store.settings.notifyCommandEnd = on
+        store.settings.save()
+        if on { CommandNotifier.shared.ask() } else { readCommands(inFront: true, at: 0) }
+        updatePolling()
+    }
+
+    /// Takes a reading of every terminal, and tells of the commands that have finished.
+    func readCommands(inFront: Bool, at time: TimeInterval) {
+        guard store?.settings.notifyCommandEnd == true else {
+            for session in sessions where session.watch.isOpen { session.watch = CommandWatch() }
+            return
+        }
+        for session in sessions {
+            guard let done = session.watch.read(running: session.isBusy ? session.processName : nil, inFront: inFront, at: time) else { continue }
+            tell(done, in: session)
+        }
+    }
+
+    /// The shell exited by itself, with what it ran.
+    func shellEnded(in session: TerminalSession) {
+        guard store?.settings.notifyCommandEnd == true,
+              let done = session.watch.ended(inFront: isInFront, at: ProcessInfo.processInfo.systemUptime) else { return }
+        tell(done, in: session)
+    }
+
+    private func tell(_ done: CommandWatch.Finished, in session: TerminalSession) {
+        let name = session.name(of: done), time = CommandWatch.duration(done.seconds)
+        CommandNotifier.shared.post(.init(title: session.projectID.flatMap { store?.project($0) }?.name ?? L("Home", "主目录"),
+                                          body: L("\(name) finished after \(time)", "\(name) 运行结束，用时 \(time)"),
+                                          session: session.id, project: session.projectID))
+    }
+
+    /// Shows the terminal a notification was about, in its project; the project alone once the terminal has gone. False
+    /// when neither is this window's.
+    func reveal(session id: UUID, project: UUID?) -> Bool {
+        if let session = session(id), let tab = tab(of: session) {
+            isVisible = true
+            picked(session)
+            if let tab = self.tab(tab.id) { select(tab) }
+            return true
+        }
+        guard let store, let project = project.flatMap(store.project) else { return false }
+        store.select(project)
+        return true
     }
 
     // MARK: Actions

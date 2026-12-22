@@ -96,6 +96,16 @@ pub struct FileKind {
     pub extension: String,
 }
 
+/// A system notification: a command finished in a terminal while DiffCode was in the background (#134).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub title: String,
+    pub body: String,
+    /// The terminal it is about, and that one's project: what a click shows.
+    pub terminal: u64,
+    pub project: Option<u64>,
+}
+
 pub trait Platform {
     fn clipboard(&mut self) -> &mut dyn Clipboard;
     /// The system's folder picker; `None` when cancelled.
@@ -160,6 +170,11 @@ pub trait Platform {
     }
     /// Draws the user's eye to the window when it is behind others (the taskbar button flashes).
     fn request_attention(&mut self) {}
+    /// Shows a system notification, unless a DiffCode window is in front; a click brings the window forward and comes
+    /// back through `Program::note_clicked`. Nothing where the system shows none.
+    fn notify(&mut self, note: &Note) {
+        let _ = note;
+    }
     /// The window has no system title bar: the interface draws the caption buttons in its top bar and marks where
     /// the window is dragged from.
     fn caption_buttons(&self) -> bool {
@@ -239,6 +254,16 @@ pub trait Program {
     /// Another DiffCode, started with these folders, handed them to this window: add them as projects (#27).
     fn open_folders(&mut self, folders: Vec<PathBuf>) {
         let _ = folders;
+    }
+    /// A notification was clicked, and the window has come forward.
+    fn note_clicked(&mut self, note: &Note) {
+        let _ = note;
+    }
+    /// For systems that draw no frames of a window out of sight: called every few seconds from when the window lost the
+    /// keyboard, until it says that nothing is left to wait for.
+    fn background(&mut self, platform: &mut dyn Platform) -> bool {
+        let _ = platform;
+        false
     }
 }
 

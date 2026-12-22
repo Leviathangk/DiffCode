@@ -741,6 +741,9 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         fn reveal(&mut self, path: &Path) {
             eprintln!("reveal {}", path.display());
         }
+        fn notify(&mut self, note: &diffcode_ui::platform::Note) {
+            eprintln!("notify: {} | {}", note.title, note.body);
+        }
         fn waker(&self) -> Waker {
             std::sync::Arc::new(|| {})
         }

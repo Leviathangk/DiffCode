@@ -9,6 +9,7 @@ pub mod annotation_menu;
 pub mod auto_fetch;
 pub mod branch_actions;
 pub mod change_tree;
+pub mod command_watch;
 pub mod commands;
 pub mod commit_actions;
 pub mod dialog;
@@ -427,6 +428,8 @@ pub struct App {
     pub system_chinese: bool,
     /// The window has the keyboard (a bell elsewhere flashes the taskbar).
     pub window_active: bool,
+    /// Notifications of finished commands on their way to the system (#134).
+    pub notes: Vec<crate::platform::Note>,
     /// The quit under way is a restart: DiffCode opens again once it has closed.
     pub restarting: bool,
     /// This window lists one folder's repositories alone (#27).
@@ -540,6 +543,7 @@ impl App {
             single: None,
             pending_folders: Vec::new(),
             window_active: true,
+            notes: Vec::new(),
             restarting: false,
         }
     }
@@ -3133,6 +3137,9 @@ impl Program for App {
             self.bootstrap(platform);
         }
         if let Some(Event::FocusChanged(active)) = &ui.event {
+            if self.window_active && !active {
+                self.left_front(platform);
+            }
             self.window_active = *active;
         }
         if let Some(Event::FocusChanged(true)) = &ui.event {
@@ -3198,6 +3205,7 @@ impl Program for App {
         self.update_commit_ticks();
         self.drain_terminal_events();
         self.poll_terminals(platform);
+        self.send_notes(platform);
         if self.step_terminal_motion() {
             // The terminals are growing to fill the window, or shrinking back.
             ui.request_repaint();
@@ -3330,6 +3338,14 @@ impl Program for App {
         } else {
             self.pending_folders.extend(folders);
         }
+    }
+
+    fn note_clicked(&mut self, note: &crate::platform::Note) {
+        self.show_noted(note);
+    }
+
+    fn background(&mut self, platform: &mut dyn Platform) -> bool {
+        self.watch_in_background(platform)
     }
 }
 

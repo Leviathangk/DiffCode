@@ -1387,6 +1387,32 @@ struct SettingsView: View {
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("Notify when a command finishes", "命令完成时通知")) {
+                        Picker("", selection: Binding(get: { settings.notifyCommandEnd }, set: { store.terminals.setNotifyCommandEnd($0) })) {
+                            Text(L("Off", "关")).tag(false)
+                            Text(L("On", "开")).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: UI.s(240), alignment: .trailing)
+                    }
+                    if settings.notifyCommandEnd, CommandNotifier.shared.isRefused {
+                        HStack(spacing: 8) {
+                            Text(L("macOS does not let DiffCode send notifications", "macOS 没有允许 DiffCode 发通知"))
+                                .font(.ui(size: 11.5))
+                                .foregroundStyle(Color.difWarning)
+                            BannerButton(title: L("Open System Settings…", "打开系统设置…"), prominent: false) { CommandNotifier.openSystemSettings() }
+                        }
+                    } else {
+                        Text(L("If it ran 10 seconds or more and DiffCode is in the background; not over SSH",
+                               "运行 10 秒以上、结束时 DiffCode 不在前台才通知；SSH 上的命令除外"))
+                            .font(.ui(size: 11.5))
+                            .foregroundStyle(Color.difText3)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {

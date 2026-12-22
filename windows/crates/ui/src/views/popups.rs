@@ -1617,6 +1617,16 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     );
                     ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                     y += t.s(28.0);
+
+                    let r = row(ui, &mut y, &l("Notify when a command finishes", "命令完成时通知"));
+                    let titles = vec![l("Off", "关"), l("On", "开")];
+                    let current = usize::from(app.settings.notify_command_end);
+                    if let Some(i) = segmented(ui, Id::new("set-notify"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                        app.set_notify_command_end(i == 1);
+                    }
+                    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                    ui.label_with(line, &notify_note(), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                    y += t.s(28.0);
                 }
 
             }
@@ -1638,6 +1648,21 @@ pub fn branch_double_click_note(choice: BranchDoubleClick) -> String {
             "Lists what the current branch changed since it forked from that one",
             "在 Git 树里双击列出当前分支自与它分叉以来的变更，检出在右键菜单里",
         ),
+    }
+}
+
+/// Which commands are told about (#134), under the switch: what runs inside WSL or on another computer cannot be seen here.
+fn notify_note() -> String {
+    if cfg!(target_os = "linux") {
+        l(
+            "If it ran 10 seconds or more and DiffCode is in the background; not over SSH",
+            "运行 10 秒以上、结束时 DiffCode 不在前台才通知；SSH 上的命令除外",
+        )
+    } else {
+        l(
+            "If it ran 10 seconds or more and DiffCode is in the background; not in WSL or SSH",
+            "运行 10 秒以上、结束时 DiffCode 不在前台才通知；WSL 和 SSH 里的命令除外",
+        )
     }
 }
 
@@ -1664,9 +1689,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The web pictures' line.
         SettingsSection::Viewer => (6, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // branch double-click's (#131), the proxy's (#66), the AI's (#35), the message format's (#123) and the
-        // terminal shell's (#92); the file tree double-click's row (#104) has none.
-        SettingsSection::Git => (10 + usize::from(app.has_terminal()), 8 + usize::from(app.has_terminal()), 0.0),
+        // branch double-click's (#131), the proxy's (#66), the AI's (#35), the message format's (#123) and, with a
+        // terminal, its shell's (#92) and the notifications' (#134); the file tree double-click's row (#104) has none.
+        SettingsSection::Git => (10 + if app.has_terminal() { 2 } else { 0 }, 8 + if app.has_terminal() { 2 } else { 0 }, 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)

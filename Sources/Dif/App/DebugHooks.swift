@@ -759,6 +759,7 @@ enum DebugHooks {
             guard v.count == 4, let window = store.window, let content = window.contentView else { break }
             WheelBurst.start(window: window, content: content, x: v[0], y: v[1], count: Int(v[2]), points: v[3])
         case "hidewindow": store.window?.orderOut(nil)
+        case "hideapp": NSApp.hide(nil)
         case "showwindow": store.window?.makeKeyAndOrderFront(nil)
         case "termscreen":
             // The focused terminal's screen as the program drew it, and the modes that decide what the wheel does.
@@ -823,6 +824,17 @@ enum DebugHooks {
             let owners = store.settings.projectScripts.map { "\($0.key): \($0.value.map { "\($0.name)=\($0.command)" })" }
             let run = store.viewer.container?.canvas.runRect.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-"
             FileHandle.standardError.write(Data("scripts: \(owners) every project: \(store.settings.globalScripts.map(\.name)) project=\(store.currentProject.map(store.scripts(of:))?.map(\.name) ?? []) ▶=\(run) file=\(store.viewer.request?.path ?? "-")\n".utf8))
+        case "notify":
+            // "notify:on" and "notify:off" set the switch without asking the system, "notify:refused" shows it as refused,
+            // "notify:print" prints the notes in place of posting them (#134).
+            switch argument {
+            case "refused": CommandNotifier.shared.isRefused = true
+            case "print":
+                CommandNotifier.shared.deliver = { FileHandle.standardError.write(Data("note: \($0.title) | \($0.body)\n".utf8)) }
+            default:
+                store.settings.notifyCommandEnd = argument == "on"
+                store.terminals.updatePolling()
+            }
         case "rowterminal":
             // "rowterminal:api": Open Terminal Here in the menu of the project or the folder group of that name (#121).
             if let project = store.projects.first(where: { $0.name == argument }) {

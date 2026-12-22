@@ -394,6 +394,8 @@ pub struct Session {
     /// The shell that comes after a script as a child of what ran it (#121), by its process's name: it is no program the
     /// shell is busy with.
     pub then: Option<String>,
+    /// What the notification of a finished command goes by (#134).
+    pub watch: crate::app::command_watch::CommandWatch,
     notifier: Option<Notifier>,
     listener: Listener,
     started_at: Instant,
@@ -440,6 +442,7 @@ impl Session {
             mouse_cell: None,
             raw_args: false,
             then: None,
+            watch: Default::default(),
             notifier: None,
             listener,
             started_at: Instant::now(),
@@ -566,6 +569,11 @@ impl Session {
         let program = self.shell.program.clone();
         let text = lf!("Could not start {program}: {reason}", "无法启动 {program}：{reason}");
         self.feed(format!("{text}\r\n").as_bytes());
+    }
+
+    /// When the shell was started.
+    pub fn started_at(&self) -> Instant {
+        self.started_at
     }
 
     /// The shell exited. True when the pane should close; false when it failed to start and stays up to say so.

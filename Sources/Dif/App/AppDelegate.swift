@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainStore.bootstrap()
         mainStore.terminals.attach(to: window)
         installEventMonitor()
+        CommandNotifier.shared.onClick = { [weak self] session, project in self?.showTerminal(session, project: project) }
+        if mainStore.settings.notifyCommandEnd { CommandNotifier.shared.start() }
         AppEnvironment.updater?.start()
         // Finder's Services menu: Open in DiffCode (#27). A version launched for the first time has the system read the
         // services again, so the menu has it without logging out.
@@ -134,6 +136,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// The notification of a finished command was clicked (#134): its window comes forward, with its terminal.
+    private func showTerminal(_ session: UUID, project: UUID?) {
+        NSApp.activate(ignoringOtherApps: true)
+        let owner = stores.first { $0.terminals.session(session) != nil } ?? stores.first { store in project.map { store.project($0) != nil } == true }
+        guard let owner else { return showMainWindow() }
+        bringForward(owner)
+        _ = owner.terminals.reveal(session: session, project: project)
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
@@ -309,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         mainStore.settings.save()
         for store in stores { store.terminals.terminateAll() }
+        CommandNotifier.shared.clear()
         DiffLoader.cleanup()
         // Here, not when Restart is clicked: by now nothing can call the quit off.
         if relaunchAfterQuit { relaunchWhenGone() }
@@ -316,11 +328,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         stores.forEach { $0.visibilityChanged() }
+        CommandNotifier.shared.clear()
+        CommandNotifier.shared.refresh()
         // A theme file edited meanwhile shows its new colours; one added to the folder is listed.
         ThemeLibrary.shared.reloadIfChanged()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
+        stores.forEach { $0.terminals.leftFront() }
         stores.forEach { $0.visibilityChanged() }
     }
 
