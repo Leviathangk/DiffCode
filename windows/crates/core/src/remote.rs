@@ -215,8 +215,32 @@ pub fn fetch(dir: &Path, cancel: Option<&git::CancelToken>) -> Result<()> {
     c.run().map(|_| ())
 }
 
+/// A branch on a remote: "origin", "feature/login".
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteBranch {
+    pub remote: String,
+    pub branch: String,
+}
+
+impl RemoteBranch {
+    pub fn new(remote: impl Into<String>, branch: impl Into<String>) -> Self {
+        RemoteBranch { remote: remote.into(), branch: branch.into() }
+    }
+
+    /// "origin/feature/login", as git writes it.
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.remote, self.branch)
+    }
+
+    /// Where the last fetch left it.
+    pub fn full_ref(&self) -> String {
+        format!("refs/remotes/{}/{}", self.remote, self.branch)
+    }
+}
+
 /// - `autostash`: puts local changes aside first and back afterwards.
-pub fn pull(mode: PullMode, autostash: bool, dir: &Path, cancel: Option<&git::CancelToken>) -> Result<()> {
+/// - `source`: the branch to pull (#143); None for the one the current branch follows.
+pub fn pull(mode: PullMode, autostash: bool, source: Option<&RemoteBranch>, dir: &Path, cancel: Option<&git::CancelToken>) -> Result<()> {
     let mut args = vec!["pull", "--quiet"];
     match mode {
         PullMode::Configured => {}
@@ -229,6 +253,10 @@ pub fn pull(mode: PullMode, autostash: bool, dir: &Path, cancel: Option<&git::Ca
     }
     if autostash {
         args.push("--autostash");
+    }
+    let from = source.map(|s| format!("refs/heads/{}", s.branch));
+    if let (Some(source), Some(from)) = (source, &from) {
+        args.extend([source.remote.as_str(), from.as_str()]);
     }
     let mut c = cmd(dir, args).env("GIT_EDITOR", "true").env("GIT_MERGE_AUTOEDIT", "no");
     if let Some(t) = cancel {

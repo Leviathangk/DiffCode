@@ -173,8 +173,11 @@ extension AppStore {
             let upstream = ref.upstream.flatMap { ref.upstreamGone ? nil : Git.splitRemoteBranch($0, remotes: remotes) }
             guard let self else { return }
             guard let target = upstream ?? Git.defaultRemote(remotes).map({ ($0, local) }) else {
-                self.showToast(remotes.isEmpty ? L("This repository has no remote to push to", "这个仓库没有可推送的远程")
-                                               : L("Several remotes and no upstream · push once in a terminal to pick one", "有多个远程且没有上游 · 请先在终端里推送一次以选定远程"))
+                if remotes.isEmpty {
+                    self.showToast(L("This repository has no remote to push to", "这个仓库没有可推送的远程"))
+                } else {
+                    self.pickRemoteBranch(for: .push(local: local), in: project)
+                }
                 return
             }
             let destination = "\(target.0)/\(target.1)"
@@ -182,11 +185,13 @@ extension AppStore {
                                           : await Git.commits(ref.name, "--not", "--remotes=\(target.0)", in: root, limit: 50)
             if upstream != nil {
                 if ref.behind > 0 {
-                    self.showToast(L("\(destination) has commits \(local) doesn't · update \(local) first", "\(destination) 有 \(local) 没有的提交 · 请先更新 \(local)"))
+                    self.showToast(L("\(destination) has commits \(local) doesn't · update \(local) first", "\(destination) 有 \(local) 没有的提交 · 请先更新 \(local)"),
+                                   action: self.pushElsewhere(local, in: project))
                     return
                 }
                 guard !commits.isEmpty else {
-                    self.showToast(L("Nothing to push · \(local) is level with \(destination)", "没有要推送的提交 · \(local) 与 \(destination) 一致"))
+                    self.showToast(L("Nothing to push · \(local) is level with \(destination)", "没有要推送的提交 · \(local) 与 \(destination) 一致"),
+                                   action: self.pushElsewhere(local, in: project))
                     return
                 }
             }
@@ -202,6 +207,7 @@ extension AppStore {
                 request.message = L("\(destination) is created if it does not exist yet, and \(local) follows it from now on.",
                                     "如果 \(destination) 还不存在，会创建它；此后 \(local) 跟踪它。")
             }
+            request.target = self.pushTarget(destination, from: local, in: project)
             // The commits and the files they change (#96), and a way to look at the changes in the Log first.
             if !commits.isEmpty {
                 let base = upstream == nil ? nil : "refs/remotes/\(destination)"
@@ -212,7 +218,8 @@ extension AppStore {
                 request.alternateTitle = L("View Changes", "查看改动")
                 request.onAlternate = { [weak self] in
                     self?.showPushedCommits(commits.map(\.hash), include: ref.name, exclude: base ?? commits.last?.parents.first,
-                                           includeTitle: local, excludeTitle: destination, in: project)
+                                           includeTitle: local, excludeTitle: destination, in: project,
+                                           push: .init(local: local, target: .init(remote: target.0, branch: target.1)))
                 }
             }
             request.onConfirm = { [weak self] in

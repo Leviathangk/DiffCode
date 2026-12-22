@@ -39,8 +39,10 @@ extension AppStore {
     /// - Parameters:
     ///   - include: what is pushed ("HEAD", a branch's full name); `exclude`: what the remote has (the upstream), or
     ///     with none the parent of the first commit the push sends; nil when that is the first commit of all.
+    ///   - push: what the heading's Push asks about, where the push bar would push something else: a branch that is not
+    ///     checked out, or one that goes to a branch it does not follow (#143).
     func showPushedCommits(_ hashes: [String], include: String, exclude: String?, includeTitle: String, excludeTitle: String,
-                           in project: Project) {
+                           in project: Project, push: LogRange.Push? = nil) {
         if popup != nil { dismissPopup(restoreFocus: false) }
         if selectedProjectID != project.id { select(project) }
         project.history = nil
@@ -49,7 +51,7 @@ extension AppStore {
         let heading = n == 1 ? L("1 commit to push to \(excludeTitle)", "要推送到 \(excludeTitle) 的 1 个提交")
                              : L("\(n) commits to push to \(excludeTitle)", "要推送到 \(excludeTitle) 的 \(n) 个提交")
         project.logRange = exclude.map {
-            LogRange(include: include, exclude: $0, includeTitle: includeTitle, excludeTitle: excludeTitle, newerSide: true, heading: heading)
+            LogRange(include: include, exclude: $0, includeTitle: includeTitle, excludeTitle: excludeTitle, newerSide: true, heading: heading, push: push)
         }
         project.logRefs = exclude == nil && include != "HEAD" ? [include] : []
         project.logAllBranches = false

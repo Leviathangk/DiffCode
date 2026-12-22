@@ -94,6 +94,14 @@ pub type AnswerCallback = Box<dyn FnOnce(&mut App, DialogAnswer)>;
 /// Which item's button was clicked, and which of its buttons.
 pub type ItemActionCallback = Box<dyn FnOnce(&mut App, usize, usize)>;
 
+/// Where a push goes or a pull comes from (#143), as "To [origin/main]": its button closes the dialog and goes to
+/// `on_change`, which asks again about another.
+pub struct DialogTarget {
+    pub label: String,
+    pub title: String,
+    pub on_change: AppCallback,
+}
+
 pub struct DialogRequest {
     pub style: DialogStyle,
     pub icon: Icon,
@@ -125,6 +133,7 @@ pub struct DialogRequest {
     pub second_input: Option<DialogInput>,
     /// Lines after the second (Git Flow's prefixes, #116), answered in `DialogAnswer::more_texts`.
     pub more_inputs: Vec<DialogInput>,
+    pub target: Option<DialogTarget>,
     pub on_item_action: Option<ItemActionCallback>,
     /// Wider than usual (points), for long lines (addresses).
     pub width: Option<f32>,
@@ -155,6 +164,7 @@ impl DialogRequest {
             on_answer: None,
             second_input: None,
             more_inputs: Vec::new(),
+            target: None,
             on_item_action: None,
             width: None,
             tag: None,
@@ -336,6 +346,17 @@ impl App {
             answer(self, DialogAnswer { text: typed, choice: request.choice, option, second_text: typed_second, more_texts: typed_more });
         } else if let Some(confirm) = request.on_confirm {
             confirm(self);
+        }
+    }
+
+    pub fn change_dialog_target(&mut self) {
+        if self.dialog.as_ref().is_none_or(|d| d.target.is_none()) {
+            return;
+        }
+        let request = self.dialog.take().expect("dialog");
+        self.dismiss_popup(true);
+        if let Some(target) = request.target {
+            (target.on_change)(self);
         }
     }
 

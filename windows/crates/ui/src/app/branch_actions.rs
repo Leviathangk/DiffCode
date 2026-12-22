@@ -7,24 +7,25 @@ use std::path::PathBuf;
 
 use super::dialog::{DialogItem, DialogRequest, DialogStyle};
 use super::project::{ProjectId, ProjectTab};
+use super::push_targets::RemoteBranchUse;
 use super::{App, Popup};
 use crate::core::git::{self, CancelToken, ChangeKind, Commit, FileChange};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, PROTECTED_BRANCHES};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::remote::{self, ConflictSide, PullMode};
+use crate::core::remote::{self, ConflictSide, PullMode, RemoteBranch};
 use crate::core::util::file_name;
 use crate::icons::Icon;
 
 /// A checkout to try: run on a worker thread, again after Smart Checkout has put the local changes aside.
 type Attempt = std::sync::Arc<dyn Fn(&std::path::Path) -> Result<(), String> + Send + Sync>;
 
-fn is_cancelled(e: &git::Error) -> bool {
+pub(super) fn is_cancelled(e: &git::Error) -> bool {
     matches!(e, git::Error::Cancelled)
 }
 
-fn commit_items(commits: &[Commit], limit: usize, icon: Icon) -> (Vec<DialogItem>, usize) {
+pub(super) fn commit_items(commits: &[Commit], limit: usize, icon: Icon) -> (Vec<DialogItem>, usize) {
     let items = commits
         .iter()
         .take(limit)
@@ -415,13 +416,22 @@ impl App {
 
     /// Update Project: brings the upstream's commits into the current branch.
     pub fn pull_project(&mut self, id: ProjectId, mode: PullMode, autostash: bool) {
+        self.pull_project_from(id, mode, autostash, None);
+    }
+
+    /// `source`: the branch on a remote to pull (#143); None for the one the current branch follows.
+    pub fn pull_project_from(&mut self, id: ProjectId, mode: PullMode, autostash: bool, source: Option<RemoteBranch>) {
         let Some(p) = self.project(id) else { return };
         let Some(branch) = p.status.branch.clone() else {
             self.show_toast(l("No branch is checked out (detached HEAD) · nothing to pull into", "当前不在任何分支上（游离 HEAD）· 无法拉取"));
             return;
         };
-        let Some(upstream) = p.status.upstream.clone() else {
-            self.show_toast(lf!("{branch} follows no remote branch · push it first", "{branch} 没有跟踪的远程分支 · 请先推送"));
+        let Some(upstream) = source.as_ref().map(|s| s.name()).or_else(|| p.status.upstream.clone()) else {
+            self.show_toast_action(
+                lf!("{branch} follows no remote branch · push it first", "{branch} 没有跟踪的远程分支 · 请先推送"),
+                l("Pull from a Branch…", "从某个分支拉取…"),
+                move |app| app.pick_remote_branch(RemoteBranchUse::Pull, id),
+            );
             return;
         };
         if let Some(operation) = p.status.operation {
@@ -439,19 +449,20 @@ impl App {
             count: usize,
             clashes: bool,
         }
+        let from = source.clone();
         self.run_activity(
             l("Pulling…", "正在拉取…"),
             true,
             id,
             move |dir, token| {
                 let before = history::resolve_commit("HEAD", dir);
-                remote::pull(mode, autostash, dir, Some(token))?;
+                remote::pull(mode, autostash, from.as_ref(), dir, Some(token))?;
                 let after = history::resolve_commit("HEAD", dir);
                 let mut count = 0;
                 // What came in from the upstream, not the merge commit or replayed commits of one's own.
                 if let (Some(b), Some(a)) = (&before, &after) {
                     if b != a {
-                        if let Ok(out) = git::run_string(dir, ["rev-list".to_string(), "--count".into(), format!("{b}..@{{upstream}}")]) {
+                        if let Ok(out) = git::run_string(dir, ["rev-list".to_string(), "--count".into(), format!("{b}..{}", if from.is_some() { "FETCH_HEAD" } else { "@{upstream}" })]) {
                             count = out.trim().parse().unwrap_or(0);
                         }
                     }
@@ -484,14 +495,14 @@ impl App {
                     Err(e) => {
                         let message = e.message();
                         if message.contains("divergent branches") {
-                            app.ask_how_to_reconcile(branch, upstream, id, autostash);
+                            app.ask_how_to_reconcile(branch, upstream, id, autostash, source);
                         } else if !autostash
                             && (message.contains("would be overwritten by merge")
                                 || message.contains("cannot pull with rebase")
                                 || message.contains("commit or stash them")
                                 || message.contains("commit your changes or stash them"))
                         {
-                            app.offer_autostash_pull(upstream, mode, id, message);
+                            app.offer_autostash_pull(upstream, mode, id, message, source);
                         } else if git_directory.as_deref().and_then(remote::operation).is_some() {
                             app.show_conflicts_notice(l("The pull stopped at conflicts", "拉取在冲突处停下了"), None);
                         } else {
@@ -554,7 +565,8 @@ impl App {
         self.ask(request);
     }
 
-    fn ask_how_to_reconcile(&mut self, branch: String, upstream: String, id: ProjectId, autostash: bool) {
+    fn ask_how_to_reconcile(&mut self, branch: String, upstream: String, id: ProjectId, autostash: bool, source: Option<RemoteBranch>) {
+        let other = source.clone();
         let mut request = DialogRequest::new(
             DialogStyle::Info,
             Icon::Merge,
@@ -565,13 +577,13 @@ impl App {
             "Merge joins them with a merge commit. Rebase replays your commits on top of {upstream}.",
             "合并：用一个合并提交把两边连起来。变基：把你的提交重新接在 {upstream} 之后。"
         ))
-        .confirm(move |app| app.pull_project(id, PullMode::Merge, autostash));
+        .confirm(move |app| app.pull_project_from(id, PullMode::Merge, autostash, source));
         request.alternate_title = Some(l("Rebase", "变基"));
-        request.on_alternate = Some(Box::new(move |app| app.pull_project(id, PullMode::Rebase, autostash)));
+        request.on_alternate = Some(Box::new(move |app| app.pull_project_from(id, PullMode::Rebase, autostash, other)));
         self.ask(request);
     }
 
-    fn offer_autostash_pull(&mut self, upstream: String, mode: PullMode, id: ProjectId, output: String) {
+    fn offer_autostash_pull(&mut self, upstream: String, mode: PullMode, id: ProjectId, output: String, source: Option<RemoteBranch>) {
         let mut request = DialogRequest::new(
             DialogStyle::Caution,
             Icon::Archive,
@@ -582,7 +594,7 @@ impl App {
             "Put them aside, pull from {upstream}, then put them back? Where they clash, the files show up as conflicts to resolve.",
             "先把它们放到一边，从 {upstream} 拉取，再放回来？有冲突的文件会显示为冲突，待你解决。"
         ))
-        .confirm(move |app| app.pull_project(id, mode, true));
+        .confirm(move |app| app.pull_project_from(id, mode, true, source));
         request.output = Some(output);
         self.ask(request);
     }
@@ -666,11 +678,12 @@ impl App {
             },
             move |app: &mut App, plan: Plan| {
                 if upstream.is_none() && plan.remote.is_none() {
-                    app.show_toast(if plan.remotes.is_empty() {
-                        l("This repository has no remote to push to", "这个仓库没有可推送的远程")
+                    if plan.remotes.is_empty() {
+                        app.show_toast(l("This repository has no remote to push to", "这个仓库没有可推送的远程"));
                     } else {
-                        l("Several remotes and no upstream · push once in a terminal to pick one", "有多个远程且没有上游 · 请先在终端里推送一次以选定远程")
-                    });
+                        // Several, and none of them "origin": the user says which (#143).
+                        app.pick_remote_branch(RemoteBranchUse::Push { local: branch }, id);
+                    }
                     return;
                 }
                 let remote = plan.remote.clone();
@@ -678,7 +691,8 @@ impl App {
                 if let Some(upstream) = &upstream {
                     if !plan.incoming.is_empty() {
                         if plan.commits.is_empty() {
-                            app.show_toast(lf!("Nothing to push · {upstream} has commits to pull", "没有要推送的提交 · {upstream} 有可拉取的提交"));
+                            let text = lf!("Nothing to push · {upstream} has commits to pull", "没有要推送的提交 · {upstream} 有可拉取的提交");
+                            app.show_nothing_to_push(text, branch, id);
                         } else {
                             let force_to = if plan.protected || PROTECTED_BRANCHES.contains(&branch.as_str()) { None } else { plan.expected };
                             app.offer_reconcile(branch, upstream.clone(), plan.incoming, force_to, id);
@@ -687,7 +701,8 @@ impl App {
                     }
                 }
                 if plan.commits.is_empty() && upstream.is_some() {
-                    app.show_toast(lf!("Nothing to push · {branch} is level with {target}", "没有要推送的提交 · {branch} 与 {target} 一致"));
+                    let text = lf!("Nothing to push · {branch} is level with {target}", "没有要推送的提交 · {branch} 与 {target} 一致");
+                    app.show_nothing_to_push(text, branch, id);
                     return;
                 }
                 let n = plan.commits.len();
@@ -718,6 +733,7 @@ impl App {
                 let base = upstream.as_ref().map(|_| "@{upstream}");
                 let pushed = super::push_review::PushedCommits::new(&plan.commits, "HEAD", base, &branch, &target);
                 app.offer_push_review(&mut request, &plan.commits, &plan.files, pushed, id);
+                request.target = Some(App::push_target(&target, &branch, id));
                 request.on_confirm = Some(Box::new(move |app: &mut App| app.perform_push(branch, remote, target, n, id)));
                 app.ask(request);
             },
@@ -748,6 +764,7 @@ impl App {
         .message(message)
         .confirm(move |app| app.pull_project(id, PullMode::Configured, false));
         (request.items, request.hidden_count) = commit_items(&incoming, 5, Icon::Circle);
+        request.target = Some(App::push_target(&upstream, &branch, id));
         if let Some(expected) = force_to {
             request.alternate_title = Some(l("Force Push…", "强制推送…"));
             request.on_alternate = Some(Box::new(move |app: &mut App| app.confirm_force_push(branch, upstream, incoming, expected, id)));

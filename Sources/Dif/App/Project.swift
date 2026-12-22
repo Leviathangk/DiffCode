@@ -71,6 +71,13 @@ struct LogRange: Equatable {
     var newerSide: Bool
     /// Said over the list in place of "Commits only on …": what a push sends (#96).
     var heading: String?
+    /// The push those commits belong to, when it is not the plain one (#143): the heading has a button for it.
+    var push: Push?
+
+    struct Push: Equatable {
+        var local: String
+        var target: Git.RemoteBranch
+    }
 
     var revisions: [String] { [include, "^" + exclude] }
 }

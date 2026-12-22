@@ -135,6 +135,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let text_h = title.size().h + message.as_ref().map_or(0.0, |m| t.s(6.0) + m.size().h);
         let header_h = text_h.max(glyph);
 
+        let target_h = if d.target.is_some() { t.s(14.0 + 26.0) } else { 0.0 };
         let item_h = t.s(30.0);
         // A long list (the remotes of many repositories) scrolls rather than pushing the buttons away.
         let scrolls = d.items.len() > UNSCROLLED_ITEMS;
@@ -175,7 +176,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
 
         let button_h = t.s(30.0);
         let buttons_h = t.s(20.0) + button_h + t.s(18.0);
-        let total = t.s(PAD) + header_h + items_h + choices_h + input_h + option_h + output_h + buttons_h;
+        let total = t.s(PAD) + header_h + target_h + items_h + choices_h + input_h + option_h + output_h + buttons_h;
         let h = total.min(bounds.h - 48.0);
         let rect = Rect::new((bounds.w - w) / 2.0, ((bounds.h - h) / 2.0).max(24.0), w, h).snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(14.0));
@@ -200,6 +201,29 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             ui.draw_layout(m, Rect::new(tx, my, text_w, m.size().h), t.text2, Align::Left);
         }
         y += header_h;
+
+        // Where a push goes or a pull comes from, and the button that changes it (#143).
+        let mut change_target = false;
+        if let Some(target) = &d.target {
+            y += t.s(14.0);
+            let (label_font, title_font) = (t.font(12.5), t.font_w(12.5, Weight::Medium));
+            let lw = ui.text_width(&target.label, label_font).ceil();
+            ui.label_with(Rect::new(x, y, lw + 1.0, t.s(26.0)), &target.label, label_font, t.text2, Align::Left, Overflow::Clip);
+            let bx = x + lw + t.s(8.0);
+            let (icon, chevron, pad, gap) = (t.s(13.0), t.s(10.0), t.s(10.0), t.s(7.0));
+            let around = pad * 2.0 + icon + chevron + gap * 2.0;
+            let tw = ui.text_width(&target.title, title_font).ceil().min((x + inner_w - bx - around).max(0.0));
+            let b = Rect::new(bx, y, tw + around, t.s(26.0));
+            let hit = ui.interact(Id::new("dialog-target"), b);
+            ui.round(b, t.s(7.0), if hit.hovered { t.selection } else { t.chip });
+            let cy = b.center().y;
+            ui.icon(crate::icons::Icon::Cloud, Rect::new(b.x + pad, cy - icon / 2.0, icon, icon), t.text2);
+            ui.label_with(Rect::new(b.x + pad + icon + gap, b.y, tw + 1.0, b.h), &target.title, title_font, t.text, Align::Left, Overflow::EllipsisMiddle);
+            ui.icon(crate::icons::Icon::ChevronDown, Rect::new(b.right() - pad - chevron, cy - chevron / 2.0, chevron, chevron), t.text3);
+            ui.tooltip(&hit, &l("Pick another branch", "选择其他分支"));
+            change_target = hit.clicked;
+            y += t.s(26.0);
+        }
 
         // The files it touches, or the lines with buttons of their own (the remotes).
         let mut item_action = None;
@@ -525,6 +549,8 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         }
         if let Some((item, action)) = item_action {
             app.answer_dialog_item_action(item, action);
+        } else if change_target {
+            app.change_dialog_target();
         } else if alt {
             app.answer_dialog_alternate();
         } else if submit {

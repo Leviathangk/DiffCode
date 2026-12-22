@@ -890,9 +890,10 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     let path = url.to_string_lossy().to_string();
     let remote = crate::core::ssh::is_remote(&url);
     let path = if remote { crate::core::ssh::display(&url) } else { path };
-    // Pull wants a branch that follows a remote one, Push a branch (it says itself when there is no remote) (#130).
+    // Pull and Push want a branch, and say themselves when there is no remote (#130). Both dialogs can go to another
+    // branch than the one it follows (#143).
     let status = &p.status;
-    let can_pull = status.branch.is_some() && status.upstream.is_some() && status.operation.is_none();
+    let can_pull = status.branch.is_some() && status.operation.is_none();
     let can_push = status.branch.is_some();
     let mut items = Vec::new();
     // On another computer (#13): no editor or file manager here can open it.
@@ -907,8 +908,7 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     // That project's current branch, shown or not (#130).
     items.extend([
         MenuItem::separator(),
-        MenuItem::new(l("Update Project (Pull)", "更新项目 (拉取)"), move |app| app.pull_project(id, crate::core::remote::PullMode::Configured, false))
-            .disabled(!can_pull),
+        MenuItem::new(l("Update Project (Pull)…", "更新项目 (拉取)…"), move |app| app.ask_to_pull(None, id)).disabled(!can_pull),
         MenuItem::new(l("Push…", "推送…"), move |app| app.push_project(id)).disabled(!can_push),
         MenuItem::new(l("Fetch", "获取远程更新"), move |app| app.fetch_project(id)),
     ]);

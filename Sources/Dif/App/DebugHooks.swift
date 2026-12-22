@@ -1592,6 +1592,9 @@ enum DebugHooks {
             store.answerDialogItemAction(item: v.first ?? 0, action: v.count > 1 ? v[1] : 0)
         case "remotes": store.manageRemotes()
         case "dialogalt": store.answerDialogAlternate()
+        // The branch a push goes to or a pull comes from (#143): its button, and the pull's dialog.
+        case "dialogtarget": store.changeDialogTarget()
+        case "pulldialog": store.askToPull()
         case "dialogchoice": store.pickDialogChoice(Int(argument) ?? 0)
         case "dialogtoggle": store.toggleDialogOption()
         case "dialogstate":

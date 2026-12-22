@@ -5,6 +5,7 @@ use super::components::{self, ViewState};
 use super::{dialog, git_graph};
 use crate::app::commands::{commands, Group, Shortcut};
 use crate::app::keymap;
+use crate::app::push_targets::RemoteBranchUse;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
 use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, SettingsSection, TerminalCursor};
@@ -204,6 +205,13 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         ui.label_with(Rect::new(right - w, header.y, w + 1.0, header.h), &target, font, t.text2, Align::Left, Overflow::EllipsisMiddle);
         right -= w + t.s(12.0);
     }
+    if let (QuickOpenMode::RemoteBranches, RemoteBranchUse::Push { local }) = (scope, &app.quick_open.remote_use) {
+        let title = lf!("Push {local} to", "推送 {local} 到");
+        let font = t.font_w(12.0, Weight::Semibold);
+        let w = ui.text_width(&title, font).ceil().min(rect.w * 0.4);
+        ui.label_with(Rect::new(right - w, header.y, w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::EllipsisMiddle);
+        right -= w + t.s(12.0);
+    }
     if app.quick_open.is_indexing {
         components::spinner(ui, crate::geom::Point::new(right - t.s(8.0), cy), t.s(6.0), t.text3);
         right -= t.s(24.0);
@@ -216,6 +224,8 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         QuickOpenMode::Branches => l("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较"),
         QuickOpenMode::Stashes => l("Stashes", "Stash 列表"),
         QuickOpenMode::Merge => l("Pick a branch to merge", "选择要合并的分支"),
+        QuickOpenMode::RemoteBranches if app.quick_open.remote_use == RemoteBranchUse::Pull => l("Pick the remote branch to pull", "选择要拉取的远程分支"),
+        QuickOpenMode::RemoteBranches => l("Pick a remote branch", "选择远程分支"),
     };
     let fx = header.x + t.s(16.0) + icon + t.s(10.0);
     let field_rect = Rect::new(fx, cy - t.s(12.0), (right - fx).max(t.s(60.0)), t.s(24.0));
@@ -238,8 +248,12 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - options_h - 2.0);
     if n == 0 {
         let text = match scope {
-            QuickOpenMode::Branches | QuickOpenMode::Merge if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
+            QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
             QuickOpenMode::Branches | QuickOpenMode::Merge => l("No branches · type a commit hash", "没有分支 · 可输入提交哈希"),
+            QuickOpenMode::RemoteBranches if app.quick_open.remote_use == RemoteBranchUse::Pull => {
+                l("No such remote branch · one made just now shows after a fetch", "没有这个远程分支 · 刚新建的要先获取一次")
+            }
+            QuickOpenMode::RemoteBranches => l("Not a valid branch name", "不是有效的分支名"),
             QuickOpenMode::Stashes if app.quick_open.is_indexing => l("Reading stashes…", "正在读取 stash…"),
             QuickOpenMode::Stashes if app.quick_open.field.text.is_empty() => l("No stashes", "没有 stash"),
             _ if app.quick_open.is_indexing => l("Indexing files…", "正在索引文件…"),
@@ -301,6 +315,14 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         QuickOpenMode::Branches => {
             x = hint(ui, x, fcy, "Enter", &l("Compare", "比较"));
             l("Branches compare from where they forked from HEAD · or type a commit", "分支从与 HEAD 的分叉点开始比较 · 也可输入提交哈希")
+        }
+        QuickOpenMode::RemoteBranches => {
+            x = hint(ui, x, fcy, "Enter", &l("Choose", "确定"));
+            if app.quick_open.remote_use == RemoteBranchUse::Pull {
+                l("Branches as of the last fetch", "以上次获取到的分支为准")
+            } else {
+                l("Or type a new branch’s name", "也可输入新分支的名字")
+            }
         }
         QuickOpenMode::Stashes => {
             x = hint(ui, x, fcy, "Enter", &l("View", "查看"));
@@ -438,6 +460,16 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
                 lf!("Compare with commit “{text}”", "与提交“{text}”比较")
             };
             ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), &title, t.font(13.0), t.text);
+        }
+        QuickItem::NewRemoteBranch(target) => {
+            small_icon(ui, Icon::Add, t.accent);
+            let x = rect.x + slot + gap;
+            let (font, small) = (t.font(13.0), t.font_w(10.5, Weight::Semibold));
+            let (name, label) = (target.name(), l("new branch", "新分支"));
+            let lw = ui.text_width(&label, small).ceil() + gap;
+            let nw = ui.text_width(&name, font).ceil().min((right - x - lw).max(0.0));
+            ui.label_with(Rect::new(x, rect.y, nw + 1.0, rect.h), &name, font, t.text, Align::Left, Overflow::EllipsisMiddle);
+            ui.label(Rect::new(x + nw + gap, rect.y, lw, rect.h), &label, small, t.accent);
         }
         QuickItem::Stash { entry, positions } => {
             small_icon(ui, Icon::Archive, t.text2);

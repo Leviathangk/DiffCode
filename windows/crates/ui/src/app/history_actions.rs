@@ -386,9 +386,9 @@ impl App {
         };
         let (older, older_title) = (c.target.clone(), c.title.clone());
         let range = if newer_side {
-            LogRange { include: newer, exclude: older, include_title: newer_title, exclude_title: older_title, newer_side: true, heading: None }
+            LogRange { include: newer, exclude: older, include_title: newer_title, exclude_title: older_title, newer_side: true, heading: None, push: None }
         } else {
-            LogRange { include: older, exclude: newer, include_title: older_title, exclude_title: newer_title, newer_side: false, heading: None }
+            LogRange { include: older, exclude: newer, include_title: older_title, exclude_title: newer_title, newer_side: false, heading: None, push: None }
         };
         self.selected_group = None;
         if self.selected != Some(id) {

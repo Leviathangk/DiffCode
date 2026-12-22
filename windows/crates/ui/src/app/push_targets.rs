@@ -1,0 +1,573 @@
+//! Pushing to and pulling from any branch on a remote, not only the one the branch follows (#143): the dialogs' line that
+//! names the branch, the picker it opens, and what is asked once another one is picked.
+
+use std::collections::HashSet;
+
+use super::branch_actions::{commit_items, is_cancelled};
+use super::dialog::{DialogOption, DialogRequest, DialogStyle, DialogTarget};
+use super::project::ProjectId;
+use super::push_review::{pushed_files, PushedCommits};
+use super::search::QuickOpenMode;
+use super::App;
+use crate::core::git::{Commit, FileChange};
+use crate::core::history;
+use crate::core::history_edits;
+use crate::core::lang::l;
+use crate::core::lf;
+use crate::core::ref_edits;
+use crate::core::remote::{self, PullMode, RemoteBranch};
+use crate::icons::Icon;
+
+/// What a branch on a remote is picked for: to push a local branch to, or to pull into the one checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteBranchUse {
+    Push { local: String },
+    Pull,
+}
+
+/// The branches a push can make: the local branch's own name on each remote that lacks it; and, once something is typed
+/// that names no branch there is, that as a new one.
+pub fn new_remote_branches(purpose: &RemoteBranchUse, typed: &str, existing: &HashSet<String>, remotes: &[String]) -> Vec<RemoteBranch> {
+    let RemoteBranchUse::Push { local } = purpose else { return Vec::new() };
+    let first = ref_edits::default_remote(remotes);
+    let ordered = remotes.iter().filter(|r| Some(*r) == first.as_ref()).chain(remotes.iter().filter(|r| Some(*r) != first.as_ref()));
+    let targets: Vec<RemoteBranch> = if typed.is_empty() {
+        ordered.map(|r| RemoteBranch::new(r, local)).collect()
+    } else if let Some((remote, branch)) = history_edits::split_remote_branch(typed, remotes) {
+        vec![RemoteBranch { remote, branch }]
+    } else {
+        ordered.map(|r| RemoteBranch::new(r, typed)).collect()
+    };
+    let valid = |t: &RemoteBranch| !existing.contains(&t.name()) && remote::branch_name_problem(&t.branch, &HashSet::new()).is_none();
+    targets.into_iter().filter(valid).collect()
+}
+
+/// The branch on a remote that `branch` follows; None for none, or for one in the repository itself.
+fn followed_branch(branch: &str, dir: &std::path::Path) -> Option<RemoteBranch> {
+    history_edits::upstream_target(branch, dir).map(|(remote, branch)| RemoteBranch { remote, branch })
+}
+
+impl App {
+    /// The line of the push dialog that says where to, and changes it.
+    pub fn push_target(name: &str, local: &str, id: ProjectId) -> DialogTarget {
+        let local = local.to_string();
+        DialogTarget {
+            label: l("To", "推送到"),
+            title: name.to_string(),
+            on_change: Box::new(move |app: &mut App| app.pick_remote_branch(RemoteBranchUse::Push { local }, id)),
+        }
+    }
+
+    /// Says there is nothing to push where the branch goes, with the way to another branch.
+    pub(super) fn show_nothing_to_push(&mut self, text: String, local: String, id: ProjectId) {
+        self.show_toast_action(text, l("Push to Another Branch…", "推送到其他分支…"), move |app| {
+            app.pick_remote_branch(RemoteBranchUse::Push { local }, id)
+        });
+    }
+
+    pub fn pick_remote_branch(&mut self, purpose: RemoteBranchUse, id: ProjectId) {
+        self.quick_open.remote_use = purpose;
+        self.quick_open.remote_project = Some(id);
+        self.show_quick_open(QuickOpenMode::RemoteBranches);
+    }
+
+    /// The picker's answer.
+    pub(super) fn remote_branch_picked(&mut self, target: RemoteBranch) {
+        let Some(id) = self.quick_open.remote_project else { return };
+        match self.quick_open.remote_use.clone() {
+            RemoteBranchUse::Push { local } => self.push_to(local, target, id),
+            RemoteBranchUse::Pull => self.ask_to_pull(Some(target), id),
+        }
+    }
+
+    // MARK: Pushing
+
+    /// Pushes `local` (checked out or not) to `target` once the commits it sends are confirmed. The branch goes on
+    /// following the one it did, unless the box is ticked; one that follows none yet has it ticked.
+    pub fn push_to(&mut self, local: String, target: RemoteBranch, id: ProjectId) {
+        let Some(p) = self.project(id) else { return };
+        let (url, has_upstream, is_head) = (p.url.clone(), p.status.upstream.is_some(), p.status.branch.as_deref() == Some(&local));
+        struct Plan {
+            followed: Option<RemoteBranch>,
+            exists: bool,
+            incoming: Vec<Commit>,
+            commits: Vec<Commit>,
+            files: Vec<FileChange>,
+        }
+        let (from, to) = (format!("refs/heads/{local}"), target.clone());
+        let branch = local.clone();
+        self.jobs.spawn(
+            move || {
+                let followed = followed_branch(&branch, &url);
+                let there = to.full_ref();
+                let exists = history::resolve_commit(&there, &url).is_some();
+                let incoming = if exists { history_edits::commits(&[&format!("{from}..{there}")], &url, 50) } else { Vec::new() };
+                let commits = if exists {
+                    history_edits::commits(&[&format!("{there}..{from}")], &url, 50)
+                } else {
+                    history_edits::commits(&[&from, "--not", &format!("--remotes={}", to.remote)], &url, 50)
+                };
+                let files = if incoming.is_empty() { pushed_files(&commits, exists.then_some(there.as_str()), &from, &url) } else { Vec::new() };
+                Plan { followed, exists, incoming, commits, files }
+            },
+            move |app: &mut App, plan: Plan| {
+                // Back to the one it follows: the plain push, which can also force.
+                if is_head && has_upstream && plan.followed.as_ref() == Some(&target) {
+                    app.push_project(id);
+                    return;
+                }
+                if !plan.incoming.is_empty() {
+                    app.offer_to_pull_first(&plan.incoming, &local, is_head, target, id);
+                    return;
+                }
+                let name = target.name();
+                let n = plan.commits.len();
+                if plan.exists && n == 0 {
+                    let text = lf!("Nothing to push · {local} is level with {name}", "没有要推送的提交 · {local} 与 {name} 一致");
+                    app.show_nothing_to_push(text, local, id);
+                    return;
+                }
+                let title = if !plan.exists {
+                    lf!("Push {local} to the new branch {name}?", "把 {local} 推送到新分支 {name}？")
+                } else if n == 1 {
+                    lf!("Push 1 commit of {local} to {name}?", "把 {local} 的 1 个提交推送到 {name}？")
+                } else {
+                    lf!("Push {n} commits of {local} to {name}?", "把 {local} 的 {n} 个提交推送到 {name}？")
+                };
+                let mut request = DialogRequest::new(DialogStyle::Info, Icon::ArrowUpload, title, l("Push", "推送"));
+                if !plan.exists {
+                    request.message = lf!("{name} does not exist yet: it is created.", "{name} 还不存在，会创建它。");
+                }
+                request.target = Some(App::push_target(&name, &local, id));
+                if plan.followed.as_ref() != Some(&target) {
+                    let now = plan.followed.as_ref().map(|f| f.name()).map_or(String::new(), |f| lf!(" (now {f})", "（现在跟踪 {f}）"));
+                    let title = lf!("{local} follows this branch from now on{now}", "{local} 以后跟踪这个分支{now}");
+                    request.option = Some(DialogOption { title, is_on: plan.followed.is_none() });
+                }
+                let there = target.full_ref();
+                let pushed = PushedCommits::new(&plan.commits, &format!("refs/heads/{local}"), plan.exists.then_some(there.as_str()), &local, &name)
+                    .pushing(&local, target.clone());
+                app.offer_push_review(&mut request, &plan.commits, &plan.files, pushed, id);
+                app.ask(request.answer(move |app, answer| app.perform_push_to(local, target, answer.option, is_head, id)));
+            },
+        );
+    }
+
+    /// The remote's branch has commits the local one lacks, so git would turn the push away. There is no force here: that
+    /// is offered only for the branch it follows.
+    fn offer_to_pull_first(&mut self, incoming: &[Commit], local: &str, is_head: bool, target: RemoteBranch, id: ProjectId) {
+        let name = target.name();
+        let message = if is_head {
+            lf!(
+                "The remote would turn the push away. Pull the commits below into {local} first, then push.",
+                "直接推送会被远程拒绝。请先把下面这些提交拉取到 {local}，再推送。"
+            )
+        } else {
+            lf!(
+                "The remote would turn the push away. Check out {local}, pull the commits below into it, then push.",
+                "直接推送会被远程拒绝。请先检出 {local}，把下面这些提交拉取进来，再推送。"
+            )
+        };
+        let title = lf!("{name} has commits {local} does not", "{name} 有 {local} 没有的提交");
+        let mut request = DialogRequest::new(DialogStyle::Caution, Icon::Branch, title, if is_head { l("Pull", "拉取") } else { l("OK", "好") }).message(message);
+        request.target = Some(App::push_target(&name, local, id));
+        (request.items, request.hidden_count) = commit_items(incoming, 5, Icon::Circle);
+        self.ask(if is_head {
+            request.confirm(move |app| app.pull_project_from(id, PullMode::Configured, false, Some(target)))
+        } else {
+            request.notice()
+        });
+    }
+
+    fn perform_push_to(&mut self, local: String, target: RemoteBranch, set_upstream: bool, is_head: bool, id: ProjectId) {
+        let (branch, to) = (local.clone(), target.clone());
+        self.run_activity(
+            lf!("Pushing {local}…", "正在推送 {local}…"),
+            true,
+            id,
+            move |dir, cancel| ref_edits::push_branch(&branch, &to.remote, &to.branch, set_upstream, dir, Some(cancel)),
+            move |app, result| {
+                if result.is_ok() {
+                    app.end_pushed_commits(id);
+                }
+                app.after_branches_changed(id);
+                let name = target.name();
+                let e = match result {
+                    Ok(()) => {
+                        app.show_toast(if set_upstream {
+                            lf!("Pushed {local} to {name}, which it follows now", "已把 {local} 推送到 {name}，以后跟踪它")
+                        } else {
+                            lf!("Pushed {local} to {name}", "已把 {local} 推送到 {name}")
+                        });
+                        return;
+                    }
+                    Err(e) if is_cancelled(&e) => return,
+                    Err(e) => e,
+                };
+                let failed = l("Push failed", "推送失败");
+                if !remote::is_rejected_as_behind(&e.message()) {
+                    app.show_failure(failed, &e, App::remote_note(&e.message()));
+                } else if !is_head {
+                    let note = lf!(
+                        "{name} has commits {local} doesn't. Check out {local} and pull them first, then push again.",
+                        "{name} 有 {local} 没有的提交。请先检出 {local} 并拉取它们，再推送。"
+                    );
+                    app.show_failure(failed, &e, Some(note));
+                } else {
+                    let title = lf!("Push rejected: {name} has commits you don't have", "推送被拒绝：{name} 有你本地没有的提交");
+                    let mut request = DialogRequest::new(DialogStyle::Caution, Icon::ArrowDownload, title, l("Pull", "拉取"))
+                        .message(l("Pull them first, then push again.", "请先拉取，再推送。"))
+                        .confirm(move |app| app.pull_project_from(id, PullMode::Configured, false, Some(target)));
+                    request.output = Some(e.message());
+                    app.ask(request);
+                }
+            },
+        );
+    }
+
+    // MARK: Pulling
+
+    /// Update Project from a menu or its shortcut: says where from, which can be changed, and pulls on Enter. The buttons
+    /// that name the commits waiting (↓3) pull at once. A branch that follows none goes straight to picking one.
+    /// `source`: None for the branch it follows.
+    pub fn ask_to_pull(&mut self, source: Option<RemoteBranch>, id: ProjectId) {
+        let Some(p) = self.project(id) else { return };
+        let Some(branch) = p.status.branch.clone() else {
+            self.show_toast(l("No branch is checked out (detached HEAD) · nothing to pull into", "当前不在任何分支上（游离 HEAD）· 无法拉取"));
+            return;
+        };
+        if let Some(operation) = p.status.operation {
+            let command = operation.command();
+            self.show_toast(lf!("Finish or abort the {command} first", "请先完成或中止当前的 {command}"));
+            return;
+        }
+        let (url, upstream) = (p.url.clone(), p.status.upstream.clone());
+        let (current, follows) = (branch.clone(), upstream.is_some());
+        self.jobs.spawn(
+            move || {
+                let source = source.filter(|s| !follows || followed_branch(&current, &url).as_ref() != Some(s));
+                let incoming = match &source {
+                    Some(s) => history_edits::commits(&[&format!("HEAD..{}", s.full_ref())], &url, 50),
+                    None if follows => history_edits::incoming_commits(&url, 50),
+                    None => Vec::new(),
+                };
+                let has_remotes = source.is_some() || follows || !remote::remotes(&url).is_empty();
+                (source, incoming, has_remotes)
+            },
+            move |app: &mut App, (source, incoming, has_remotes): (Option<RemoteBranch>, Vec<Commit>, bool)| {
+                let Some(name) = source.as_ref().map(|s| s.name()).or_else(|| upstream.clone()) else {
+                    if has_remotes {
+                        app.pick_remote_branch(RemoteBranchUse::Pull, id);
+                    } else {
+                        app.show_toast(l("This repository has no remote to pull from", "这个仓库没有可拉取的远程"));
+                    }
+                    return;
+                };
+                let title = lf!("Pull {name} into {branch}?", "把 {name} 拉取到 {branch}？");
+                let mut message = if incoming.is_empty() {
+                    l("Nothing new as of the last fetch. The pull fetches first.", "上次获取时没有新提交，拉取时会先重新获取。")
+                } else {
+                    l(
+                        "New as of the last fetch. The pull fetches first, so there may be more.",
+                        "下面是上次获取时的新提交；拉取时会先重新获取，可能还有更多。",
+                    )
+                };
+                if let (Some(_), Some(upstream)) = (&source, &upstream) {
+                    message += &lf!(" {branch} goes on following {upstream}.", "{branch} 仍然跟踪 {upstream}。");
+                }
+                let mut request = DialogRequest::new(DialogStyle::Info, Icon::ArrowDownload, title, l("Pull", "拉取")).message(message);
+                (request.items, request.hidden_count) = commit_items(&incoming, 5, Icon::Circle);
+                request.target = Some(DialogTarget {
+                    label: l("From", "来自"),
+                    title: name,
+                    on_change: Box::new(move |app: &mut App| app.pick_remote_branch(RemoteBranchUse::Pull, id)),
+                });
+                app.ask(request.confirm(move |app| app.pull_project_from(id, PullMode::Configured, false, source)));
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::project::Project;
+    use crate::app::search::QuickItem;
+    use crate::app::settings::Settings;
+    use crate::app::Popup;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, file: &str, subject: &str) {
+        std::fs::write(dir.join(file), format!("{subject}\n")).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", subject]);
+    }
+
+    fn identify(dir: &Path) {
+        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+            git(dir, &["config", key, value]);
+        }
+    }
+
+    struct Shop {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        shop: PathBuf,
+        app: App,
+    }
+
+    /// A clone of a bare origin with main and release, main followed; and an empty remote beside it, not added yet.
+    fn shop() -> Shop {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for bare in ["origin.git", "mirror.git"] {
+            git(&root, &["init", "-q", "--bare", "-b", "main", bare]);
+        }
+        git(&root, &["clone", "-q", "origin.git", "shop"]);
+        let shop = root.join("shop");
+        identify(&shop);
+        git(&shop, &["switch", "-q", "-C", "main"]);
+        commit(&shop, "a.txt", "Start");
+        git(&shop, &["push", "-q", "-u", "origin", "main"]);
+        git(&shop, &["push", "-q", "origin", "main:release"]);
+        let mut app = App::new(Settings::load(&root.join("settings.ini")));
+        app.projects = vec![Project::new(1, shop.clone())];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        let mut s = Shop { _dir: dir, root, shop, app };
+        s.read();
+        s
+    }
+
+    impl Shop {
+        fn wait(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+            for _ in 0..750 {
+                self.app.tick();
+                self.app.drain_events();
+                if done(&self.app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("timed out: {what}");
+        }
+
+        fn read(&mut self) {
+            self.app.projects[0].refresh();
+            self.wait("read", |a| !a.projects[0].is_being_read() && a.projects[0].status.branch.is_some());
+        }
+
+        /// The picker's rows, once read: "name", or "+name" for a new one.
+        fn rows(&mut self) -> Vec<String> {
+            self.wait("the picker", |a| {
+                a.popup == Some(Popup::QuickOpen) && a.quick_open.scope == QuickOpenMode::RemoteBranches && !a.quick_open.is_indexing
+            });
+            self.listed()
+        }
+
+        fn listed(&self) -> Vec<String> {
+            let name = |item: &QuickItem| match item {
+                QuickItem::Ref { r, .. } => r.short_name.clone(),
+                QuickItem::NewRemoteBranch(t) => format!("+{}", t.name()),
+                _ => "?".into(),
+            };
+            self.app.quick_open.items.iter().map(name).collect()
+        }
+
+        fn typed(&mut self, text: &str) -> Vec<String> {
+            self.app.quick_open.field.set_text(text);
+            self.app.update_quick_open();
+            self.listed()
+        }
+
+        fn pick(&mut self, row: &str) {
+            let at = self.listed().iter().position(|r| r == row).unwrap_or_else(|| panic!("{row} in {:?}", self.listed()));
+            self.app.activate_quick_item(Some(at));
+        }
+
+        fn asked(&mut self, target: &str) {
+            self.wait(target, |a| a.dialog.as_ref().and_then(|d| d.target.as_ref()).is_some_and(|t| t.title == target));
+        }
+
+        fn told(&mut self, text: &str) {
+            self.wait(text, |a| a.toast.as_ref().is_some_and(|t| t.text.contains(text)) && a.projects[0].activity.is_none());
+        }
+
+        /// Someone else's commit on `branch` of origin.
+        fn commit_elsewhere(&self, file: &str, subject: &str, branch: &str) {
+            let other = self.root.join("other");
+            if !other.exists() {
+                git(&self.root, &["clone", "-q", "origin.git", "other"]);
+                identify(&other);
+            }
+            git(&other, &["switch", "-q", branch]);
+            commit(&other, file, subject);
+            git(&other, &["push", "-q", "origin", branch]);
+        }
+
+        fn upstream(&self) -> String {
+            git(&self.shop, &["rev-parse", "--abbrev-ref", "@{upstream}"])
+        }
+
+        fn items(&self) -> Vec<String> {
+            self.app.dialog.as_ref().unwrap().items.iter().filter(|i| !i.is_header).map(|i| i.title.clone()).collect()
+        }
+
+        fn ticked(&self) -> Option<bool> {
+            self.app.dialog.as_ref().unwrap().option.as_ref().map(|o| o.is_on)
+        }
+    }
+
+    #[test]
+    fn pushing_to_another_branch_leaves_the_one_it_follows() {
+        let mut s = shop();
+        commit(&s.shop, "b.txt", "Second");
+        s.read();
+        s.app.push_project(1);
+        s.asked("origin/main");
+        assert_eq!(s.ticked(), None);
+        s.app.change_dialog_target();
+        assert_eq!(s.rows(), ["origin/main", "origin/release"]);
+        s.pick("origin/release");
+        s.asked("origin/release");
+        assert_eq!(s.items(), ["Second", "b.txt"]);
+        assert_eq!(s.ticked(), Some(false));
+        s.app.answer_dialog(true);
+        s.told("origin/release");
+        let head = git(&s.shop, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&s.root.join("origin.git"), &["rev-parse", "release"]), head);
+        assert_ne!(git(&s.root.join("origin.git"), &["rev-parse", "main"]), head, "only the one picked");
+        assert_eq!(s.upstream(), "origin/main");
+
+        // Level with it now: nothing to push there, and the way to another branch.
+        s.app.toast = None;
+        s.app.push_to("main".into(), RemoteBranch::new("origin", "release"), 1);
+        s.told("origin/release");
+        assert!(s.app.toast.as_ref().unwrap().action.is_some());
+        assert!(s.app.dialog.is_none());
+    }
+
+    #[test]
+    fn a_new_branch_is_typed_and_followed_when_ticked() {
+        let mut s = shop();
+        let mirror = s.root.join("mirror.git");
+        git(&s.shop, &["remote", "add", "mirror", &mirror.to_string_lossy()]);
+        // Nothing to push to the one it follows; the message leads on.
+        s.app.push_project(1);
+        s.told("origin/main");
+        let on = s.app.toast.take().and_then(|t| t.action).unwrap();
+        (on.handler)(&mut s.app);
+        assert_eq!(s.rows(), ["+mirror/main", "origin/main", "origin/release"], "its own name, where that does not exist");
+        assert_eq!(s.typed("topic/x"), ["+origin/topic/x", "+mirror/topic/x"]);
+        assert!(s.typed("bad..name").is_empty());
+        assert_eq!(s.typed("mirror/topic/x"), ["+mirror/topic/x"]);
+        s.pick("+mirror/topic/x");
+        s.asked("mirror/topic/x");
+        assert_eq!(s.ticked(), Some(false));
+        s.app.dialog.as_mut().unwrap().option.as_mut().unwrap().is_on = true;
+        s.app.answer_dialog(true);
+        s.told("mirror/topic/x");
+        assert_eq!(git(&mirror, &["rev-parse", "topic/x"]), git(&s.shop, &["rev-parse", "HEAD"]));
+        assert_eq!(s.upstream(), "mirror/topic/x");
+    }
+
+    #[test]
+    fn several_remotes_and_no_upstream_asks_which_rather_than_giving_up() {
+        let mut s = shop();
+        git(&s.shop, &["remote", "rename", "origin", "home"]);
+        git(&s.shop, &["remote", "add", "mirror", &s.root.join("mirror.git").to_string_lossy()]);
+        git(&s.shop, &["switch", "-q", "-c", "topic"]);
+        s.read();
+        s.app.push_project(1);
+        assert_eq!(s.rows(), ["+home/topic", "+mirror/topic", "home/main", "home/release"]);
+        s.pick("+mirror/topic");
+        s.asked("mirror/topic");
+        assert_eq!(s.ticked(), Some(true), "it follows none yet");
+        s.app.answer_dialog(true);
+        s.told("mirror/topic");
+        assert_eq!(s.upstream(), "mirror/topic");
+    }
+
+    #[test]
+    fn a_target_with_commits_of_its_own_is_pulled_first() {
+        let mut s = shop();
+        s.commit_elsewhere("theirs.txt", "Theirs", "release");
+        git(&s.shop, &["fetch", "-q"]);
+        git(&s.shop, &["config", "pull.rebase", "false"]);
+        commit(&s.shop, "b.txt", "Mine");
+        s.read();
+        s.app.push_to("main".into(), RemoteBranch::new("origin", "release"), 1);
+        s.asked("origin/release");
+        assert_eq!(s.items(), ["Theirs"]);
+        assert!(s.app.dialog.as_ref().unwrap().alternate_title.is_none(), "no force push here");
+        s.app.answer_dialog(true);
+        s.told("origin/release");
+        assert!(s.shop.join("theirs.txt").exists());
+        assert_eq!(s.app.toast.as_ref().unwrap().text, l("Pulled 1 commit from origin/release", "已从 origin/release 拉取 1 个提交"));
+        assert_eq!(s.upstream(), "origin/main");
+    }
+
+    #[test]
+    fn a_pull_asks_where_from_and_can_pull_another_branch() {
+        let mut s = shop();
+        // Not fetched here yet: the pull itself brings it.
+        s.commit_elsewhere("theirs.txt", "Theirs", "release");
+        s.app.ask_to_pull(None, 1);
+        s.asked("origin/main");
+        assert!(s.items().is_empty());
+        s.app.change_dialog_target();
+        assert_eq!(s.rows(), ["origin/main", "origin/release"], "nothing new to make for a pull");
+        assert!(s.typed("nowhere").is_empty());
+        s.typed("");
+        s.pick("origin/release");
+        s.asked("origin/release");
+        assert!(s.app.dialog.as_ref().unwrap().message.contains("origin/main"), "it says what the branch goes on following");
+        s.app.answer_dialog(true);
+        s.told("origin/release");
+        assert_eq!(s.app.toast.as_ref().unwrap().text, l("Pulled 1 commit from origin/release", "已从 origin/release 拉取 1 个提交"));
+        assert_eq!(git(&s.shop, &["log", "-1", "--format=%s"]), "Theirs");
+
+        // Local changes in the way: put aside, and the same branch pulled again.
+        s.commit_elsewhere("theirs.txt", "Theirs again", "release");
+        std::fs::write(s.shop.join("theirs.txt"), "mine\n").unwrap();
+        s.read();
+        s.app.pull_project_from(1, PullMode::Configured, false, Some(RemoteBranch::new("origin", "release")));
+        s.wait("in the way", |a| a.dialog.is_some());
+        s.app.answer_dialog(true);
+        s.wait("pulled again", |a| a.projects[0].activity.is_none() && a.dialog.is_some());
+        assert_eq!(git(&s.shop, &["log", "-1", "--format=%s"]), "Theirs again");
+    }
+
+    #[test]
+    fn a_branch_that_follows_none_picks_where_to_pull_from() {
+        let mut s = shop();
+        git(&s.shop, &["switch", "-q", "-c", "topic"]);
+        s.read();
+        s.app.ask_to_pull(None, 1);
+        assert_eq!(s.rows(), ["origin/main", "origin/release"]);
+        s.pick("origin/main");
+        s.asked("origin/main");
+    }
+
+    #[test]
+    fn the_commits_looked_at_in_the_log_are_pushed_where_they_were_to_go() {
+        let mut s = shop();
+        commit(&s.shop, "b.txt", "Second");
+        s.read();
+        let release = RemoteBranch::new("origin", "release");
+        s.app.push_to("main".into(), release.clone(), 1);
+        s.asked("origin/release");
+        s.app.answer_dialog_alternate();
+        let range = s.app.projects[0].log_range.as_ref().unwrap();
+        assert_eq!(range.push, Some(("main".into(), release)));
+        assert_eq!(range.exclude, "refs/remotes/origin/release");
+    }
+}

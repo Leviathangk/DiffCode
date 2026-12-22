@@ -36,6 +36,7 @@ pub mod project_scripts;
 pub mod project_tabs;
 pub mod project_tree;
 pub mod push_review;
+pub mod push_targets;
 pub mod ref_actions;
 pub mod remote_actions;
 pub mod search;

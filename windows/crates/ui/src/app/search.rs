@@ -15,6 +15,8 @@ use crate::core::fuzzy;
 use crate::core::git::{self, CancelToken, ChangeKind, GrepHit, GrepOptions};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, MergeOptions, StashEntry};
+use crate::core::remote::{self, RemoteBranch};
+use super::push_targets::{new_remote_branches, RemoteBranchUse};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::icons::Icon;
@@ -35,6 +37,15 @@ pub enum QuickOpenMode {
     Stashes,
     /// The branches to merge into the current one (Git ▸ Merge…, #133).
     Merge,
+    /// Where to push to or pull from (#143).
+    RemoteBranches,
+}
+
+impl QuickOpenMode {
+    /// A picker of branches, rather than of files or actions.
+    fn lists_branches(self) -> bool {
+        matches!(self, QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +62,8 @@ pub enum QuickItem {
     Stash { entry: StashEntry, positions: Vec<usize> },
     /// Stash Changes…, at the top of the stash list.
     StashChanges { count: usize },
+    /// A branch the remote does not have yet, to push to (#143).
+    NewRemoteBranch(RemoteBranch),
 }
 
 pub struct QuickOpen {
@@ -71,6 +84,10 @@ pub struct QuickOpen {
     pub merge_options: MergeOptions,
     /// The branch Git ▸ Merge… merges into, for its header.
     pub merge_target: String,
+    /// What a remote branch is picked for, and the project it is in, which need not be the one shown (#143).
+    pub remote_use: RemoteBranchUse,
+    pub remote_project: Option<ProjectId>,
+    remotes: Vec<String>,
 }
 
 impl Default for QuickOpen {
@@ -88,6 +105,9 @@ impl Default for QuickOpen {
             stashes: None,
             merge_options: MergeOptions::default(),
             merge_target: String::new(),
+            remote_use: RemoteBranchUse::Pull,
+            remote_project: None,
+            remotes: Vec::new(),
         }
     }
 }
@@ -134,11 +154,11 @@ impl App {
         let q = &mut self.quick_open;
         q.scope = scope;
         // Like the IDE, reopening keeps the previous query selected so typing replaces it.
-        if matches!(scope, QuickOpenMode::Recent | QuickOpenMode::Actions | QuickOpenMode::Branches | QuickOpenMode::Stashes | QuickOpenMode::Merge) {
+        if !matches!(scope, QuickOpenMode::All | QuickOpenMode::Files) {
             q.field.set_text("");
         }
         q.field.select_all();
-        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
+        if scope.lists_branches() {
             q.refs = None;
         }
         if scope == QuickOpenMode::Stashes {
@@ -162,7 +182,7 @@ impl App {
     /// Tab and Shift+Tab walk All → Files → Actions.
     pub fn cycle_quick_open_scope(&mut self, delta: isize) {
         let scope = self.quick_open.scope;
-        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Stashes | QuickOpenMode::Merge) {
+        if scope.lists_branches() || scope == QuickOpenMode::Stashes {
             return;
         }
         let order = [QuickOpenMode::All, QuickOpenMode::Files, QuickOpenMode::Actions];
@@ -177,7 +197,7 @@ impl App {
         let scope = self.quick_open.scope;
         let (text, _) = parse_query(&self.quick_open.field.text);
         let current = self.selected;
-        if matches!(scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
+        if scope.lists_branches() {
             self.update_branches(&text);
             return;
         }
@@ -288,7 +308,9 @@ impl App {
     /// The picker of what to compare with: local branches first (the current one at the top), then remote ones and
     /// tags; and, once something is typed that names none of them, that text as a commit.
     fn update_branches(&mut self, text: &str) {
-        let Some(url) = self.current_project().map(|p| p.url.clone()) else {
+        let scope = self.quick_open.scope;
+        let owner = if scope == QuickOpenMode::RemoteBranches { self.quick_open.remote_project } else { self.selected };
+        let Some(url) = owner.and_then(|id| self.project(id)).map(|p| p.url.clone()) else {
             self.set_quick_items(Vec::new(), 0);
             return;
         };
@@ -297,11 +319,15 @@ impl App {
             self.quick_open.items.clear();
             let generation = self.quick_open.generation;
             self.jobs.spawn(
-                move || history::refs(&url).unwrap_or_default(),
-                move |app: &mut App, refs: Vec<GitRef>| {
-                    if app.quick_open.generation != generation || !matches!(app.quick_open.scope, QuickOpenMode::Branches | QuickOpenMode::Merge) {
+                move || {
+                    let remotes = if scope == QuickOpenMode::RemoteBranches { remote::remotes(&url) } else { Vec::new() };
+                    (history::refs(&url).unwrap_or_default(), remotes)
+                },
+                move |app: &mut App, (refs, remotes): (Vec<GitRef>, Vec<String>)| {
+                    if app.quick_open.generation != generation || !app.quick_open.scope.lists_branches() {
                         return;
                     }
+                    app.quick_open.remotes = remotes;
                     app.quick_open.is_indexing = false;
                     app.quick_open.refs = Some(refs);
                     app.update_quick_open();
@@ -309,9 +335,10 @@ impl App {
             );
             return;
         };
-        let sorted: Vec<GitRef> = if self.quick_open.scope == QuickOpenMode::Merge {
+        let for_remote = scope == QuickOpenMode::RemoteBranches;
+        let sorted: Vec<GitRef> = if scope == QuickOpenMode::Merge || for_remote {
             let favorites = self.settings.branch_favorites.get(&url.to_string_lossy().into_owned()).cloned().unwrap_or_default();
-            merge_candidates(refs, &favorites)
+            merge_candidates(refs.into_iter().filter(|r| !for_remote || r.kind == RefKind::Remote).collect(), &favorites)
         } else {
             let rank = |k: RefKind| match k {
                 RefKind::Local => 0,
@@ -322,8 +349,16 @@ impl App {
             sorted.sort_by(|(ia, a), (ib, b)| b.is_head.cmp(&a.is_head).then(rank(a.kind).cmp(&rank(b.kind))).then(ia.cmp(ib)));
             sorted.into_iter().map(|(_, r)| r).collect()
         };
+        let new: Vec<QuickItem> = if for_remote {
+            let existing = sorted.iter().map(|r| r.short_name.clone()).collect();
+            let q = &self.quick_open;
+            new_remote_branches(&q.remote_use, text, &existing, &q.remotes).into_iter().map(QuickItem::NewRemoteBranch).collect()
+        } else {
+            Vec::new()
+        };
         let list = if text.is_empty() {
-            sorted.into_iter().take(200).map(|r| QuickItem::Ref { r, positions: Vec::new() }).collect()
+            // Its own name on a remote that lacks it is the likely one.
+            new.into_iter().chain(sorted.into_iter().take(200).map(|r| QuickItem::Ref { r, positions: Vec::new() })).collect()
         } else {
             let mut by_name: HashMap<String, GitRef> = HashMap::new();
             for r in &sorted {
@@ -334,9 +369,10 @@ impl App {
                 .into_iter()
                 .filter_map(|m| by_name.get(&m.path).map(|r| QuickItem::Ref { r: r.clone(), positions: m.positions }))
                 .collect();
-            if !by_name.contains_key(text) && !text.starts_with('-') {
+            if !for_remote && !by_name.contains_key(text) && !text.starts_with('-') {
                 list.push(QuickItem::Revision(text.to_string()));
             }
+            list.extend(new);
             list
         };
         self.set_quick_items(list, 0);
@@ -433,6 +469,16 @@ impl App {
                 if let Some(id) = self.selected {
                     self.merge_revision_with(text.clone(), text, id, options, false);
                 }
+            }
+            QuickItem::Ref { r, .. } if self.quick_open.scope == QuickOpenMode::RemoteBranches => {
+                self.dismiss_popup(true);
+                if let Some((remote, branch)) = history_edits::split_remote_branch(&r.short_name, &self.quick_open.remotes) {
+                    self.remote_branch_picked(RemoteBranch { remote, branch });
+                }
+            }
+            QuickItem::NewRemoteBranch(target) => {
+                self.dismiss_popup(true);
+                self.remote_branch_picked(target);
             }
             QuickItem::Ref { r, .. } => {
                 // A branch is compared from where it and HEAD forked: what this side changed, not what the other did

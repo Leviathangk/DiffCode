@@ -51,6 +51,12 @@ struct DialogView: View {
             .padding(.horizontal, 20)
             .padding(.top, 20)
 
+            if let target = request.target {
+                TargetRow(target: target) { store.changeDialogTarget() }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+            }
+
             if !request.items.isEmpty {
                 // Lazy: a push of 300 files listed them all, and a plain stack laid every row out again at each turn of
                 // the wheel (about 60 ms each), so scrolling stuttered.
@@ -441,6 +447,34 @@ struct DialogButton: View {
         case .plain: return hovering ? Color.difText.opacity(0.14) : Color.difChip
         case .primary: return Color.difAccent.opacity(hovering ? 0.85 : 1)
         case .destructive: return Color(NSColor(hex: 0xD9453C)).opacity(hovering ? 0.85 : 1)
+        }
+    }
+}
+
+/// Where a push goes or a pull comes from, and the button that changes it (#143).
+private struct TargetRow: View {
+    var target: DialogRequest.Target
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(target.label).font(.ui(size: 12.5)).foregroundStyle(Color.difText2)
+            Button(action: action) {
+                HStack(spacing: 7) {
+                    Image(systemName: "cloud").font(.ui(size: 11)).foregroundStyle(Color.difText2)
+                    Text(target.title).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.down").font(.ui(size: 9, weight: .semibold)).foregroundStyle(Color.difText3)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: UI.s(26))
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Color.difSelection : Color.difChip))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .help(L("Pick another branch", "选择其他分支"))
+            Spacer(minLength: 0)
         }
     }
 }

@@ -75,7 +75,14 @@ struct QuickOpenView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge {
+                if model.scope == .remoteBranches, case .push(let local) = model.remoteUse {
+                    Text(L("Push \(local) to", "推送 \(local) 到"))
+                        .font(.ui(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.difText2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge, model.scope != .remoteBranches {
                     HStack(spacing: 2) {
                         ScopeTab(title: L("All", "全部"), isSelected: model.scope == .all) { model.setScope(.all) }
                         ScopeTab(title: L("Files", "文件"), isSelected: model.scope == .files) { model.setScope(.files) }
@@ -137,6 +144,13 @@ struct QuickOpenView: View {
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
+                } else if model.scope == .remoteBranches {
+                    Hint(keys: "↩", text: L("Choose", "确定"))
+                    Spacer()
+                    Text(model.remoteUse == .pull ? L("Branches as of the last fetch", "以上次获取到的分支为准") : L("Or type a new branch’s name", "也可输入新分支的名字"))
+                        .font(.ui(size: 11))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
                 } else if model.scope == .stashes {
                     Hint(keys: "↩", text: L("View", "查看"))
                     Spacer()
@@ -168,12 +182,19 @@ struct QuickOpenView: View {
         case .branches: return L("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较")
         case .stashes: return L("Stashes", "Stash 列表")
         case .merge: return L("Pick a branch to merge", "选择要合并的分支")
+        case .remoteBranches:
+            return store.quickOpen.remoteUse == .pull ? L("Pick the remote branch to pull", "选择要拉取的远程分支") : L("Pick a remote branch", "选择远程分支")
         }
     }
 
     private func emptyText(_ model: QuickOpenModel) -> String {
         if model.scope == .branches || model.scope == .merge {
             return model.isIndexing ? L("Reading branches…", "正在读取分支…") : L("No branches · type a commit hash", "没有分支 · 可输入提交哈希")
+        }
+        if model.scope == .remoteBranches {
+            if model.isIndexing { return L("Reading branches…", "正在读取分支…") }
+            return model.remoteUse == .pull ? L("No such remote branch · one made just now shows after a fetch", "没有这个远程分支 · 刚新建的要先获取一次")
+                                            : L("Not a valid branch name", "不是有效的分支名")
         }
         if model.scope == .stashes {
             if model.isIndexing { return L("Reading stashes…", "正在读取 stash…") }
@@ -315,6 +336,14 @@ private struct QuickOpenRow: View {
                     .frame(width: UI.s(18))
                 Text(store.quickOpen.scope == .merge ? L("Merge “\(text)”", "合并“\(text)”") : L("Compare with commit “\(text)”", "与提交“\(text)”比较"))
                     .font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1)
+                Spacer(minLength: 6)
+            case .newRemoteBranch(let target):
+                Image(systemName: "plus")
+                    .font(.ui(size: 12))
+                    .foregroundStyle(Color.difAccent)
+                    .frame(width: UI.s(18))
+                Text(target.name).font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1).truncationMode(.middle)
+                Text(L("new branch", "新分支")).font(.ui(size: 10.5, weight: .semibold)).foregroundStyle(Color.difAccent)
                 Spacer(minLength: 6)
             case .stash(let entry, let positions):
                 Image(systemName: "tray.full")

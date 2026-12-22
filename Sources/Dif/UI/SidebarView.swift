@@ -818,8 +818,8 @@ private struct RemovePickedButton: View {
 }
 
 /// Pull, Push and Fetch in a project's right-click menu (#130), for that project's current branch: it need not be
-/// the one shown. Pull wants a branch that follows a remote one; Push, a branch (it says itself when there is no
-/// remote to push to); neither runs in a repository waiting for access.
+/// the one shown. Pull and Push want a branch (they say themselves when there is no remote); neither runs in a
+/// repository waiting for access. Both dialogs can go to another branch than the one it follows (#143).
 struct ProjectRemoteItems: View {
     let project: Project
     @Environment(AppStore.self) private var store
@@ -827,8 +827,8 @@ struct ProjectRemoteItems: View {
     var body: some View {
         let status = project.status
         let blocked = project.needsAccess
-        Button(L("Update Project (Pull)", "更新项目 (拉取)")) { store.pull(in: project) }
-            .disabled(blocked || status.branch == nil || status.upstream == nil || status.operation != nil)
+        Button(L("Update Project (Pull)…", "更新项目 (拉取)…")) { store.askToPull(in: project) }
+            .disabled(blocked || status.branch == nil || status.operation != nil)
         Button(L("Push…", "推送…")) { store.push(in: project) }
             .disabled(blocked || status.branch == nil)
         Button(L("Fetch", "获取远程更新")) { store.fetch(in: project) }

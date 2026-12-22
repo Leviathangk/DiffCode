@@ -725,6 +725,11 @@ private struct ComparisonCommitsBar: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
+                if let push = range.push {
+                    BannerButton(title: L("Push", "推送"), prominent: true) { store.push(push.local, to: push.target, in: project) }
+                        .fixedSize()
+                        .disabled(project.activity != nil)
+                }
                 Button { store.endComparisonCommits(in: project) } label: {
                     Image(systemName: "xmark").font(.ui(size: 8, weight: .bold)).padding(3).contentShape(Rectangle())
                 }

@@ -157,7 +157,8 @@ extension Git {
     }
 
     /// - Parameter autostash: puts local changes aside first and back afterwards.
-    static func pull(mode: PullMode, autostash: Bool, in dir: URL) async throws {
+    /// - Parameter source: the branch to pull (#143); nil for the one the current branch follows.
+    static func pull(mode: PullMode, autostash: Bool, from source: RemoteBranch? = nil, in dir: URL) async throws {
         var args = ["pull", "--quiet"]
         switch mode {
         case .configured: break
@@ -167,6 +168,7 @@ extension Git {
         // A merge commit takes git's own message; there is no editor to ask.
         if mode != .rebase { args.append("--no-edit") }
         if autostash { args.append("--autostash") }
+        if let source { args += [source.remote, "refs/heads/" + source.branch] }
         _ = try await run(args, in: dir, environment: ["GIT_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"])
     }
 

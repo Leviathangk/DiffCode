@@ -117,6 +117,9 @@ pub struct LogRange {
     pub newer_side: bool,
     /// Said over the list in place of "Commits only on …": what a push sends (#96).
     pub heading: Option<String>,
+    /// The push those commits belong to, when it is not the plain one (#143): the local branch and where it goes. The
+    /// heading has a button for it.
+    pub push: Option<(String, crate::core::remote::RemoteBranch)>,
 }
 
 impl LogRange {

@@ -383,8 +383,8 @@ extension AppStore {
                        group: .git) { [weak self] in self?.undoLastCommit() },
             AppCommand(id: "git.push", title: L("Push…", "推送…"), symbol: "arrow.up", group: .git,
                        key: "k", modifiers: [.command, .shift], separatorBefore: true) { [weak self] in self?.push() },
-            AppCommand(id: "git.pull", title: L("Update Project (Pull)", "更新项目 (拉取)"), symbol: "arrow.down", group: .git) { [weak self] in
-                self?.pull()
+            AppCommand(id: "git.pull", title: L("Update Project (Pull)…", "更新项目 (拉取)…"), symbol: "arrow.down", group: .git) { [weak self] in
+                self?.askToPull()
             },
             AppCommand(id: "git.fetch", title: L("Fetch", "获取远程更新"), symbol: "arrow.triangle.2.circlepath", group: .git) { [weak self] in
                 self?.fetch()

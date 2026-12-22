@@ -1396,7 +1396,18 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         let (inc, exc) = (&range.include_title, &range.exclude_title);
         let headline = range.heading.clone().unwrap_or_else(|| lf!("Commits only on {inc}, not on {exc}", "只在 {inc} 上、不在 {exc} 上的提交"));
         let tx = x + s + t.s(6.0);
-        ui.label_with(Rect::new(tx, bar.y + t.s(4.0), (close.x - t.s(4.0) - tx).max(0.0), t.s(18.0)), &headline, t.font_w(11.5, Weight::Medium), t.accent, Align::Left, Overflow::EllipsisMiddle);
+        // A push that is not the plain one (#143) goes from here, asked about again.
+        let mut right = close.x;
+        if let Some((local, target)) = range.push.clone() {
+            let push = l("Push", "推送");
+            let busy = p.activity.is_some();
+            right -= banner_width(ui, &push) + t.s(4.0);
+            if banner_button(ui, Id::new("range-push"), right, bar.y + t.s(14.0), &push, true, !busy, "").0 {
+                app.push_to(local, target, id);
+                return;
+            }
+        }
+        ui.label_with(Rect::new(tx, bar.y + t.s(4.0), (right - t.s(4.0) - tx).max(0.0), t.s(18.0)), &headline, t.font_w(11.5, Weight::Medium), t.accent, Align::Left, Overflow::EllipsisMiddle);
         let c = ui.interact(Id::new("range-close"), close);
         if c.hovered {
             ui.round(close, t.s(8.0), t.accent.alpha(0.15));

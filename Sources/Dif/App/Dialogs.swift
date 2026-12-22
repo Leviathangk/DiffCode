@@ -66,12 +66,21 @@ struct DialogRequest {
     var secondInput: Input?
     /// Lines after the second (Git Flow's prefixes, #116), answered in `Answer.moreTexts`.
     var moreInputs: [Input] = []
+    /// The branch on a remote the dialog is about, which its button changes (#143).
+    var target: Target?
     /// Which item's button was clicked, and which of its buttons.
     var onItemAction: (_ item: Int, _ action: Int) -> Void = { _, _ in }
     /// Wider than usual, for long lines (addresses).
     var width: CGFloat?
     /// Names a dialog that is shown again when what it lists changes (the remotes).
     var tag: String?
+
+    /// "To [origin/main]": closes the dialog and goes to `onChange`, which asks again about another.
+    struct Target {
+        var label: String
+        var title: String
+        var onChange: () -> Void
+    }
 
     struct Input {
         var placeholder: String
@@ -198,6 +207,13 @@ extension AppStore {
     func toggleDialogOption() {
         guard dialog?.option != nil else { return }
         dialog?.option?.isOn.toggle()
+    }
+
+    func changeDialogTarget() {
+        guard let request = dialog, let target = request.target else { return }
+        dialog = nil
+        dismissPopup()
+        target.onChange()
     }
 
     func answerDialogAlternate() {

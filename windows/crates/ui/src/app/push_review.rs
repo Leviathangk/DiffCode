@@ -10,6 +10,7 @@ use crate::core::git::{Commit, FileChange};
 use crate::core::history;
 use crate::core::lang::l;
 use crate::core::lf;
+use crate::core::remote::RemoteBranch;
 use crate::icons::Icon;
 
 /// The files a push changes, on a worker thread. `base`: what the remote has now (the upstream), against which they
@@ -68,6 +69,9 @@ pub struct PushedCommits {
     pub include_title: String,
     /// Where they go: "origin/main".
     pub target: String,
+    /// What the heading's Push asks about, where the push bar would push something else: a branch that is not checked
+    /// out, or one that goes to a branch it does not follow (#143).
+    pub push: Option<(String, RemoteBranch)>,
 }
 
 impl PushedCommits {
@@ -78,7 +82,13 @@ impl PushedCommits {
             exclude: base.map(str::to_string).or_else(|| commits.last().and_then(|c| c.parents.first().cloned())),
             include_title: include_title.to_string(),
             target: target.to_string(),
+            push: None,
         }
+    }
+
+    pub fn pushing(mut self, local: &str, target: RemoteBranch) -> Self {
+        self.push = Some((local.to_string(), target));
+        self
     }
 }
 
@@ -118,6 +128,7 @@ impl App {
             exclude_title: pushed.target.clone(),
             newer_side: true,
             heading: Some(heading),
+            push: pushed.push.clone(),
         });
         p.log_refs = if pushed.exclude.is_none() && pushed.include != "HEAD" { vec![pushed.include.clone()] } else { Vec::new() };
         p.log_all_branches = false;
