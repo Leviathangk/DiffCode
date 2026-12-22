@@ -200,6 +200,7 @@ pub fn file_history(
 ) -> git::Result<(Vec<Commit>, HashMap<String, String>)> {
     let search = grep_arguments(query);
     let mut args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "log".into(),
         format!("--format=%x1e{}", git::LOG_FIELDS),
         "--decorate=full".into(),
@@ -225,7 +226,7 @@ pub fn file_history(
         names.push(path.to_string());
     }
     names.sort();
-    let mut args: Vec<String> = vec!["log".into(), "--format=%H".into()];
+    let mut args: Vec<String> = vec!["--literal-pathspecs".into(), "log".into(), "--format=%H".into()];
     args.extend(search);
     args.extend(scope.iter().cloned());
     args.push("--".into());
@@ -241,6 +242,7 @@ pub fn file_history(
 /// `--all`, or a revision.
 pub fn folder_history(path: &str, dir: &Path, skip: usize, limit: usize, query: &str, scope: &[String]) -> git::Result<Vec<Commit>> {
     let mut args: Vec<String> = vec![
+        "--literal-pathspecs".into(),
         "log".into(),
         format!("--format={}", git::LOG_FORMAT),
         "--decorate=full".into(),
@@ -1359,5 +1361,34 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         let mut all = subjects(history(0, 50, "", &["--all".to_string()]));
         all.sort();
         assert_eq!(all, ["Add the moon", "Move the orbit into Tools", "Speed up the orbit", "Start the orbit"]);
+    }
+
+    /// A path with brackets is that path, not a pattern: `app/[id]` is neither `app/i` nor `app/d` (#152).
+    #[test]
+    fn history_takes_a_path_with_brackets_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        folder_repository(dir.path());
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let write = |path: &str, text: &str| {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        };
+        write("app/[id]/page.tsx", "dynamic route\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Add the dynamic route"]);
+        write("app/i/page.tsx", "static route\n");
+        write("app/d", "beside it\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Add the static route"]);
+
+        let subjects = |commits: Vec<Commit>| commits.into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        let file = |query| subjects(file_history("app/[id]/page.tsx", dir.path(), 0, 50, query, &[]).unwrap().0);
+        assert_eq!(subjects(folder_history("app/[id]", dir.path(), 0, 50, "", &[]).unwrap()), ["Add the dynamic route"]);
+        assert_eq!(file(""), ["Add the dynamic route"]);
+        assert_eq!(file("route"), ["Add the dynamic route"], "searched, which looks under every name the file had");
     }
 }
