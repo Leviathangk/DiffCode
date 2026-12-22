@@ -76,7 +76,8 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let loaded = p.tree_index().is_some();
     let loading = p.is_loading_tree;
     let filtering = !p.tree_filter.text.trim().is_empty();
-    let rows = if loaded { p.tree_rows() } else { Vec::new() };
+    let listing = vs.tree_rows(p);
+    let rows = &listing.rows;
     // Collapse All, drawn once the rows are known: dimmed where a click would change nothing, every folder shown closed
     // or the filter's matches showing (they leave out what is open).
     let any_open = !filtering && rows.iter().any(|r| r.is_directory && r.expanded);
@@ -103,7 +104,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     if !filtering {
         let bar = area.take_top(t.s(20.0));
         let top_index = ((vs.list(list_key).scroll.offset - t.s(LIST_PAD)) / row_h).max(0.0) as usize;
-        if let Some(target) = path_bar(ui, bar, &rows, top_index.min(rows.len() - 1), &p.name) {
+        if let Some(target) = path_bar(ui, bar, rows, top_index.min(rows.len() - 1), &p.name) {
             if let Some(p) = app.project_mut(id) {
                 p.tree_selected_id = Some(target);
                 p.tree_reveal = true;
@@ -116,11 +117,10 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0).max(1) as f32;
     let indent = t.s(12.0).min((app.settings.sizes.sidebar_width * 0.3 / deepest).floor().max(5.0));
     let selected = p.tree_selected_id.clone();
-    let guide = if filtering { None } else { active_guide(&rows, selected.as_deref()) };
+    let guide = if filtering { None } else { active_guide(rows, selected.as_deref()) };
     let on_screen = app.viewer.request.as_ref().filter(|r| r.root == p.url).map(|r| TreeRow::file_id(&r.path));
     let flash = p.tree_flash.as_ref().map(|(f, _)| f.clone());
     let center = p.tree_reveal;
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let focused = ui.has_focus(ids::tree());
 
     // Esc: back to one row, then out of the filter.
@@ -143,7 +143,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     }
 
     let picked = app.project(id).map(|p| p.tree_selected_ids.clone()).unwrap_or_default();
-    let view = ListView::new(ids::tree(), area, row_h, &row_ids, selected.as_deref()).multi(&picked).center(center).draggable();
+    let view = ListView::new(ids::tree(), area, row_h, &listing.ids, selected.as_deref()).multi(&picked).center(center).draggable();
     let result = components::list(ui, vs.list(list_key), view, |ui, i, rect, _selected, _focused| {
         let row = &rows[i];
         let guide_level = guide.as_ref().and_then(|(level, prefix)| (row.depth > *level && row.path.starts_with(prefix.as_str())).then_some(*level));
@@ -182,7 +182,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     // A drag starts inside the tree, where it moves the rows into the folder they are let go on (#81); once it leaves the
     // tree it goes on to other apps as the files.
     if let Some(i) = result.drag {
-        let dragged = file_tree::outermost(&file_tree::targets(&rows[i], &picked, &rows));
+        let dragged = file_tree::outermost(&file_tree::targets(&rows[i], &picked, rows));
         app.tree_drag = Some(file_tree::TreeDrag { project: id, rows: dragged });
     }
     if let Some(drag) = app.tree_drag.clone().filter(|d| d.project == id) {
@@ -221,7 +221,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         }
     }
     if let Some((i, at)) = result.menu {
-        let targets = file_tree::targets(&rows[i], &picked, &rows);
+        let targets = file_tree::targets(&rows[i], &picked, rows);
         let items = if targets.len() > 1 { rows_menu(app, id, targets) } else { row_menu(app, id, &rows[i]) };
         app.open_menu(at, items);
     }
@@ -232,13 +232,13 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         if rename || (key == Key::Delete && mods.none()) {
             if let Some(row) = row {
                 if !rename {
-                    app.delete_from_tree(&file_tree::targets(row, &picked, &rows), id);
+                    app.delete_from_tree(&file_tree::targets(row, &picked, rows), id);
                 } else if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)) {
                     app.rename_in_tree(row.path.clone(), row.is_directory, id);
                 }
             }
             ui.consume();
-        } else if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), &rows, filtering) {
+        } else if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), rows, filtering) {
             ui.consume();
         }
     }

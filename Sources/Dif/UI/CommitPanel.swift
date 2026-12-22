@@ -51,18 +51,13 @@ struct CommitPanel: View {
 
     var body: some View {
         @Bindable var settings = store.settings
-        let included = project.includedChanges
+        let totals = project.commitTotals
         let staging = project.isStaging
-        // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
-        let out = staging ? [] : included.compactMap { project.excludedLines[$0.path] }
-        let partial = out.filter { !$0.isEmpty }.count
-        let outAdded = out.reduce(0) { $0 + $1.filter { !$0.removed }.count }, outRemoved = out.reduce(0) { $0 + $1.filter(\.removed).count }
-        let added = max(0, included.reduce(0) { $0 + ($1.additions ?? 0) } - outAdded)
-        let deleted = max(0, included.reduce(0) { $0 + ($1.deletions ?? 0) } - outRemoved)
+        let partial = totals.partial
         let operation = project.status.operation
         let merging = operation == .merge
         let amend = project.amend && operation == nil
-        let canCommit = (merging ? project.status.conflictCount == 0 : ((!included.isEmpty || amend) && operation == nil)) && !project.isCommitting
+        let canCommit = (merging ? project.status.conflictCount == 0 : ((totals.files > 0 || amend) && operation == nil)) && !project.isCommitting
             && !project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // The list keeps at least a few rows.
         let ceiling = max(Settings.commitBoxRange.lowerBound, min(Settings.commitBoxRange.upperBound, Double(columnHeight) - 220))
@@ -70,15 +65,15 @@ struct CommitPanel: View {
                 HStack(spacing: 8) {
                     Text(merging ? (staging ? L("Finishing the merge: what is staged", "完成合并：提交暂存区里的内容")
                                             : L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件"))
-                                 : amend ? amendSummary(included: included.count, partial: partial)
-                                 : staging ? stagedSummary(included.count)
-                                 : L("\(included.count) of \(project.changes.count) files to commit", "将提交 \(included.count) / \(project.changes.count) 个文件")
+                                 : amend ? amendSummary(included: totals.files, partial: partial)
+                                 : staging ? stagedSummary(totals.files)
+                                 : L("\(totals.files) of \(project.changes.count) files to commit", "将提交 \(totals.files) / \(project.changes.count) 个文件")
                                    + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交")))
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    StatBadge(additions: added, deletions: deleted)
+                    StatBadge(additions: totals.added, deletions: totals.deleted)
                 }
                 if amend, let remote = project.amendPushedTo.first {
                     Label(L("\(project.status.shortHead) is already on \(remote) · it can then only be pushed by force",
@@ -99,7 +94,7 @@ struct CommitPanel: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 5)
                         .frame(maxHeight: .infinity)
-                    buttonRow(canCommit: canCommit, included: included.count, amend: amend)
+                    buttonRow(canCommit: canCommit, included: totals.files, amend: amend)
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
                         .padding(.bottom, 6)

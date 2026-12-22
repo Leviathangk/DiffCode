@@ -6,7 +6,6 @@ use crate::app::ai_actions::MessageTarget;
 use crate::app::project::ProjectId;
 use crate::app::settings::COMMIT_BOX_RANGE;
 use crate::app::{ids, App, MenuItem};
-use crate::core::git::FileChange;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::RepoOperation;
@@ -19,7 +18,8 @@ use crate::ui::{Align, Id, Ui};
 use crate::widgets::{draw_checkbox, splitter, Check};
 
 struct Summary {
-    included: Vec<FileChange>,
+    /// How many files go in, and of how many.
+    included: usize,
     /// The staging-area mode (#35): what is included is what is staged.
     staging: bool,
     partial: usize,
@@ -33,20 +33,27 @@ struct Summary {
 
 fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     let p = app.project(id)?;
-    let included = p.included_changes();
     let staging = p.staging();
+    let (mut included, mut added, mut deleted) = (0, 0, 0);
     // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
-    let out: Vec<_> = if staging { Vec::new() } else { included.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect() };
+    let mut out = Vec::new();
+    for change in p.included() {
+        included += 1;
+        added += change.additions.unwrap_or(0);
+        deleted += change.deletions.unwrap_or(0);
+        if !staging && !p.excluded_lines.is_empty() {
+            out.extend(p.excluded_lines.get(&change.path));
+        }
+    }
     let partial = out.iter().filter(|s| !s.is_empty()).count();
     let out_added: usize = out.iter().map(|s| s.iter().filter(|l| !l.removed).count()).sum();
     let out_removed: usize = out.iter().map(|s| s.iter().filter(|l| l.removed).count()).sum();
-    let added = included.iter().map(|c| c.additions.unwrap_or(0)).sum::<usize>().saturating_sub(out_added);
-    let deleted = included.iter().map(|c| c.deletions.unwrap_or(0)).sum::<usize>().saturating_sub(out_removed);
+    let (added, deleted) = (added.saturating_sub(out_added), deleted.saturating_sub(out_removed));
     let operation = p.status.operation;
     let merging = operation == Some(RepoOperation::Merge);
     let amend = p.amend && operation.is_none();
     let has_message = !p.commit_message.text.trim().is_empty();
-    let can_commit = (if merging { p.status.conflict_count() == 0 } else { (!included.is_empty() || amend) && operation.is_none() })
+    let can_commit = (if merging { p.status.conflict_count() == 0 } else { (included > 0 || amend) && operation.is_none() })
         && !p.is_committing
         && has_message;
     let warning = if amend {
@@ -100,7 +107,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let mut y = inner.y;
 
     // What goes in.
-    let n = s.included.len();
+    let n = s.included;
     let partial = s.partial;
     let in_part = if partial == 0 { String::new() } else { lf!(" · {partial} in part", " · {partial} 个部分提交") };
     let text = if s.operation == Some(RepoOperation::Merge) {

@@ -1,8 +1,12 @@
 //! Pieces every panel uses: the keyboard-driven list, section labels, key caps, file icons, the popup look.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
+use crate::app::file_tree::TreeRow;
+use crate::app::listing::{Listing, ListingKey};
+use crate::app::project::Project;
 use crate::core::lang::l;
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
@@ -15,6 +19,11 @@ use crate::widgets::{scroll_area, Scroll};
 
 // MARK: - View state
 
+pub struct TreeRows {
+    pub rows: Vec<TreeRow>,
+    pub ids: Vec<String>,
+}
+
 /// What the views remember between frames that the models have no reason to know: scroll positions, where a
 /// Shift-extended selection started.
 #[derive(Default)]
@@ -25,6 +34,10 @@ pub struct ViewState {
     seen_prev: HashSet<Id>,
     /// The image on screen, decoded.
     pub images: super::viewer_panel::ImageCache,
+    /// The rows of the file lists on screen, with what they were made from and whether this frame drew them.
+    listings: HashMap<Id, (ListingKey, Rc<Listing>, bool)>,
+    /// The file tree's rows and their ids, the same way.
+    tree: Option<([u64; 5], Rc<TreeRows>, bool)>,
 }
 
 impl ViewState {
@@ -37,6 +50,9 @@ impl ViewState {
 
     pub fn end_frame(&mut self) {
         self.seen_prev = std::mem::take(&mut self.seen);
+        // A list that is no longer on screen gives its rows back.
+        self.listings.retain(|_, (_, _, drawn)| std::mem::take(drawn));
+        self.tree = self.tree.take().filter(|(_, _, drawn)| *drawn).map(|(key, rows, _)| (key, rows, false));
     }
 
     pub fn list(&mut self, id: Id) -> &mut ListMemory {
@@ -45,6 +61,31 @@ impl ViewState {
 
     pub fn scroll(&mut self, id: Id) -> &mut Scroll {
         self.scrolls.entry(id).or_default()
+    }
+
+    /// The rows of the list `id`: those of the last frame while they were made from the same `key`, else `make`'s.
+    pub fn listing(&mut self, id: Id, key: ListingKey, make: impl FnOnce(&ListingKey) -> Listing) -> Rc<Listing> {
+        if let Some((kept, listing, drawn)) = self.listings.get_mut(&id) {
+            if *kept == key {
+                *drawn = true;
+                return listing.clone();
+            }
+        }
+        let listing = Rc::new(make(&key));
+        self.listings.insert(id, (key, listing.clone(), true));
+        listing
+    }
+
+    /// The project's file tree rows: those of the last frame while nothing they are made from was written to.
+    pub fn tree_rows(&mut self, project: &Project) -> Rc<TreeRows> {
+        let key = project.tree_rows_key();
+        let kept = self.tree.take().filter(|(k, _, _)| *k == key).map(|(_, rows, _)| rows);
+        let rows = kept.unwrap_or_else(|| {
+            let rows = project.tree_rows();
+            Rc::new(TreeRows { ids: rows.iter().map(|r| r.id.clone()).collect(), rows })
+        });
+        self.tree = Some((key, rows.clone(), true));
+        rows
     }
 
     /// Forgets a list's scroll position (its rows were replaced by others).

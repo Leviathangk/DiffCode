@@ -25,6 +25,7 @@ pub mod jobs;
 pub mod keymap;
 pub mod launch;
 pub mod layout_actions;
+pub mod listing;
 pub mod partial;
 pub mod patch_actions;
 pub mod project;
@@ -1940,7 +1941,7 @@ impl App {
                     if !sel.starts_with("f:") {
                         return; // a folder or group row; leave the viewer alone
                     }
-                    if let Some(change) = p.changes().iter().find(|c| ChangeRow::change_id(c) == sel).cloned() {
+                    if let Some(change) = p.changes().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() {
                         self.show_change(&change, id);
                         return;
                     }
@@ -2030,7 +2031,7 @@ impl App {
             return;
         }
         let Some(sel) = p.selected_change_id.clone() else { return };
-        let Some(change) = p.changes().iter().find(|c| ChangeRow::change_id(c) == sel).cloned() else { return };
+        let Some(change) = p.changes().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() else { return };
         self.leave_loose_file();
         let p = self.project_mut(id).expect("project");
         p.revision_view = None;

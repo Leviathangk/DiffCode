@@ -1293,19 +1293,30 @@ fn apply_numstat(status: &mut RepoStatus, dir: &Path) {
         survey = host::survey(dir, &paths);
         host::remember(&survey, dir);
     }
+    let counts = counts_lines_of(status.changes.iter().filter(|c| c.kind == ChangeKind::Untracked).count());
     for change in status.changes.iter_mut() {
         if let Some(&(a, d)) = stats.get(&change.path) {
             change.additions = Some(a);
             change.deletions = Some(d);
         } else if change.kind == ChangeKind::Untracked {
             // Untracked files are invisible to `git diff`; their lines are counted directly.
-            let lines = if remote { survey.get(&change.path).and_then(|s| s.lines) } else { line_count(&dir.join(&change.path)) };
+            let lines = if remote {
+                survey.get(&change.path).and_then(|s| s.lines)
+            } else {
+                counts.then(|| line_count(&dir.join(&change.path))).flatten()
+            };
             if let Some(lines) = lines {
                 change.additions = Some(lines);
                 change.deletions = Some(0);
             }
         }
     }
+}
+
+/// Whether the lines of that many untracked files are counted. Each file has to be opened and read, at every look at
+/// the repository: with tens of thousands (#121) that took far longer than git's own list, which waited for it.
+pub fn counts_lines_of(untracked: usize) -> bool {
+    untracked <= 1000
 }
 
 /// Lines in a text file of up to 512 KB; None for anything bigger, binary or unreadable.
@@ -2239,6 +2250,29 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
         assert_eq!(commits[0].parents, vec!["p1", "p2"]);
         assert_eq!(commits[0].refs, vec!["HEAD -> refs/heads/main", "tag: refs/tags/v1"]);
         assert!(commits[0].is_merge());
+    }
+
+    #[test]
+    fn the_lines_of_very_many_new_files_are_not_counted() {
+        if !is_available() {
+            return;
+        }
+        use crate::working_tree::tests::repo;
+        let dir = repo();
+        crate::working_tree::tests::sh(dir.path(), &["commit", "--allow-empty", "-m", "start"]);
+        let write = |n: std::ops::Range<usize>| n.for_each(|i| std::fs::write(dir.path().join(format!("new{i}.txt")), "a\nb\n").unwrap());
+        write(0..1000);
+        let new = |changes: Vec<FileChange>| changes.into_iter().filter(|c| c.kind == ChangeKind::Untracked).collect::<Vec<_>>();
+        let few = new(status(dir.path(), None).unwrap().changes);
+        assert_eq!(few.len(), 1000);
+        assert!(few.iter().all(|c| c.additions == Some(2)));
+        write(1000..1001);
+        let many = new(status(dir.path(), None).unwrap().changes);
+        assert_eq!(many.len(), 1001);
+        assert!(many.iter().all(|c| c.additions.is_none()));
+        let compared = new(crate::history::compare_files("HEAD", None, dir.path()).unwrap());
+        assert_eq!(compared.len(), 1001);
+        assert!(compared.iter().all(|c| c.additions.is_none()));
     }
 
     #[test]

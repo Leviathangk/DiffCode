@@ -30,6 +30,8 @@ struct ChangeRow: Identifiable, Equatable {
 
     private static let stagedMark = "\u{1}"
 
+    static func isStaged(fileID id: String) -> Bool { id.hasPrefix("f:" + stagedMark) }
+
     /// The path of a file row's id.
     static func path(ofFileID id: String) -> String {
         let rest = id.dropFirst(2)
@@ -137,22 +139,31 @@ enum ChangeTree {
     /// The files a set of rows stands for: file rows themselves, and everything under folder and group rows.
     /// Returned in the order of `changes`, each file once.
     static func files(for ids: Set<String>, in changes: [FileChange]) -> [FileChange] {
-        var files = Set<String>()
-        var groups = Set<String>()
-        var folders: [(group: String, prefix: String)] = []
-        for id in ids {
-            if id.hasPrefix("f:") {
-                files.insert(id)
-            } else if id.hasPrefix("g:") {
-                groups.insert(String(id.dropFirst(2)))
-            } else {
-                // Directory ids look like "d:<group>:<dir>".
-                let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-                if parts.count == 3, parts[0] == "d" { folders.append((String(parts[1]), parts[2] + "/")) }
+        let rows = RowSet(ids)
+        return changes.filter(rows.holds)
+    }
+
+    /// A set of rows, to ask of each file whether it is one of them or under one.
+    struct RowSet {
+        private var staged = Set<String>(), others = Set<String>()
+        private var groups = Set<String>()
+        private var folders: [(group: String, prefix: String)] = []
+
+        init(_ ids: Set<String>) {
+            for id in ids {
+                if id.hasPrefix("f:") {
+                    let path = ChangeRow.path(ofFileID: id)
+                    if ChangeRow.isStaged(fileID: id) { staged.insert(path) } else { others.insert(path) }
+                } else if id.hasPrefix("g:") {
+                    groups.insert(String(id.dropFirst(2)))
+                } else if let (group, folder) = ChangeTree.directory(ofID: id) {
+                    folders.append((group, folder + "/"))
+                }
             }
         }
-        return changes.filter { change in
-            if files.contains(ChangeRow.fileID(change)) { return true }
+
+        func holds(_ change: FileChange) -> Bool {
+            if (change.stage == .staged ? staged : others).contains(change.path) { return true }
             // "c" is the single, unsplit group of a commit's file list.
             let group = group(of: change)
             if groups.contains(group) { return true }
@@ -160,14 +171,18 @@ enum ChangeTree {
         }
     }
 
+    /// "d:<group>:<dir>" → (group, dir).
+    static func directory(ofID id: String) -> (group: String, folder: String)? {
+        let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "d" else { return nil }
+        return (String(parts[1]), String(parts[2]))
+    }
+
     /// Collapsed-row ids that hide `path`, so it can be revealed.
     static func ancestors(of path: String, in collapsed: Set<String>) -> [String] {
         collapsed.filter { id in
             if id.hasPrefix("g:") { return true }
-            // Directory ids look like "d:<group>:<dir>".
-            let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-            guard parts.count == 3, parts[0] == "d" else { return false }
-            return path.hasPrefix(parts[2] + "/")
+            return directory(ofID: id).map { path.hasPrefix($0.folder + "/") } ?? false
         }
     }
 }

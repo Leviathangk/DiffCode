@@ -15,12 +15,12 @@ struct FileTreePanel: View {
     @Bindable var project: Project
     @Environment(AppStore.self) private var store
     @State private var scroll = TreeScrollState()
+    @State private var kept = Kept<Project.TreeRowsKey, [TreeRow]>()
 
     static let rowHeight: CGFloat = 22
 
     var body: some View {
-        let _ = project.treeVersion
-        let rows = project.treeRows()
+        let rows = kept.value(for: project.treeRowsKey) { project.treeRows() }
         let filtering = isFiltering
         let indent = Self.indent(for: rows, width: store.settings.sidebarWidth)
         let guide = filtering ? nil : activeGuide(in: rows)

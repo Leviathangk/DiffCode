@@ -293,9 +293,10 @@ extension Git {
             .map { String(decoding: $0, as: UTF8.self) }.filter { !tracked.contains($0) }
         // On another computer (#13), one command counts every untracked file's lines.
         let survey = dir.isSSH ? await HostFiles.survey(dir, paths: others) : [:]
+        let counts = countsLines(ofUntracked: others.count)
         for path in others {
             var change = FileChange(path: path, oldPath: nil, kind: .untracked)
-            if let lines = dir.isSSH ? survey[path]?.lines : lineCount(dir.appendingPathComponent(path)) {
+            if let lines = dir.isSSH ? survey[path]?.lines : (counts ? lineCount(dir.appendingPathComponent(path)) : nil) {
                 change.additions = lines
                 change.deletions = 0
             }

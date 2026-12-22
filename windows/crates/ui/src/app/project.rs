@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use super::listing::Versioned;
 use super::change_tree::{self, ChangeRow};
 use super::file_tree::{self, FileTreeIndex, TreeRow};
 use super::jobs::Jobs;
@@ -201,7 +202,7 @@ pub struct Project {
     pub jobs: Jobs<Project>,
     pub events: Vec<ProjectEvent>,
 
-    pub status: RepoStatus,
+    pub status: Versioned<RepoStatus>,
     pub has_loaded: bool,
     pub is_refreshing: bool,
     pub error_message: Option<String>,
@@ -274,9 +275,9 @@ pub struct Project {
     pub tree_selected_id: Option<String>,
     /// Every row picked in the tree (Ctrl+click, Shift+click, Ctrl+A; #124); the list keeps it in step with the main one.
     pub tree_selected_ids: HashSet<String>,
-    pub tree_expanded: HashSet<String>,
+    pub tree_expanded: Versioned<HashSet<String>>,
     pub tree_filter: crate::text_field::TextField,
-    pub tree_matches: Vec<Ranked>,
+    pub tree_matches: Versioned<Vec<Ranked>>,
     pub tree_version: u64,
     pub is_loading_tree: bool,
     /// Set to scroll the tree to its selection.
@@ -307,7 +308,7 @@ pub struct Project {
     pub has_more_commits: bool,
     pub is_loading_log: bool,
     pub selected_commit_id: Option<String>,
-    pub commit_files: Vec<FileChange>,
+    pub commit_files: Versioned<Vec<FileChange>>,
     pub commit_body: String,
     /// The branches that hold the selected commit (#82), local ones first; None while they are read.
     pub commit_branches: Option<Vec<String>>,
@@ -334,7 +335,7 @@ pub struct Project {
     // Comparison.
     /// The Changes tab lists what differs from this commit instead of the local changes.
     pub comparison: Option<Comparison>,
-    pub compare_changes: Vec<FileChange>,
+    pub compare_changes: Versioned<Vec<FileChange>>,
     pub compare_selected_id: Option<String>,
     pub compare_collapsed: HashSet<String>,
     pub is_loading_compare: bool,
@@ -343,6 +344,9 @@ pub struct Project {
     pub compare_counts: Option<CompareCounts>,
 
     watcher: Option<FileWatcher>,
+    /// A watch is being set up in the background; the number tells a stopped one from the current one.
+    is_starting_watch: bool,
+    watch_generation: u64,
     /// A repository inside WSL: Windows hears of no change on a distro's share, so its status is asked for again every
     /// few seconds instead of watched (issue #7).
     polls: bool,
@@ -360,7 +364,7 @@ pub struct Project {
     file_index_running: bool,
     /// Wanted the file list while it was being read: run again once it is in.
     file_index_waiters: Vec<Box<dyn FnOnce(&mut Project, std::sync::Arc<Vec<String>>)>>,
-    tree_index: Option<FileTreeIndex>,
+    tree_index: Versioned<Option<FileTreeIndex>>,
     /// The tree's paths, shared with the thread that filters them.
     tree_paths: std::sync::Arc<Vec<String>>,
     tree_running: bool,
@@ -402,7 +406,7 @@ impl Project {
             display_name: None,
             jobs: Jobs::default(),
             events: Vec::new(),
-            status: RepoStatus::default(),
+            status: Default::default(),
             has_loaded: false,
             is_refreshing: false,
             error_message: None,
@@ -443,9 +447,9 @@ impl Project {
             follows_list: true,
             tree_selected_id: None,
             tree_selected_ids: HashSet::new(),
-            tree_expanded: HashSet::new(),
+            tree_expanded: Default::default(),
             tree_filter: Default::default(),
-            tree_matches: Vec::new(),
+            tree_matches: Default::default(),
             tree_version: 0,
             is_loading_tree: false,
             tree_reveal: false,
@@ -464,7 +468,7 @@ impl Project {
             has_more_commits: true,
             is_loading_log: false,
             selected_commit_id: None,
-            commit_files: Vec::new(),
+            commit_files: Default::default(),
             commit_body: String::new(),
             commit_branches: None,
             branches_generation: 0,
@@ -478,13 +482,15 @@ impl Project {
             history: None,
             history_paths: HashMap::new(),
             comparison: None,
-            compare_changes: Vec::new(),
+            compare_changes: Default::default(),
             compare_counts: None,
             compare_selected_id: None,
             compare_collapsed: HashSet::new(),
             is_loading_compare: false,
             compare_error: None,
             watcher: None,
+            is_starting_watch: false,
+            watch_generation: 0,
             polls: false,
             poll_due: false,
             refresh_running: false,
@@ -498,7 +504,7 @@ impl Project {
             file_index_stale: true,
             file_index_running: false,
             file_index_waiters: Vec::new(),
-            tree_index: None,
+            tree_index: Default::default(),
             tree_paths: Default::default(),
             tree_running: false,
             tree_reload_queued: false,
@@ -600,8 +606,13 @@ impl Project {
         self.commit_overrides.get(&change.path).copied().unwrap_or(change.kind != ChangeKind::Untracked)
     }
 
+    /// The files that go into the next commit, without a copy of each: the commit box looks at every frame.
+    pub fn included(&self) -> impl Iterator<Item = &FileChange> {
+        self.changes().iter().filter(|c| self.is_included(c))
+    }
+
     pub fn included_changes(&self) -> Vec<FileChange> {
-        self.changes().iter().filter(|c| self.is_included(c)).cloned().collect()
+        self.included().cloned().collect()
     }
 
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
@@ -706,7 +717,7 @@ impl Project {
     // MARK: Watching and refresh
 
     pub fn start_watching(&mut self) {
-        if self.watcher.is_some() || self.polls || self.is_dormant {
+        if self.watcher.is_some() || self.is_starting_watch || self.polls || self.is_dormant {
             return;
         }
         // A watch on the share would start and never report anything; a folder on another computer (#13) cannot be
@@ -716,19 +727,47 @@ impl Project {
             return;
         }
         let poster = self.jobs.poster();
-        self.watcher = FileWatcher::new(&self.url, move |_, git_state_changed| {
-            poster.post(move |p: &mut Project| {
-                p.file_index_stale = true;
-                if git_state_changed && !p.commits.is_empty() {
-                    p.log_stale = true;
+        let url = self.url.clone();
+        self.watch_generation += 1;
+        let generation = self.watch_generation;
+        self.is_starting_watch = true;
+        // In the background: Linux is told of every folder below the repository one by one, seconds of work in a big
+        // one, and a folder of repositories starts as many watches as it holds (#121).
+        self.jobs.spawn(
+            move || {
+                let started = Instant::now();
+                let watcher = FileWatcher::new(&url, move |_, git_state_changed| {
+                    poster.post(move |p: &mut Project| {
+                        p.file_index_stale = true;
+                        if git_state_changed && !p.commits.is_empty() {
+                            p.log_stale = true;
+                        }
+                        p.schedule_refresh();
+                    });
+                });
+                (watcher.ok(), started.elapsed())
+            },
+            move |p: &mut Project, (watcher, took): (Option<FileWatcher>, Duration)| {
+                // Stopped meanwhile: this watch goes.
+                if p.watch_generation != generation {
+                    return;
                 }
-                p.schedule_refresh();
-            });
-        })
-        .ok();
+                p.is_starting_watch = false;
+                // The system refused (Linux has a limit on watched folders): looked at every few seconds instead.
+                p.polls = watcher.is_none();
+                p.watcher = watcher;
+                // What changed before the watch was in place was not reported.
+                if took > Duration::from_millis(100) {
+                    p.file_index_stale = true;
+                    p.schedule_refresh();
+                }
+            },
+        );
     }
 
     pub fn stop_watching(&mut self) {
+        self.watch_generation += 1;
+        self.is_starting_watch = false;
         self.watcher = None;
         self.polls = false;
     }
@@ -803,7 +842,7 @@ impl Project {
                             fresh.changes.iter().map(|c| (c.path.as_str(), c.kind != ChangeKind::Untracked)).collect();
                         p.commit_overrides.retain(|k, v| standard.get(k.as_str()).is_some_and(|s| s != v));
                         p.excluded_lines.retain(|k, _| paths.contains(k.as_str()));
-                        if fresh != p.status {
+                        if fresh != *p.status {
                             // Unwatched, a different status is the only sign that files came or went, or that HEAD
                             // moved (a commit or a checkout in a terminal).
                             if p.polls {
@@ -813,7 +852,7 @@ impl Project {
                                     p.log_stale = true;
                                 }
                             }
-                            p.status = fresh;
+                            p.status = fresh.into();
                         }
                         p.error_message = None;
                     }
@@ -1161,7 +1200,7 @@ impl Project {
                         files.retain(|f| filter.holds(&f.change));
                     }
                     p.combined = Some(files.iter().map(|f| (f.change.path.clone(), (f.after.clone(), f.before.clone()))).collect());
-                    p.commit_files = files.into_iter().map(|f| f.change).collect();
+                    p.commit_files = files.into_iter().map(|f| f.change).collect::<Vec<_>>().into();
                     p.commit_body = message;
                     let keep =
                         p.selected_commit_file_id.clone().filter(|id| p.commit_files.iter().any(|f| ChangeRow::change_id(f) == *id));
@@ -1187,7 +1226,7 @@ impl Project {
                 if let Some(filter) = p.history.as_ref().filter(|f| f.folder) {
                     files.retain(|f| filter.holds(f));
                 }
-                p.commit_files = files;
+                p.commit_files = files.into();
                 p.commit_body = body;
                 p.combined = None;
                 // A file's history shows that file in each commit, under whatever name it had there.
@@ -1280,8 +1319,8 @@ impl Project {
                 let title = &comparison.title;
                 match files {
                     Some(files) => {
-                        if files != p.compare_changes {
-                            p.compare_changes = files;
+                        if files != *p.compare_changes {
+                            p.compare_changes = files.into();
                         }
                         p.compare_error = (!resolved).then(|| {
                             lf!("{title} no longer exists · showing the last commit found", "{title} 已不存在 · 显示的是上次找到的提交")
@@ -1404,7 +1443,7 @@ impl Project {
                     move || FileTreeIndex::new((*list).clone(), ignored, folder),
                     move |p: &mut Project, index: FileTreeIndex| {
                         p.tree_paths = std::sync::Arc::new(index.all_paths());
-                        p.tree_index = Some(index);
+                        p.tree_index = Some(index).into();
                         p.tree_version += 1;
                         if !p.tree_filter.text.is_empty() {
                             p.update_tree_filter();
@@ -1438,9 +1477,15 @@ impl Project {
         self.tree_index.as_ref()
     }
 
+    /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
+    pub fn tree_rows_key(&self) -> [u64; 5] {
+        let filtering = !self.tree_filter.text.trim().is_empty();
+        [self.tree_index.version(), self.tree_expanded.version(), self.tree_matches.version(), self.status.version(), filtering.into()]
+    }
+
     /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories.
     pub fn tree_rows(&self) -> Vec<TreeRow> {
-        let Some(index) = &self.tree_index else { return Vec::new() };
+        let Some(index) = self.tree_index() else { return Vec::new() };
         if !self.tree_filter.text.trim().is_empty() {
             return file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path));
         }
@@ -1470,7 +1515,7 @@ impl Project {
                 if !ranked.iter().any(|r| Some(TreeRow::file_id(&r.path)) == p.tree_selected_id) {
                     p.tree_selected_id = ranked.first().map(|r| TreeRow::file_id(&r.path));
                 }
-                p.tree_matches = ranked;
+                p.tree_matches = ranked.into();
             },
         );
     }
@@ -1487,7 +1532,7 @@ impl Project {
     /// Opens the directories above `path`, selects it and scrolls it into view. Returns false when the working tree
     /// has no such file.
     pub fn reveal_in_tree(&mut self, path: &str, flash: bool) -> bool {
-        if let Some(index) = &self.tree_index {
+        if let Some(index) = self.tree_index() {
             if !index.contains(path) {
                 return false;
             }

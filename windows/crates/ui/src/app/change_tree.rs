@@ -46,6 +46,15 @@ impl ChangeRow {
         }
     }
 
+    /// Whether `id` is `change`'s own row, as `change_id` names it.
+    pub fn is_for(id: &str, change: &FileChange) -> bool {
+        let Some(rest) = id.strip_prefix("f:") else { return false };
+        match rest.strip_prefix(STAGED_MARK) {
+            Some(path) => change.is_staged() && path == change.path,
+            None => !change.is_staged() && rest == change.path,
+        }
+    }
+
     /// The path of a file row's id.
     pub fn path_of(id: &str) -> &str {
         let rest = id.strip_prefix("f:").unwrap_or(id);
@@ -167,35 +176,46 @@ pub fn ordered_files(changes: &[FileChange], flat: bool, filter: &str, split_unv
 
 /// The files a set of rows stands for (file rows, and everything under folder and group rows), in the order of
 /// `changes`, each once.
-pub fn files_for(ids: &HashSet<String>, changes: &[FileChange]) -> Vec<FileChange> {
-    let mut files = HashSet::new();
-    let mut groups = HashSet::new();
-    let mut folders: Vec<(String, String)> = Vec::new();
-    for id in ids {
-        if id.starts_with("f:") {
-            files.insert(id.clone());
-        } else if let Some(g) = id.strip_prefix("g:") {
-            groups.insert(g.to_string());
-        } else if let Some((group, dir)) = directory_id(id) {
-            folders.push((group.to_string(), format!("{dir}/")));
-        }
-    }
-    changes
-        .iter()
-        .filter(|c| {
-            if files.contains(&ChangeRow::change_id(c)) {
-                return true;
+pub fn files_for<'a>(ids: &HashSet<String>, changes: impl IntoIterator<Item = &'a FileChange>) -> Vec<FileChange> {
+    let rows = RowSet::new(ids);
+    changes.into_iter().filter(|c| rows.holds(c)).cloned().collect()
+}
+
+/// A set of rows, to ask of each file whether it is one of them or under one.
+pub struct RowSet<'a> {
+    /// Staged or not (#35), and the path.
+    files: HashSet<(bool, &'a str)>,
+    groups: HashSet<&'a str>,
+    folders: Vec<(&'a str, String)>,
+}
+
+impl<'a> RowSet<'a> {
+    pub fn new(ids: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut set = RowSet { files: HashSet::new(), groups: HashSet::new(), folders: Vec::new() };
+        for id in ids {
+            if let Some(rest) = id.strip_prefix("f:") {
+                set.files.insert((rest.starts_with(STAGED_MARK), ChangeRow::path_of(id)));
+            } else if let Some(group) = id.strip_prefix("g:") {
+                set.groups.insert(group);
+            } else if let Some((group, dir)) = directory_id(id) {
+                set.folders.push((group, format!("{dir}/")));
             }
-            // "c" is the single group of a commit's file list.
-            let group = group_of(c);
-            groups.contains(group) || folders.iter().any(|(g, prefix)| (g == group || g == "c") && c.path.starts_with(prefix.as_str()))
-        })
-        .cloned()
-        .collect()
+        }
+        set
+    }
+
+    pub fn holds(&self, change: &FileChange) -> bool {
+        if self.files.contains(&(change.is_staged(), change.path.as_str())) {
+            return true;
+        }
+        // "c" is the single group of a commit's file list.
+        let group = group_of(change);
+        self.groups.contains(group) || self.folders.iter().any(|(g, prefix)| (*g == group || *g == "c") && change.path.starts_with(prefix.as_str()))
+    }
 }
 
 /// "d:<group>:<dir>" → (group, dir).
-fn directory_id(id: &str) -> Option<(&str, &str)> {
+pub(super) fn directory_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix("d:")?;
     rest.split_once(':')
 }

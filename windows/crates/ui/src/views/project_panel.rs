@@ -7,6 +7,7 @@ use super::commit_panel;
 use super::components::{self, ListView, ViewState};
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
+use crate::app::listing::{FilesByPlace, Listing, ListingKey, ListingPart};
 use crate::app::patch_actions::PatchSource;
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
 use crate::app::settings::{AuthorAvatars, LogDetails};
@@ -116,9 +117,9 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         }
     }
     if all && tab == ProjectTab::Changes && !comparing {
-        let targets: Vec<FileChange> = app.selected_changes(id).into_iter().filter(can_rollback).collect();
         let r = next(&mut right);
-        if icon_button(ui, Id::new("tab-rollback"), r, Icon::ArrowUndo, &l("Rollback… (Ctrl+Alt+Z)", "回滚… (Ctrl+Alt+Z)"), !targets.is_empty(), false).clicked {
+        if icon_button(ui, Id::new("tab-rollback"), r, Icon::ArrowUndo, &l("Rollback… (Ctrl+Alt+Z)", "回滚… (Ctrl+Alt+Z)"), app.can_rollback_selection(id), false).clicked {
+            let targets = app.selected_changes(id).into_iter().filter(can_rollback).collect();
             app.rollback(targets, id, true);
         }
     }
@@ -539,43 +540,30 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         }
         return;
     }
-    let rows = change_tree::rows(p.changes(), app.settings.flat_list, &p.collapsed, &p.filter.text, true);
+    let list_id = ids::list();
+    let key = listing_key(app, id, p.status.version(), &p.collapsed, &p.filter.text);
+    let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(p.changes(), key, true));
+    let rows = &listing.rows;
     if rows.is_empty() {
         components::empty_state(ui, area, Icon::Filter, &l("No files match", "没有匹配的文件"), "");
         return;
     }
-    // Each row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
-    let visible = app.visible_changes(id);
-    let ticks: Vec<Inclusion> = rows
-        .iter()
-        .map(|row| match row.file() {
-            Some(file) => p.inclusion(file),
-            None => {
-                let files = change_tree::files_for(&HashSet::from([row.id.clone()]), &visible);
-                let states: Vec<Inclusion> = files.iter().map(|f| p.inclusion(f)).collect();
-                if states.iter().all(|s| *s == Inclusion::Off) {
-                    Inclusion::Off
-                } else if states.iter().all(|s| *s == Inclusion::On) {
-                    Inclusion::On
-                } else {
-                    Inclusion::Mixed
-                }
-            }
-        })
-        .collect();
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    // A row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
+    let tick = |row: &ChangeRow| match row.file() {
+        Some(file) => p.inclusion(file),
+        None => listing.files[0].inclusion(Some(&row.id), p.changes(), |c| p.inclusion(c)),
+    };
     let selected = p.selected_change_id.clone();
     let multi = p.selected_change_ids.clone();
     let flat = app.settings.flat_list;
     let staging = p.staging();
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
-    let list_id = ids::list();
-    let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi).draggable();
+    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable();
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((tick(&rows[i]), staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, list_id.with(("changes", id)), !staging);
+    hover_tip(ui, vs, area, row_h, rows, list_id.with(("changes", id)), !staging);
 
     let mut selection_changed = false;
     if let Some(p) = app.project_mut(id) {
@@ -592,7 +580,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     }
     if let Some(i) = clicks.tick {
         // A partly ticked file or folder becomes wholly ticked, as a mixed checkbox does.
-        let files = change_tree::files_for(&HashSet::from([rows[i].id.clone()]), &app.visible_changes(id));
+        let files = change_tree::files_for(&HashSet::from([rows[i].id.clone()]), app.visible_changes(id));
         if let Some(p) = app.project(id) {
             if !files.is_empty() {
                 let all_on = files.iter().all(|f| p.inclusion(f) == Inclusion::On);
@@ -650,7 +638,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
             }
             _ => {
                 let Some(p) = app.project_mut(id) else { return };
-                match tree_key(key, row, &rows, &mut p.collapsed) {
+                match tree_key(key, row, rows, &mut p.collapsed) {
                     Some(TreeKey::Select(s)) => {
                         p.selected_change_id = Some(s);
                         app.change_selection_changed(id);
@@ -669,6 +657,23 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
             ui.consume();
         }
     }
+}
+
+/// What one repository's list is made from: files of the value numbered `version`.
+fn listing_key(app: &App, id: ProjectId, version: u64, collapsed: &HashSet<String>, filter: &str) -> ListingKey {
+    let staging = app.project(id).is_some_and(|p| p.staging());
+    ListingKey {
+        parts: vec![ListingPart { project: id, version, staging, title: String::new(), collapsed: collapsed.clone() }],
+        flat: app.settings.flat_list,
+        filter: filter.to_string(),
+        folded: HashSet::new(),
+        chinese: crate::core::lang::is_chinese(),
+    }
+}
+
+fn file_listing(changes: &[FileChange], key: &ListingKey, split: bool) -> Listing {
+    let rows = change_tree::rows(changes, key.flat, &key.parts[0].collapsed, &key.filter, split);
+    Listing::new(rows, vec![FilesByPlace::new(changes, &key.filter, split)])
 }
 
 /// A tooltip for the row under the pointer (the file's path, or where it was renamed from).
@@ -1181,28 +1186,29 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         }
         return;
     }
-    let rows = change_tree::rows(&p.compare_changes, app.settings.flat_list, &p.compare_collapsed, &p.filter.text, true);
+    let list_id = ids::list();
+    let memory = list_id.with(("compare", id));
+    let key = listing_key(app, id, p.compare_changes.version(), &p.compare_collapsed, &p.filter.text);
+    let listing = vs.listing(memory, key, |key| file_listing(&p.compare_changes, key, true));
+    let rows = &listing.rows;
     if rows.is_empty() {
         components::empty_state(ui, area, Icon::Filter, &l("No files match", "没有匹配的文件"), "");
         return;
     }
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
     let selected = p.compare_selected_id.clone();
     let flat = app.settings.flat_list;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
-    let list_id = ids::list();
-    let memory = list_id.with(("compare", id));
     // Only a comparison with the working tree has its files on disk to drag out.
     let on_disk = p.comparison.as_ref().is_none_or(|c| c.head().is_none());
-    let mut view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref());
+    let mut view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref());
     if on_disk {
         view = view.draggable();
     }
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory, false);
+    hover_tip(ui, vs, area, row_h, rows, memory, false);
     let mut changed = false;
     if let Some(p) = app.project_mut(id) {
         if let Some(sel) = result.select.clone() {
@@ -1248,7 +1254,7 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
             had
         } else {
             let Some(p) = app.project_mut(id) else { return };
-            match tree_key(key, index.map(|i| &rows[i]), &rows, &mut p.compare_collapsed) {
+            match tree_key(key, index.map(|i| &rows[i]), rows, &mut p.compare_collapsed) {
                 Some(TreeKey::Select(s)) => {
                     p.compare_selected_id = Some(s);
                     app.compare_selection_changed(id);
@@ -2015,15 +2021,16 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     }
 
     let Some(p) = app.project(id) else { return };
-    let rows = change_tree::rows(&p.commit_files, app.settings.flat_list, &p.commit_collapsed, "", false);
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let list_id = ids::log_files();
+    let memory = list_id.with(("files", id));
+    let key = listing_key(app, id, p.commit_files.version(), &p.commit_collapsed, "");
+    let listing = vs.listing(memory, key, |key| file_listing(&p.commit_files, key, false));
+    let rows = &listing.rows;
     let selected = p.selected_commit_file_id.clone();
     let flat = app.settings.flat_list;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
-    let list_id = ids::log_files();
-    let memory = list_id.with(("files", id));
-    let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref());
+    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref());
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
     });

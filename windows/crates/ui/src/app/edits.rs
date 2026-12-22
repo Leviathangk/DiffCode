@@ -94,13 +94,12 @@ impl App {
     // MARK: What a command applies to
 
     /// The changes the list shows, i.e. with its filter applied.
-    pub fn visible_changes(&self, id: ProjectId) -> Vec<FileChange> {
-        let Some(p) = self.project(id) else { return Vec::new() };
-        let needle = p.filter.text.trim().to_lowercase();
-        if needle.is_empty() {
-            return p.changes().to_vec();
-        }
-        p.changes().iter().filter(|c| c.path.to_lowercase().contains(&needle)).cloned().collect()
+    pub fn visible_changes(&self, id: ProjectId) -> impl Iterator<Item = &FileChange> {
+        let (changes, needle) = match self.project(id) {
+            Some(p) => (p.changes(), p.filter.text.trim().to_lowercase()),
+            None => (&[][..], String::new()),
+        };
+        changes.iter().filter(move |c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
     }
 
     /// Every file selected in the Changes list; a selected folder or group stands for the files under it.
@@ -110,7 +109,14 @@ impl App {
         if let Some(primary) = &p.selected_change_id {
             ids.insert(primary.clone());
         }
-        change_tree::files_for(&ids, &self.visible_changes(id))
+        change_tree::files_for(&ids, self.visible_changes(id))
+    }
+
+    /// Whether Rollback has anything to act on in the selection: asked at every frame, for its button.
+    pub fn can_rollback_selection(&self, id: ProjectId) -> bool {
+        let Some(p) = self.project(id) else { return false };
+        let rows = change_tree::RowSet::new(p.selected_change_ids.iter().chain(&p.selected_change_id));
+        self.visible_changes(id).any(|c| can_rollback(c) && rows.holds(c))
     }
 
     /// Drags files of a project out of the window: those of `paths` (relative, with `/`) still on disk.
@@ -135,7 +141,7 @@ impl App {
         if p.selected_change_ids.len() > 1 && p.selected_change_ids.contains(row_id) {
             return self.selected_changes(id);
         }
-        change_tree::files_for(&[row_id.to_string()].into_iter().collect(), &self.visible_changes(id))
+        change_tree::files_for(&[row_id.to_string()].into_iter().collect(), self.visible_changes(id))
     }
 
     /// The files a keyboard command should act on, going by where the keyboard is.
@@ -525,7 +531,7 @@ impl App {
                 })
             };
             let Some(p) = app.project_mut(id) else { return };
-            p.tree_expanded = p.tree_expanded.iter().map(|e| moved(e).unwrap_or_else(|| e.clone())).collect();
+            p.tree_expanded = p.tree_expanded.iter().map(|e| moved(e).unwrap_or_else(|| e.clone())).collect::<HashSet<_>>().into();
             for m in &moves {
                 p.tree_expanded.extend(super::file_tree::ancestors(&m.destination));
             }

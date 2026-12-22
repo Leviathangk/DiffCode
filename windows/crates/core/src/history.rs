@@ -391,12 +391,13 @@ pub fn compare_files(base: &str, head: Option<&str>, dir: &Path) -> git::Result<
     let untracked: Vec<String> = crate::util::split_nul(&others).into_iter().filter(|p| !tracked.contains(p)).collect();
     // On another computer (#13) one command counts every new file's lines.
     let survey = crate::host::survey(dir, &untracked);
+    let counts = git::counts_lines_of(untracked.len());
     for path in untracked {
         let mut change = FileChange::new(path.clone(), None, ChangeKind::Untracked);
         let lines = if crate::ssh::is_remote(dir) {
             survey.get(&path).and_then(|s| s.lines)
         } else {
-            git::line_count(&join_repo_path(dir, &path))
+            counts.then(|| git::line_count(&join_repo_path(dir, &path))).flatten()
         };
         if let Some(lines) = lines {
             change.additions = Some(lines);

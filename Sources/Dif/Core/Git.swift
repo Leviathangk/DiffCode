@@ -655,6 +655,8 @@ struct RepoStatus: Equatable {
     /// is not, a file with both in each.
     var staged: [FileChange] = []
     var unstaged: [FileChange] = []
+    /// `staged` then `unstaged`: the list the staging-area mode shows.
+    var split: [FileChange] = []
     /// Whether `staged` and `unstaged` were asked for: until a status read with them arrives, the lists are not split.
     var isSplit = false
     /// A merge, rebase, cherry-pick or revert that stopped for the user.
@@ -677,6 +679,7 @@ extension Git {
             if staging {
                 (status.staged, status.unstaged) = stagingEntries(status.changes)
                 await applyStagingNumstat(to: &status, in: dir)
+                status.split = status.staged + status.unstaged
             }
         }
         return status
@@ -838,6 +841,7 @@ extension Git {
             survey = await HostFiles.survey(root, paths: status.changes.filter { $0.kind != .deleted }.map(\.path))
             HostFiles.remember(survey, in: root)
         }
+        let counts = countsLines(ofUntracked: status.changes.reduce(0) { $0 + ($1.kind == .untracked ? 1 : 0) })
         for idx in status.changes.indices {
             let change = status.changes[idx]
             if let s = stats[change.path] {
@@ -846,13 +850,17 @@ extension Git {
             } else if change.kind == .untracked, root.isSSH, let lines = survey[change.path]?.lines {
                 status.changes[idx].additions = lines
                 status.changes[idx].deletions = 0
-            } else if change.kind == .untracked, !root.isSSH, let lines = lineCount(root.appendingPathComponent(change.path)) {
+            } else if change.kind == .untracked, !root.isSSH, counts, let lines = lineCount(root.appendingPathComponent(change.path)) {
                 // Untracked files are invisible to `git diff`; their lines are counted directly.
                 status.changes[idx].additions = lines
                 status.changes[idx].deletions = 0
             }
         }
     }
+
+    /// Whether the lines of that many untracked files are counted. Each file has to be opened and read, at every look
+    /// at the repository: with tens of thousands (#121) that took far longer than git's own list, which waited for it.
+    static func countsLines(ofUntracked count: Int) -> Bool { count <= 1000 }
 
     /// Lines in a text file of up to 512 KB; nil for anything bigger, binary or unreadable.
     static func lineCount(_ url: URL) -> Int? {

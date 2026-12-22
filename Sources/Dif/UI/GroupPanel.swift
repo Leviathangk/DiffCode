@@ -6,12 +6,15 @@ import SwiftUI
 struct GroupPanel: View {
     let folder: String
     @Environment(AppStore.self) private var store
+    @State private var kept = Kept<ListingKey, ChangeListing>()
 
     var body: some View {
         @Bindable var store = store
         let members = store.groupProjects(folder)
-        let info = store.groupMembers(folder, projects: members)
-        let rows = store.groupRows(info)
+        let listing = kept.value(for: store.groupListingKey(folder, members)) { store.groupListing(store.groupMembers(folder, projects: members)) }
+        let rows = listing.rows
+        // Read here, so that a tick changing draws the rows again.
+        let _ = members.forEach { _ = ($0.commitOverrides, $0.excludedLines) }
         let total = members.reduce(0) { $0 + $1.changedFiles.count }
         VStack(spacing: 0) {
             tabs(total: total)
@@ -32,7 +35,7 @@ struct GroupPanel: View {
                     } else if rows.isEmpty {
                         EmptyListState(symbol: "line.3.horizontal.decrease.circle", title: L("No files match", "没有匹配的文件"), detail: "")
                     } else {
-                        list(rows, info)
+                        list(listing, members)
                     }
                     if total > 0 {
                         GroupCommitPanel(folder: folder, members: members, columnHeight: proxy.size.height)
@@ -44,9 +47,9 @@ struct GroupPanel: View {
         .onChange(of: store.currentProject?.selectedChangeID) { _, _ in store.followActiveSelection() }
     }
 
-    private func list(_ rows: [ChangeRow], _ members: [GroupChangeTree.Member]) -> some View {
+    private func list(_ listing: ChangeListing, _ members: [Project]) -> some View {
         @Bindable var store = store
-        let ticks = store.groupInclusions(rows, members: members)
+        let rows = listing.rows
         return KeyboardList(rows: rows,
                             selection: Binding(get: { store.groupSelection }, set: { store.pickInGroup($0) }),
                             multiSelection: $store.groupSelectedIDs,
@@ -59,7 +62,7 @@ struct GroupPanel: View {
                             dragURLs: { row in
                                 store.groupEditTargets(for: row, in: folder).flatMap { $0.project.existingURLs($0.files) }
                             }) { row, _, _ in
-            ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: ticks[row.id],
+            ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: store.groupInclusion(row, members: members, listing),
                           staging: store.settings.useStagingArea, onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) }) {
                 store.toggleGroupRow(row)
             }
@@ -213,20 +216,11 @@ struct GroupCommitPanel: View {
 
     var body: some View {
         @Bindable var settings = store.settings
-        let picked = members.filter { !$0.includedChanges.isEmpty }
-        let included = picked.reduce(0) { $0 + $1.includedChanges.count }
+        let picked = members.map(\.commitTotals).filter { $0.files > 0 }
+        let included = picked.reduce(0) { $0 + $1.files }
         let total = members.reduce(0) { $0 + $1.changes.count }
-        // In the staging-area mode (#35) lines left out are the index's business: its counts are exact.
-        let partial = picked.reduce(0) { sum, project in
-            project.isStaging ? sum : sum + project.includedChanges.filter { project.excludedLines[$0.path]?.isEmpty == false }.count
-        }
-        let (added, deleted) = picked.reduce((0, 0)) { sum, project in
-            let out = project.isStaging ? [] : project.includedChanges.compactMap { project.excludedLines[$0.path] }
-            let outAdded = out.reduce(0) { $0 + $1.filter { !$0.removed }.count }, outRemoved = out.reduce(0) { $0 + $1.filter(\.removed).count }
-            let add = max(0, project.includedChanges.reduce(0) { $0 + ($1.additions ?? 0) } - outAdded)
-            let del = max(0, project.includedChanges.reduce(0) { $0 + ($1.deletions ?? 0) } - outRemoved)
-            return (sum.0 + add, sum.1 + del)
-        }
+        let partial = picked.reduce(0) { $0 + $1.partial }
+        let added = picked.reduce(0) { $0 + $1.added }, deleted = picked.reduce(0) { $0 + $1.deleted }
         let message = Binding(get: { store.groupMessage(folder) }, set: { store.groupMessages[folder] = $0 })
         let canCommit = included > 0 && !store.isGroupCommitting
             && !message.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

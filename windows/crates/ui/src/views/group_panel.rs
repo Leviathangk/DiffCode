@@ -9,6 +9,7 @@ use super::project_panel::{add_patch_items, draw_change_row, hover_tip, reveal_i
 use crate::app::change_tree::{ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::group_changes::split;
+use crate::app::listing::Listing;
 use crate::app::project::ProjectId;
 use crate::app::settings::COMMIT_BOX_RANGE;
 use crate::app::{ids, App, MenuItem, PlatformRequest};
@@ -60,12 +61,12 @@ pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         }
         return;
     }
-    let rows = app.group_rows(&folder);
-    if rows.is_empty() {
+    let listing = vs.listing(ids::list().with("group-changes"), app.group_listing_key(&folder), |key| app.group_listing(&folder, key));
+    if listing.rows.is_empty() {
         components::empty_state(ui, area, Icon::Filter, &l("No files match", "没有匹配的文件"), "");
         return;
     }
-    list(app, vs, ui, &folder, rows, area);
+    list(app, vs, ui, &folder, &listing, area);
 }
 
 /// The top row, level with the window's title bar, as a repository's own list has it: the list's name and count, then
@@ -116,10 +117,10 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
     }
 }
 
-fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, rows: Vec<ChangeRow>, area: Rect) {
+fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: &Listing, area: Rect) {
     let t = ui.theme;
-    let ticks = app.group_inclusions(&rows, folder);
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let rows = &listing.rows;
+    let members = app.group_projects(folder);
     let selected = app.group_selection.clone();
     let multi = app.group_selected_ids.clone();
     let flat = app.settings.flat_list;
@@ -128,11 +129,11 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, rows: Vec
     let row_h = t.s(24.0);
     let list_id = ids::list();
     let memory = list_id.with("group-changes");
-    let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi).draggable();
+    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable();
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((ticks[i], staging)), &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((app.group_inclusion(&rows[i], &members, listing), staging)), &mut clicks);
     });
-    hover_tip(ui, vs, area, row_h, &rows, memory, !staging);
+    hover_tip(ui, vs, area, row_h, rows, memory, !staging);
 
     if let Some(set) = result.multi.clone() {
         app.group_selected_ids = set;
@@ -312,19 +313,27 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     let (mut added, mut deleted) = (0usize, 0usize);
     for p in members.iter().filter_map(|id| app.project(*id)) {
         total += p.changed_files().len();
-        let picked = p.included_changes();
-        if picked.is_empty() {
+        let (mut picked, mut more, mut fewer) = (0, 0, 0);
+        let mut out = Vec::new();
+        for change in p.included() {
+            picked += 1;
+            more += change.additions.unwrap_or(0);
+            fewer += change.deletions.unwrap_or(0);
+            // In the staging-area mode (#35) lines left out are the index's business: its counts are exact.
+            if !p.staging() && !p.excluded_lines.is_empty() {
+                out.extend(p.excluded_lines.get(&change.path));
+            }
+        }
+        if picked == 0 {
             continue;
         }
         repositories += 1;
-        included += picked.len();
-        // In the staging-area mode (#35) lines left out are the index's business: its counts are exact.
-        let out: Vec<_> = if p.staging() { Vec::new() } else { picked.iter().filter_map(|c| p.excluded_lines.get(&c.path)).collect() };
+        included += picked;
         partial += out.iter().filter(|s| !s.is_empty()).count();
         let out_added: usize = out.iter().map(|s| s.iter().filter(|l| !l.removed).count()).sum();
         let out_removed: usize = out.iter().map(|s| s.iter().filter(|l| l.removed).count()).sum();
-        added += picked.iter().map(|c| c.additions.unwrap_or(0)).sum::<usize>().saturating_sub(out_added);
-        deleted += picked.iter().map(|c| c.deletions.unwrap_or(0)).sum::<usize>().saturating_sub(out_removed);
+        added += more.saturating_sub(out_added);
+        deleted += fewer.saturating_sub(out_removed);
     }
     let committing = app.is_group_committing;
     let has_message = !app.group_message_text(folder).trim().is_empty();

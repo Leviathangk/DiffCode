@@ -119,30 +119,28 @@ extension AppStore {
         }
     }
 
-    func groupRows(_ members: [GroupChangeTree.Member]) -> [ChangeRow] {
-        GroupChangeTree.rows(members: members, flat: settings.flatList, folded: groupFolded, filter: groupFilter)
+    /// What the group's list is made from.
+    func groupListingKey(_ folder: String, _ projects: [Project]) -> ListingKey {
+        ListingKey(parts: projects.map { project in
+            var part = project.changesPart
+            part.title = groupTitle(project, in: folder)
+            return part
+        }, flat: settings.flatList, filter: groupFilter, folded: groupFolded)
     }
 
-    /// Every row's tick: a file's own, or whether all, some or none of the files under a header or folder go in.
-    func groupInclusions(_ rows: [ChangeRow], members: [GroupChangeTree.Member]) -> [String: Inclusion] {
-        let byID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // What each repository's list shows, worked out once rather than for every header and folder.
-        let shown = Dictionary(members.map { ($0.id, GroupChangeTree.visible($0.changes, filter: groupFilter)) },
-                               uniquingKeysWith: { first, _ in first })
-        var result: [String: Inclusion] = [:]
-        for row in rows {
-            guard let (id, own) = GroupChangeTree.split(row.id), let project = byID[id], let changes = shown[id] else {
-                result[row.id] = .off
-                continue
-            }
-            if let file = row.file {
-                result[row.id] = project.inclusion(file)
-                continue
-            }
-            let ticks = (own.map { ChangeTree.files(for: [$0], in: changes) } ?? changes).map(project.inclusion)
-            result[row.id] = ticks.isEmpty || ticks.allSatisfy { $0 == .off } ? .off : (ticks.allSatisfy { $0 == .on } ? .on : .mixed)
-        }
-        return result
+    func groupListing(_ members: [GroupChangeTree.Member]) -> ChangeListing {
+        ChangeListing(rows: GroupChangeTree.rows(members: members, flat: settings.flatList, folded: groupFolded, filter: groupFilter),
+                      files: members.map { FilesByPlace(changes: $0.changes, filter: groupFilter, split: true) })
+    }
+
+    /// A row's tick: a file's own, or whether all, some or none of the files under a header or folder go in. `members`
+    /// are the group's repositories, in the order of the listing's files.
+    func groupInclusion(_ row: ChangeRow, members: [Project], _ listing: ChangeListing) -> Inclusion {
+        guard let (id, own) = GroupChangeTree.split(row.id), let index = members.firstIndex(where: { $0.id == id }),
+              listing.files.indices.contains(index) else { return .off }
+        let project = members[index]
+        if let file = row.file { return project.inclusion(file) }
+        return listing.files[index].inclusion(of: own, in: project.changes, file: project.inclusion)
     }
 
     /// A click on a group in the sidebar: the changes of all its repositories in the list column.

@@ -856,15 +856,24 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         flag("--update-package").map(PathBuf::from),
     ));
 
+    let slow = flag("--slow-frames").and_then(|ms| ms.parse::<f64>().ok());
+    let launched = Instant::now();
     let mut run = |app: &mut App, st: &mut UiState, event: Option<Event>, write: bool| {
         if let Some(e) = &event {
             st.observe(e);
         }
         let theme = app.theme(dark);
         let mut painter = mac::MacPainter::new(&backend, size, 2.0);
+        let what = event.as_ref().map(|e| format!("{e:?}").chars().take(24).collect::<String>());
+        let began = Instant::now();
         let mut ui = Ui::begin(st, &mut painter, &backend, &theme, event, size);
         app.frame(&mut ui, &mut *platform.borrow_mut());
         ui.finish();
+        // `--slow-frames ms`: the frames that took that long or longer, as they come.
+        let took = began.elapsed().as_secs_f64() * 1000.0;
+        if slow.is_some_and(|s| took >= s) {
+            eprintln!("frame {took:.1} ms at {:.2} s {}", launched.elapsed().as_secs_f64(), what.unwrap_or_default());
+        }
         if write && !painter.write_png(Path::new(out)) {
             eprintln!("could not write {out}");
             std::process::exit(1);

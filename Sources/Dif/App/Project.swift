@@ -152,7 +152,7 @@ final class Project: Identifiable {
     /// What the project goes by wherever it shows.
     var name: String { displayName ?? folderName }
 
-    var status = RepoStatus()
+    var status = RepoStatus() { didSet { versions.status = ListVersion.next() } }
     var hasLoaded = false
     var isRefreshing = false
     var errorMessage: String?
@@ -267,9 +267,9 @@ final class Project: Identifiable {
     }
     /// Every row picked in the tree (⌘-click, ⇧-click, ⌘A; #124), `treeSelectedID` among them.
     var treeSelectedIDs: Set<String> = []
-    var treeExpanded: Set<String> = []
+    var treeExpanded: Set<String> = [] { didSet { versions.treeExpanded = ListVersion.next() } }
     var treeFilter = ""
-    var treeMatches: [Fuzzy.Ranked] = []
+    var treeMatches: [Fuzzy.Ranked] = [] { didSet { versions.treeMatches = ListVersion.next() } }
     /// Bumped whenever the file index is rebuilt.
     var treeVersion = 0
     var isLoadingTree = false
@@ -323,7 +323,7 @@ final class Project: Identifiable {
     var selectedCommitID: String? {
         didSet { if selectedCommitID != oldValue { revisionView = nil } }
     }
-    var commitFiles: [FileChange] = []
+    var commitFiles: [FileChange] = [] { didSet { versions.commitFiles = ListVersion.next() } }
     var commitBody = ""
     /// The branches that hold the selected commit (#82), local ones first; nil while they are read.
     var commitBranches: [String]?
@@ -351,7 +351,7 @@ final class Project: Identifiable {
     // Comparison
     /// The Changes tab lists what differs from this commit instead of the local changes.
     var comparison: Comparison?
-    var compareChanges: [FileChange] = []
+    var compareChanges: [FileChange] = [] { didSet { versions.compareChanges = ListVersion.next() } }
     var compareSelectedID: String? {
         didSet {
             if compareSelectedID != nil { viewerClosed = false }
@@ -417,7 +417,7 @@ final class Project: Identifiable {
     var isRemote: Bool { url.isSSH }
 
     /// The Changes list: each changed file once, or in the staging-area mode what is staged, then what is not.
-    var changes: [FileChange] { isStaging ? status.staged + status.unstaged : status.changes }
+    var changes: [FileChange] { isStaging ? status.split : status.changes }
 
     /// Each changed file once, staged or not: for counting files and marking them, not for the list.
     var changedFiles: [FileChange] { status.changes }
@@ -429,6 +429,67 @@ final class Project: Identifiable {
     }
 
     var includedChanges: [FileChange] { changes.filter(isIncluded) }
+
+    /// What the next commit takes, for the line over its message.
+    struct CommitTotals {
+        var files = 0, partial = 0, added = 0, deleted = 0
+    }
+
+    var commitTotals: CommitTotals {
+        let staging = isStaging, excludedLines = excludedLines
+        var totals = CommitTotals()
+        for change in changes where isIncluded(change) {
+            totals.files += 1
+            totals.added += change.additions ?? 0
+            totals.deleted += change.deletions ?? 0
+            // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
+            guard !staging, let out = excludedLines[change.path], !out.isEmpty else { continue }
+            totals.partial += 1
+            totals.added -= out.reduce(0) { $0 + ($1.removed ? 0 : 1) }
+            totals.deleted -= out.reduce(0) { $0 + ($1.removed ? 1 : 0) }
+        }
+        totals.added = max(0, totals.added)
+        totals.deleted = max(0, totals.deleted)
+        return totals
+    }
+
+    /// Which write each value the lists are made from is at (`ListVersion`). Read through the functions below, which
+    /// also read the value: a view that keeps rows by its number is drawn again when it is written to.
+    private struct Versions {
+        var status = 0, commitFiles = 0, compareChanges = 0, treeExpanded = 0, treeMatches = 0
+    }
+    @ObservationIgnored private var versions = Versions()
+
+    var changesPart: ListingKey.Part {
+        _ = status
+        return ListingKey.Part(project: id, version: versions.status, isStaging: isStaging, collapsed: collapsed)
+    }
+
+    var comparePart: ListingKey.Part {
+        _ = compareChanges
+        return ListingKey.Part(project: id, version: versions.compareChanges, collapsed: compareCollapsed)
+    }
+
+    var commitPart: ListingKey.Part {
+        _ = commitFiles
+        return ListingKey.Part(project: id, version: versions.commitFiles, collapsed: commitCollapsed)
+    }
+
+    /// What `treeRows` is made from.
+    struct TreeRowsKey: Equatable {
+        var project: UUID
+        var index: Int
+        var expanded: Int
+        var matches: Int
+        var status: Int
+        var isFiltering: Bool
+    }
+
+    var treeRowsKey: TreeRowsKey {
+        _ = (status, treeExpanded, treeMatches)
+        return TreeRowsKey(project: id, index: treeVersion, expanded: versions.treeExpanded, matches: versions.treeMatches,
+                           status: versions.status, isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
 
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
     func inclusion(_ change: FileChange) -> Inclusion {

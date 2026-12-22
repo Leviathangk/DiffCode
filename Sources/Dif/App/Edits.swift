@@ -53,6 +53,15 @@ extension AppStore {
         return ChangeTree.files(for: ids, in: visibleChanges(in: project))
     }
 
+    /// Whether Rollback has anything to act on in the selection: asked each time its button is drawn.
+    func canRollbackSelection(in project: Project) -> Bool {
+        var ids = project.selectedChangeIDs
+        if let primary = project.selectedChangeID { ids.insert(primary) }
+        guard !ids.isEmpty else { return false }
+        let rows = ChangeTree.RowSet(ids)
+        return visibleChanges(in: project).contains { Self.canRollback($0) && rows.holds($0) }
+    }
+
     /// What a row's context menu acts on: the whole selection when the row is part of it, otherwise just that row.
     func editTargets(for row: ChangeRow, in project: Project) -> [FileChange] {
         if project.selectedChangeIDs.count > 1, project.selectedChangeIDs.contains(row.id) {

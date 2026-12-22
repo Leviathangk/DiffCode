@@ -51,12 +51,12 @@ struct ProjectPanel: View {
             }
             Spacer(minLength: 0)
             if buttons == .all, project.tab == .changes, project.comparison == nil {
-                let targets = store.selectedChanges(in: project).filter(AppStore.canRollback)
+                let canRollback = store.canRollbackSelection(in: project)
                 IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
-                    store.rollback(targets, in: project)
+                    store.rollback(store.selectedChanges(in: project).filter(AppStore.canRollback), in: project)
                 }
-                .disabled(targets.isEmpty)
-                .opacity(targets.isEmpty ? 0.35 : 1)
+                .disabled(!canRollback)
+                .opacity(canRollback ? 1 : 0.35)
             }
             if buttons != .none {
                 // The spinner takes the button's place, so nothing shifts while a refresh runs.
@@ -126,11 +126,17 @@ struct TabButton: View {
 struct ChangesList: View {
     @Bindable var project: Project
     @Environment(AppStore.self) private var store
+    @State private var kept = Kept<ListingKey, ChangeListing>()
 
     var body: some View {
-        let rows = ChangeTree.rows(changes: project.changes, flat: store.settings.flatList, collapsed: project.collapsed,
-                                   filter: project.filter, splitUnversioned: true)
-        let ticks = inclusion(for: rows)
+        let key = ListingKey(parts: [project.changesPart], flat: store.settings.flatList, filter: project.filter)
+        let listing = kept.value(for: key) {
+            ChangeListing(rows: ChangeTree.rows(changes: project.changes, flat: key.flat, collapsed: project.collapsed, filter: key.filter, splitUnversioned: true),
+                          files: [FilesByPlace(changes: project.changes, filter: key.filter, split: true)])
+        }
+        let rows = listing.rows
+        // Read here, so that a tick changing draws the rows again: each works its own out when it comes on screen.
+        let _ = (project.commitOverrides, project.excludedLines)
         let across = store.settings.layout.listAcross
         GeometryReader { proxy in
         VStack(spacing: 0) {
@@ -172,7 +178,7 @@ struct ChangesList: View {
                              },
                              menu: { row in rowMenu(row) },
                              dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, _, _ in
-                    ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: ticks[row.id],
+                    ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: inclusion(row, listing),
                                   staging: project.isStaging, onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
                 }
             }
@@ -191,19 +197,10 @@ struct ChangesList: View {
         if project.collapsed.contains(row.id) { project.collapsed.remove(row.id) } else { project.collapsed.insert(row.id) }
     }
 
-    /// Each row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
-    private func inclusion(for rows: [ChangeRow]) -> [String: Inclusion] {
-        let visible = store.visibleChanges(in: project)
-        var result: [String: Inclusion] = [:]
-        for row in rows {
-            if let file = row.file {
-                result[row.id] = project.inclusion(file)
-            } else {
-                let ticks = ChangeTree.files(for: [row.id], in: visible).map(project.inclusion)
-                result[row.id] = ticks.allSatisfy { $0 == .off } ? .off : (ticks.allSatisfy { $0 == .on } ? .on : .mixed)
-            }
-        }
-        return result
+    /// A row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
+    private func inclusion(_ row: ChangeRow, _ listing: ChangeListing) -> Inclusion {
+        if let file = row.file { return project.inclusion(file) }
+        return listing.files[0].inclusion(of: row.id, in: project.changes, file: project.inclusion)
     }
 
     private func toggleInclusion(_ row: ChangeRow) {
@@ -495,10 +492,14 @@ struct FilterChip: View {
 struct ComparisonList: View {
     @Bindable var project: Project
     @Environment(AppStore.self) private var store
+    @State private var kept = Kept<ListingKey, ChangeListing>()
 
     var body: some View {
-        let rows = ChangeTree.rows(changes: project.compareChanges, flat: store.settings.flatList, collapsed: project.compareCollapsed,
-                                   filter: project.filter, splitUnversioned: true)
+        let key = ListingKey(parts: [project.comparePart], flat: store.settings.flatList, filter: project.filter)
+        let rows = kept.value(for: key) {
+            ChangeListing(rows: ChangeTree.rows(changes: project.compareChanges, flat: key.flat, collapsed: project.compareCollapsed,
+                                                filter: key.filter, splitUnversioned: true))
+        }.rows
         VStack(spacing: 0) {
             if let comparison = project.comparison {
                 if let stash = comparison.stash {
@@ -1509,6 +1510,7 @@ private struct CommitDetail: View {
     @State private var shownMessage: CGFloat = 0
     @State private var wholeMessage: CGFloat = 0
     @State private var dragStart: CGFloat?
+    @State private var kept = Kept<ListingKey, ChangeListing>()
 
     /// The height of the row of tabs over the details: all of them, the message or the files (D#102).
     static var tabsHeight: CGFloat { UI.s(28) }
@@ -1517,8 +1519,11 @@ private struct CommitDetail: View {
     private var panel: CGFloat { max(0, height - Self.tabsHeight) }
 
     var body: some View {
-        let rows = ChangeTree.rows(changes: project.commitFiles, flat: store.settings.flatList,
-                                   collapsed: project.commitCollapsed, filter: "", splitUnversioned: false)
+        let key = ListingKey(parts: [project.commitPart], flat: store.settings.flatList)
+        let rows = kept.value(for: key) {
+            ChangeListing(rows: ChangeTree.rows(changes: project.commitFiles, flat: key.flat, collapsed: project.commitCollapsed,
+                                                filter: "", splitUnversioned: false))
+        }.rows
         let shows = store.settings.logDetails
         VStack(spacing: 0) {
             DetailTabs(selection: shows) { picked in

@@ -296,6 +296,50 @@ enum ListSelection {
     }
 }
 
+/// Where a list is scrolled to. A lazy stack goes through every row above the ones on screen each time it scrolls:
+/// a tenth of a second at the end of 30,000 rows (#121). A longer list than `most` therefore lays out only the rows
+/// around the ones on screen; all are of one height, so where the others are is known.
+@MainActor
+final class ListPlace {
+    nonisolated static let most = 1000
+    private nonisolated static let step = 40
+
+    weak var clip: NSClipView?
+    /// The first row on screen, in whole steps.
+    var top = 0
+
+    nonisolated static func top(at offset: CGFloat, rowHeight: CGFloat) -> Int {
+        rowHeight > 0 ? Int(max(0, offset) / rowHeight) / step * step : 0
+    }
+
+    /// Two steps above, and below them more than the tallest screen has rows.
+    nonisolated static func laidOut(of count: Int, top: Int) -> Range<Int> {
+        guard count > most else { return 0..<count }
+        let first = min(max(0, top - 2 * step), count - 1)
+        return first..<min(count, first + 8 * step)
+    }
+
+    /// Where the list is scrolled to for a row to show, of one that shows `visible`; nil when it does already.
+    nonisolated static func offset(forRow index: Int, rowHeight: CGFloat, visible: ClosedRange<CGFloat>, centered: Bool) -> CGFloat? {
+        let row = padding + CGFloat(index) * rowHeight, height = visible.upperBound - visible.lowerBound
+        if centered { return max(0, row + rowHeight / 2 - height / 2) }
+        if row < visible.lowerBound { return max(0, row - padding) }
+        if row + rowHeight > visible.upperBound { return row + rowHeight + padding - height }
+        return nil
+    }
+
+    /// Over the first row and under the last one.
+    nonisolated static let padding: CGFloat = 4
+
+    func scroll(toRow index: Int, rowHeight: CGFloat, centered: Bool) {
+        guard let clip, let scroll = clip.enclosingScrollView, let document = clip.documentView else { return }
+        let visible = clip.bounds.minY...clip.bounds.maxY
+        guard let y = Self.offset(forRow: index, rowHeight: rowHeight, visible: visible, centered: centered) else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: min(y, max(0, document.frame.height - clip.bounds.height))))
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+
 /// A lazily rendered, selectable list with arrow-key navigation.
 struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == String {
     let rows: [Row]
@@ -334,12 +378,22 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     @State private var anchor: String?
     /// The row outlined under rows being dragged onto the list.
     @State private var dropOutline: String?
+    @State private var place = ListPlace()
+    /// Written as a long list scrolls on, to lay out the rows there; `place` knows where that is.
+    @State private var layoutTop = 0
+
+    /// The rows laid out: all of them, or in a long list those around the ones on screen.
+    private var laidOut: Range<Int> {
+        _ = layoutTop
+        return ListPlace.laidOut(of: rows.count, top: place.top)
+    }
 
     var body: some View {
+        let range = laidOut
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(rows) { row in
+                    ForEach(rows[range]) { row in
                         let selected = row.id == selection || (multiSelection?.wrappedValue.contains(row.id) ?? false)
                         content(row, selected, isFocused)
                             .frame(height: UI.s(rowHeight))
@@ -389,6 +443,9 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                             }
                     }
                 }
+                // The room of the rows left out, so that everything stays where it is.
+                .padding(.top, CGFloat(range.lowerBound) * UI.s(rowHeight))
+                .padding(.bottom, CGFloat(rows.count - range.upperBound) * UI.s(rowHeight))
                 .onDrop(of: [UTType.fileURL], delegate: RowDropDelegate(list: name, rowHeight: UI.s(rowHeight), outline: $dropOutline,
                                                                            row: { index in rows.indices.contains(index) ? rows[index] : nil },
                                                                            drop: drop))
@@ -399,16 +456,23 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                                        drag: dragURLs.map { urls in { index in rows.indices.contains(index) ? urls(rows[index]) : [] } })
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, ListPlace.padding)
                 .background(alignment: .topLeading) {
-                    if let onScroll { ScrollProbe(onScroll: onScroll).frame(width: 1, height: 1) }
+                    ScrollProbe { clip in
+                        let offset = max(0, clip.bounds.origin.y)
+                        place.clip = clip
+                        place.top = ListPlace.top(at: offset, rowHeight: UI.s(rowHeight))
+                        if rows.count > ListPlace.most, layoutTop != place.top { layoutTop = place.top }
+                        onScroll?(offset)
+                    }
+                    .frame(width: 1, height: 1)
                 }
             }
             .background(KeyCatcher(focus: focus, focusToken: focusToken, name: name, onKey: { handle($0, proxy) },
                                    onFocusChange: { isFocused = $0 },
                                    onSelectAll: multiSelection.map { multi in { multi.wrappedValue = Set(rows.map(\.id)) } }))
             .onChange(of: selection) { _, id in
-                if let id { proxy.scrollTo(id) }
+                if let id { reveal(id, proxy) }
                 // The main row was moved from outside (another file opened, a refresh): the rest of the selection goes.
                 if let multi = multiSelection, !(id.map(multi.wrappedValue.contains) ?? multi.wrappedValue.isEmpty) {
                     multi.wrappedValue = id.map { [$0] } ?? []
@@ -418,9 +482,21 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
             .onChange(of: revealToken) { _, _ in
                 // After this update's layout, so rows that were just revealed can be scrolled to.
                 DispatchQueue.main.async {
-                    if let id = selection { withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) } }
+                    if let id = selection { reveal(id, proxy, centered: true) }
                 }
             }
+        }
+    }
+
+    /// Scrolls to a row: as little as it takes, or until it is in the middle.
+    private func reveal(_ id: String, _ proxy: ScrollViewProxy, centered: Bool = false) {
+        // SwiftUI goes through a list row by row to find one, and does not know those left out of a long one.
+        if rows.count > ListPlace.most, let index = rows.firstIndex(where: { $0.id == id }) {
+            place.scroll(toRow: index, rowHeight: UI.s(rowHeight), centered: centered)
+        } else if centered {
+            withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id)
         }
     }
 
@@ -631,16 +707,16 @@ private struct RowMenuCatcher: NSViewRepresentable {
     }
 }
 
-/// Reports how far the scroll view around it is scrolled. Sits inside the scrolled content and
+/// Hands out the clip view of the scroll view around it whenever that scrolls. Sits inside the scrolled content and
 /// listens to the clip view: SwiftUI's own geometry preferences do not change while a list scrolls on macOS.
 private struct ScrollProbe: NSViewRepresentable {
-    var onScroll: (CGFloat) -> Void
+    var onScroll: (NSClipView) -> Void
 
     func makeNSView(context: Context) -> ProbeView { ProbeView() }
     func updateNSView(_ view: ProbeView, context: Context) { view.onScroll = onScroll }
 
     final class ProbeView: NSView {
-        var onScroll: ((CGFloat) -> Void)?
+        var onScroll: ((NSClipView) -> Void)?
         private weak var observed: NSClipView?
 
         override func viewDidMoveToWindow() {
@@ -669,7 +745,7 @@ private struct ScrollProbe: NSViewRepresentable {
 
         @objc private func boundsChanged() {
             guard let observed else { return }
-            onScroll?(max(0, observed.bounds.origin.y))
+            onScroll?(observed)
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

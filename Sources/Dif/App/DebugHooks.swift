@@ -223,9 +223,33 @@ enum DebugHooks {
 
     private static var pasteTimer: Timer?
 
+    /// "stalls:40": from here on, each time the main thread was busy for that many milliseconds or longer, how long and
+    /// after which action.
+    private static func reportStalls(over least: Double) {
+        let began = CACurrentMediaTime()
+        var last = began
+        stallTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.002, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = CACurrentMediaTime()
+                if (now - last) * 1000 >= least {
+                    FileHandle.standardError.write(Data(String(format: "stall %.0f ms at %.2f s after %@\n",
+                                                               (now - last) * 1000, now - began, lastAction).utf8))
+                }
+                last = now
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        stallTimer = timer
+    }
+
+    private static var stallTimer: Timer?
+    private static var lastAction = ""
+
     private static func perform(_ action: String, store: AppStore) {
         let parts = action.split(separator: ":", maxSplits: 1).map(String.init)
         let argument = parts.count > 1 ? parts[1] : ""
+        if stallTimer != nil { lastAction = action }
         switch parts[0] {
         case "unified": if !store.settings.unified { store.viewer.toggleUnified() }
         case "split": if store.settings.unified { store.viewer.toggleUnified() }
@@ -779,6 +803,7 @@ enum DebugHooks {
             let clip = scroll.contentView.bounds
             FileHandle.standardError.write(Data(("scrollat y=\(clip.origin.y) visible=\(clip.height) " +
                 "content=\(scroll.documentView?.frame.height ?? -1) flipped=\(scroll.documentView?.isFlipped ?? false)\n").utf8))
+        case "stalls": reportStalls(over: Double(argument) ?? 40)
         case "scrollbench":
             // "scrollbench:x,y": scrolls the scroll view under x,y (window points from the top-left) down and back up
             // 8 points at a time, drawing each step, and prints how long the steps took.
@@ -930,7 +955,7 @@ enum DebugHooks {
             }
         case "groupall":
             // Every row of the group's list selected, as ⌘A there does.
-            if let folder = store.groupInView { store.groupSelectedIDs = Set(store.groupRows(store.groupMembers(folder)).map(\.id)) }
+            if let folder = store.groupInView { store.groupSelectedIDs = Set(store.groupListing(store.groupMembers(folder)).rows.map(\.id)) }
         case "grouprollback":
             // Rollback… on the group's selection: one question for every repository in it (answer with dialogok).
             store.rollbackInGroup(store.groupSelectedFiles())
@@ -945,8 +970,10 @@ enum DebugHooks {
                 break
             }
             let members = store.groupMembers(folder)
-            let rows = store.groupRows(members)
-            let ticks = store.groupInclusions(rows, members: members)
+            let listing = store.groupListing(members)
+            let rows = listing.rows
+            let projects = store.groupInView.map(store.groupProjects) ?? []
+            let ticks = Dictionary(rows.map { ($0.id, store.groupInclusion($0, members: projects, listing)) }, uniquingKeysWith: { first, _ in first })
             let lines = rows.map { row -> String in
                 let tick = ticks[row.id] == .on ? "[x]" : (ticks[row.id] == .mixed ? "[-]" : "[ ]")
                 let label: String
