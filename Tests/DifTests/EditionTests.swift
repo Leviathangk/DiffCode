@@ -70,13 +70,8 @@ final class LegacyDefaultsTests: XCTestCase {
     private var currentName = ""
 
     override func setUp() {
-        legacyName = "dif-test-legacy-\(UUID().uuidString)"
-        currentName = "dif-test-current-\(UUID().uuidString)"
-    }
-
-    override func tearDown() {
-        UserDefaults.standard.removePersistentDomain(forName: legacyName)
-        UserDefaults.standard.removePersistentDomain(forName: currentName)
+        legacyName = ownDefaultsName()
+        currentName = ownDefaultsName()
     }
 
     func testCopiesOnceWithoutOverwriting() throws {

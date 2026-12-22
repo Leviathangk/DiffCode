@@ -52,9 +52,7 @@ final class AutoFetchTests: XCTestCase {
     }
 
     func testTheSettingKeepsOnlyOfferedIntervals() {
-        let suite = "dif-autofetch-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         XCTAssertEqual(Settings(defaults: defaults).autoFetchMinutes, 10, "on by default")
         defaults.set(7, forKey: "autoFetchMinutes")
         XCTAssertEqual(Settings(defaults: defaults).autoFetchMinutes, 10)

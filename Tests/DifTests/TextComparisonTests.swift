@@ -13,13 +13,12 @@ final class TextComparisonTests: XCTestCase {
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("dif-texts-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        suite = "dif-texts-\(UUID().uuidString)"
+        suite = ownDefaultsName()
     }
 
     override func tearDown() async throws {
         window?.close()
         window = nil
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)
     }
 

@@ -5,9 +5,7 @@ import XCTest
 @MainActor
 final class ScrollbarTests: XCTestCase {
     func testOffByDefaultAndKept() {
-        let suite = "dif-scrollbars-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         XCTAssertFalse(settings.prominentScrollbars)
         settings.prominentScrollbars = true

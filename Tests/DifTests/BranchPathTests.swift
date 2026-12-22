@@ -90,9 +90,7 @@ final class BranchPathTests: XCTestCase {
 
     @MainActor
     func testFavoriteSettingsRoundTripPerRepository() {
-        let suite = "DifTests.branchFavorites." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         settings.branchFavorites = ["/tmp/项目 = one": ["refs/heads/main": false, "refs/heads/task": true], "ssh://user@host/repo": ["refs/heads/main": true]]
         settings.save()

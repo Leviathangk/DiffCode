@@ -126,9 +126,7 @@ final class ProjectTabsTests: XCTestCase {
     }
 
     @MainActor func testTheOldTabsSettingIsKeptAndAWindowOfOneFolderKeepsItsList() throws {
-        let suite = "tabs-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         XCTAssertEqual(Settings(defaults: defaults).projectPlace, .list)
         defaults.set(true, forKey: "projectTabs")
         let settings = Settings(defaults: defaults)

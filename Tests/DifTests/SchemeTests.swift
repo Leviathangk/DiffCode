@@ -68,9 +68,7 @@ final class SchemeTests: XCTestCase {
     }
 
     func testLegacyChoiceAndPartialMigration() throws {
-        let domain = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+        let defaults = ownDefaults()
         defaults.set("solarized", forKey: "colorScheme")
         let legacy = Settings(defaults: defaults)
         XCTAssertEqual(legacy.lightScheme, "solarized")

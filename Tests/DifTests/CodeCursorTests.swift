@@ -7,9 +7,7 @@ import XCTest
 final class CodeCursorTests: XCTestCase {
     @MainActor
     func testTheCodeCursorIsABarUntilAnotherIsPickedAndIsKept() {
-        let suite = "dif-codecursor-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         XCTAssertEqual(settings.codeCursor, .bar)
         settings.codeCursor = .block

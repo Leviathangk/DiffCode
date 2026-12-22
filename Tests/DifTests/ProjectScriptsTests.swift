@@ -180,9 +180,7 @@ final class ProjectScriptsTests: XCTestCase {
     // MARK: The store
 
     @MainActor func testScriptsAreSavedAndReadBack() throws {
-        let name = "scripts-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = ownDefaults()
         let scripts = [ProjectScript(name: "Dev server", command: "npm run dev"), ProjectScript(name: "测试", command: "echo \"a=b\" && ./it's")]
         let settings = Settings(defaults: defaults)
         XCTAssertEqual(settings.projectScripts, [:])
@@ -193,9 +191,7 @@ final class ProjectScriptsTests: XCTestCase {
 
     /// As saved before there were scripts for every project (#136): they are the project's still.
     @MainActor func testTheScriptsOfEveryProjectAreKeptOnce() throws {
-        let name = "scripts-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = ownDefaults()
         let dev = ProjectScript(name: "Dev server", command: "npm run dev")
         defaults.set(["/code/shop": [dev.plist]], forKey: "projectScripts")
         let settings = Settings(defaults: defaults)

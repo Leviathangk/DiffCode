@@ -55,9 +55,7 @@ final class CommandNotifierTests: XCTestCase {
     }
 
     @MainActor func testTheSwitchIsOffAndIsKept() throws {
-        let name = "notify-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         XCTAssertFalse(settings.notifyCommandEnd)
         settings.notifyCommandEnd = true

@@ -33,9 +33,7 @@ final class BranchFoldsTests: GitFixture {
     }
 
     @MainActor func testTheDoubleClickAndTheFoldsAreKeptAndCheckingOutIsTheDefault() throws {
-        let suite = "dif-branchfolds-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         XCTAssertEqual(settings.branchDoubleClick, .checkout)
         XCTAssertEqual(settings.branchFolds, [:], "nothing kept: every repository gets the first look")

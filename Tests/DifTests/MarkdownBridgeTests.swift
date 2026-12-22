@@ -12,7 +12,7 @@ final class MarkdownBridgeTests: XCTestCase {
     override func setUpWithError() throws {
         root = fm.temporaryDirectory.appendingPathComponent("dif-md-\(UUID().uuidString)").resolvingSymlinksInPath()
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        defaultsName = "dif-md-tests-\(UUID().uuidString)"
+        defaultsName = ownDefaultsName()
         try git("init", "-q", "-b", "main")
         try git("config", "user.name", "Test Author")
         try git("config", "user.email", "test@example.com")
@@ -21,7 +21,6 @@ final class MarkdownBridgeTests: XCTestCase {
 
     override func tearDownWithError() throws {
         try? fm.removeItem(at: root)
-        UserDefaults.standard.removePersistentDomain(forName: defaultsName)
     }
 
     private func write(_ path: String, _ text: String) throws {

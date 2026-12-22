@@ -23,9 +23,7 @@ final class ProjectNamesTests: XCTestCase {
     }
 
     @MainActor func testNamesAreSavedAndReadBack() throws {
-        let suite = "names-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         let settings = Settings(defaults: defaults)
         XCTAssertEqual(settings.projectNames, [:])
         settings.projectNames = ["/code/shop": "Shop App", "ssh://me@example.com/srv/app": "服务器上的 app"]

@@ -193,9 +193,7 @@ final class DiscoveryTests: XCTestCase {
 
     /// A setting out of range, from an older or a hand-edited preference, is the default.
     @MainActor func testTheSearchDepthSettingStaysInRange() {
-        let suite = "dif-scan-depth-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = ownDefaults()
         XCTAssertEqual(Settings(defaults: defaults).scanDepth, 2)
         defaults.set(6, forKey: "scanDepth")
         XCTAssertEqual(Settings(defaults: defaults).scanDepth, 6)
