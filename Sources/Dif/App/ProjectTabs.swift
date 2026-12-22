@@ -1,5 +1,15 @@
 import Foundation
 
+/// Where the projects show (Settings → General).
+enum ProjectPlace: String {
+    /// The sidebar's list.
+    case list
+    /// Tabs along the top of the window (#64).
+    case tabs
+    /// Their pictures in a narrow column at the window's left edge (#148).
+    case rail
+}
+
 /// A tab along the top of the window (#64): a project or group at the top level of the list, with what is under it.
 struct TopTab: Identifiable {
     enum Kind {
@@ -27,20 +37,33 @@ struct TopTab: Identifiable {
     var id: String { key }
 }
 
-/// The projects as tabs along the top of the window (#64), the other way to show them than the sidebar's list: one
-/// tab for each project or group at the top level, in the list's order. What is under it (repositories inside it,
-/// linked work trees, a group's repositories) shows at the top of the sidebar. Both ways keep the same list: its
-/// order, its groups and what is set aside as less used.
+/// The projects as tabs along the top of the window (#64), or as pictures at its left edge (#148), the other ways to
+/// show them than the sidebar's list: one for each project or group at the top level, in the list's order. What is
+/// under it (repositories inside it, linked work trees, a group's repositories) shows at the top of the sidebar. All
+/// keep the same list: its order, its groups and what is set aside as less used.
 extension AppStore {
     /// Whether the projects show as tabs: as set, in the main window (a window of one folder keeps its list).
-    var usesTabs: Bool { settings.projectTabs && isMainWindow }
+    var usesTabs: Bool { settings.projectPlace == .tabs && isMainWindow }
+
+    /// Whether the projects show as pictures at the left edge (#148).
+    var usesRail: Bool { settings.projectPlace == .rail && isMainWindow }
+
+    /// Whether the projects are picked outside the sidebar, which then holds only what is in the one on screen.
+    var hasProjectTabs: Bool { usesTabs || usesRail }
 
     /// The height of the row of tabs (nothing without it): the title bar's, the traffic lights' row.
     var tabsHeight: CGFloat { usesTabs ? titlebarHeight : 0 }
 
-    func setProjectTabs(_ on: Bool) {
-        guard settings.projectTabs != on else { return }
-        settings.projectTabs = on
+    /// How wide the column of pictures is (nothing without it).
+    var railWidth: CGFloat { usesRail ? UI.s(52) : 0 }
+
+    /// What a header at the window's top left leaves free for the traffic lights, less what the pictures' column beside
+    /// it already does.
+    var trafficLightsRoom: CGFloat { max(8, 78 - railWidth) }
+
+    func setProjectPlace(_ place: ProjectPlace) {
+        guard settings.projectPlace != place else { return }
+        settings.projectPlace = place
         settings.save()
     }
 

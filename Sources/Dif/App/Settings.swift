@@ -200,8 +200,8 @@ final class Settings {
     var logDetailsWidth: Double
     /// How tall the projects may grow above the file tree, as the user dragged it; nil is automatic.
     var projectsHeight: Double?
-    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
-    var projectTabs: Bool
+    /// Where the projects show: a list in the sidebar, tabs along the top (#64), or pictures at the left edge (#148).
+    var projectPlace: ProjectPlace
     /// The projects as the user dragged them, or the one changed last first (#142).
     var projectOrder: ProjectOrder
     /// What stands for a commit's author in the Log and the Git graph (#82).
@@ -370,7 +370,7 @@ final class Settings {
         let depth = defaults.object(forKey: "scanDepth") as? Int ?? Self.defaultScanDepth
         scanDepth = Self.scanDepths.contains(depth) ? depth : Self.defaultScanDepth
         projectsHeight = (defaults.object(forKey: "projectsHeight") as? Double).map { max(0, $0) }
-        projectTabs = defaults.bool(forKey: "projectTabs")
+        projectPlace = defaults.string(forKey: "projectPlace").flatMap(ProjectPlace.init) ?? (defaults.bool(forKey: "projectTabs") ? .tabs : .list)
         projectOrder = ProjectOrder(rawValue: defaults.string(forKey: "projectOrder") ?? "") ?? .manual
         authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
         branchDoubleClick = BranchDoubleClick(rawValue: defaults.string(forKey: "branchDoubleClick") ?? "") ?? .checkout
@@ -457,7 +457,9 @@ final class Settings {
         defaults.set(autoFetchMinutes, forKey: "autoFetchMinutes")
         defaults.set(scanDepth, forKey: "scanDepth")
         defaults.set(projectsHeight, forKey: "projectsHeight")  // nil removes the key
-        defaults.set(projectTabs, forKey: "projectTabs")
+        defaults.set(projectPlace.rawValue, forKey: "projectPlace")
+        // What versions before 0.54 read.
+        defaults.set(projectPlace == .tabs, forKey: "projectTabs")
         defaults.set(projectOrder.rawValue, forKey: "projectOrder")
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(branchDoubleClick.rawValue, forKey: "branchDoubleClick")

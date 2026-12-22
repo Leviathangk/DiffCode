@@ -106,7 +106,7 @@ struct TerminalPanel: View {
             headerRow(title: false)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, underTrafficLights ? 84 : 14)
+        .padding(.leading, underTrafficLights ? max(14, store.trafficLightsRoom + 6) : 14)
         .padding(.trailing, 10)
         .frame(height: store.titlebarHeight)
         .clipped()

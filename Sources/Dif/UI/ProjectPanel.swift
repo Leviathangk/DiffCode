@@ -31,7 +31,7 @@ struct ProjectPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // The leftmost header in the title bar is under the window's traffic lights.
-        .padding(.leading, store.isUnderTrafficLights(.list) ? 78 : 8)
+        .padding(.leading, store.isUnderTrafficLights(.list) ? store.trafficLightsRoom : 8)
         .padding(.trailing, 8)
         .frame(height: store.titlebarHeight)
         .clipped()

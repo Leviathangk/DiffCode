@@ -221,8 +221,8 @@ struct ProjectTabItem: View {
         .overlay(alignment: .trailing) { closeButton(project).padding(.trailing, 5) }
         .opacity(isDragged ? 0.45 : 1)
         .onHover { hovering = $0 }
-        .help(tip(project, changes: changes))
-        .contextMenu { menu(project) }
+        .help(store.tabTip(tab))
+        .contextMenu { ProjectTabMenu(tab: tab) }
     }
 
     private func sized(_ content: some View) -> some View {
@@ -307,9 +307,16 @@ struct ProjectTabItem: View {
                 .overlay(Image(systemName: "folder").font(.ui(size: 8.5, weight: .medium)).foregroundStyle(Color.difText2))
         }
     }
+}
 
-    private func tip(_ project: Project?, changes: Int) -> String {
-        var lines = [project?.url.displayPath ?? tab.key]
+extension AppStore {
+    /// A tab's tooltip: where it is (`name` first, where the tab does not show it), its branch, and its changes.
+    func tabTip(_ tab: TopTab, named: Bool = false) -> String {
+        let changes = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
+        var project: Project?
+        if case .project(let id) = tab.kind { project = projects.first { $0.id == id } }
+        var lines = named ? [tabTitle(tab)] : []
+        lines.append(project?.url.displayPath ?? tab.key)
         if let project {
             var line = project.branchLabel
             if changes > 0 { line += L(" · \(changes) changes", " · \(changes) 处改动") }
@@ -322,9 +329,22 @@ struct ProjectTabItem: View {
         }
         return lines.joined(separator: "\n")
     }
+}
 
-    /// A tab's right-click: what its row's menu in the list has, ordering aside (tabs are dragged).
-    @ViewBuilder private func menu(_ project: Project?) -> some View {
+/// A tab's right-click: what its row's menu in the list has, ordering aside (tabs are dragged).
+struct ProjectTabMenu: View {
+    let tab: TopTab
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if case .project(let id) = tab.kind {
+            items(store.projects.first { $0.id == id })
+        } else {
+            items(nil)
+        }
+    }
+
+    @ViewBuilder private func items(_ project: Project?) -> some View {
         let aside = store.isSetAside(tab.key)
         let setAside = Button(aside ? L("Move Out of Less Used", "移出不常用") : L("Move to Less Used", "移到不常用")) {
             store.setAside(tab.key, !aside)
@@ -375,7 +395,7 @@ struct ProjectTabItem: View {
 
 /// Every project, dropped down from the arrow at the row's end, searched by name (and for a repository inside another
 /// by its path from there). Up and Down move through them, Return opens one, Escape closes.
-private struct AllProjectsList: View {
+struct AllProjectsList: View {
     @Environment(AppStore.self) private var store
     let close: () -> Void
     @State private var query = ""

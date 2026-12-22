@@ -8,7 +8,7 @@ use crate::app::keymap;
 use crate::app::push_targets::RemoteBranchUse;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
-use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, SettingsSection, TerminalCursor};
+use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, ProjectPlace, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1268,12 +1268,12 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 let r = row(ui, &mut y, &l("Layout", "布局"));
                 super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
 
-                // A list in the sidebar, or tabs along the top of the window (#64).
+                // A list in the sidebar, tabs along the top of the window (#64), or pictures at its left edge (#148).
                 let r = row(ui, &mut y, &l("Show projects as", "项目显示在"));
-                let titles = vec![l("Sidebar List", "左侧列表"), l("Tabs at the Top", "顶部标签")];
-                let current = usize::from(app.settings.project_tabs);
+                let titles: Vec<String> = ProjectPlace::ALL.iter().map(|p| p.title()).collect();
+                let current = ProjectPlace::ALL.iter().position(|p| *p == app.settings.project_place).unwrap_or(0);
                 if let Some(i) = segmented(ui, Id::new("set-project-tabs"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-                    app.set_project_tabs(i == 1);
+                    app.set_project_place(ProjectPlace::ALL[i]);
                 }
 
                 // As dragged, or the one changed last first, which is read again on coming back to DiffCode (#142).

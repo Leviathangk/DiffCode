@@ -554,7 +554,7 @@ fn ready(app: &App, id: &str) -> bool {
         return false;
     }
     match id {
-        "nav.nextTab" | "nav.prevTab" => app.uses_tabs(),
+        "nav.nextTab" | "nav.prevTab" => app.has_project_tabs(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
         "view.closeFile" => app.viewer.request.is_some(),
         "projects.expandAll" => app.can_expand_all_projects(),

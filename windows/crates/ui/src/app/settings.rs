@@ -204,6 +204,38 @@ impl AuthorAvatars {
     }
 }
 
+/// Where the projects show: a list in the sidebar, tabs along the top (#64), or pictures at the left edge (#148).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectPlace {
+    List,
+    Tabs,
+    Rail,
+}
+
+impl ProjectPlace {
+    pub const ALL: [ProjectPlace; 3] = [ProjectPlace::List, ProjectPlace::Tabs, ProjectPlace::Rail];
+
+    pub fn title(self) -> String {
+        match self {
+            ProjectPlace::List => l("List", "左侧列表"),
+            ProjectPlace::Tabs => l("Top Tabs", "顶部标签"),
+            ProjectPlace::Rail => l("Icons", "左侧图标栏"),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            ProjectPlace::List => "list",
+            ProjectPlace::Tabs => "tabs",
+            ProjectPlace::Rail => "rail",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<ProjectPlace> {
+        ProjectPlace::ALL.into_iter().find(|p| p.key() == key)
+    }
+}
+
 /// How the projects are listed (#142): as the user dragged them, or the one changed last first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectOrder {
@@ -525,8 +557,8 @@ pub struct Settings {
     /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
     pub inactive: Vec<PathBuf>,
     pub inactive_folded: bool,
-    /// The projects as a row of tabs along the top of the window rather than the list in the sidebar (#64).
-    pub project_tabs: bool,
+    /// Where the projects show: the sidebar's list, tabs (#64) or pictures at the left edge (#148).
+    pub project_place: ProjectPlace,
     /// The projects as the user dragged them, or the one changed last first (#142).
     pub project_order: ProjectOrder,
     /// When each project last changed, in seconds since 1970, by its folder (`project_tree::key`), as the list goes by it
@@ -726,7 +758,7 @@ impl Default for Settings {
             terminal_tabs: None,
             inactive: Vec::new(),
             inactive_folded: false,
-            project_tabs: false,
+            project_place: ProjectPlace::List,
             project_order: ProjectOrder::Manual,
             project_changes: BTreeMap::new(),
             author_avatars: AuthorAvatars::GitHub,
@@ -944,7 +976,9 @@ impl Settings {
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
-        s.project_tabs = b("projectTabs").unwrap_or(false);
+        // Before 0.54 there were only the list and the tabs.
+        let tabs = if b("projectTabs").unwrap_or(false) { ProjectPlace::Tabs } else { ProjectPlace::List };
+        s.project_place = map.get("projectPlace").and_then(|v| ProjectPlace::from_key(v)).unwrap_or(tabs);
         s.project_order = map.get("projectOrder").and_then(|v| ProjectOrder::from_key(v)).unwrap_or(ProjectOrder::Manual);
         s.author_avatars = map.get("authorAvatars").and_then(|v| AuthorAvatars::from_key(v)).unwrap_or(AuthorAvatars::GitHub);
         s.branch_double_click = map.get("branchDoubleClick").and_then(|v| BranchDoubleClick::from_key(v)).unwrap_or(BranchDoubleClick::Checkout);
@@ -1173,7 +1207,8 @@ impl Settings {
             put("inactive", p.display().to_string());
         }
         put("inactiveFolded", self.inactive_folded.to_string());
-        put("projectTabs", self.project_tabs.to_string());
+        put("projectPlace", self.project_place.key().to_string());
+        put("projectTabs", (self.project_place == ProjectPlace::Tabs).to_string());
         put("projectOrder", self.project_order.key().to_string());
         for (project, time) in &self.project_changes {
             put("projectChange", format!("{time}\t{project}"));

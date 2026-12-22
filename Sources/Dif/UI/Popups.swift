@@ -1114,11 +1114,12 @@ struct SettingsView: View {
             row(L("Layout", "布局")) {
                 LayoutChoices()
             }
-            // A list in the sidebar, or tabs along the top of the window (#64).
+            // A list in the sidebar, tabs along the top of the window (#64), or pictures at its left edge (#148).
             row(L("Show projects as", "项目显示在")) {
-                Picker("", selection: Binding(get: { settings.projectTabs }, set: { store.setProjectTabs($0) })) {
-                    Text(L("Sidebar List", "左侧列表")).tag(false)
-                    Text(L("Tabs at the Top", "顶部标签")).tag(true)
+                Picker("", selection: Binding(get: { settings.projectPlace }, set: { store.setProjectPlace($0) })) {
+                    Text(L("List", "左侧列表")).tag(ProjectPlace.list)
+                    Text(L("Top Tabs", "顶部标签")).tag(ProjectPlace.tabs)
+                    Text(L("Icons", "左侧图标栏")).tag(ProjectPlace.rail)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()

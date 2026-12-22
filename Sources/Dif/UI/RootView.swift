@@ -13,8 +13,9 @@ struct RootView: View {
         ZStack(alignment: .top) {
             GeometryReader { proxy in
                 // The projects as tabs (#64): the title bar's row, over every part.
-                let tabs = store.tabsHeight
-                let bounds = CGRect(x: 0, y: 0, width: proxy.size.width, height: max(0, proxy.size.height - tabs))
+                // Or their pictures (#148): a column at the left edge, beside every part.
+                let tabs = store.tabsHeight, rail = store.railWidth
+                let bounds = CGRect(x: 0, y: 0, width: max(0, proxy.size.width - rail), height: max(0, proxy.size.height - tabs))
                 let layout = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: bounds,
                                                 sizes: store.settings.layoutSizes, header: store.titlebarHeight + 1)
                 ZStack(alignment: .topLeading) {
@@ -22,11 +23,14 @@ struct RootView: View {
                         .onChange(of: layout.rect(.viewer)) { _, rect in
                             if let rect { viewerFrame = rect }
                         }
-                        .offset(y: tabs)
+                        .offset(x: rail, y: tabs)
                     // Over the parts, not above them in a stack: what they hold can reach past their top, and would
                     // take the tabs' clicks.
                     if tabs > 0 {
                         ProjectTabRow().frame(height: store.titlebarHeight)
+                    }
+                    if rail > 0 {
+                        ProjectRailColumn().frame(width: rail)
                     }
                 }
             }

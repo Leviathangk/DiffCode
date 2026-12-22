@@ -604,6 +604,12 @@ pub fn folder_icon(ui: &mut Ui, rect: Rect, open: bool, size: f32) {
 
 /// A coloured monogram so projects are recognisable at a glance.
 pub fn avatar(ui: &mut Ui, rect: Rect, name: &str) {
+    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    monogram(ui, rect, name, &letter, 0.5);
+}
+
+/// `letters` on the colours of `name`, so tall for the tile's height.
+pub fn monogram(ui: &mut Ui, rect: Rect, name: &str, letters: &str, height: f32) {
     // The same stable hash as the Mac app, so a project wears the same colour on both.
     let (a, b) = tile_colors(name);
     let radius = rect.w * 0.28;
@@ -611,9 +617,8 @@ pub fn avatar(ui: &mut Ui, rect: Rect, name: &str) {
     ui.round(rect, radius, ca.lerp(cb, 0.5));
     // A lighter top left and a darker bottom right, for the gradient's direction.
     ui.round(rect.inset_by(0.0, 0.0, rect.w * 0.45, rect.h * 0.45), radius, ca.alpha(0.55));
-    let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    let font = crate::paint::Font::ui(rect.h * 0.5).weight(Weight::Bold);
-    ui.label_with(rect, &letter, font, Color::WHITE, Align::Center, Overflow::Clip);
+    let font = crate::paint::Font::ui(rect.h * height).weight(Weight::Bold);
+    ui.label_with(rect, letters, font, Color::WHITE, Align::Center, Overflow::Clip);
 }
 
 /// A commit on no remote yet (#82): an arrow up in a pill, as on the push button, ending at `end` (its right edge and

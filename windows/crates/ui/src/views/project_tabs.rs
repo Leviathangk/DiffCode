@@ -29,18 +29,18 @@ pub fn height(ui: &Ui) -> f32 {
 }
 
 /// What a tab shows, gathered before it is measured and drawn.
-struct Look {
-    name: String,
-    icon: Option<(crate::paint::ImageSource, Size)>,
-    group: bool,
-    changes: usize,
+pub(super) struct Look {
+    pub name: String,
+    pub icon: Option<(crate::paint::ImageSource, Size)>,
+    pub group: bool,
+    pub changes: usize,
     extras: String,
-    error: Option<String>,
-    waiting: bool,
-    tip: String,
+    pub error: Option<String>,
+    pub waiting: bool,
+    pub tip: String,
 }
 
-fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
+pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
     let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
     let waiting = tab.projects.iter().any(|id| app.terminals.needs_attention(*id));
     let mut tip = crate::core::ssh::display(&tab.path);
@@ -410,7 +410,7 @@ fn draw_tab(ui: &mut Ui, tab: &Tab, look: &Look, r: Rect, active: bool, dragged:
 }
 
 /// A tab's right-click: the menu its row has in the list.
-fn tab_menu(app: &mut App, tab: &Tab, at: Point) {
+pub(super) fn tab_menu(app: &mut App, tab: &Tab, at: Point) {
     match &tab.kind {
         TabKind::Group(folder, members) => sidebar::group_menu(app, folder.clone(), members.clone(), at),
         TabKind::Project(id) => {
@@ -421,7 +421,7 @@ fn tab_menu(app: &mut App, tab: &Tab, at: Point) {
 }
 
 /// The less used, to open one, and to take them all back.
-fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
+pub(super) fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for tab in aside {
         let name = match &tab.kind {
@@ -441,22 +441,23 @@ fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
     items
 }
 
-fn close_list(app: &mut App) {
+pub(super) fn close_list(app: &mut App) {
     app.tabs.list = None;
     app.end_project_search();
 }
 
-/// Every project, dropped down from the arrow at the row's end: the sidebar's list with its search, over the window.
+/// Every project, dropped down from the arrow at the row's end, or beside the button under the pictures (#148): the sidebar's list with its search, over the window.
 pub fn all_projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let Some(anchor) = app.tabs.list else { return };
-    if !app.uses_tabs() {
+    if !app.has_project_tabs() {
         app.tabs.list = None;
         return;
     }
     let t = ui.theme;
     let window = ui.bounds();
     let w = t.s(320.0).min(window.w - t.s(16.0));
-    let top = anchor.bottom() + t.s(4.0);
+    let beside = app.uses_rail();
+    let top = if beside { t.s(8.0) } else { anchor.bottom() + t.s(4.0) };
     // As tall as what it lists, the projects found while searching.
     let query = app.project_query();
     let lines = if query.is_empty() { app.project_lines() } else { app.project_lines_matching(&app.project_matches(&query)) };
@@ -464,7 +465,8 @@ pub fn all_projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
     let rows = (kept.len() + aside.len() + usize::from(!aside.is_empty())).max(1);
     let want = t.s(44.0) + rows as f32 * t.s(42.0) + t.s(12.0);
     let h = want.min(window.h - top - t.s(12.0)).max(t.s(120.0));
-    let panel = Rect::new((anchor.right() - w).max(t.s(8.0)), top, w, h).snapped(ui.painter.scale());
+    let (x, y) = if beside { (anchor.right() + t.s(12.0), window.h - t.s(12.0) - h) } else { ((anchor.right() - w).max(t.s(8.0)), top) };
+    let panel = Rect::new(x, y, w, h).snapped(ui.painter.scale());
     let before = (app.selected, app.group_in_view());
     let mut close = false;
     ui.with_layer(layer::POPUP, |ui| {

@@ -10,6 +10,7 @@ mod file_tree;
 mod git_graph;
 mod menu;
 mod popups;
+mod project_rail;
 mod project_tabs;
 mod group_panel;
 mod layout_switches;
@@ -71,9 +72,14 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         app.views = vs;
         return;
     }
-    let content = Rect::new(bounds.x, bounds.y + app.tabs_height, bounds.w, (bounds.h - app.tabs_height).max(0.0));
+    // Or their pictures (#148): a column at the left edge, beside every panel.
+    let rail = if app.uses_rail() { project_rail::width(ui) } else { 0.0 };
+    let content = Rect::new(bounds.x + rail, bounds.y + app.tabs_height, (bounds.w - rail).max(0.0), (bounds.h - app.tabs_height).max(0.0));
     if tabs {
         project_tabs::tab_bar(app, &mut vs, ui, platform, Rect::new(bounds.x, bounds.y, bounds.w, app.tabs_height), caption_w);
+    }
+    if rail > 0.0 {
+        project_rail::rail(app, ui, platform, Rect::new(bounds.x, bounds.y, rail, bounds.h));
     }
 
     // The parts that show, where the floor plan puts them (#43).

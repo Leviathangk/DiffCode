@@ -342,7 +342,7 @@ private struct ViewerHeader: View {
 
     /// Leave room for the traffic lights when this header is the leftmost thing in the window.
     private var leadingInset: CGFloat {
-        store.isUnderTrafficLights(.viewer) ? 84 : 14
+        store.isUnderTrafficLights(.viewer) ? max(14, store.trafficLightsRoom + 6) : 14
     }
 }
 

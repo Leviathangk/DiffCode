@@ -678,7 +678,7 @@ enum DebugHooks {
             // The project tabs in the row (#64), the one on screen marked.
             let active = store.activeTab
             let row = store.shownTabs.map { ($0.key == active ? "*" : "") + URL(fileURLWithPath: $0.key).lastPathComponent }
-            FileHandle.standardError.write(Data("projecttabs: uses=\(store.usesTabs) \(row.joined(separator: " "))\n".utf8))
+            FileHandle.standardError.write(Data("projecttabs: uses=\(store.usesTabs) rail=\(store.usesRail) \(row.joined(separator: " "))\n".utf8))
         case "tabs":
             // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
             let manager = store.terminals

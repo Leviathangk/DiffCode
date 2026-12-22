@@ -21,20 +21,20 @@ struct SidebarView: View {
             VStack(spacing: 0) {
                 // Clear space for the traffic lights; still draggable. The layout button comes here when the sidebar is
                 // the top right part (#43). Below the projects' tabs (#64) only that button needs the row.
-                let tabs = store.usesTabs
+                let tabs = store.usesTabs, oneTab = store.hasProjectTabs
                 if !tabs || store.hostsSwitches(.sidebar) {
                     WindowDragArea()
                         .frame(height: store.titlebarHeight)
                         .overlay(alignment: .trailing) {
                             if store.hostsSwitches(.sidebar) {
                                 LayoutSwitches()
-                                    .padding(.leading, store.isFullScreen || tabs ? 8 : 78)
+                                    .padding(.leading, store.isFullScreen || tabs ? 8 : store.trafficLightsRoom)
                                     .padding(.trailing, 8)
                             }
                         }
                 }
 
-                if !tabs {
+                if !oneTab {
                     HStack {
                         SectionLabel(text: L("Projects", "项目"))
                         Spacer()
@@ -72,7 +72,7 @@ struct SidebarView: View {
                     }
                 }
 
-                if tabs {
+                if oneTab {
                     // What is in the tab on screen, then the file tree.
                     if let key = store.activeTab {
                         GeometryReader { middle in
@@ -1060,6 +1060,8 @@ struct ProjectAvatar: View {
     var name: String
     var icon: NSImage?
     var size: CGFloat = 24
+    /// How many letters stand for a project without a picture: one beside its name, two where the name is not shown.
+    var letters = 1
 
     private static let gradients: [(UInt32, UInt32)] = [
         (0x5B8DEF, 0x3A5FD9), (0x34C8A0, 0x1E9E84), (0xF2994A, 0xE5683B), (0xB57BEE, 0x8B55D6),
@@ -1087,6 +1089,25 @@ struct ProjectAvatar: View {
         return gradients[abs(seed) % gradients.count]
     }
 
+    /// The letters for a name: its first, or the first of its first two words ("web-shop", "webShop" → WS), or of one
+    /// word its first two (BI for "billing").
+    static func initials(of name: String, _ count: Int) -> String {
+        guard let first = name.first else { return "?" }
+        guard count > 1 else { return String(first).uppercased() }
+        var words: [String] = []
+        var last: Character = " "
+        for c in name {
+            let starts = !(last.isLetter || last.isNumber) || (last.isLowercase && c.isUppercase)
+            if c.isLetter || c.isNumber {
+                if starts { words.append(String(c)) } else { words[words.count - 1].append(c) }
+            }
+            last = c
+        }
+        guard let word = words.first else { return String(first) }
+        let letters = words.count > 1 ? String(word.prefix(1) + words[1].prefix(1)) : String(word.prefix(2))
+        return letters.uppercased()
+    }
+
     private var monogram: some View {
         let pair = Self.colors(for: name)
         return RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
@@ -1094,8 +1115,8 @@ struct ProjectAvatar: View {
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .frame(width: UI.s(size), height: UI.s(size))
             .overlay(
-                Text(String(name.first ?? "?").uppercased())
-                    .font(.ui(size: size * 0.5, weight: .bold, design: .rounded))
+                Text(Self.initials(of: name, letters))
+                    .font(.ui(size: size * (letters == 1 ? 0.5 : 0.4), weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
             )
     }

@@ -98,7 +98,7 @@ struct GroupPanel: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, store.isUnderTrafficLights(.list) ? 78 : 8)
+        .padding(.leading, store.isUnderTrafficLights(.list) ? store.trafficLightsRoom : 8)
         .padding(.trailing, 8)
         .frame(height: store.titlebarHeight)
         .clipped()

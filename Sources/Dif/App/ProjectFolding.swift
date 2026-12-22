@@ -6,7 +6,7 @@ extension AppStore {
     var projectSearchQuery: String { projectSearch?.trimmingCharacters(in: .whitespaces) ?? "" }
 
     /// Whether the list shows what a search found, folded as the search folds it.
-    var isSearchingProjects: Bool { !usesTabs && !projectSearchQuery.isEmpty }
+    var isSearchingProjects: Bool { !hasProjectTabs && !projectSearchQuery.isEmpty }
 
     /// Whether the row of `key` (a project's or a group's) is folded, in the list as it is: during a search, as the
     /// search has folded it.

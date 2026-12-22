@@ -113,4 +113,33 @@ final class ProjectTabsTests: XCTestCase {
             XCTAssertEqual(widths, [UI.s(88), UI.s(232)])
         }
     }
+
+    // MARK: Pictures at the left edge (#148)
+
+    func testTwoLettersStandForAProjectWithoutItsName() {
+        let two = { ProjectAvatar.initials(of: $0, 2) }
+        for (name, letters) in [("web-shop", "WS"), ("webShop", "WS"), ("Web Shop 2", "WS"), ("billing", "BI"), ("API", "AP"), ("HTTPServer", "HT"),
+                                ("x", "X"), (".github", "GI"), ("商城后台", "商城"), ("v2_api", "VA"), ("---", "-"), ("", "?")] {
+            XCTAssertEqual(two(name), letters, name)
+        }
+        XCTAssertEqual(ProjectAvatar.initials(of: "web-shop", 1), "W")
+    }
+
+    @MainActor func testTheOldTabsSettingIsKeptAndAWindowOfOneFolderKeepsItsList() throws {
+        let suite = "tabs-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(Settings(defaults: defaults).projectPlace, .list)
+        defaults.set(true, forKey: "projectTabs")
+        let settings = Settings(defaults: defaults)
+        XCTAssertEqual(settings.projectPlace, .tabs, "as set before there was a third way")
+        settings.projectPlace = .rail
+        settings.save()
+        XCTAssertEqual(Settings(defaults: defaults).projectPlace, .rail)
+        XCTAssertFalse(defaults.bool(forKey: "projectTabs"))
+        let store = try store(["shop"])
+        XCTAssertFalse(store.hasProjectTabs)
+        XCTAssertEqual(store.railWidth, 0)
+        XCTAssertEqual(store.trafficLightsRoom, 78)
+    }
 }

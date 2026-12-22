@@ -6,7 +6,7 @@ struct GitGraphLayer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let anchor = store.gitGraphAnchor ?? CGPoint(x: store.sidebarVisible ? 12 : 78, y: store.tabsHeight + store.titlebarHeight + 4)
+            let anchor = store.gitGraphAnchor ?? CGPoint(x: store.railWidth + (store.sidebarVisible ? 12 : store.trafficLightsRoom), y: store.tabsHeight + store.titlebarHeight + 4)
             let frame = Self.frame(in: proxy.size, anchor: anchor, maximized: store.settings.gitGraphMaximized,
                                    titlebar: store.tabsHeight + store.titlebarHeight, details: store.settings.gitGraphDetails)
             ZStack(alignment: .topLeading) {

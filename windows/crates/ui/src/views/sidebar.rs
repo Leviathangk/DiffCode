@@ -40,8 +40,8 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         super::layout_switches::button(app, ui, right, bar.center().y, true);
     }
 
-    // With the projects as tabs along the top (#64), the sidebar holds what is in the tab on screen and the file tree.
-    let tabs = app.uses_tabs();
+    // With the projects as tabs (#64) or pictures (#148) of their own, the sidebar holds what is in the tab on screen and the file tree.
+    let tabs = app.has_project_tabs();
     if !tabs {
         // The header: a caption, the search button and the add button.
         let header = area.take_top(t.s(34.0));
@@ -267,7 +267,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let shown_keys: Vec<String> = items.iter().filter(|s| !matches!(s.kind, Item::Divider)).map(|s| s.key.clone()).collect();
     let picked = app.project_picks.picked(&shown_keys);
     // A click gives the list the keyboard (#132): the sidebar's, not a tab's or the one dropped down from the tabs.
-    let focus = tab.is_none() && !app.uses_tabs();
+    let focus = tab.is_none() && !app.has_project_tabs();
     let picks = Picks { shown: &shown_keys, picked: &picked, query: &query, focus };
     // Each item's top in the list, and the list's height.
     let mut tops = Vec::with_capacity(items.len());
