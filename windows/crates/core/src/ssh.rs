@@ -1216,20 +1216,6 @@ pub fn retry(target: &Target) {
     connection(target).state.lock().unwrap().failure = None;
 }
 
-/// Drops every idle connection, so the next command starts afresh (after the computer slept, say).
-pub fn drop_all() {
-    let all: Vec<Arc<Connection>> = registry().lock().unwrap().values().cloned().collect();
-    for connection in all {
-        let idle = {
-            let mut state = connection.state.lock().unwrap();
-            let idle = std::mem::take(&mut state.idle);
-            state.count -= idle.len();
-            idle
-        };
-        drop(idle);
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1260,6 +1246,18 @@ pub(crate) mod tests {
             };
             Some((PathBuf::from("/bin/sh"), vec!["-c".to_string(), script]))
         })));
+    }
+
+    /// Drops the idle connections to one computer, so that the next command starts afresh. Not everyone's: tests run
+    /// side by side.
+    #[cfg(unix)]
+    fn drop_idle(target: &Target) {
+        let connection = connection(target);
+        let mut state = connection.state.lock().unwrap();
+        let idle = std::mem::take(&mut state.idle);
+        state.count -= idle.len();
+        drop(state);
+        drop(idle);
     }
 
     /// The folder of a `uname` that answers as the one of Git for Windows 2.47 does.
@@ -1563,7 +1561,7 @@ pub(crate) mod tests {
         std::process::Command::new("kill").args(["-9", &pid]).status().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(run(&target, "echo fresh", None).unwrap().output_text(), "fresh\n");
-        drop_all();
+        drop_idle(&target);
         assert_eq!(run(&target, "echo fine", None).unwrap().output_text(), "fine\n");
     }
 
