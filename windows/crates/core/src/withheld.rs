@@ -497,7 +497,7 @@ fn other_name(text: &str, at: usize, near: Range<usize>) -> Option<Range<usize>>
     names_a_secret(&text[name.clone()]).then_some(name)
 }
 
-/// A value without quotes, unless it is a reference, a switch or a small number.
+/// A value without quotes, unless it is a reference, a switch, a permission or a small number.
 fn bare_value(text: &str, start: usize, name: &str) -> Option<Range<usize>> {
     let b = text.as_bytes();
     let end = run(b, start, |c| c.is_ascii_graphic() && !matches!(c, b'"' | b'\'' | b'`' | b',' | b';' | b'&' | b'#' | b')' | b'}' | b']' | b'<' | b'\\'));
@@ -506,7 +506,7 @@ fn bare_value(text: &str, start: usize, name: &str) -> Option<Range<usize>> {
     if value.len() < 4 || is_placeholder(value) || matches!(value.as_bytes()[0], b'!' | b'|' | b'>' | b'(' | b'[' | b'@') {
         return None;
     }
-    if ["true", "false", "null", "none"].contains(&lower.as_str()) || value.len() < 6 && value.bytes().all(|c| c.is_ascii_digit()) {
+    if ["true", "false", "null", "none", "read", "write"].contains(&lower.as_str()) || value.len() < 6 && value.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
     // The shell's own folder, and files that hold a secret.
@@ -620,7 +620,7 @@ mod tests {
         for file in ["config/app.yml", "app.properties", "deploy.sh", "Dockerfile", ".npmrc", ".env.example"] {
             check(file, "DB_PASSWORD=«hunter22»");
             check(file, "api.token: «9f8e7d6c5b4a»");
-            for text in ["password: ${DB_PASSWORD}", "password: {{ .Values.password }}", "token: true", "PASSWORD=", "PWD=/home/me/work", "token_ttl: 3600"] {
+            for text in ["password: ${DB_PASSWORD}", "password: {{ .Values.password }}", "token: true", "id-token: write", "PASSWORD=", "PWD=/home/me/work", "token_ttl: 3600"] {
                 check(file, text);
             }
         }

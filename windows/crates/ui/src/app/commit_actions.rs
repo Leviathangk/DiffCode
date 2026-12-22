@@ -109,6 +109,18 @@ impl App {
         self.set_amend(on, id);
     }
 
+    /// The commit button and Ctrl+Enter in the message: Commit, or Commit and Push where that was picked last (#121).
+    pub fn commit_as_usual(&mut self) {
+        self.commit_current(self.settings.commit_then_push);
+    }
+
+    /// A way to commit picked in the button's menu, which is what the button does from then on (#121).
+    pub fn commit_from_menu(&mut self, then_push: bool) {
+        self.settings.commit_then_push = then_push;
+        self.settings.save();
+        self.commit_current(then_push);
+    }
+
     /// Commits the ticked files with the message typed below the list.
     /// `then_push`: Commit and Push: a commit that went through is pushed, after the push dialog unless that is switched
     /// off in Settings (#62).

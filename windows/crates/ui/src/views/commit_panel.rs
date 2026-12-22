@@ -185,26 +185,22 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         }
         p.commit_message.draw_text(ui, ids::commit_message(), text_rect, &l("Commit message", "提交说明"), t.font(12.5), editing, &r);
         match outcome {
-            FieldOutcome::Submit => app.commit_current(false),
+            FieldOutcome::Submit => app.commit_as_usual(),
             FieldOutcome::Cancel => app.focus_list(),
             _ => {}
         }
     }
 
-    let title = if s.operation == Some(RepoOperation::Merge) {
-        l("Commit Merge", "提交合并")
-    } else if s.amend {
-        l("Amend Commit", "修改提交")
-    } else {
-        l("Commit", "提交")
-    };
+    let merging = s.operation == Some(RepoOperation::Merge);
+    let then_push = app.settings.commit_then_push;
+    let title = commit_title(merging, s.amend, then_push);
     let hint = "Ctrl+Enter";
     let font = t.font_w(12.0, Weight::Semibold);
     let hint_font = t.font_w(10.0, Weight::Medium);
     let spin = if committing { t.s(12.0) + t.s(6.0) } else { 0.0 };
     let tw = ui.text_width(&title, font).ceil();
     let hw = ui.text_width(hint, hint_font).ceil();
-    // Commit, and joined to it a ▾ with the other ways to commit (#68): Commit and Push.
+    // Commit, or Commit and Push, whichever was picked last (#121), and joined to it a ▾ with the other (#68).
     let chevron_w = t.s(20.0);
     let ai_w = if s.operation.is_none() { t.s(4.0) + t.s(26.0) } else { 0.0 };
     // In a narrow column or a big interface the button drops its shortcut before the AI button left of it would run
@@ -301,7 +297,14 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     ui.icon(Icon::ChevronDown, Rect::new(chevron.center().x - icon / 2.0, cy - icon / 2.0, icon, icon), t.on_accent);
     ui.tooltip(&more, &l("More ways to commit", "更多提交方式"));
     if more.clicked && s.can_commit {
-        app.open_menu_from(pill, vec![MenuItem::new(l("Commit and Push…", "提交并推送…"), |app| app.commit_current(true)).shortcut("Ctrl+Alt+K")]);
+        // The way the button is not set to, which it is from then on. A push has its dialog first unless Settings say to
+        // push at once (#62).
+        let mut name = commit_title(merging, s.amend, !then_push);
+        if !then_push && app.settings.confirm_commit_push {
+            name.push('…');
+        }
+        let item = MenuItem::new(name, move |app| app.commit_from_menu(!then_push));
+        app.open_menu_from(pill, vec![if then_push { item } else { item.shortcut("Ctrl+Alt+K") }]);
     }
     let mut bx = cb.x + t.s(11.0);
     if committing {
@@ -328,16 +331,22 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         crate::app::staging_actions::nothing_to_commit_hint(s.staging)
     } else if !has_message {
         l("Write a commit message first", "先写提交说明")
+    } else if s.amend && then_push {
+        l("Replace the last commit, then push (Ctrl+Enter)", "替换上一次提交，然后推送 (Ctrl+Enter)")
     } else if s.amend {
         l("Replace the last commit (Ctrl+Enter)", "替换上一次提交 (Ctrl+Enter)")
+    } else if s.staging && then_push {
+        l("Commit what is staged, then push (Ctrl+Enter)", "提交暂存区里的内容，然后推送 (Ctrl+Enter)")
     } else if s.staging {
         l("Commit what is staged (Ctrl+Enter)", "提交暂存区里的内容 (Ctrl+Enter)")
+    } else if then_push {
+        l("Commit the ticked files, then push (Ctrl+Enter)", "提交勾选的文件，然后推送 (Ctrl+Enter)")
     } else {
         l("Commit the ticked files (Ctrl+Enter)", "提交勾选的文件 (Ctrl+Enter)")
     };
     ui.tooltip(&r, &tip);
     if r.clicked && s.can_commit {
-        app.commit_current(false);
+        app.commit_as_usual();
     }
 
     // Beside the list, the line at its left sets its width, and it keeps the list a few hundred points.
@@ -360,6 +369,18 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         app.settings.save();
     }
     app.settings.commit_box_height = h;
+}
+
+/// What the button is called: it always says whether a push comes after the commit (#121).
+fn commit_title(merging: bool, amend: bool, then_push: bool) -> String {
+    match (merging, amend, then_push) {
+        (true, _, true) => l("Commit Merge and Push", "提交合并并推送"),
+        (true, _, false) => l("Commit Merge", "提交合并"),
+        (_, true, true) => l("Amend and Push", "修改并推送"),
+        (_, true, false) => l("Amend Commit", "修改提交"),
+        (_, _, true) => l("Commit and Push", "提交并推送"),
+        _ => l("Commit", "提交"),
+    }
 }
 
 /// The wand beside Commit: the AI command writes the message for what would be committed (#35). While it runs, a

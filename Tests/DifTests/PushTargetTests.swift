@@ -69,7 +69,7 @@ final class PushTargetTests: XCTestCase {
     }
 
     private func wait(_ what: String, _ condition: () -> Bool) async throws {
-        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<500 { if condition() { break }; try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(condition(), what)
     }
 
@@ -247,5 +247,42 @@ final class PushTargetTests: XCTestCase {
         store.answerDialogAlternate()
         XCTAssertEqual(project.logRange?.push, .init(local: "main", target: release))
         XCTAssertEqual(project.logRange?.exclude, "refs/remotes/origin/release")
+    }
+
+    /// The commit button does what was last picked in its menu (#121), and is named for it.
+    func testTheCommitButtonGoesOnWithTheWayLastPicked() async throws {
+        let origin = folder.appendingPathComponent("origin.git"), settings = store.settings
+        let before = (settings.commitThenPush, settings.confirmCommitPush)
+        defer { (settings.commitThenPush, settings.confirmCommitPush) = before; settings.save() }
+        (settings.commitThenPush, settings.confirmCommitPush) = (false, false)
+        func commit(_ subject: String, pushed: Bool, _ start: () -> Void) async throws {
+            try Data((subject + "\n").utf8).write(to: project.url.appendingPathComponent("a.txt"))
+            try await read()
+            project.commitMessage = subject
+            start()
+            try await wait(subject) { !project.isCommitting && project.commitMessage.isEmpty }
+            XCTAssertEqual(try git(project.url, "log", "-1", "--format=%s"), subject)
+            if pushed { try await wait("\(subject) pushed") { (try? git(origin, "log", "-1", "--format=%s", "main")) == subject && project.activity == nil } }
+        }
+        try await commit("Kept here", pushed: false) { store.commitAsUsual() }
+        try await commit("Sent", pushed: true) { store.commitFromMenu(thenPush: true) }
+        XCTAssertTrue(settings.commitThenPush)
+        try await commit("Sent as well", pushed: true) { store.commitAsUsual() }
+        try await commit("Kept again", pushed: false) { store.commitFromMenu(thenPush: false) }
+        XCTAssertFalse(settings.commitThenPush)
+        // The shortcut for the other way changes nothing for the button.
+        try await commit("Sent once", pushed: true) { store.commitCurrent(thenPush: true) }
+        try await commit("Kept as before", pushed: false) { store.commitAsUsual() }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(try git(origin, "log", "-1", "--format=%s", "main"), "Sent once")
+    }
+
+    func testTheCommitButtonSaysWhetherItPushes() {
+        for (merging, amend) in [(false, false), (false, true), (true, false)] {
+            let plain = CommitPanel.commitTitle(merging: merging, amend: amend, thenPush: false)
+            let pushing = CommitPanel.commitTitle(merging: merging, amend: amend, thenPush: true)
+            XCTAssertFalse(plain.contains("Push") || plain.contains("推送"), plain)
+            XCTAssertTrue(pushing.contains("Push") || pushing.contains("推送"), pushing)
+        }
     }
 }

@@ -56,7 +56,7 @@ final class ProjectOrderTests: XCTestCase {
     }
 
     private func settled(_ condition: () -> Bool, _ what: String) async throws {
-        for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<400 { if condition() { break }; try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(condition(), what)
     }
 

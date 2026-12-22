@@ -78,6 +78,18 @@ extension AppStore {
         setAmend(!project.amend, in: project)
     }
 
+    /// The commit button and ⌘↩ in the message: Commit, or Commit and Push where that was picked last (#121).
+    func commitAsUsual() {
+        commitCurrent(thenPush: settings.commitThenPush)
+    }
+
+    /// A way to commit picked in the button's menu, which is what the button does from then on (#121).
+    func commitFromMenu(thenPush: Bool) {
+        settings.commitThenPush = thenPush
+        settings.save()
+        commitCurrent(thenPush: thenPush)
+    }
+
     /// Commits the ticked files with the message typed below the list.
     /// - Parameter thenPush: Commit and Push: a commit that went through is pushed, after the push dialog unless that
     ///   is switched off in Settings (#62).

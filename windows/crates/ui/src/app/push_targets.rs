@@ -431,6 +431,37 @@ mod tests {
         }
     }
 
+    /// The commit button does what was last picked in its menu (#121), also after a restart.
+    #[test]
+    fn the_commit_button_goes_on_with_the_way_last_picked() {
+        fn commit_as(s: &mut Shop, subject: &str, pushed: bool, start: fn(&mut App)) {
+            std::fs::write(s.shop.join("a.txt"), format!("{subject}\n")).unwrap();
+            s.read();
+            s.app.projects[0].commit_message.set_text(subject);
+            start(&mut s.app);
+            s.wait(subject, |a| !a.projects[0].is_committing && a.projects[0].commit_message.text.is_empty());
+            assert_eq!(git(&s.shop, &["log", "-1", "--format=%s"]), subject);
+            if pushed {
+                let origin = s.root.join("origin.git");
+                s.wait("the push", |a| a.projects[0].activity.is_none() && git(&origin, &["log", "-1", "--format=%s", "main"]) == subject);
+            }
+        }
+        let mut s = shop();
+        s.app.settings.confirm_commit_push = false;
+        commit_as(&mut s, "Kept here", false, |a| a.commit_as_usual());
+        commit_as(&mut s, "Sent", true, |a| a.commit_from_menu(true));
+        assert!(Settings::load(&s.root.join("settings.ini")).commit_then_push);
+        commit_as(&mut s, "Sent as well", true, |a| a.commit_as_usual());
+        commit_as(&mut s, "Kept again", false, |a| a.commit_from_menu(false));
+        assert!(!Settings::load(&s.root.join("settings.ini")).commit_then_push);
+        // The shortcut for the other way changes nothing for the button.
+        commit_as(&mut s, "Sent once", true, |a| a.commit_current(true));
+        commit_as(&mut s, "Kept as before", false, |a| a.commit_as_usual());
+        std::thread::sleep(Duration::from_millis(300));
+        s.app.drain_events();
+        assert_eq!(git(&s.root.join("origin.git"), &["log", "-1", "--format=%s", "main"]), "Sent once");
+    }
+
     #[test]
     fn pushing_to_another_branch_leaves_the_one_it_follows() {
         let mut s = shop();

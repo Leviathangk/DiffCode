@@ -448,12 +448,12 @@ enum Withheld {
         return namesASecret(string(b, name)) ? name : nil
     }
 
-    /// A value without quotes, unless it is a reference, a switch or a small number.
+    /// A value without quotes, unless it is a reference, a switch, a permission or a small number.
     private static func bareValue(_ b: [UInt8], from start: Int, name: String) -> Range<Int>? {
         let end = run(b, start) { isGraphic($0) && !"\"'`,;&#)}]<\\".utf8.contains($0) }
         guard end - start >= 4, !"!|>([@".utf8.contains(b[start]) else { return nil }
         let value = string(b, start..<end)
-        if isPlaceholder(value) || ["true", "false", "null", "none"].contains(value.lowercased()) { return nil }
+        if isPlaceholder(value) || ["true", "false", "null", "none", "read", "write"].contains(value.lowercased()) { return nil }
         if end - start < 6, b[start..<end].allSatisfy(isDigit) { return nil }
         // The shell's own folder, and files that hold a secret.
         if value.hasPrefix("./") || value.hasPrefix("~/") || value.hasPrefix("/") && value.dropFirst().contains("/") && bareName(name).hasSuffix("pwd") {

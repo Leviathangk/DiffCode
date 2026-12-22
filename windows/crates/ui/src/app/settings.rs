@@ -502,6 +502,8 @@ pub struct Settings {
     pub use_staging_area: bool,
     /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
     pub confirm_commit_push: bool,
+    /// The commit button pushes after the commit, and says so (#121): the way last picked in its menu.
+    pub commit_then_push: bool,
     /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); None: git's own settings.
     pub network_proxy: Option<String>,
     /// The command new terminals in this computer's folders run, such as Git Bash (#92); None: the usual shell.
@@ -716,6 +718,7 @@ impl Default for Settings {
             show_ignored_files: false,
             use_staging_area: false,
             confirm_commit_push: true,
+            commit_then_push: false,
             network_proxy: None,
             terminal_shell: None,
             tree_open_app: None,
@@ -931,6 +934,7 @@ impl Settings {
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
+        s.commit_then_push = b("commitThenPush").unwrap_or(false);
         s.network_proxy = name("networkProxy");
         s.terminal_shell = name("terminalShell");
         s.tree_open_app = name("treeOpenApp").map(PathBuf::from);
@@ -1099,6 +1103,7 @@ impl Settings {
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
         put("confirmCommitPush", self.confirm_commit_push.to_string());
+        put("commitThenPush", self.commit_then_push.to_string());
         if let Some(p) = &self.network_proxy {
             put("networkProxy", p.clone());
         }

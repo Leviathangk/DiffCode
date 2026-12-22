@@ -71,7 +71,7 @@ final class WithheldTests: XCTestCase {
         for file in ["config/app.yml", "app.properties", "deploy.sh", "Dockerfile", ".npmrc", ".env.example"] {
             check(file, "DB_PASSWORD=«hunter22»")
             check(file, "api.token: «9f8e7d6c5b4a»")
-            for text in ["password: ${DB_PASSWORD}", "password: {{ .Values.password }}", "token: true", "PASSWORD=", "PWD=/home/me/work", "token_ttl: 3600"] {
+            for text in ["password: ${DB_PASSWORD}", "password: {{ .Values.password }}", "token: true", "id-token: write", "PASSWORD=", "PWD=/home/me/work", "token_ttl: 3600"] {
                 check(file, text)
             }
         }
