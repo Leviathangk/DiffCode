@@ -449,6 +449,8 @@ pub struct Settings {
     pub branch_favorites: HashMap<String, HashMap<String, bool>>,
     /// Each project's scripts in their order (#121), by the project's folder (`project_tree::key`).
     pub project_scripts: BTreeMap<String, Vec<ProjectScript>>,
+    /// The scripts every project has (#136), in their order.
+    pub global_scripts: Vec<ProjectScript>,
     /// The names the user gave projects in DiffCode (#127), by the project's folder (`project_tree::key`); the folders
     /// keep their own.
     pub project_names: BTreeMap<String, String>,
@@ -657,6 +659,7 @@ impl Default for Settings {
             log_details: LogDetails::All,
             branch_favorites: HashMap::new(),
             project_scripts: BTreeMap::new(),
+            global_scripts: Vec::new(),
             project_names: BTreeMap::new(),
             git_graph_maximized: false,
             git_graph_branches_width: None,
@@ -726,6 +729,10 @@ fn unescape_lines(text: &str) -> String {
     out
 }
 
+fn script_line(text: &str) -> Option<ProjectScript> {
+    text.split_once('\t').map(|(name, command)| ProjectScript::new(name, command))
+}
+
 fn encode_favorite_key(text: &str) -> String {
     text.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -778,9 +785,10 @@ impl Settings {
                     }
                 }
                 // One line a script: its name, a tab, its command.
+                "globalScript" => s.global_scripts.extend(script_line(v)),
                 _ if k.starts_with("script.") => {
-                    if let (Some(project), Some((name, command))) = (decode_favorite_key(&k[7..]), v.split_once('\t')) {
-                        s.project_scripts.entry(project).or_default().push(ProjectScript::new(name, command));
+                    if let (Some(project), Some(script)) = (decode_favorite_key(&k[7..]), script_line(v)) {
+                        s.project_scripts.entry(project).or_default().push(script);
                     }
                 }
                 _ if k.starts_with("projectName.") => {
@@ -1014,6 +1022,9 @@ impl Settings {
                 put(&format!("script.{}", encode_favorite_key(project)), format!("{}\t{}", script.name, script.command));
             }
         }
+        for script in &self.global_scripts {
+            put("globalScript", format!("{}\t{}", script.name, script.command));
+        }
         for (project, name) in &self.project_names {
             put(&format!("projectName.{}", encode_favorite_key(project)), name.clone());
         }
@@ -1112,6 +1123,18 @@ impl Settings {
         out
     }
 
+    /// The scripts every project has (#136) as the file has them now: another DiffCode window may have changed them since,
+    /// and saving a list made from the old ones would undo that.
+    pub fn read_global_scripts(&mut self) {
+        let Some(text) = self.file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) else { return };
+        let lines = text.trim_start_matches('\u{feff}').lines().filter_map(|line| line.split_once('='));
+        self.global_scripts = lines.filter(|(k, _)| k.trim() == "globalScript").filter_map(|(_, v)| script_line(v.trim())).collect();
+        let read = grouped(self.lines());
+        let mut written = self.written.0.borrow_mut();
+        written.retain(|(k, _)| k != "globalScript");
+        written.extend(read.into_iter().filter(|(k, _)| k == "globalScript"));
+    }
+
     /// Writes what changed since this program last read or wrote the file, over what the file holds now: several
     /// DiffCode windows share the file, and each keeps the others' changes. Keys this version does not know stay.
     pub fn save(&self) {
@@ -1194,6 +1217,35 @@ mod tests {
         let read = Settings::load(&file).project_scripts;
         assert_eq!(read.keys().collect::<Vec<_>>(), ["/w/blog"]);
         assert_eq!(script(" a\tb\n", " make\nall "), ProjectScript { name: "a b".into(), command: "make all".into() });
+    }
+
+    #[test]
+    fn the_scripts_of_every_project_are_kept_once_and_the_others_stay_with_their_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        // As written before there were scripts for every project: they are the project's still.
+        std::fs::write(&file, format!("script.{}=Dev\tnpm run dev\n", encode_favorite_key("/w/shop"))).unwrap();
+        let script = ProjectScript::new;
+        let mut s = Settings::load(&file);
+        assert_eq!((s.global_scripts.len(), &s.project_scripts["/w/shop"]), (0, &vec![script("Dev", "npm run dev")]));
+        s.global_scripts = vec![script("拉取", "git pull --rebase --autostash=1"), script("A", "a")];
+        s.save();
+        let mut other = Settings::load(&file);
+        assert_eq!((&other.global_scripts, &other.project_scripts), (&s.global_scripts, &s.project_scripts));
+        assert_eq!(std::fs::read_to_string(&file).unwrap().matches("globalScript=").count(), 2);
+
+        // Another window's change is read before this one's is made.
+        other.global_scripts.push(script("B", "b"));
+        other.save();
+        s.read_global_scripts();
+        assert_eq!(s.global_scripts, other.global_scripts);
+        s.global_scripts.remove(0);
+        s.save();
+        other.read_global_scripts();
+        assert_eq!(other.global_scripts.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        s.global_scripts.clear();
+        s.save();
+        assert!(Settings::load(&file).global_scripts.is_empty() && !Settings::load(&file).project_scripts.is_empty());
     }
 
     #[test]

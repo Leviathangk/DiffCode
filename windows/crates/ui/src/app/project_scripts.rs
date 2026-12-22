@@ -1,11 +1,12 @@
 //! Project scripts (#121): commands a project's right-click menu runs in a terminal ("Dev server", `npm run dev`), and ▶
-//! beside the first line of a script file. They are kept in DiffCode's own settings: nothing is written to the repository.
-//! They stay when the project leaves the list, for when it is added again.
+//! beside the first line of a script file. Some are one project's, others every project's (#136). They are kept in
+//! DiffCode's own settings: nothing is written to the repository. A project's own stay when it leaves the list, for when it
+//! is added again.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::dialog::{DialogItem, DialogItemAction, DialogRequest, DialogStyle};
+use super::dialog::{DialogChoice, DialogItem, DialogItemAction, DialogRequest, DialogStyle};
 use super::project::ProjectId;
 use super::{project_tree, App, MenuItem, Popup};
 use crate::core::lang::l;
@@ -28,6 +29,25 @@ impl ProjectScript {
     pub fn new(name: &str, command: &str) -> ProjectScript {
         let line = |text: &str| text.replace(['\r', '\n'], " ").trim().to_string();
         ProjectScript { name: line(&name.replace('\t', " ")), command: line(command) }
+    }
+}
+
+/// Which projects have a script (#136): all of them, or the one it was added in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptScope {
+    EveryProject,
+    ThisProject,
+}
+
+impl ScriptScope {
+    /// In the order they are asked for.
+    const ALL: [ScriptScope; 2] = [ScriptScope::EveryProject, ScriptScope::ThisProject];
+
+    fn title(self) -> String {
+        match self {
+            ScriptScope::EveryProject => l("All projects", "所有项目"),
+            ScriptScope::ThisProject => l("This project only", "仅此项目"),
+        }
     }
 }
 
@@ -224,38 +244,55 @@ impl App {
         Some(project.git_directory().and_then(main_repository).unwrap_or_else(|| project.url.clone()))
     }
 
+    /// What the project can run: its own scripts, then those of every project.
     pub fn scripts(&self, id: ProjectId) -> Vec<ProjectScript> {
-        let owner = self.scripts_owner(id);
-        owner.and_then(|owner| self.settings.project_scripts.get(&project_tree::key(&owner)).cloned()).unwrap_or_default()
+        let Some(owner) = self.scripts_owner(id) else { return Vec::new() };
+        [ScriptScope::ThisProject, ScriptScope::EveryProject].iter().flat_map(|scope| self.scripts_of(*scope, &owner)).cloned().collect()
     }
 
-    fn set_scripts(&mut self, scripts: Vec<ProjectScript>, owner: &Path) {
+    fn scripts_of(&self, scope: ScriptScope, owner: &Path) -> &[ProjectScript] {
+        match scope {
+            ScriptScope::EveryProject => &self.settings.global_scripts,
+            ScriptScope::ThisProject => self.settings.project_scripts.get(&project_tree::key(owner)).map_or(&[], |s| s.as_slice()),
+        }
+    }
+
+    fn set_scripts(&mut self, scripts: Vec<ProjectScript>, scope: ScriptScope, owner: &Path) {
         let key = project_tree::key(owner);
-        if scripts.is_empty() {
-            self.settings.project_scripts.remove(&key);
-        } else {
-            self.settings.project_scripts.insert(key, scripts);
+        match scope {
+            ScriptScope::EveryProject => self.settings.global_scripts = scripts,
+            ScriptScope::ThisProject if scripts.is_empty() => {
+                self.settings.project_scripts.remove(&key);
+            }
+            ScriptScope::ThisProject => {
+                self.settings.project_scripts.insert(key, scripts);
+            }
         }
         self.settings.save();
     }
 
     // MARK: Running
 
-    /// Run Script ▸ in a project's menu: its scripts and Edit Scripts…, in a menu of their own at the same place. With no
-    /// scripts yet, Edit Scripts… itself.
+    /// Run Script ▸ in a project's menu: its own scripts, those of every project and Edit Scripts…, in a menu of their own
+    /// at the same place. With no scripts yet, Edit Scripts… itself.
     pub fn run_script_item(&self, id: ProjectId, at: Point) -> Option<MenuItem> {
         if !self.can_run_scripts(id) {
             return None;
         }
         let edit = move || MenuItem::new(l("Edit Scripts…", "编辑脚本…"), move |app: &mut App| app.edit_scripts(id));
-        let scripts = self.scripts(id);
-        if scripts.is_empty() {
+        if self.scripts(id).is_empty() {
             return Some(edit());
         }
         let open = move |app: &mut App| {
-            let mut items: Vec<MenuItem> =
-                scripts.into_iter().map(|s| MenuItem::new(s.name.clone(), move |app: &mut App| app.run_script(&s, id))).collect();
-            items.push(MenuItem::separator());
+            let Some(owner) = app.scripts_owner(id) else { return };
+            let mut items: Vec<MenuItem> = Vec::new();
+            for scope in [ScriptScope::ThisProject, ScriptScope::EveryProject] {
+                let scripts = app.scripts_of(scope, &owner).to_vec();
+                if !scripts.is_empty() {
+                    items.extend(scripts.into_iter().map(|s| MenuItem::new(s.name.clone(), move |app: &mut App| app.run_script(&s, id))));
+                    items.push(MenuItem::separator());
+                }
+            }
             items.push(edit());
             app.open_menu(at, items);
         };
@@ -330,60 +367,72 @@ impl App {
         }
     }
 
-    /// Edit Scripts…: the project's scripts, each with buttons to run it, move it, edit it and delete it.
+    /// Edit Scripts…: the project's own scripts and those of every project (#136), each with buttons to run it, move it,
+    /// edit it and delete it.
     pub fn edit_scripts(&mut self, id: ProjectId) {
         let Some(owner) = self.scripts_owner(id).filter(|_| self.can_run_scripts(id)) else { return };
-        let scripts = self.scripts(id);
+        self.settings.read_global_scripts();
         let of = owner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut request = DialogRequest::new(DialogStyle::Info, Icon::Play, lf!("Scripts of “{of}”", "“{of}”的脚本"), l("Done", "完成"))
-            .notice()
-            .message(if scripts.is_empty() {
-                l(
-                    "None yet. Add a command you run often, such as a build or a dev server, and run it from the project's right-click menu. Scripts are kept in DiffCode's settings, not in the repository.",
-                    "还没有脚本。把常用的命令（编译、启动开发服务器……）加进来，就能从项目的右键菜单运行。脚本保存在 DiffCode 的设置里，不会写进仓库。",
-                )
-            } else {
-                l(
-                    "Each runs in a new terminal tab, in the project's folder. They are kept in DiffCode's settings, not in the repository.",
-                    "每个脚本在新的终端标签里运行，位置是项目的文件夹。脚本保存在 DiffCode 的设置里，不会写进仓库。",
-                )
-            });
+        let mut request = DialogRequest::new(DialogStyle::Info, Icon::Play, lf!("Scripts of “{of}”", "“{of}”的脚本"), l("Done", "完成")).notice();
         request.tag = Some(SCRIPTS_DIALOG_TAG);
         request.width = Some(580.0);
-        let last = scripts.len().saturating_sub(1);
         let button = |icon, help: String, enabled, destructive| DialogItemAction { icon, help, destructive, enabled };
-        request.items = scripts
-            .iter()
-            .enumerate()
-            .map(|(i, script)| DialogItem {
-                title: script.name.clone(),
-                detail: script.command.clone(),
-                icon: Some(Icon::WindowConsole),
-                actions: vec![
-                    button(Icon::Play, l("Run", "运行"), true, false),
-                    button(Icon::ArrowUp, l("Move Up", "上移"), i > 0, false),
-                    button(Icon::ArrowDown, l("Move Down", "下移"), i < last, false),
-                    button(Icon::Edit, l("Edit…", "编辑…"), true, false),
-                    button(Icon::SubtractCircle, l("Delete", "删除"), true, true),
-                ],
-                ..Default::default()
-            })
-            .collect();
+        // The list's lines: a heading over each kind there is, and which script each other line is.
+        let mut lines: Vec<Option<(ScriptScope, usize)>> = Vec::new();
+        for scope in [ScriptScope::ThisProject, ScriptScope::EveryProject] {
+            let scripts = self.scripts_of(scope, &owner);
+            if scripts.is_empty() {
+                continue;
+            }
+            let title = if scope == ScriptScope::EveryProject { scope.title() } else { lf!("“{of}” only", "仅“{of}”") };
+            lines.push(None);
+            request.items.push(DialogItem { title, is_header: true, ..Default::default() });
+            for (i, script) in scripts.iter().enumerate() {
+                lines.push(Some((scope, i)));
+                request.items.push(DialogItem {
+                    title: script.name.clone(),
+                    detail: script.command.clone(),
+                    icon: Some(Icon::WindowConsole),
+                    actions: vec![
+                        button(Icon::Play, l("Run", "运行"), true, false),
+                        button(Icon::ArrowUp, l("Move Up", "上移"), i > 0, false),
+                        button(Icon::ArrowDown, l("Move Down", "下移"), i + 1 < scripts.len(), false),
+                        button(Icon::Edit, l("Edit…", "编辑…"), true, false),
+                        button(Icon::SubtractCircle, l("Delete", "删除"), true, true),
+                    ],
+                    ..Default::default()
+                });
+            }
+        }
+        request.message = if lines.is_empty() {
+            l(
+                "None yet. Add a command you run often, such as a build or a dev server, and run it from the project's right-click menu. Scripts are kept in DiffCode's settings, not in the repository.",
+                "还没有脚本。把常用的命令（编译、启动开发服务器……）加进来，就能从项目的右键菜单运行。脚本保存在 DiffCode 的设置里，不会写进仓库。",
+            )
+        } else {
+            l(
+                "Each runs in a new terminal tab, in the folder of the project it is run for. They are kept in DiffCode's settings, not in the repository.",
+                "每个脚本在新的终端标签里运行，位置是所选项目的文件夹。脚本保存在 DiffCode 的设置里，不会写进仓库。",
+            )
+        };
         request.alternate_title = Some(l("Add Script…", "添加脚本…"));
         let of_owner = owner.clone();
         request.on_alternate = Some(Box::new(move |app: &mut App| app.ask_script(None, of_owner, id)));
-        self.ask(request.item_action(move |app, index, action| {
+        self.ask(request.item_action(move |app, line, action| {
+            let Some((scope, index)) = lines.get(line).copied().flatten() else { return };
+            let scripts = app.scripts_of(scope, &owner).to_vec();
+            let Some(script) = scripts.get(index) else { return };
             let mut changed = scripts.clone();
             match action {
-                0 => return app.run_script(&scripts[index], id),
+                0 => return app.run_script(script, id),
                 1 if index > 0 => changed.swap(index, index - 1),
-                2 if index < last => changed.swap(index, index + 1),
-                3 => return app.ask_script(Some(index), owner, id),
+                2 if index + 1 < scripts.len() => changed.swap(index, index + 1),
+                3 => return app.ask_script(Some((scope, index)), owner, id),
                 4 => {
                     let gone = changed.remove(index).name;
                     let back = owner.clone();
                     app.show_toast_action(lf!("Deleted the script {gone}", "已删除脚本 {gone}"), l("Undo", "撤销"), move |app| {
-                        app.set_scripts(scripts, &back);
+                        app.set_scripts(scripts, scope, &back);
                         if app.is_showing_scripts() {
                             app.edit_scripts(id);
                         }
@@ -391,16 +440,21 @@ impl App {
                 }
                 _ => {}
             }
-            app.set_scripts(changed, &owner);
+            app.set_scripts(changed, scope, &owner);
             app.edit_scripts(id);
         }));
     }
 
-    /// The name and the command of a new script, or of the one at `index`; the list comes back after it.
-    fn ask_script(&mut self, index: Option<usize>, owner: PathBuf, id: ProjectId) {
-        let scripts = self.settings.project_scripts.get(&project_tree::key(&owner)).cloned().unwrap_or_default();
-        let script = index.and_then(|i| scripts.get(i)).cloned();
-        let taken: Vec<String> = scripts.iter().enumerate().filter(|(i, _)| Some(*i) != index).map(|(_, s)| s.name.clone()).collect();
+    /// The name, the command and the projects of a new script, or of `edited`; the list comes back after it. A new one is
+    /// for all projects unless said otherwise (#136).
+    fn ask_script(&mut self, edited: Option<(ScriptScope, usize)>, owner: PathBuf, id: ProjectId) {
+        let script = edited.and_then(|(scope, i)| self.scripts_of(scope, &owner).get(i)).cloned();
+        // Both kinds are in one menu: a name stands for one script there.
+        let mut taken: Vec<String> = Vec::new();
+        for scope in ScriptScope::ALL {
+            let others = self.scripts_of(scope, &owner).iter().enumerate().filter(|(i, _)| edited != Some((scope, *i)));
+            taken.extend(others.map(|(_, s)| s.name.clone()));
+        }
         let is_new = script.is_none();
         let (name, command) = script.map(|s| (s.name, s.command)).unwrap_or_default();
         let (icon, title, confirm) = if is_new {
@@ -413,6 +467,7 @@ impl App {
         } else {
             l("The command is run as if typed in a terminal, in the project's folder.", "命令就像在终端里输入一样运行，位置是项目的文件夹。")
         };
+        let of = owner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut request = DialogRequest::new(DialogStyle::Info, icon, title, confirm)
             .message(message)
             .with_two_inputs(
@@ -423,15 +478,32 @@ impl App {
             )
             .answer(move |app, answer| {
                 let new = ProjectScript::new(&answer.text, &answer.second_text);
-                let mut changed = app.settings.project_scripts.get(&project_tree::key(&owner)).cloned().unwrap_or_default();
-                match index.and_then(|i| changed.get_mut(i)) {
-                    Some(script) => *script = new,
-                    None => changed.push(new),
+                let scope = ScriptScope::ALL.get(answer.choice).copied().unwrap_or(ScriptScope::EveryProject);
+                let mut changed = app.scripts_of(scope, &owner).to_vec();
+                match edited {
+                    Some((was, i)) if was == scope && i < changed.len() => changed[i] = new,
+                    _ => {
+                        // For other projects than it was: it leaves the ones it was with.
+                        if let Some((was, i)) = edited.filter(|(was, _)| *was != scope) {
+                            let mut left = app.scripts_of(was, &owner).to_vec();
+                            if i < left.len() {
+                                left.remove(i);
+                            }
+                            app.set_scripts(left, was, &owner);
+                        }
+                        changed.push(new);
+                    }
                 }
-                app.set_scripts(changed, &owner);
+                app.set_scripts(changed, scope, &owner);
                 app.edit_scripts(id);
             })
             .cancel(move |app| app.edit_scripts(id));
+        let detail = |scope| match scope {
+            ScriptScope::EveryProject => l("In the menu of every project", "出现在每个项目的菜单里"),
+            ScriptScope::ThisProject => lf!("In the menu of “{of}” and its worktrees", "只出现在“{of}”和它的 worktree 的菜单里"),
+        };
+        request.choices = ScriptScope::ALL.map(|scope| DialogChoice { title: scope.title(), detail: detail(scope), destructive: false }).into();
+        request.choice = edited.map_or(0, |(scope, _)| ScriptScope::ALL.iter().position(|s| *s == scope).unwrap_or(0));
         request.width = Some(520.0);
         self.ask(request);
     }
@@ -539,8 +611,12 @@ mod tests {
         let mut app = app(dir.path());
         app.projects[1].worktree_of = Some(1);
         let dev = ProjectScript::new("Dev", "npm run dev");
-        app.set_scripts(vec![dev.clone()], &dir.path().join("shop"));
-        assert_eq!((app.scripts(1), app.scripts(2), app.scripts(3)), (vec![dev.clone()], vec![dev], vec![]));
+        app.set_scripts(vec![dev.clone()], ScriptScope::ThisProject, &dir.path().join("shop"));
+        assert_eq!((app.scripts(1), app.scripts(2), app.scripts(3)), (vec![dev.clone()], vec![dev.clone()], vec![]));
+        // Those of every project come after its own (#136).
+        let pull = ProjectScript::new("Pull", "git pull");
+        app.set_scripts(vec![pull.clone()], ScriptScope::EveryProject, &dir.path().join("shop"));
+        assert_eq!((app.scripts(1), app.scripts(2), app.scripts(3)), (vec![dev.clone(), pull.clone()], vec![dev, pull.clone()], vec![pull]));
     }
 
     #[test]
@@ -552,6 +628,7 @@ mod tests {
             let dialog = app.dialog.as_mut().unwrap();
             dialog.input.as_mut().unwrap().field.text = name.into();
             dialog.second_input.as_mut().unwrap().field.text = command.into();
+            dialog.choice = 1; // This project only.
             app.answer_dialog(true);
         };
         app.edit_scripts(1);
@@ -569,25 +646,82 @@ mod tests {
         app.answer_dialog(false);
 
         let enabled = |app: &App, i: usize| app.dialog.as_ref().unwrap().items[i].actions.iter().map(|a| a.enabled).collect::<Vec<_>>();
-        assert_eq!((enabled(&app, 0), enabled(&app, 1)), (vec![true, false, true, true, true], vec![true, true, false, true, true]));
-        app.answer_dialog_item_action(0, 1);
-        assert!(app.is_showing_scripts(), "a dimmed button does nothing");
+        assert!(enabled(&app, 0).is_empty(), "the heading");
+        assert_eq!((enabled(&app, 1), enabled(&app, 2)), (vec![true, false, true, true, true], vec![true, true, false, true, true]));
         app.answer_dialog_item_action(1, 1);
+        assert!(app.is_showing_scripts(), "a dimmed button does nothing");
+        app.answer_dialog_item_action(2, 1);
         assert_eq!(names(&app), "Build,Dev");
-        app.answer_dialog_item_action(1, 3);
+        app.answer_dialog_item_action(2, 3);
+        assert_eq!(app.dialog.as_ref().unwrap().choice, 1, "as it is");
         fill(&mut app, "Dev server", "npm run dev");
         assert_eq!(names(&app), "Build,Dev server");
         // As another window, or the next launch, reads them.
         assert_eq!(Settings::load(&dir.path().join("settings.ini")).project_scripts, app.settings.project_scripts);
 
-        app.answer_dialog_item_action(0, 4);
+        app.answer_dialog_item_action(1, 4);
         assert_eq!(names(&app), "Dev server");
         let undo = app.toast.take().and_then(|t| t.action).unwrap();
         (undo.handler)(&mut app);
         assert_eq!(names(&app), "Build,Dev server");
-        assert_eq!(app.dialog.as_ref().unwrap().items.len(), 2, "the list follows");
+        assert_eq!(app.dialog.as_ref().unwrap().items.len(), 3, "the list follows");
         app.answer_dialog(true);
         assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn a_script_is_for_every_project_unless_said_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let shop = dir.path().join("shop");
+        app.set_scripts(vec![ProjectScript::new("Dev", "npm run dev")], ScriptScope::ThisProject, &shop);
+        let names = |app: &App, id| app.scripts(id).iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(",");
+        let fill = |app: &mut App, name: &str, command: &str, choice: Option<usize>| {
+            let dialog = app.dialog.as_mut().unwrap();
+            dialog.input.as_mut().unwrap().field.text = name.into();
+            dialog.second_input.as_mut().unwrap().field.text = command.into();
+            dialog.choice = choice.unwrap_or(dialog.choice);
+            app.answer_dialog(true);
+        };
+        app.edit_scripts(1);
+        app.answer_dialog_alternate();
+        fill(&mut app, "Pull", "git pull", None);
+        app.answer_dialog_alternate();
+        fill(&mut app, "Log", "git log -5", None);
+        assert_eq!((names(&app, 1), names(&app, 3)), ("Dev,Pull,Log".into(), "Pull,Log".into()));
+        let rows = |app: &App| app.dialog.as_ref().unwrap().items.iter().map(|i| (i.is_header, i.title.clone())).collect::<Vec<_>>();
+        let listed = rows(&app);
+        assert_eq!(listed.iter().map(|r| r.0).collect::<Vec<_>>(), [true, false, true, false, false]);
+        assert!(listed[0].1.contains("shop") && listed[3].1 == "Pull");
+        // A name stands for one script in the menu, whichever kind it is.
+        app.answer_dialog_alternate();
+        fill(&mut app, "Dev", "x", None);
+        assert!(!app.is_showing_scripts());
+        app.answer_dialog(false);
+
+        // Each kind has its own order.
+        app.answer_dialog_item_action(3, 1);
+        assert_eq!(names(&app, 3), "Pull,Log", "the first of its kind");
+        app.answer_dialog_item_action(4, 1);
+        assert_eq!((names(&app, 1), names(&app, 3)), ("Dev,Log,Pull".into(), "Log,Pull".into()));
+
+        // The project's own for all of them, and one of theirs for this project only.
+        app.answer_dialog_item_action(1, 3);
+        fill(&mut app, "Dev", "npm run dev", Some(0));
+        assert_eq!((names(&app, 1), names(&app, 3)), ("Log,Pull,Dev".into(), "Log,Pull,Dev".into()));
+        assert!(app.settings.project_scripts.is_empty());
+        app.answer_dialog_item_action(1, 3);
+        fill(&mut app, "Log here", "git log -5", Some(1));
+        assert_eq!((names(&app, 1), names(&app, 3)), ("Log here,Pull,Dev".into(), "Pull,Dev".into()));
+        let read = Settings::load(&dir.path().join("settings.ini"));
+        assert_eq!((read.global_scripts, read.project_scripts), (app.settings.global_scripts.clone(), app.settings.project_scripts.clone()));
+
+        // Undo brings one back to every project.
+        app.answer_dialog_item_action(3, 4);
+        assert_eq!(names(&app, 3), "Dev");
+        let undo = app.toast.take().and_then(|t| t.action).unwrap();
+        (undo.handler)(&mut app);
+        assert_eq!(names(&app, 3), "Pull,Dev");
     }
 
     #[test]
@@ -596,12 +730,21 @@ mod tests {
         let mut app = app(dir.path());
         let at = Point::new(40.0, 60.0);
         assert!(!app.run_script_item(1, at).unwrap().title.contains("Run"), "no scripts yet");
-        app.set_scripts(vec![ProjectScript::new("Dev", "npm run dev"), ProjectScript::new("Build", "make")], &dir.path().join("shop"));
-        let item = app.run_script_item(1, at).unwrap();
-        (item.action.unwrap())(&mut app);
-        let titles: Vec<String> = app.menu.as_ref().unwrap().items.iter().map(|i| i.title.clone()).collect();
-        assert_eq!(titles.len(), 4);
-        assert_eq!(titles[..2], ["Dev", "Build"]);
+        let shop = dir.path().join("shop");
+        app.set_scripts(vec![ProjectScript::new("Dev", "npm run dev"), ProjectScript::new("Build", "make")], ScriptScope::ThisProject, &shop);
+        let titles = |app: &mut App, id| -> Vec<String> {
+            let item = app.run_script_item(id, at).unwrap();
+            (item.action.unwrap())(app);
+            app.menu.as_ref().unwrap().items.iter().map(|i| i.title.clone()).collect()
+        };
+        let shown = titles(&mut app, 1);
+        assert_eq!(shown.len(), 4);
+        assert_eq!(shown[..2], ["Dev", "Build"]);
+        // Its own first, then every project's (#136), a line between.
+        app.set_scripts(vec![ProjectScript::new("Pull", "git pull")], ScriptScope::EveryProject, &shop);
+        let shown = titles(&mut app, 1);
+        assert_eq!(shown[..shown.len() - 1], ["Dev", "Build", "", "Pull", ""]);
+        assert_eq!(titles(&mut app, 3)[..2], ["Pull", ""]);
         app.projects.push(Project::new(9, "ssh://tester@example.com/E:/work/app".into()));
         assert!(app.run_script_item(9, at).is_none());
     }

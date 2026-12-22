@@ -850,19 +850,22 @@ enum ProjectSearchHighlight {
     }
 }
 
-/// Run Script ▸ in a project's right-click menu (#121): its scripts, and the window that edits them.
+/// Run Script ▸ in a project's right-click menu (#121): its own scripts, those of every project (#136), and the window
+/// that edits them.
 struct RunScriptMenu: View {
     let project: Project
     @Environment(AppStore.self) private var store
 
     var body: some View {
         if store.canRunScripts(in: project) {
-            let scripts = store.scripts(of: project)
             Menu(L("Run Script", "运行脚本")) {
-                ForEach(scripts, id: \.name) { script in
-                    Button(script.name) { store.runScript(script, in: project) }
+                ForEach([ScriptScope.thisProject, .everyProject], id: \.self) { scope in
+                    let scripts = store.scripts(scope, of: project)
+                    ForEach(Array(scripts.enumerated()), id: \.offset) { _, script in
+                        Button(script.name) { store.runScript(script, in: project) }
+                    }
+                    if !scripts.isEmpty { Divider() }
                 }
-                if !scripts.isEmpty { Divider() }
                 Button(L("Edit Scripts…", "编辑脚本…")) { store.editScripts(of: project) }
             }
         }

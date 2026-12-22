@@ -795,11 +795,14 @@ enum DebugHooks {
             guard let project = store.currentProject else { break }
             if argument.isEmpty { store.renameCurrentProject() } else { store.setDisplayName(argument == "-" ? "" : argument, of: project) }
         case "scripts":
-            // "scripts" opens the current project's scripts (#121); "scripts:Name=command" adds one, "scripts:run Name" runs
-            // it, "scripts:file" clicks ▶ beside the first line of the file on screen; "scriptstate" lists what there is.
+            // "scripts" opens the current project's scripts (#121); "scripts:Name=command" adds one ("scripts:*Name=command"
+            // for every project), "scripts:run Name" runs it, "scripts:add" asks for a new one, "scripts:file" clicks ▶ beside the first line of the file on screen; "scriptstate" lists what there is.
             guard let project = store.currentProject else { break }
             if argument.isEmpty {
                 store.editScripts(of: project)
+            } else if argument == "add" {
+                store.editScripts(of: project)
+                store.answerDialogAlternate()
             } else if argument == "file" {
                 guard let canvas = store.viewer.container?.canvas, let rect = canvas.runRect, let content = store.window?.contentView else { break }
                 let point = content.convert(CGPoint(x: rect.midX, y: rect.midY), from: canvas)
@@ -807,13 +810,19 @@ enum DebugHooks {
             } else if argument.hasPrefix("run ") {
                 store.scripts(of: project).first { $0.name == argument.dropFirst(4) }.map { store.runScript($0, in: project) }
             } else if let equals = argument.firstIndex(of: "=") {
-                let script = ProjectScript(name: String(argument[..<equals]), command: String(argument[argument.index(after: equals)...]))
-                store.settings.projectScripts[store.scriptsOwner(of: project), default: []].append(script)
+                let everyones = argument.hasPrefix("*")
+                let script = ProjectScript(name: String(argument[..<equals].dropFirst(everyones ? 1 : 0)),
+                                           command: String(argument[argument.index(after: equals)...]))
+                if everyones {
+                    store.settings.globalScripts.append(script)
+                } else {
+                    store.settings.projectScripts[store.scriptsOwner(of: project), default: []].append(script)
+                }
             }
         case "scriptstate":
             let owners = store.settings.projectScripts.map { "\($0.key): \($0.value.map { "\($0.name)=\($0.command)" })" }
             let run = store.viewer.container?.canvas.runRect.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-"
-            FileHandle.standardError.write(Data("scripts: \(owners) project=\(store.currentProject.map(store.scripts(of:))?.map(\.name) ?? []) ▶=\(run) file=\(store.viewer.request?.path ?? "-")\n".utf8))
+            FileHandle.standardError.write(Data("scripts: \(owners) every project: \(store.settings.globalScripts.map(\.name)) project=\(store.currentProject.map(store.scripts(of:))?.map(\.name) ?? []) ▶=\(run) file=\(store.viewer.request?.path ?? "-")\n".utf8))
         case "rowterminal":
             // "rowterminal:api": Open Terminal Here in the menu of the project or the folder group of that name (#121).
             if let project = store.projects.first(where: { $0.name == argument }) {

@@ -876,6 +876,8 @@ fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
 }
 
 pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {
+    // Another DiffCode window may have changed the scripts of every project (#136).
+    app.settings.read_global_scripts();
     let Some(p) = app.project(id) else { return };
     let url = p.url.clone();
     let (up, down) = (app.can_move_project(id, -1), app.can_move_project(id, 1));

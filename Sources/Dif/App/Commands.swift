@@ -502,12 +502,12 @@ extension AppStore {
         + editionCommands
     }
 
-    /// The current project's scripts (#121), for Find Action: not in the menu bar, nor given keys, as they come and go with
+    /// The scripts the current project runs (#121), for Find Action: not in the menu bar, nor given keys, as they come and go with
     /// the project.
     var scriptCommands: [AppCommand] {
         guard let project = currentProject, canRunScripts(in: project) else { return [] }
-        return scripts(of: project).map { script in
-            AppCommand(id: "script." + script.name, title: L("Run Script: \(script.name)", "运行脚本：\(script.name)"), symbol: "play",
+        return scripts(of: project).enumerated().map { index, script in
+            AppCommand(id: "script.\(index)." + script.name, title: L("Run Script: \(script.name)", "运行脚本：\(script.name)"), symbol: "play",
                        group: .terminal) { [weak self, weak project] in
                 if let self, let project { self.runScript(script, in: project) }
             }

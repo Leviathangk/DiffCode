@@ -124,13 +124,31 @@ final class ProjectScriptsTests: XCTestCase {
         XCTAssertEqual(Settings(defaults: defaults).projectScripts, settings.projectScripts)
     }
 
+    /// As saved before there were scripts for every project (#136): they are the project's still.
+    @MainActor func testTheScriptsOfEveryProjectAreKeptOnce() throws {
+        let name = "scripts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let dev = ProjectScript(name: "Dev server", command: "npm run dev")
+        defaults.set(["/code/shop": [dev.plist]], forKey: "projectScripts")
+        let settings = Settings(defaults: defaults)
+        XCTAssertEqual(settings.projectScripts, ["/code/shop": [dev]])
+        XCTAssertEqual(settings.globalScripts, [])
+        settings.globalScripts = [ProjectScript(name: "拉取", command: "git pull"), ProjectScript(name: "A", command: "a")]
+        settings.save()
+        let read = Settings(defaults: defaults)
+        XCTAssertEqual(read.globalScripts, settings.globalScripts)
+        XCTAssertEqual(read.projectScripts, ["/code/shop": [dev]])
+    }
+
     @MainActor func testAWorktreeHasItsRepositorysScripts() {
         let store = AppStore(single: SingleRepository(folder: folder, roots: [], inRepository: false))
         let shop = Project(url: folder.appendingPathComponent("shop")), feature = Project(url: folder.appendingPathComponent("elsewhere/feature"))
         feature.worktreeOf = shop.id
         store.projects = [shop, feature]
-        let before = store.settings.projectScripts
-        defer { store.settings.projectScripts = before }
+        let before = store.settings.projectScripts, everyones = store.settings.globalScripts
+        defer { (store.settings.projectScripts, store.settings.globalScripts) = (before, everyones) }
+        store.settings.globalScripts = []
         store.settings.projectScripts[shop.key] = [ProjectScript(name: "Test", command: "make test")]
         XCTAssertEqual(store.scripts(of: feature).map(\.name), ["Test"])
         XCTAssertEqual(store.scriptsOwner(of: feature), shop.key)
@@ -148,41 +166,99 @@ final class ProjectScriptsTests: XCTestCase {
         let store = AppStore(single: SingleRepository(folder: folder, roots: [], inRepository: false))
         let project = Project(url: folder.appendingPathComponent("shop"))
         store.projects = [project]
-        let before = store.settings.projectScripts
+        let before = store.settings.projectScripts, everyones = store.settings.globalScripts
         defer {
-            store.settings.projectScripts = before
+            (store.settings.projectScripts, store.settings.globalScripts) = (before, everyones)
             store.settings.save()
         }
+        store.settings.globalScripts = []
         let names = { store.scripts(of: project).map(\.name) }
         func add(_ name: String, _ command: String) throws {
             store.answerDialogAlternate()
-            try XCTUnwrap(store.dialog?.onAnswer)(.init(text: name, choice: 0, option: false, secondText: command))
+            try XCTUnwrap(store.dialog?.onAnswer)(.init(text: name, choice: ScriptScope.thisProject.rawValue, option: false, secondText: command))
         }
         store.editScripts(of: project)
         XCTAssertEqual(store.dialog?.items.count, 0)
         try add("Build", "make")
         try add("Dev", " npm run dev ")
         try add("Test", "make test")
-        XCTAssertEqual(store.dialog?.items.map(\.detail), ["make", "npm run dev", "make test"], "the list comes back")
+        XCTAssertEqual(store.dialog?.items.dropFirst().map(\.detail), ["make", "npm run dev", "make test"], "the list comes back, under a heading")
         XCTAssertNotNil(AppStore.scriptNameProblem("Dev ", taken: names()))
         XCTAssertNotNil(AppStore.scriptNameProblem(" ", taken: []))
         XCTAssertNil(AppStore.scriptNameProblem("Deploy", taken: names()))
 
-        store.answerDialogItemAction(item: 0, action: 1)
+        store.answerDialogItemAction(item: 1, action: 1)
         XCTAssertEqual(names(), ["Build", "Dev", "Test"], "the first one can't go up")
-        store.answerDialogItemAction(item: 2, action: 1)
+        store.answerDialogItemAction(item: 3, action: 1)
         XCTAssertEqual(names(), ["Build", "Test", "Dev"])
-        store.answerDialogItemAction(item: 0, action: 2)
+        store.answerDialogItemAction(item: 1, action: 2)
         XCTAssertEqual(names(), ["Test", "Build", "Dev"])
-        store.answerDialogItemAction(item: 1, action: 3)
-        try XCTUnwrap(store.dialog?.onAnswer)(.init(text: "Package", choice: 0, option: false, secondText: "make dist"))
+        store.answerDialogItemAction(item: 2, action: 3)
+        XCTAssertEqual(store.dialog?.choice, ScriptScope.thisProject.rawValue, "as it is")
+        try XCTUnwrap(store.dialog?.onAnswer)(.init(text: "Package", choice: ScriptScope.thisProject.rawValue, option: false, secondText: "make dist"))
         XCTAssertEqual(store.scripts(of: project)[1], ProjectScript(name: "Package", command: "make dist"))
         XCTAssertEqual(store.scriptCommands.map(\.id), [], "no project on screen")
         store.selectedProjectID = project.id
         XCTAssertEqual(store.scriptCommands.count, 3)
-        for _ in 0..<3 { store.answerDialogItemAction(item: 0, action: 4) }
+        for _ in 0..<3 { store.answerDialogItemAction(item: 1, action: 4) }
         XCTAssertEqual(names(), [])
         XCTAssertNil(store.settings.projectScripts[project.key])
+    }
+
+    /// All projects or this one only (#136): new ones are for all, and each kind has its own order.
+    @MainActor func testAScriptIsForEveryProjectUnlessSaidOtherwise() throws {
+        let store = AppStore(single: SingleRepository(folder: folder, roots: [], inRepository: false))
+        let shop = Project(url: folder.appendingPathComponent("shop")), blog = Project(url: folder.appendingPathComponent("blog"))
+        store.projects = [shop, blog]
+        let before = store.settings.projectScripts, everyones = store.settings.globalScripts
+        defer {
+            (store.settings.projectScripts, store.settings.globalScripts) = (before, everyones)
+            store.settings.save()
+        }
+        store.settings.globalScripts = []
+        store.settings.projectScripts[shop.key] = [ProjectScript(name: "Dev", command: "npm run dev")]
+        let names = { (project: Project) in store.scripts(of: project).map(\.name) }
+        func answer(_ name: String, _ command: String, _ scope: ScriptScope? = nil) throws {
+            let dialog = try XCTUnwrap(store.dialog)
+            try XCTUnwrap(dialog.onAnswer)(.init(text: name, choice: scope?.rawValue ?? dialog.choice, option: false, secondText: command))
+        }
+        store.editScripts(of: shop)
+        for (name, command) in [("Pull", "git pull"), ("Log", "git log -5")] {
+            store.answerDialogAlternate()
+            XCTAssertEqual(store.dialog?.choices.map(\.title), ScriptScope.allCases.map(\.title))
+            try answer(name, command)
+        }
+        XCTAssertEqual(names(shop), ["Dev", "Pull", "Log"], "its own first")
+        XCTAssertEqual(names(blog), ["Pull", "Log"])
+        XCTAssertEqual(store.dialog?.items.map(\.isHeader), [true, false, true, false, false])
+        store.answerDialogAlternate()
+        XCTAssertNotNil(store.dialog?.input?.problem("Dev"), "one name for one script in the menu, whichever kind it is")
+        XCTAssertNotNil(store.dialog?.input?.problem("Pull"))
+        store.answerDialog(confirmed: false)
+
+        store.answerDialogItemAction(item: 3, action: 1)
+        XCTAssertEqual(names(blog), ["Pull", "Log"], "the first of its kind")
+        store.answerDialogItemAction(item: 4, action: 1)
+        XCTAssertEqual(names(shop), ["Dev", "Log", "Pull"])
+
+        // The project's own for all of them, and one of theirs for this project only.
+        store.answerDialogItemAction(item: 1, action: 3)
+        try answer("Dev", "npm run dev", .everyProject)
+        XCTAssertEqual(names(blog), ["Log", "Pull", "Dev"])
+        XCTAssertNil(store.settings.projectScripts[shop.key])
+        store.answerDialogItemAction(item: 1, action: 3)
+        try answer("Log here", "git log -5", .thisProject)
+        XCTAssertEqual(names(shop), ["Log here", "Pull", "Dev"])
+        XCTAssertEqual(names(blog), ["Pull", "Dev"])
+
+        store.answerDialogItemAction(item: 3, action: 4)
+        XCTAssertEqual(names(blog), ["Dev"])
+        try XCTUnwrap(store.toastAction).handler()
+        XCTAssertEqual(names(blog), ["Pull", "Dev"], "undone for every project")
+        store.selectedProjectID = shop.id
+        XCTAssertEqual(store.scriptCommands.count, 3)
+        XCTAssertEqual(Set(store.scriptCommands.map(\.id)).count, 3)
+        XCTAssertFalse(store.canRunScripts(in: Project(url: URL(projectKey: "ssh://tester@example.com/E:/work/app"))))
     }
 
     // MARK: ▶
