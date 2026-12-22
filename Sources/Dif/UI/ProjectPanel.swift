@@ -201,7 +201,7 @@ struct ChangesList: View {
     /// A row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
     private func inclusion(_ row: ChangeRow, _ listing: ChangeListing) -> Inclusion {
         if let file = row.file { return project.inclusion(file) }
-        return listing.files[0].inclusion(of: row.id, in: project.changes, file: project.inclusion)
+        return listing.files[0].inclusion(of: row.id, file: project.inclusion)
     }
 
     private func toggleInclusion(_ row: ChangeRow) {

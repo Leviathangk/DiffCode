@@ -140,7 +140,7 @@ extension AppStore {
               listing.files.indices.contains(index) else { return .off }
         let project = members[index]
         if let file = row.file { return project.inclusion(file) }
-        return listing.files[index].inclusion(of: own, in: project.changes, file: project.inclusion)
+        return listing.files[index].inclusion(of: own, file: project.inclusion)
     }
 
     /// A click on a group in the sidebar: the changes of all its repositories in the list column.

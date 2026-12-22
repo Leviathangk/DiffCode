@@ -27,12 +27,12 @@ final class ChangeListingTests: XCTestCase {
                     let files = FilesByPlace(changes: changes, filter: filter, split: split)
                     let shown = GroupChangeTree.visible(changes, filter: filter)
                     for row in rows where row.file == nil {
-                        let found = files.files(under: row.id, in: changes).map { ChangeRow.fileID(changes[Int($0)]) }.sorted()
+                        let found = files.files(under: row.id).map { ChangeRow.fileID($0) }.sorted()
                         let wanted = ChangeTree.files(for: [row.id], in: shown).map { ChangeRow.fileID($0) }.sorted()
                         XCTAssertEqual(found, wanted, "\(row.id) with \(filter)", line: line)
                         XCTAssertFalse(found.isEmpty, line: line)
                     }
-                    XCTAssertEqual(files.files(under: nil, in: changes).count, shown.count, line: line)
+                    XCTAssertEqual(files.files(under: nil).count, shown.count, line: line)
                 }
             }
         }
@@ -48,7 +48,7 @@ final class ChangeListingTests: XCTestCase {
         let changes = [change("a/1", .modified), change("a/2", .modified), change("b/1", .modified)]
         let files = FilesByPlace(changes: changes, filter: "", split: true)
         func tick(_ row: String?, on: Set<String>, mixed: Set<String> = []) -> Inclusion {
-            files.inclusion(of: row, in: changes) { on.contains($0.path) ? .on : mixed.contains($0.path) ? .mixed : .off }
+            files.inclusion(of: row) { on.contains($0.path) ? .on : mixed.contains($0.path) ? .mixed : .off }
         }
         XCTAssertEqual(tick("d:changes:a", on: ["a/1", "a/2"]), .on)
         XCTAssertEqual(tick("d:changes:a", on: ["a/1"]), .mixed)

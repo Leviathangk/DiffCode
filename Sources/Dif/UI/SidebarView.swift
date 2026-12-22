@@ -158,7 +158,10 @@ struct SidebarView: View {
             if case .project(let row) = line { return row.hasChildren || row.depth > 0 }
             return true
         }
-        let paths = store.projects.map(\.key)
+        // What the lines' places are in, held for the rows: SwiftUI can draw a row once more as its list goes away, when the
+        // store has fewer projects than that already (#159).
+        let (everyProject, everyGroup) = (store.projects, store.projectGroups)
+        let paths = everyProject.map(\.key)
         // SwiftUI builds menus as rows come into view, so share these bounds across every row, even during a search.
         let siblings = store.projectSiblingGroups
         let firstSiblings = Set(siblings.compactMap(\.first))
@@ -189,22 +192,22 @@ struct SidebarView: View {
                             switch item.line {
                             case .group(let index, let members):
                                 // While searching it folds for the search only (#132); it is there for the projects found in it.
-                                GroupRow(folder: store.projectGroups[index], members: members, query: query,
+                                GroupRow(folder: everyGroup[index], members: members, query: query,
                                          focusesList: tab == nil, shown: shown, picked: picked)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
                                     .id(item.id)
                             case .project(let row):
-                                let project = store.projects[row.index]
-                                let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
+                                let project = everyProject[row.index]
+                                let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: everyGroup) : nil
                                 // While searching the arrows fold for the search only (#132); a project shown only because
                                 // one found is inside it is dimmed, and what was found is marked in the names.
                                 ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
                                            depth: row.depth, hasChildren: row.hasChildren, nested: nested, query: query,
                                            focusesList: tab == nil,
-                                           parent: row.parent.map { store.projects[$0] },
-                                           groupFolder: group.map { store.projectGroups[$0] },
+                                           parent: row.parent.map { everyProject[$0] },
+                                           groupFolder: group.map { everyGroup[$0] },
                                            canMoveUp: store.ordersProjectsByHand && !firstSiblings.contains(row.index),
                                            canMoveDown: store.ordersProjectsByHand && !lastSiblings.contains(row.index),
                                            shown: shown, picked: picked)

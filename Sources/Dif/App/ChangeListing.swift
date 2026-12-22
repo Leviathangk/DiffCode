@@ -57,7 +57,9 @@ final class Kept<Key: Equatable, Value> {
 /// The files a list shows, by group and then by path, so that those under a folder are next to each other and found
 /// without going through all of them.
 struct FilesByPlace {
-    /// Places in the list of changes this was made from.
+    /// The list of changes this was made from, which the places are in. Never the repository's own of the moment: SwiftUI
+    /// draws a row once more as its list goes away, when a commit has already taken the files out of that one (#159).
+    private let changes: [FileChange]
     private let order: [Int32]
     private let split: Bool
 
@@ -70,6 +72,7 @@ struct FilesByPlace {
             let (first, second) = (split ? Self.rank(a) : 0, split ? Self.rank(b) : 0)
             return first == second ? Self.compare(a.path, b.path) < 0 : first < second
         }
+        self.changes = changes
         self.order = order
         self.split = split
     }
@@ -107,9 +110,12 @@ struct FilesByPlace {
         return low
     }
 
-    /// The files under a folder's or a group's row, or all of them for nil (a repository's header), as places in
-    /// `changes`.
-    func files(under row: String?, in changes: [FileChange]) -> ArraySlice<Int32> {
+    /// The files under a folder's or a group's row, or all of them for nil (a repository's header).
+    func files(under row: String?) -> some Collection<FileChange> {
+        places(under: row).lazy.map { changes[Int($0)] }
+    }
+
+    private func places(under row: String?) -> ArraySlice<Int32> {
         guard let row else { return order[...] }
         func within(_ group: String) -> Range<Int> {
             guard split else { return order.indices }
@@ -126,9 +132,9 @@ struct FilesByPlace {
     }
 
     /// A folder's or a group's tick: whether all, some or none of the files under it go in.
-    func inclusion(of row: String?, in changes: [FileChange], file: (FileChange) -> Inclusion) -> Inclusion {
-        let files = files(under: row, in: changes)
-        guard let first = files.first.map({ file(changes[Int($0)]) }) else { return .off }
-        return files.allSatisfy { file(changes[Int($0)]) == first } ? first : .mixed
+    func inclusion(of row: String?, file: (FileChange) -> Inclusion) -> Inclusion {
+        let files = files(under: row)
+        guard let first = files.first.map(file) else { return .off }
+        return files.allSatisfy { file($0) == first } ? first : .mixed
     }
 }
