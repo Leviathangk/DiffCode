@@ -709,7 +709,12 @@ pub fn same_dir(a: &Path, b: &Path) -> bool {
 ///
 /// A distro's shell (`wsl.exe`) never counts as busy: under it are only WSL's own processes (a second `wsl.exe`, then
 /// `wslhost.exe`), and what runs inside the distro is no Windows process at all.
-pub fn foreground_among(processes: &[(u32, u32, String)], shell: u32) -> Option<String> {
+///
+/// Git Bash is two processes: `bin\bash.exe` only starts the shell, `usr\bin\bash.exe`, and waits for it.
+///
+/// `born` tells when a process started, where a process keeps the id of a parent that has gone and another process may go
+/// by that id since: what is older than its parent is no child of it.
+pub fn foreground_among(processes: &[(u32, u32, String)], shell: u32, born: &dyn Fn(u32) -> Option<u64>) -> Option<String> {
     let is_wsl = processes.iter().any(|(pid, _, name)| *pid == shell && name.eq_ignore_ascii_case("wsl.exe"));
     if is_wsl {
         return None;
@@ -727,7 +732,7 @@ pub fn foreground_among(processes: &[(u32, u32, String)], shell: u32) -> Option<
         depth += 1;
         let mut next = Vec::new();
         for (i, (pid, parent, name)) in processes.iter().enumerate() {
-            if level.contains(parent) && !host(name) && seen.insert(*pid) {
+            if level.contains(parent) && !host(name) && is_child(*pid, *parent) && seen.insert(*pid) {
                 next.push(*pid);
                 if best.is_none_or(|(d, j)| depth > d || (depth == d && i > j)) {
                     best = Some((depth, i));
@@ -771,6 +776,16 @@ pub fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
         }
         out.extend_from_slice(bytes);
         out
+    };
+    let is_child = |pid: u32, parent: u32| match (born(pid), born(parent)) {
+        (Some(child), Some(parent)) => child >= parent,
+        _ => true,
+    };
+    let bash = |pid: u32| processes.iter().any(|(p, _, name)| *p == pid && (name.eq_ignore_ascii_case("bash.exe") || name.eq_ignore_ascii_case("sh.exe")));
+    let mut below = processes.iter().filter(|(pid, parent, name)| *parent == shell && !host(name) && is_child(*pid, shell)).map(|(pid, ..)| *pid);
+    let shell = match (below.next(), below.next()) {
+        (Some(only), None) if bash(shell) && bash(only) => only,
+        _ => shell,
     };
     Some(match key {
         Key::Up => cursor('A'),
@@ -1079,6 +1094,7 @@ mod tests {
         assert_eq!(process_name(r"C:\Program Files\PowerShell\7\pwsh.exe"), "pwsh");
         assert_eq!(process_name("-zsh"), "zsh");
     }
+        let foreground_among = |list: &[(u32, u32, String)], shell| super::foreground_among(list, shell, &|_| None);
 
     #[test]
     fn mouse_reports() {
@@ -1091,6 +1107,18 @@ mod tests {
     #[test]
     fn palette_cube() {
         let p = Palette::of(&crate::theme_file::standard().dark);
+        // Git Bash at its prompt, with a program of Windows', and with a script.
+        let mut list = vec![p(10, 1, "bash.exe"), p(20, 10, "bash.exe"), p(30, 20, "bash.exe"), p(40, 30, "PING.EXE")];
+        assert_eq!(foreground_among(&list[..2], 10), None);
+        assert_eq!(foreground_among(&list, 10).as_deref(), Some("PING"));
+        assert_eq!(foreground_among(&list[..3], 10).as_deref(), Some("bash"));
+        list[0].2 = "pwsh.exe".into();
+        assert_eq!(foreground_among(&list[..2], 10).as_deref(), Some("bash"), "bash run from PowerShell");
+        // Its parent has gone, and the shell has that id now: older than the shell, it is no child of it.
+        let list = vec![p(10, 1, "pwsh.exe"), p(20, 10, "browser.exe"), p(30, 20, "browser.exe"), p(40, 10, "node.exe")];
+        let born = |pid: u32| Some(if pid == 20 || pid == 30 { 5 } else { u64::from(pid) });
+        assert_eq!(super::foreground_among(&list, 10, &born).as_deref(), Some("node"));
+        assert_eq!(super::foreground_among(&list[..3], 10, &born), None);
         assert_eq!(p.indexed(16), 0x000000);
         assert_eq!(p.indexed(231), 0xFFFFFF);
         assert_eq!(p.indexed(232), 0x080808);

@@ -1843,6 +1843,18 @@ fn wsl_distros() -> Vec<String> {
     found.into_iter().map(|(_, name)| name).collect()
 }
 
+/// When the process started, in Windows' own count; None when it has gone or won't say.
+fn process_started(pid: u32) -> Option<u64> {
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let [mut started, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+        let known = GetProcessTimes(process, &mut started, &mut ended, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(process);
+        known.then_some(u64::from(started.dwHighDateTime) << 32 | u64::from(started.dwLowDateTime))
+    }
+}
+
 impl Platform for WinPlatform {
     fn clipboard(&mut self) -> &mut dyn Clipboard {
         &mut self.clipboard
@@ -1965,7 +1977,7 @@ impl Platform for WinPlatform {
             }
             let _ = CloseHandle(snap);
         }
-        diffcode_ui::terminal::foreground_among(&all, shell)
+        diffcode_ui::terminal::foreground_among(&all, shell, &process_started)
     }
 
     fn drag_files(&mut self, paths: Vec<PathBuf>) {
@@ -2049,6 +2061,7 @@ impl Platform for WinPlatform {
 
 #[cfg(test)]
 mod tests {
+    use super::process_started;
     use diffcode_ui::app::update::{parse_release, LATEST};
     use diffcode_ui::paint::{Backend, Font};
 
@@ -2066,6 +2079,17 @@ mod tests {
 
     fn png_side(png: &[u8]) -> (u32, u32) {
         (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()))
+    }
+
+    #[test]
+    fn a_process_starts_after_its_parent() {
+        let me = std::process::id();
+        let mut child = std::process::Command::new("cmd.exe").args(["/c", "ping -n 3 127.0.0.1 >nul"]).spawn().unwrap();
+        let (mine, its) = (process_started(me).unwrap(), process_started(child.id()).unwrap());
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(its > mine, "{its} {mine}");
+        assert_eq!(process_started(u32::MAX - 1), None);
     }
 
     #[test]

@@ -1073,7 +1073,8 @@ impl Platform for LinuxPlatform {
                 all.push((pid, parent, name));
             }
         }
-        diffcode_ui::terminal::foreground_among(&all, shell)
+        // A process whose parent has gone is given another here: the parents are the real ones.
+        diffcode_ui::terminal::foreground_among(&all, shell, &|_| None)
     }
 
     fn request_attention(&mut self) {
