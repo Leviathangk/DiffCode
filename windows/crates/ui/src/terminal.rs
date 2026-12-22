@@ -43,6 +43,11 @@ pub struct Listener {
 
 impl EventListener for Listener {
     fn send_event(&self, event: TermEvent) {
+        // Nothing is done about it, and it comes of our own scrolling too: a drag held past the terminal's edge scrolls
+        // in every frame, and a wake for each would bring the next frame at once, without end (#137).
+        if matches!(event, TermEvent::MouseCursorDirty) {
+            return;
+        }
         let _ = self.tx.send((self.id, event));
         if let Some(wake) = &self.waker {
             wake();
@@ -1186,6 +1191,34 @@ mod tests {
         s.feed("line\r\n".repeat(60).as_bytes());
         s.set_cursor_shape(CursorShape::Beam);
         assert!(s.term.lock().grid().history_size() > 30);
+    }
+
+    /// A drag held past the terminal's edge scrolls in every frame: a wake for each would bring the next at once, and
+    /// on Windows the button coming up would never have its turn (#137).
+    #[test]
+    fn scrolling_does_not_wake_the_window() {
+        let (tx, rx) = mpsc::channel();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        let waker: Waker = Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let s = Session::new(1, None, std::env::temp_dir(), tx, Some(waker));
+        s.feed("line\r\n".repeat(60).as_bytes());
+        let before = wakes.load(std::sync::atomic::Ordering::SeqCst);
+        while rx.try_recv().is_ok() {}
+        // Into the history, on past its top where nothing moves, and back.
+        for lines in [1, 1, 500, 1, 1, -1, -500, -1] {
+            s.scroll(lines);
+        }
+        assert_eq!(s.term.lock().grid().display_offset(), 0);
+        s.scroll(3);
+        assert_eq!(s.term.lock().grid().display_offset(), 3);
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert!(rx.try_recv().is_err());
+        // What the program does still wakes it.
+        s.feed(b"\x07");
+        assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), before + 1);
     }
 
     #[test]
