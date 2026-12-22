@@ -272,6 +272,14 @@ struct ChangesList: View {
         if !rollback.isEmpty || !delete.isEmpty { menu.addItem(.separator()) }
     }
 
+    /// "Create Patch…" and "Copy as Patch" (#141) for whatever the menu applies to.
+    private func addPatchItems(_ row: ChangeRow, to menu: NSMenu) {
+        let source = AppStore.PatchSource.changes(store.editTargets(for: row, in: project))
+        guard source.count > 0 else { return }
+        store.addPatchItems(to: menu, source, in: project)
+        menu.addItem(.separator())
+    }
+
     /// Built on the right-click (see `KeyboardList.menu`), rather than a SwiftUI menu kept on every row.
     private func rowMenu(_ row: ChangeRow) -> NSMenu {
         let menu = NSMenu()
@@ -305,6 +313,7 @@ struct ChangesList: View {
             menu.addItem(.separator())
             addEditItems(row, to: menu)
             addIgnoreItems(row, to: menu)
+            addPatchItems(row, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
             if !project.isRemote {
                 menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
@@ -315,6 +324,7 @@ struct ChangesList: View {
         } else {
             addEditItems(row, to: menu)
             addIgnoreItems(row, to: menu)
+            addPatchItems(row, to: menu)
             menu.addItem(ClosureMenuItem(row.isExpanded ? L("Collapse", "折叠") : L("Expand", "展开")) { toggle(row) })
             menu.addItem(ClosureMenuItem(L("Expand All", "全部展开")) { project.collapsed.removeAll() })
         }

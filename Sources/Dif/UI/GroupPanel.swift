@@ -153,6 +153,7 @@ struct GroupPanel: View {
             }
             menu.addItem(.separator())
             addEditItems(rollback: rollback, delete: delete, to: menu)
+            addPatchItems(targets, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
             if !project.isRemote {
                 menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
@@ -163,6 +164,7 @@ struct GroupPanel: View {
             return menu
         }
         addEditItems(rollback: rollback, delete: delete, to: menu)
+        addPatchItems(targets, to: menu)
         menu.addItem(ClosureMenuItem(row.isExpanded ? L("Collapse", "折叠") : L("Expand", "展开")) { store.toggleGroupRow(row) })
         menu.addItem(ClosureMenuItem(L("Expand All", "全部展开")) { store.expandAllInGroup(folder) })
         if case .repository = row.kind, let project = target {
@@ -175,6 +177,14 @@ struct GroupPanel: View {
             }
         }
         return menu
+    }
+
+    /// "Create Patch…" and "Copy as Patch" (#141): a patch is of one repository.
+    private func addPatchItems(_ targets: [(project: Project, files: [FileChange])], to menu: NSMenu) {
+        let parts = targets.filter { $0.files.contains(where: PatchFile.takes) }
+        guard parts.count == 1 else { return }
+        store.addPatchItems(to: menu, .changes(parts[0].files), in: parts[0].project)
+        menu.addItem(.separator())
     }
 
     private func addEditItems(rollback: [(Project, [FileChange])], delete: [(Project, [FileChange])], to menu: NSMenu) {

@@ -200,11 +200,11 @@ pub fn pending_diff(whole: &[FileChange], partial: &[PartialFile], amend: bool, 
 }
 
 /// An index of DiffCode's own, in a folder that goes when this does, holding what a commit would have.
-struct StagedIndex {
+pub(crate) struct StagedIndex {
     scratch: Scratch,
     index_arg: String,
     /// The branch has no commit yet: the index was started empty.
-    unborn: bool,
+    pub(crate) unborn: bool,
     /// Every path put in, the old path of a rename too.
     paths: Vec<String>,
 }
@@ -215,7 +215,7 @@ impl StagedIndex {
     }
 
     /// Git, pointed at this index.
-    fn cmd(&self, root: &Path, args: Vec<String>) -> git::Cmd {
+    pub(crate) fn cmd(&self, root: &Path, args: Vec<String>) -> git::Cmd {
         git::cmd(root, args).env("GIT_INDEX_FILE", self.index_arg.clone())
     }
 }
@@ -223,7 +223,7 @@ impl StagedIndex {
 /// Puts together, in an index started from HEAD, `whole` as they are on disk and `partial` without the lines left out
 /// of them. Fails, changing nothing, if a partial file's picked lines cannot be found in it again, or it is a kind of
 /// file that can only be committed whole.
-fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<StagedIndex> {
+pub(crate) fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) -> Result<StagedIndex> {
     // Every partial file's content first: if one cannot be worked out, nothing is done.
     let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for file in partial {

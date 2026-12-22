@@ -26,6 +26,7 @@ pub mod keymap;
 pub mod launch;
 pub mod layout_actions;
 pub mod partial;
+pub mod patch_actions;
 pub mod project;
 pub mod project_names;
 pub mod project_folding;

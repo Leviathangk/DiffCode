@@ -7,6 +7,7 @@ use super::commit_panel;
 use super::components::{self, ListView, ViewState};
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
+use crate::app::patch_actions::PatchSource;
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
 use crate::app::settings::{AuthorAvatars, LogDetails};
 use crate::app::{ids, App, MenuItem, PlatformRequest};
@@ -722,6 +723,15 @@ fn add_ignore_items(app: &App, id: ProjectId, row: &ChangeRow, items: &mut Vec<M
     }
 }
 
+/// "Create Patch…" and "Copy as Patch" (#141) for whatever the menu applies to.
+pub(super) fn add_patch_items(app: &App, id: ProjectId, changes: Vec<FileChange>, items: &mut Vec<MenuItem>) {
+    let source = PatchSource::Changes(changes);
+    if source.count() > 0 {
+        items.extend(app.patch_items(source, id));
+        items.push(MenuItem::separator());
+    }
+}
+
 pub(super) fn reveal_items(app: &App, id: ProjectId, path: &str, items: &mut Vec<MenuItem>) {
     let Some(p) = app.project(id) else { return };
     let full = crate::core::diff::join_repo_path(&p.url, path);
@@ -777,10 +787,12 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
         add_edit_items(app, id, row, &mut edits);
         items.extend(edits);
         add_ignore_items(app, id, row, &mut items);
+        add_patch_items(app, id, app.edit_targets(&row.id, id), &mut items);
         reveal_items(app, id, &file.path, &mut items);
     } else {
         add_edit_items(app, id, row, &mut items);
         add_ignore_items(app, id, row, &mut items);
+        add_patch_items(app, id, app.edit_targets(&row.id, id), &mut items);
         let r = row.clone();
         items.push(MenuItem::new(if row.expanded { l("Collapse", "折叠") } else { l("Expand", "展开") }, move |app| {
             if let Some(p) = app.project_mut(id) {

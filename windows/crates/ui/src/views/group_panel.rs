@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::components::{self, ListView, ViewState};
-use super::project_panel::{draw_change_row, hover_tip, reveal_items, tab_button, RowClicks};
+use super::project_panel::{add_patch_items, draw_change_row, hover_tip, reveal_items, tab_button, RowClicks};
 use crate::app::change_tree::{ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::group_changes::split;
@@ -242,11 +242,13 @@ fn row_menu(app: &mut App, folder: &Path, row: &ChangeRow) -> Vec<MenuItem> {
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
         items.push(MenuItem::separator());
-        add_edit_items(targets, &mut items);
+        add_edit_items(targets.clone(), &mut items);
+        add_group_patch_items(app, targets, &mut items);
         reveal_items(app, id, &file.path, &mut items);
         return items;
     }
-    add_edit_items(targets, &mut items);
+    add_edit_items(targets.clone(), &mut items);
+    add_group_patch_items(app, targets, &mut items);
     let r = row.clone();
     items.push(MenuItem::new(if row.expanded { l("Collapse", "折叠") } else { l("Expand", "展开") }, move |app| app.toggle_group_row(&r)));
     let f = folder.to_path_buf();
@@ -259,6 +261,14 @@ fn row_menu(app: &mut App, folder: &Path, row: &ChangeRow) -> Vec<MenuItem> {
         }
     }
     items
+}
+
+/// "Create Patch…" and "Copy as Patch" (#141): a patch is of one repository.
+fn add_group_patch_items(app: &App, targets: Vec<(ProjectId, Vec<FileChange>)>, items: &mut Vec<MenuItem>) {
+    let mut parts = targets.into_iter().filter(|(_, files)| files.iter().any(crate::core::patches::takes));
+    if let (Some((id, files)), None) = (parts.next(), parts.next()) {
+        add_patch_items(app, id, files, items);
+    }
 }
 
 /// "Rollback…" and "Delete…" for whatever the menu applies to, in each repository.

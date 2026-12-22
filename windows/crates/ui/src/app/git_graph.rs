@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::change_tree::ChangeRow;
+use super::patch_actions::PatchSource;
 use super::project::{ProjectId, ProjectTab};
 use super::settings::{BranchDoubleClick, BranchFolds};
 use super::{App, MenuItem, Popup};
@@ -876,8 +877,9 @@ impl App {
         // While searching, the branch's commits are told apart by the ones on screen joined up through those left out;
         // what the menu acts on keeps its own parents.
         let linked = self.git_graph.linked.clone().unwrap_or_else(|| list.clone());
-        self.add_history_edit_items(&mut items, &commit, commits, &linked, id);
+        self.add_history_edit_items(&mut items, &commit, commits.clone(), &linked, id);
         items.push(MenuItem::separator());
+        items.extend(self.patch_items(PatchSource::Commits(commits), id));
         {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(hash, short, id)));

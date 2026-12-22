@@ -520,9 +520,10 @@ final class GitGraphModel {
             let list = rows.map(\.commit)
             // While searching, the branch's commits are told apart by the ones on screen joined up through those left
             // out; what the menu acts on keeps its own parents.
-            store.addHistoryEditItems(to: menu, commit: row.commit, commits: store.menuCommits(row.commit, picked: selectedCommitIDs, in: list),
-                                      list: linked ?? list, project: project)
+            let picked = store.menuCommits(row.commit, picked: selectedCommitIDs, in: list)
+            store.addHistoryEditItems(to: menu, commit: row.commit, commits: picked, list: linked ?? list, project: project)
             menu.addItem(.separator())
+            store.addPatchItems(to: menu, .commits(picked), in: project)
             menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak store] in
                 store?.exportArchive(row.commit.hash, title: row.commit.shortHash, in: project)
             })

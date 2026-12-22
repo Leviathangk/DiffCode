@@ -26,6 +26,7 @@ pub mod working_tree;
 pub mod gitignore;
 pub mod untrack;
 pub mod commit;
+pub mod patches;
 pub mod staging;
 pub mod ai;
 pub mod history;

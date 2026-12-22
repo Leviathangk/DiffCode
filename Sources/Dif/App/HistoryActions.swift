@@ -378,9 +378,10 @@ extension AppStore {
             self?.checkoutRevision(commit.hash, title: commit.shortHash, in: project)
         })
         menu.addItem(.separator())
-        addHistoryEditItems(to: menu, commit: commit, commits: menuCommits(commit, picked: project.selectedCommitIDs, in: project.commits),
-                            list: project.commits, project: project)
+        let picked = menuCommits(commit, picked: project.selectedCommitIDs, in: project.commits)
+        addHistoryEditItems(to: menu, commit: commit, commits: picked, list: project.commits, project: project)
         menu.addItem(.separator())
+        addPatchItems(to: menu, .commits(picked), in: project)
         menu.addItem(ClosureMenuItem(L("Export Archive…", "导出压缩包…")) { [weak self] in
             self?.exportArchive(commit.hash, title: commit.shortHash, in: project)
         })

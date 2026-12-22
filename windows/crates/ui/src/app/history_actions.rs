@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use super::change_tree::{self, ChangeRow};
+use super::patch_actions::PatchSource;
 use super::project::{Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
 use super::{copy_path_items, App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
@@ -540,8 +541,9 @@ impl App {
         items.push(MenuItem::separator());
         let picked = self.menu_commits(commit, &p.selected_commit_ids, &p.commits);
         let list = p.commits.clone();
-        self.add_history_edit_items(&mut items, commit, picked, &list, id);
+        self.add_history_edit_items(&mut items, commit, picked.clone(), &list, id);
         items.push(MenuItem::separator());
+        items.extend(self.patch_items(PatchSource::Commits(picked), id));
         {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Export Archive…", "导出压缩包…"), move |app| app.export_archive(hash, short, id)));
