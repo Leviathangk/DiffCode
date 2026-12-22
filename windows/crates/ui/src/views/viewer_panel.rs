@@ -335,17 +335,19 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         if is_diff && !shows_code && fits(right, 2.0) {
             step_buttons(app, ui, &mut right);
         }
-        if is_diff && shows_code && fits(right, 3.0) {
+        if is_diff && shows_code && fits(right, 2.0) {
             divider(ui, &mut right);
             let ws = app.settings.ignore_whitespace;
             if icon_button(ui, Id::new("viewer-ws"), next(&mut right), Icon::TextWholeWord, &app.tip(l("Ignore Whitespace", "忽略空白差异"), "view.whitespace"), true, ws).clicked {
                 app.toggle_whitespace();
             }
-            let unified = app.settings.unified;
-            if icon_button(ui, Id::new("viewer-unified"), next(&mut right), Icon::SplitHorizontal, &app.tip(l("Unified", "合并视图"), "view.unified"), true, unified).clicked && !unified {
-                app.toggle_unified();
-            }
-            if icon_button(ui, Id::new("viewer-split"), next(&mut right), Icon::SplitVertical, &app.tip(l("Side-by-Side", "并排视图"), "view.unified"), true, !unified).clicked && unified {
+            // The view that shows; a click changes to the other (D#156).
+            let (icon, tip) = if app.settings.unified {
+                (Icon::SplitHorizontal, l("Unified · click for side by side", "合并视图 · 点击切换为并排"))
+            } else {
+                (Icon::SplitVertical, l("Side by side · click for unified", "并排视图 · 点击切换为合并"))
+            };
+            if icon_button(ui, Id::new("viewer-unified"), next(&mut right), icon, &app.tip(tip, "view.unified"), true, false).clicked {
                 app.toggle_unified();
             }
             if fits(right, 2.0) {

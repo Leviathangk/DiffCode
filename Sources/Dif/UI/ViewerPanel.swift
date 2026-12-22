@@ -289,11 +289,12 @@ private struct ViewerHeader: View {
                     IconButton(symbol: "arrow.down", help: store.tip(L("Next Difference", "下一处差异"), "nav.nextDiff")) { viewer.stepDifference(1) }
                     if shed < .toggles, showsCode {
                         Divider().frame(height: 14)
-                        IconButton(symbol: "rectangle.split.2x1", help: store.tip(L("Side-by-Side", "并排视图"), "view.unified"), isActive: !store.settings.unified) {
-                            if store.settings.unified { viewer.toggleUnified() }
-                        }
-                        IconButton(symbol: "rectangle.grid.1x2", help: store.tip(L("Unified", "合并视图"), "view.unified"), isActive: store.settings.unified) {
-                            if !store.settings.unified { viewer.toggleUnified() }
+                        // The view that shows; a click changes to the other (D#156).
+                        let unified = store.settings.unified
+                        IconButton(symbol: unified ? "rectangle.grid.1x2" : "rectangle.split.2x1",
+                                   help: store.tip(unified ? L("Unified · click for side by side", "合并视图 · 点击切换为并排")
+                                                           : L("Side by side · click for unified", "并排视图 · 点击切换为合并"), "view.unified")) {
+                            viewer.toggleUnified()
                         }
                         IconButton(symbol: "space", help: store.tip(L("Ignore Whitespace", "忽略空白差异"), "view.whitespace"), isActive: store.settings.ignoreWhitespace) {
                             viewer.toggleWhitespace()
