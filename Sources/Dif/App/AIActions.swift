@@ -77,7 +77,9 @@ extension AppStore {
                         : try await WorkingTree.pendingDiff(whole: item.parts.whole, partial: item.parts.partial, amend: amend,
                                                             in: item.project.url)
                     if diff.isEmpty { continue }
-                    diffs.append(names.isEmpty ? diff : "Repository \(names[number]):\n\n" + diff)
+                    // Keys and passwords stay here (#149).
+                    let shown = await Task.detached { Withheld.fromDiff(diff) }.value
+                    diffs.append(names.isEmpty ? shown : "Repository \(names[number]):\n\n" + shown)
                 }
                 guard !diffs.isEmpty else {
                     throw AICommand.Failure(message: parts.contains { $0.project.isStaging }
@@ -404,7 +406,8 @@ extension AppStore {
                         .trimmingCharacters(in: .newlines)
                     file = gitPath.hasPrefix("/") ? URL(fileURLWithPath: gitPath) : project.url.appendingPathComponent(gitPath)
                 }
-                let prompt = AICommand.reviewPrompt(commit: commit, chinese: Localization.isChinese)
+                let shown = await Task.detached { Withheld.fromDiff(commit) }.value
+                let prompt = AICommand.reviewPrompt(commit: shown, chinese: Localization.isChinese)
                 try Data(prompt.utf8).write(to: file)
                 let start = TerminalStart(
                     line: AICommand.reviewLine(command, file: file.path, then: Shell.launch(self.settings.terminalShell).execWords),

@@ -15,6 +15,7 @@ use crate::core::commit::{self, PartialFile};
 use crate::core::git::{self, CancelToken, FileChange};
 use crate::core::lang::{is_chinese, l};
 use crate::core::lf;
+use crate::core::withheld;
 use crate::core::wsl;
 use crate::icons::Icon;
 use crate::terminal::{Shell, ShellKind};
@@ -175,6 +176,8 @@ impl App {
                     if diff.is_empty() {
                         continue;
                     }
+                    // Keys and passwords stay here (#149).
+                    let diff = withheld::from_diff(&diff);
                     diffs.push(match names.get(number) {
                         Some(name) => format!("Repository {name}:\n\n{diff}"),
                         None => diff,
@@ -558,7 +561,7 @@ impl App {
                     let git_path = git::run_string(&url, ["rev-parse", "--git-path", ai::REVIEW_FILE]).map_err(|e| e.to_string())?;
                     git::resolved_path_from_git(&url, git_path.trim_end_matches(['\r', '\n']))
                 };
-                std::fs::write(&file, ai::review_prompt(&shown, chinese)).map_err(|e| e.to_string())?;
+                std::fs::write(&file, ai::review_prompt(&withheld::from_diff(&shown), chinese)).map_err(|e| e.to_string())?;
                 let file_text = file.to_string_lossy().into_owned();
                 Ok(review_shell(&command, &url, &file_text, &banner))
             },
@@ -635,7 +638,7 @@ mod tests {
         std::fs::write(root.join("notes.txt"), "one\n").unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-q", "-m", "Light the first lantern"]);
-        std::fs::write(root.join("notes.txt"), "two\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "two\nAPI_KEY=9f8e7d6c5b4a\n").unwrap();
         let file = dir.path().join("settings.ini");
         let mut app = App::new(Settings::load(&file));
         app.projects = vec![Project::new(1, root)];
@@ -672,6 +675,8 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!((sent[0].0.as_str(), sent[0].1.as_deref()), ("https://api.example.com/v1/chat/completions", Some("sk-test-1")));
             assert!(sent[0].2.contains("- Light the first lantern") && sent[0].2.contains("+two"), "{}", sent[0].2);
+            // A key in the change stays here (#149).
+            assert!(sent[0].2.contains("+API_KEY=[left out]") && !sent[0].2.contains("9f8e7d6c5b4a"), "{}", sent[0].2);
         }
 
         // The key is not in the settings; where it is, is.

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::git::{self, CancelToken};
 use crate::lf;
+use crate::withheld;
 use crate::wsl;
 
 /// Tools people are likely to have, and the command line that runs each on a prompt read from standard input.
@@ -145,15 +146,25 @@ pub fn message_prompt(diff: &str, recent: &[String], chinese: bool, limit: usize
         }
     }
     lines.extend(subjects.iter().map(|s| format!("- {s}")));
-    format!("{}\n\nThe changes:\n\n{}", lines.join("\n"), truncated(diff, limit))
+    format!("{}\n\n{}The changes:\n\n{}", lines.join("\n"), withheld_note(diff), truncated(diff, limit))
+}
+
+/// What a prompt says of the gaps in a diff that `withheld::from_diff` took something out of; nothing without any.
+fn withheld_note(diff: &str) -> &'static str {
+    if !withheld::is_marked(diff) {
+        return "";
+    }
+    "DiffCode took keys, passwords and the contents of lock files out of the text below. \"left out\" in square brackets marks \
+     such a place: it is not part of the change, so do not mention it.\n\n"
 }
 
 /// The prompt for a review of a commit, whose `git show --stat --patch` is `commit`.
 pub fn review_prompt(commit: &str, chinese: bool) -> String {
     format!(
         "Review this commit of the repository in the current directory. Point out bugs, risky or unclear changes and \
-         anything missing, such as tests, most important first. Be specific: name the file and the line. Reply in {}.\n\n{}",
+         anything missing, such as tests, most important first. Be specific: name the file and the line. Reply in {}.\n\n{}{}",
         if chinese { "Chinese" } else { "English" },
+        withheld_note(commit),
         truncated(commit, DIFF_LIMIT)
     )
 }
@@ -532,6 +543,12 @@ mod tests {
         assert!(!styled.contains("Write it in English"));
         assert!(styled.ends_with("The changes:\n\ndiff --git a/x b/x\n"));
         assert!(message_prompt("d", &[String::new()], true, DIFF_LIMIT, &MessageFormat::Recent).contains("Write it in Chinese."));
+        // Something taken out of the diff is said to be (#149), and only then.
+        let cleaned = withheld::from_diff("diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-x\n+const password = \"hunter22\";\n");
+        for prompt in [message_prompt(&cleaned, &[], false, DIFF_LIMIT, &MessageFormat::Recent), review_prompt(&cleaned, false)] {
+            assert!(prompt.contains("DiffCode took keys, passwords") && !prompt.contains("hunter22"), "{prompt}");
+        }
+        assert!(!styled.contains("DiffCode took"));
         assert!(review_prompt("commit 1", false).ends_with("Reply in English.\n\ncommit 1"));
     }
 

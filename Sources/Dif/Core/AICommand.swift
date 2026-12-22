@@ -84,7 +84,7 @@ enum AICommand {
                                           : "Where they say nothing else, write it in the language and style of the repository's recent commit messages:")
         }
         lines += subjects.map { "- " + $0 }
-        return lines.joined(separator: "\n") + "\n\nThe changes:\n\n" + truncated(diff, limit: limit)
+        return lines.joined(separator: "\n") + "\n\n" + withheldNote(diff) + "The changes:\n\n" + truncated(diff, limit: limit)
     }
 
     /// The prompt for a review of a commit, whose `git show --stat --patch` is `commit`.
@@ -95,7 +95,14 @@ enum AICommand {
         \(chinese ? "Chinese" : "English").
 
 
-        """ + truncated(commit)
+        """ + withheldNote(commit) + truncated(commit)
+    }
+
+    /// What a prompt says of the gaps in a diff that `Withheld.fromDiff` took something out of; nothing without any.
+    private static func withheldNote(_ diff: String) -> String {
+        guard Withheld.isMarked(diff) else { return "" }
+        return "DiffCode took keys, passwords and the contents of lock files out of the text below. \"left out\" in square brackets marks "
+            + "such a place: it is not part of the change, so do not mention it.\n\n"
     }
 
     /// `text`, cut on a line once it is past `diffLimit`, saying how much was left out.
