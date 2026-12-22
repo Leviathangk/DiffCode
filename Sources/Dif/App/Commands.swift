@@ -70,6 +70,24 @@ struct AppCommand: Identifiable {
     /// Its keys are handled outside the menu (double Shift, ⌫ in a list), so they can't be changed (#74).
     var isFixed: Bool { shortcutLabel != nil }
 
+    /// Where a name has what was typed (in lower case): 0 where it begins with it, 1 where a word in it does, 2 only
+    /// inside a word, nil nowhere. Chinese sets no words apart, so there it always begins one.
+    static func place(of typed: String, in name: String) -> Int? {
+        func isLatin(_ character: Character?) -> Bool {
+            character.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false
+        }
+        let name = name.lowercased()
+        if name.hasPrefix(typed) { return 0 }
+        var place: Int?
+        var rest = name.startIndex..<name.endIndex
+        while let hit = name.range(of: typed, range: rest) {
+            guard isLatin(typed.first), isLatin(name[..<hit.lowerBound].last) else { return 1 }
+            place = 2
+            rest = name.index(after: hit.lowerBound)..<name.endIndex
+        }
+        return place
+    }
+
     func matches(key: String, modifiers: NSEvent.ModifierFlags) -> Bool {
         !key.isEmpty && self.key == key && self.modifiers == modifiers
     }
@@ -534,6 +552,30 @@ extension AppStore {
                 if let self, let project { self.runScript(script, in: project) }
             }
         }
+    }
+
+    /// The commands a search in Find Action finds, for what was typed in lower case. In a Chinese interface their
+    /// English names count as well, as people know git's words ("push", "fetch"): `english` is the name of one found by
+    /// that alone, to be shown beside the other.
+    ///
+    /// First come the names that begin with what was typed, "Push…" before "Commit and Push…", then those in which a word
+    /// does, "New Tag…" before "Staging Area"; of those alike, the ones on screen before the English ones, and then as
+    /// the menus have them.
+    func commands(named typed: String) -> [(command: AppCommand, english: String?)] {
+        let offered = offeredCommands
+        var english: [String: String] = [:]
+        if Localization.isChinese {
+            let same = Localization.speaking(chinese: false) { offeredCommands }
+            english = Dictionary(same.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        }
+        var found = [[(command: AppCommand, english: String?)]](repeating: [], count: 6)
+        for command in offered {
+            let shown = AppCommand.place(of: typed, in: command.title).map { $0 * 2 }
+            let other = english[command.id].flatMap { AppCommand.place(of: typed, in: $0) }.map { $0 * 2 + 1 }
+            guard let place = [shown, other].compactMap({ $0 }).min() else { continue }
+            found[place].append((command, place == other ? english[command.id] : nil))
+        }
+        return found.flatMap { $0 }
     }
 
     /// The App Store edition reaches only the folders it was given.

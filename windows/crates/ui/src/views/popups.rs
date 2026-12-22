@@ -1,9 +1,11 @@
 //! The popup layer: dims the window and floats the active popup near the top (Search Everywhere, Find in Files, Go
 //! to Line, the keymap, the settings); dialogs and the Git graph have their own look.
 
+use std::collections::HashMap;
+
 use super::components::{self, ViewState};
 use super::{dialog, git_graph};
-use crate::app::commands::{commands, Group, Shortcut};
+use crate::app::commands::{commands, english_titles, Group, Shortcut};
 use crate::app::keymap;
 use crate::app::push_targets::RemoteBranchUse;
 use crate::app::search::{QuickItem, QuickOpenMode};
@@ -379,6 +381,18 @@ fn merge_options_row(app: &mut App, ui: &mut Ui, row: Rect) {
     }
 }
 
+/// A command's name, and beside it the English one where a search found it by that.
+fn command_name(ui: &mut Ui, rect: Rect, title: &str, english: Option<&str>) {
+    let t = ui.theme;
+    let font = t.font(13.0);
+    ui.label(rect, title, font, t.text);
+    let after = ui.text_width(title, font).ceil() + t.s(9.0);
+    if let Some(name) = english.filter(|_| rect.w - after > t.s(20.0)) {
+        let beside = Rect::new(rect.x + after, rect.y, rect.w - after, rect.h);
+        ui.label(beside, &name.replace('…', ""), t.font(11.5), t.text3);
+    }
+}
+
 fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Option<crate::app::project::ProjectId>) {
     let t = ui.theme;
     let cy = rect.center().y;
@@ -415,7 +429,7 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
                 components::fuzzy_label(ui, Rect::new(dx, rect.y, right - dx - t.s(6.0), rect.h), directory, positions, 0, t.text3, t.font(11.5), Overflow::EllipsisMiddle);
             }
         }
-        QuickItem::Action { title, shortcut, icon, .. } => {
+        QuickItem::Action { title, english, shortcut, icon, .. } => {
             small_icon(ui, *icon, t.text2);
             if !shortcut.is_empty() {
                 let w = components::key_caps_width(ui, shortcut, 11.0);
@@ -423,12 +437,12 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
                 right -= w + t.s(6.0);
             }
             let x = rect.x + slot + gap;
-            ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, t.font(13.0), t.text);
+            command_name(ui, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, english.as_deref());
         }
-        QuickItem::Script { title, .. } => {
+        QuickItem::Script { title, english, .. } => {
             small_icon(ui, Icon::Play, t.text2);
             let x = rect.x + slot + gap;
-            ui.label(Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, t.font(13.0), t.text);
+            command_name(ui, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), title, english.as_deref());
         }
         QuickItem::Ref { r, positions } => {
             let icon = match r.kind {
@@ -908,6 +922,8 @@ fn outline(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) 
 /// A line of the keymap: a command and its keys, which a click lets the user change (#74) unless it is fixed.
 struct KeyRow {
     name: String,
+    /// Its English name, which the search looks at too.
+    english: Option<String>,
     keys: String,
     /// The command, when its keys can be changed.
     id: Option<&'static str>,
@@ -1019,26 +1035,28 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
     let filter = app.keymap_filter.text.trim().to_lowercase();
     let list = commands(app);
     let has_terminal = app.has_terminal();
-    let row_of = |c: &crate::app::commands::Command| KeyRow {
+    let mut english = if filter.is_empty() { HashMap::new() } else { english_titles(app) };
+    let mut row_of = |c: &crate::app::commands::Command| KeyRow {
         name: c.title.replace('…', ""),
+        english: english.remove(c.id),
         keys: c.shortcut_label(),
         id: (!c.fixed()).then_some(c.id),
         changed: app.shortcut_changed(c.id),
     };
-    let rows_for = |group: Group| -> Vec<KeyRow> { list.iter().filter(|c| c.group == group).map(row_of).collect() };
-    let fixed = |name: String, keys: &str| KeyRow { name, keys: keys.to_string(), id: None, changed: false };
+    let mut rows_for = |group: Group| -> Vec<KeyRow> { list.iter().filter(|c| c.group == group).map(&mut row_of).collect() };
+    let fixed = |en: &str, zh: &str, keys: &str| KeyRow { name: l(en, zh), english: Some(en.into()), keys: keys.into(), id: None, changed: false };
     let extras = vec![
-        fixed(l("Top / Bottom of File", "文件开头 / 末尾"), "Ctrl+Home / Ctrl+End"),
-        fixed(l("Delete Line", "删除行"), "Ctrl+Y"),
-        fixed(l("Redo", "重做"), "Ctrl+Shift+Z"),
-        fixed(l("Back to the File List", "回到文件列表"), "Esc"),
-        fixed(l("Zoom Text", "缩放文字"), "Ctrl+Wheel"),
+        fixed("Top / Bottom of File", "文件开头 / 末尾", "Ctrl+Home / Ctrl+End"),
+        fixed("Delete Line", "删除行", "Ctrl+Y"),
+        fixed("Redo", "重做", "Ctrl+Shift+Z"),
+        fixed("Back to the File List", "回到文件列表", "Esc"),
+        fixed("Zoom Text", "缩放文字", "Ctrl+Wheel"),
     ];
     let mut left: Vec<(String, Vec<KeyRow>)> = vec![(Group::Navigate.title(), rows_for(Group::Navigate))];
     if has_terminal {
         let mut rows = rows_for(Group::Terminal);
-        rows.push(fixed(l("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）"), "Alt+→ / Alt+←"));
-        rows.push(fixed(l("Copy / Paste in Terminal", "终端内复制 / 粘贴"), "Ctrl+Shift+C / V"));
+        rows.push(fixed("Next / Previous Terminal (when focused)", "下一个 / 上一个终端（聚焦时）", "Alt+→ / Alt+←"));
+        rows.push(fixed("Copy / Paste in Terminal", "终端内复制 / 粘贴", "Ctrl+Shift+C / V"));
         left.push((Group::Terminal.title(), rows));
     }
     let right = vec![
@@ -1054,7 +1072,8 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
                 let rows: Vec<KeyRow> = if filter.is_empty() {
                     rows
                 } else {
-                    rows.into_iter().filter(|r| r.name.to_lowercase().contains(&filter) || r.keys.to_lowercase().contains(&filter)).collect()
+                    let has = |text: &str| text.to_lowercase().contains(&filter);
+                    rows.into_iter().filter(|r| has(&r.name) || has(&r.keys) || r.english.as_deref().is_some_and(has)).collect()
                 };
                 (title, rows)
             })

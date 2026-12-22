@@ -3,6 +3,7 @@
 //! wherever an equivalent action exists.
 
 use crate::layout::Preset;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::git_flow::{finish_title, start_title};
@@ -10,7 +11,7 @@ use super::project::ProjectTab;
 use super::search::QuickOpenMode;
 use super::{ids, App, Popup};
 use crate::core::git_flow::Kind;
-use crate::core::lang::l;
+use crate::core::lang::{is_chinese, l, speaking};
 use crate::icons::Icon;
 use crate::input::{Event, Key, Modifiers};
 use crate::pane_tree::{PaneAxis, PaneDirection};
@@ -546,6 +547,39 @@ fn terminal_keeps(key: Key, mods: Modifiers) -> bool {
         (false, true, _) => !matches!(key, Key::Char('0'..='9') | Key::Left | Key::Right | Key::F(_)),
         _ => true,
     }
+}
+
+/// What the commands are called in English while the interface is Chinese: people know git's words ("push", "fetch").
+/// Empty in English, where that is the name on screen.
+pub fn english_titles(app: &App) -> HashMap<&'static str, String> {
+    if !is_chinese() {
+        return HashMap::new();
+    }
+    speaking(false, || default_commands(app)).into_iter().map(|c| (c.id, c.title)).collect()
+}
+
+/// How a search finds a command for what was typed (in lower case), by its name on screen or by its English one. Lower
+/// comes first: a name that begins with it, "Push…" before "Commit and Push…", then one in which a word does, "New Tag…"
+/// before "Staging Area", and of those alike the one on screen. With the English name where it was found by that, to be
+/// shown beside the other.
+pub fn found<'a>(typed: &str, title: &str, english: Option<&'a str>) -> Option<(usize, Option<&'a str>)> {
+    let shown = place(typed, title).map(|p| (p * 2, None));
+    let other = english.and_then(|name| place(typed, name).map(|p| (p * 2 + 1, Some(name))));
+    shown.into_iter().chain(other).min_by_key(|(place, _)| *place)
+}
+
+/// Where a name has what was typed: 0 where it begins with it, 1 where a word in it does, 2 only inside a word, None
+/// nowhere. Chinese sets no words apart, so there it always begins one.
+fn place(typed: &str, name: &str) -> Option<usize> {
+    let latin = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    let name = name.to_lowercase();
+    let hits = name.char_indices().map(|(at, _)| at).filter(|&at| name[at..].starts_with(typed));
+    hits.map(|at| match name[..at].chars().next_back() {
+        None => 0,
+        before if latin(before) && latin(typed.chars().next()) => 2,
+        _ => 1,
+    })
+    .min()
 }
 
 /// Whether a command is for this window: one comparing two texts (#135) has no project for most to act on.

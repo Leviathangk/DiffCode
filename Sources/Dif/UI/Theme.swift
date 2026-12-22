@@ -9,7 +9,17 @@ let appName = "DiffCode"
 // MARK: - Localisation
 
 enum Localization {
-    static let isChinese: Bool = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    /// The language this launch shows.
+    private static let shown: Bool = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+    /// The one asked for with `speaking`, for what runs there and nothing else.
+    @TaskLocal private static var asked: Bool?
+
+    static var isChinese: Bool { asked ?? shown }
+
+    /// What `make` makes with its texts in this language, whichever one the interface shows.
+    static func speaking<T>(chinese: Bool, _ make: () throws -> T) rethrows -> T {
+        try $asked.withValue(chinese, operation: make)
+    }
 }
 
 /// Picks the English or Chinese string to match the system language.

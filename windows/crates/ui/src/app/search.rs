@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use super::commands::commands;
+use super::commands::{belongs, commands, english_titles, found};
 use super::project::ProjectId;
 use super::project_scripts::ProjectScript;
 use super::{App, Popup};
@@ -17,7 +17,7 @@ use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, MergeOptions, StashEntry};
 use crate::core::remote::{self, RemoteBranch};
 use super::push_targets::{new_remote_branches, RemoteBranchUse};
-use crate::core::lang::l;
+use crate::core::lang::{is_chinese, l, speaking};
 use crate::core::lf;
 use crate::icons::Icon;
 use crate::text_field::TextField;
@@ -51,9 +51,10 @@ impl QuickOpenMode {
 #[derive(Clone, Debug)]
 pub enum QuickItem {
     File { project: ProjectId, path: String, positions: Vec<usize>, kind: Option<ChangeKind> },
-    Action { id: &'static str, title: String, shortcut: String, icon: Icon },
+    /// `english`: the name it was found by, where that is not the one on screen.
+    Action { id: &'static str, title: String, english: Option<String>, shortcut: String, icon: Icon },
     /// A script of the current project, to run (#121).
-    Script { script: ProjectScript, title: String },
+    Script { script: ProjectScript, title: String, english: Option<String> },
     /// A branch or tag to compare with; `positions` are the matched bytes of its short name.
     Ref { r: GitRef, positions: Vec<usize> },
     /// Whatever was typed, taken as a commit to compare with.
@@ -206,32 +207,11 @@ impl App {
             self.update_stashes(&typed);
             return;
         }
-        let mut actions = Vec::new();
-        if matches!(scope, QuickOpenMode::Actions | QuickOpenMode::All) {
-            let needle = text.to_lowercase();
-            let mut list = commands(self);
-            list.retain(|c| super::commands::belongs(self, c.id));
-            let mut matched: Vec<&super::commands::Command> = list
-                .iter()
-                .filter(|c| if needle.is_empty() { scope == QuickOpenMode::Actions } else { c.title.to_lowercase().contains(&needle) })
-                .collect();
-            if needle.is_empty() {
-                // What was run lately comes first.
-                let recent = &self.settings.recent_actions;
-                matched.sort_by_key(|c| recent.iter().position(|r| r == c.id).unwrap_or(usize::MAX));
-            }
-            actions = matched
-                .into_iter()
-                .map(|c| QuickItem::Action { id: c.id, title: c.title.clone(), shortcut: c.shortcut_label(), icon: c.icon })
-                .collect();
-            let id = current.filter(|id| self.can_run_scripts(*id));
-            actions.extend(id.map(|id| self.scripts(id)).unwrap_or_default().into_iter().filter_map(|script| {
-                let name = &script.name;
-                let title = lf!("Run Script: {name}", "运行脚本：{name}");
-                let shows = if needle.is_empty() { scope == QuickOpenMode::Actions } else { title.to_lowercase().contains(&needle) };
-                shows.then_some(QuickItem::Script { script, title })
-            }));
-        }
+        let actions = match scope {
+            QuickOpenMode::Actions => self.actions(&text.to_lowercase()),
+            QuickOpenMode::All if !text.is_empty() => self.actions(&text.to_lowercase()),
+            _ => Vec::new(),
+        };
         if scope == QuickOpenMode::Actions {
             self.set_quick_items(actions, 0);
             return;
@@ -297,6 +277,42 @@ impl App {
                 );
             })));
         });
+    }
+
+    /// The commands and the project's scripts found for what was typed, in lower case; all of them for nothing.
+    fn actions(&self, typed: &str) -> Vec<QuickItem> {
+        let mut list = commands(self);
+        list.retain(|c| belongs(self, c.id));
+        if typed.is_empty() {
+            // What was run lately comes first.
+            let recent = &self.settings.recent_actions;
+            list.sort_by_key(|c| recent.iter().position(|r| r == c.id).unwrap_or(usize::MAX));
+        }
+        let title_of = |script: &ProjectScript| {
+            let name = &script.name;
+            lf!("Run Script: {name}", "运行脚本：{name}")
+        };
+        let find = |title: &str, english: Option<&str>| match typed {
+            "" => Some((0, None)),
+            _ => found(typed, title, english).map(|(place, english)| (place, english.map(str::to_string))),
+        };
+        let names = english_titles(self);
+        let mut items: Vec<(usize, QuickItem)> = list
+            .into_iter()
+            .filter_map(|c| {
+                let (place, english) = find(&c.title, names.get(c.id).map(String::as_str))?;
+                Some((place, QuickItem::Action { id: c.id, shortcut: c.shortcut_label(), title: c.title, english, icon: c.icon }))
+            })
+            .collect();
+        let id = self.selected.filter(|id| self.can_run_scripts(*id));
+        items.extend(id.map(|id| self.scripts(id)).unwrap_or_default().into_iter().filter_map(|script| {
+            let title = title_of(&script);
+            let name = is_chinese().then(|| speaking(false, || title_of(&script)));
+            let (place, english) = find(&title, name.as_deref())?;
+            Some((place, QuickItem::Script { script, title, english }))
+        }));
+        items.sort_by_key(|(place, _)| *place);
+        items.into_iter().map(|(_, item)| item).collect()
     }
 
     fn set_quick_items(&mut self, items: Vec<QuickItem>, selected: usize) {
@@ -835,6 +851,64 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("it did not settle");
+    }
+
+    /// What Find Action lists for what was typed: the names on screen, and beside each the English one it was found by.
+    fn found_actions(app: &mut App, chinese: bool, typed: &str) -> Vec<(String, String)> {
+        speaking(chinese, || {
+            app.quick_open.scope = QuickOpenMode::Actions;
+            app.quick_open.field.set_text(typed);
+            app.update_quick_open();
+        });
+        let name = |item: &QuickItem| match item {
+            QuickItem::Action { title, english, .. } | QuickItem::Script { title, english, .. } => (title.clone(), english.clone().unwrap_or_default()),
+            _ => panic!("only actions"),
+        };
+        app.quick_open.items.iter().map(name).collect()
+    }
+
+    /// In a Chinese interface commands go by their English names too: people know git's words.
+    #[test]
+    fn commands_are_found_by_their_english_names_in_a_chinese_interface() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(crate::app::settings::Settings::load(&dir.path().join("settings.ini")));
+        app.projects.push(crate::app::project::Project::new(1, dir.path().to_path_buf()));
+        app.selected = Some(1);
+        app.settings.global_scripts = vec![ProjectScript::new("dev", "npm run dev")];
+        let pair = |title: &str, english: &str| (title.to_string(), english.to_string());
+
+        // The first is the one Enter runs: "push" is not to commit first, nor "tag" to turn the staging area on.
+        assert_eq!(found_actions(&mut app, true, "Push"), [pair("推送…", "Push…"), pair("提交并推送…", "Commit and Push…")]);
+        assert_eq!(found_actions(&mut app, false, "push"), [pair("Push…", ""), pair("Commit and Push…", "")]);
+        assert_eq!(found_actions(&mut app, true, "fetch")[0], pair("获取远程更新", "Fetch"));
+        assert_eq!(found_actions(&mut app, true, "start feature"), [pair("Git Flow：开始功能…", "Git Flow: Start Feature…")]);
+        assert_eq!(found_actions(&mut app, true, "run script"), [pair("运行脚本：dev", "Run Script: dev")]);
+
+        // What is on screen needs no English beside it.
+        let tag = found_actions(&mut app, true, "tag");
+        assert_eq!(tag[0], pair("新建标签 (Tag)…", ""));
+        assert!(tag[1..].contains(&pair("使用暂存区（开 / 关）", "Use the Staging Area (On/Off)")), "{tag:?}");
+        assert_eq!(found_actions(&mut app, false, "tag")[0], pair("New Tag…", ""));
+
+        // Typed in Chinese, only what is on screen counts, those alike as the menus have them.
+        assert_eq!(found_actions(&mut app, true, "推送"), [pair("推送…", ""), pair("提交并推送…", "")]);
+        let terminals: Vec<_> = commands_in(&app, true).into_iter().filter(|t| t.contains("终端")).map(|t| (t, String::new())).collect();
+        let (first, then): (Vec<_>, Vec<_>) = terminals.into_iter().partition(|(title, _)| title.starts_with("终端"));
+        assert_eq!(found_actions(&mut app, true, "终端"), [first, then].concat());
+        assert!(found_actions(&mut app, false, "推送").is_empty());
+
+        // Each of them, whatever its name is put together from.
+        let (shown, english) = (commands_in(&app, true), commands_in(&app, false));
+        for (title, name) in shown.iter().zip(&english) {
+            assert!(!name.contains(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{name}");
+            let hits = found_actions(&mut app, true, name);
+            assert!(hits.iter().any(|(hit, _)| hit == title), "{name}: {hits:?}");
+        }
+        assert_eq!(found_actions(&mut app, true, "").len(), shown.len() + 1, "all of them and the script for nothing typed");
+    }
+
+    fn commands_in(app: &App, chinese: bool) -> Vec<String> {
+        speaking(chinese, || commands(app)).into_iter().map(|c| c.title).collect()
     }
 
     fn listed(app: &App) -> Vec<String> {

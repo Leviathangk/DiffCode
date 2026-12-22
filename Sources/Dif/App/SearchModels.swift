@@ -14,7 +14,8 @@ final class QuickOpenModel {
 
     enum Item: Identifiable {
         case file(projectID: UUID, path: String, positions: [Int], kind: FileChange.Kind?)
-        case action(AppCommand)
+        /// `english`: the name it was found by, where that is not the one on screen.
+        case action(AppCommand, english: String?)
         /// A branch or tag to compare with; `positions` are the matched characters of its short name.
         case ref(GitRef, positions: [Int])
         /// Whatever was typed, taken as a commit to compare with.
@@ -29,7 +30,7 @@ final class QuickOpenModel {
         var id: String {
             switch self {
             case .file(let project, let path, _, _): return "f:\(project.uuidString):\(path)"
-            case .action(let command): return "a:" + command.id
+            case .action(let command, _): return "a:" + command.id
             case .ref(let ref, _): return "r:" + ref.name
             case .revision(let text): return "v:" + text
             case .stash(let entry, _): return "s:" + entry.hash
@@ -115,11 +116,11 @@ final class QuickOpenModel {
 
         var actions: [Item] = []
         if scope == .actions || scope == .all {
-            let needle = text.lowercased()
-            let matched = store.offeredCommands.filter { command in
-                needle.isEmpty ? scope == .actions : command.title.lowercased().contains(needle)
+            if !text.isEmpty {
+                actions = store.commands(named: text.lowercased()).map { .action($0.command, english: $0.english) }
+            } else if scope == .actions {
+                actions = store.offeredCommands.map { .action($0, english: nil) }
             }
-            actions = matched.map { Item.action($0) }
         }
         if scope == .actions {
             items = actions
@@ -294,7 +295,7 @@ final class QuickOpenModel {
             store.dismissPopup(restoreFocus: false)
             store.openFile(in: project, path: path, line: line)
             store.viewer.focusCanvas()
-        case .action(let command):
+        case .action(let command, _):
             store.dismissPopup()
             command.action()
         case .ref(let ref, _) where scope == .merge:

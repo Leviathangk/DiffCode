@@ -304,12 +304,16 @@ private struct QuickOpenRow: View {
                 if let kind {
                     Text(kind.letter).font(.ui(size: 10.5, weight: .bold, design: .rounded)).foregroundStyle(Color.status(kind))
                 }
-            case .action(let command):
+            case .action(let command, let english):
                 Image(systemName: command.symbol)
                     .font(.ui(size: 12))
                     .foregroundStyle(Color.difText2)
                     .frame(width: UI.s(18))
-                Text(command.title).font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1)
+                Text(command.title).font(.ui(size: 13)).foregroundStyle(Color.difText).lineLimit(1).layoutPriority(1)
+                if let english {
+                    Text(english.replacingOccurrences(of: "…", with: ""))
+                        .font(.ui(size: 11.5)).foregroundStyle(Color.difText3).lineLimit(1)
+                }
                 Spacer(minLength: 6)
                 KeyCaps(shortcut: command.shortcut)
             case .ref(let ref, let positions):
