@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::{
     NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICONDATAW_0, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, SM_CXICON, SM_CXSMICON, WM_APP, WM_USER,
+    DestroyIcon, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, HICON, SM_CXICON, SM_CXSMICON, WM_APP, WM_USER,
 };
 
 /// What the icon sends the window.
@@ -24,11 +24,14 @@ pub struct Notes {
     hwnd: HWND,
     /// The note the icon is there for.
     shown: Option<Note>,
+    /// The picture in its balloon. Windows draws that a while after it is asked to, and shows no balloon at all once the
+    /// picture has gone, so it is kept until the next.
+    picture: Option<HICON>,
 }
 
 impl Notes {
     pub fn new(hwnd: HWND) -> Notes {
-        Notes { hwnd, shown: None }
+        Notes { hwnd, shown: None, picture: None }
     }
 
     fn data(&self) -> NOTIFYICONDATAW {
@@ -60,11 +63,12 @@ impl Notes {
             let mut balloon = self.data();
             balloon.uFlags = NIF_INFO | NIF_SHOWTIP;
             balloon.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME;
-            balloon.hBalloonIcon = super::load_icon(instance.into(), SM_CXICON, dpi).unwrap_or_default();
+            let picture = super::load_icon(instance.into(), SM_CXICON, dpi);
+            balloon.hBalloonIcon = picture.unwrap_or_default();
             put(&mut balloon.szInfoTitle, &note.title);
             put(&mut balloon.szInfo, &note.body);
             let _ = Shell_NotifyIconW(NIM_MODIFY, &balloon);
-            let _ = DestroyIcon(balloon.hBalloonIcon);
+            self.keep_picture(picture);
         }
         self.shown = Some(note.clone());
     }
@@ -80,6 +84,15 @@ impl Notes {
         if self.shown.take().is_some() {
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &self.data());
+            }
+            self.keep_picture(None);
+        }
+    }
+
+    fn keep_picture(&mut self, picture: Option<HICON>) {
+        if let Some(old) = std::mem::replace(&mut self.picture, picture) {
+            unsafe {
+                let _ = DestroyIcon(old);
             }
         }
     }
