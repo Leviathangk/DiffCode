@@ -3290,6 +3290,7 @@ impl Program for App {
         self.update_memory(platform);
         self.update_commit_ticks();
         self.drain_terminal_events();
+        self.start_scripts(platform);
         self.poll_terminals(platform);
         self.send_notes(platform);
         if self.step_terminal_motion() {

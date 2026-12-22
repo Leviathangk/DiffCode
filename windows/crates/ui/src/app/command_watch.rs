@@ -223,7 +223,7 @@ mod tests {
     use super::*;
     use crate::app::project::Project;
     use crate::app::settings::Settings;
-    use crate::text_field::Clipboard;
+    use crate::platform::desk::Desk;
     use std::path::Path;
 
     /// Reads `readings` (the program in front, or None for the shell; DiffCode in front) three seconds apart: the
@@ -284,42 +284,6 @@ mod tests {
     fn durations_read_as_people_say_them() {
         let text = |seconds: f64| duration_text(Duration::from_secs_f64(seconds));
         assert_eq!([12.4, 60.0, 133.0, 3600.0, 3725.0].map(text), ["12 s", "1 min", "2 min 13 s", "1 h", "1 h 2 min"]);
-    }
-
-    /// The foreground program of the only shell, as the system would tell it, and what was posted.
-    #[derive(Default)]
-    struct Desk {
-        running: Option<String>,
-        notes: Vec<Note>,
-    }
-
-    impl Clipboard for Desk {
-        fn get(&mut self) -> Option<String> {
-            None
-        }
-        fn set(&mut self, _: &str) {}
-    }
-
-    impl Platform for Desk {
-        fn clipboard(&mut self) -> &mut dyn Clipboard {
-            self
-        }
-        fn pick_folder(&mut self, _: &str) -> Option<std::path::PathBuf> {
-            None
-        }
-        fn open_url(&mut self, _: &str) {}
-        fn reveal(&mut self, _: &Path) {}
-        fn waker(&self) -> crate::platform::Waker {
-            std::sync::Arc::new(|| {})
-        }
-        fn set_title(&mut self, _: &str) {}
-        fn quit(&mut self) {}
-        fn foreground_process(&self, _: u32) -> Option<String> {
-            self.running.clone()
-        }
-        fn notify(&mut self, note: &Note) {
-            self.notes.push(note.clone());
-        }
     }
 
     fn app(dir: &Path) -> App {

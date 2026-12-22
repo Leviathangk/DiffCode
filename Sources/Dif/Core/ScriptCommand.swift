@@ -47,13 +47,17 @@ enum ScriptCommand {
         return shebang(firstLine) == nil ? through : "if [ -x \(file) ]; then \(file); else \(through); fi"
     }
 
+    /// The title a terminal is given once its script is over (#153): the way to know that works over SSH too, where the
+    /// programs that run are out of sight from here.
+    static let overTitle = "DiffCode: the script is over"
+
     /// `job`, then the shell `then` (its words) in its place. The job is a process group of its own (`set -m`), as a
     /// command typed at a prompt is: the tab is busy while it runs, and ⌃C stops it and not what comes after. ⌃Z does
     /// nothing meanwhile, as the shell that would bring a stopped job back isn't there yet; the terminal is then put as it
-    /// was, whatever the job left it as.
+    /// was, whatever the job left it as, and told that the job is over.
     static func line(_ job: String, then: String) -> String {
         "t=$(stty -g 2>/dev/null); stty susp undef 2>/dev/null; set -m; trap : INT; " + job
-            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; exec " + then
+            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; printf '\\033]2;\(overTitle)\\007'; exec " + then
     }
 
     // MARK: On this Mac

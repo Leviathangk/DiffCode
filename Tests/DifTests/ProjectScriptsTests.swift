@@ -53,7 +53,7 @@ final class ProjectScriptsTests: XCTestCase {
         try process.run()
         let said = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return String(decoding: said, as: UTF8.self)
+        return String(decoding: said, as: UTF8.self).replacingOccurrences(of: "\u{1B}]2;\(ScriptCommand.overTitle)\u{7}", with: "<over>")
     }
 
     /// In place of the shell that comes after: it says that its turn came.
@@ -64,9 +64,9 @@ final class ProjectScriptsTests: XCTestCase {
         let file = folder.appendingPathComponent(name)
         try "#!/bin/sh\nprintf '%s|' \"$0\" ran; exit 3\n".write(to: file, atomically: true, encoding: .utf8)
         let line = ScriptCommand.localLine(file: try XCTUnwrap(ScriptCommand.fileLine(path: name, firstLine: "#!/bin/sh")), shell: after)
-        XCTAssertEqual(try run(line), "./\(name)|ran|then a shell\n", "not a program itself: through its interpreter")
+        XCTAssertEqual(try run(line), "./\(name)|ran|<over>then a shell\n", "not a program itself: through its interpreter")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
-        XCTAssertEqual(try run(line), "./\(name)|ran|then a shell\n")
+        XCTAssertEqual(try run(line), "./\(name)|ran|<over>then a shell\n")
     }
 
     func testACommandIsReadByTheShellOfTheTerminals() throws {
@@ -79,7 +79,7 @@ final class ProjectScriptsTests: XCTestCase {
         shell = after
         line = ScriptCommand.localLine(command: command, shell: shell)
         XCTAssertTrue(line.contains("; /bin/sh -c 'for w in "), line)
-        XCTAssertEqual(try run(line), "it's,$HOME,then a shell\n")
+        XCTAssertEqual(try run(line), "it's,$HOME,<over>then a shell\n")
     }
 
     func testOverSSHItRunsInTheProjectsFolderThere() throws {
@@ -100,14 +100,81 @@ final class ProjectScriptsTests: XCTestCase {
             return line.replacingOccurrences(of: "exec /usr/bin/ssh ", with: "exec '\(fake.path)' ")
         }
         let command = ScriptCommand.remoteLine(command: "basename \"$PWD\"; echo 'it'\\''s'", target: target, directory: there.path)
-        XCTAssertEqual(try run(local(command)), "it's there\nit's\nlogin -l\n")
+        XCTAssertEqual(try run(local(command)), "it's there\nit's\n<over>login -l\n")
 
         try "basename \"$0\"\n".write(to: there.appendingPathComponent("my build.sh"), atomically: true, encoding: .utf8)
         let file = ScriptCommand.remoteLine(file: try XCTUnwrap(ScriptCommand.fileLine(path: "my build.sh", firstLine: "")), target: target, directory: there.path)
-        XCTAssertEqual(try run(local(file)), "my build.sh\nlogin -l\n")
+        XCTAssertEqual(try run(local(file)), "my build.sh\n<over>login -l\n")
         // The folder is gone: nothing runs, the shell comes all the same.
         let gone = ScriptCommand.remoteLine(command: "echo ran", target: target, directory: there.path + "/gone")
         XCTAssertEqual(try run(local(gone)), "login -l\n")
+    }
+
+    // MARK: The tab
+
+    /// Real shells: run again, a script takes the tab of its last run once that is over and nothing else runs there, and
+    /// only then (#153). Over SSH, what runs is out of sight: a terminal typed in since is left alone.
+    @MainActor func testRunAgainAScriptTakesTheTabOfARunThatIsOver() throws {
+        let store = AppStore(single: SingleRepository(folder: folder, roots: [], inRepository: false))
+        let shop = Project(url: folder), far = Project(url: try XCTUnwrap(URL(string: "ssh://tester@example.com/srv/app")))
+        store.projects = [shop, far]
+        store.selectedProjectID = shop.id
+        let terminals = store.terminals
+        defer { terminals.terminateAll() }
+        let shell = Shell.Launch(executable: "/bin/sh", arguments: [], login: false)
+        func run(_ command: String, _ script: String = "script Dev", in project: Project? = nil) throws -> TerminalSession {
+            terminals.run(TerminalStart(line: ScriptCommand.localLine(command: command, shell: shell), banner: "", name: "Dev", script: script),
+                          in: project ?? shop)
+            let session = try XCTUnwrap(terminals.sessions.last)
+            session.startIfNeeded()
+            return session
+        }
+        func wait(_ what: String, line: UInt = #line, until done: () -> Bool) {
+            for _ in 0..<200 where !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            XCTAssertTrue(done(), what, line: line)
+        }
+        func tab(_ session: TerminalSession) -> UUID? { terminals.tab(of: session)?.id }
+
+        let first = try run("/bin/sleep 0.4"), second = try run("/bin/sleep 0.4")
+        XCTAssertEqual(terminals.openTabs.count, 2, "the first still runs")
+        wait("both are over") { first.canRunAgain("script Dev") && second.canRunAgain("script Dev") }
+        XCTAssertEqual(second.title, "", "not for the user to read")
+        XCTAssertFalse(second.canRunAgain("file Dev"))
+        // Something else runs in the tab on screen: the other one.
+        let (rowOfFirst, rowOfSecond) = (tab(first), tab(second))
+        second.view.send(txt: "cat\n")
+        wait("cat runs") { second.hasForegroundJob }
+        let third = try run("/bin/sleep 0.1")
+        XCTAssertEqual(tab(third), rowOfFirst)
+        XCTAssertEqual(terminals.openTabs.map(\.id), [rowOfFirst, rowOfSecond], "each where it was")
+        XCTAssertTrue(first.hasEnded)
+        XCTAssertFalse(terminals.sessions.contains { $0 === first })
+        XCTAssertEqual(terminals.selectedID, rowOfFirst)
+        XCTAssertFalse(second.hasEnded)
+        // Back at the prompt, that tab will do again; the one on screen goes before it.
+        second.view.send(txt: "\u{4}")
+        wait("both are free") { third.canRunAgain("script Dev") && second.canRunAgain("script Dev") }
+        terminals.focus(second)
+        let fourth = try run("/bin/sleep 0.1")
+        XCTAssertEqual(tab(fourth), rowOfSecond)
+        // Another script has a tab of its own.
+        _ = try run("/bin/sleep 0.1", "script Build")
+        XCTAssertEqual(terminals.openTabs.count, 3)
+
+        let there = try run("/bin/sleep 0.2", in: far)
+        there.view.send(txt: "\u{3}")
+        wait("over there too") { there.canRunAgain("script Dev") }
+        // What the terminal answers a program by itself is nobody's typing.
+        there.view.getTerminal().sendResponse(text: "\u{1B}[1;1R")
+        XCTAssertTrue(there.canRunAgain("script Dev"))
+        let again = try run("/bin/sleep 0.2", in: far)
+        XCTAssertTrue(there.hasEnded)
+        wait("over again") { again.canRunAgain("script Dev") }
+        again.view.send(txt: "top\n")
+        XCTAssertFalse(again.canRunAgain("script Dev"))
+        _ = try run("/bin/sleep 0.2", in: far)
+        XCTAssertFalse(again.hasEnded)
+        XCTAssertEqual(terminals.openTabs.count, 5)
     }
 
     // MARK: The store

@@ -279,6 +279,47 @@ pub trait Program {
     }
 }
 
+/// The system for tests: the program in the foreground of every shell, as it would be told, and what was posted.
+#[cfg(test)]
+pub mod desk {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct Desk {
+        pub running: Option<String>,
+        pub notes: Vec<Note>,
+    }
+
+    impl Clipboard for Desk {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: &str) {}
+    }
+
+    impl Platform for Desk {
+        fn clipboard(&mut self) -> &mut dyn Clipboard {
+            self
+        }
+        fn pick_folder(&mut self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn open_url(&mut self, _: &str) {}
+        fn reveal(&mut self, _: &Path) {}
+        fn waker(&self) -> Waker {
+            Arc::new(|| {})
+        }
+        fn set_title(&mut self, _: &str) {}
+        fn quit(&mut self) {}
+        fn foreground_process(&self, _: u32) -> Option<String> {
+            self.running.clone()
+        }
+        fn notify(&mut self, note: &Note) {
+            self.notes.push(note.clone());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::WindowPlace;

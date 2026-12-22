@@ -14,6 +14,7 @@ use crate::core::script::{self, Job, Place, WindowsFile};
 use crate::core::{ai, lf, ssh, wsl};
 use crate::geom::Point;
 use crate::icons::Icon;
+use crate::platform::Platform;
 use crate::terminal::{Shell, ShellKind};
 
 pub const SCRIPTS_DIALOG_TAG: &str = "scripts";
@@ -74,7 +75,16 @@ fn name_problem(name: &str, taken: &[String]) -> Option<String> {
     taken.iter().any(|t| t == name).then(|| l("There is already a script with this name", "已经有同名的脚本"))
 }
 
-/// What a new terminal tab runs for a script.
+/// A script on its way to a terminal tab.
+pub struct ScriptRun {
+    launch: Launch,
+    name: String,
+    /// Which one it is among the project's.
+    script: String,
+    project: ProjectId,
+}
+
+/// What a terminal tab runs for a script.
 #[derive(Clone, Debug, PartialEq)]
 struct Launch {
     shell: Shell,
@@ -83,11 +93,13 @@ struct Launch {
     /// The shell that comes after the script as the script's own child rather than in its place, by its process's name:
     /// on its own it counts as no running program.
     then: Option<String>,
+    /// The script's own program goes by that name too: it is that shell only once the script is over.
+    then_once_over: bool,
 }
 
 impl Launch {
     fn new(program: impl Into<String>, args: Vec<String>, kind: ShellKind) -> Launch {
-        Launch { shell: Shell { program: program.into(), args, kind }, raw_args: false, then: None }
+        Launch { shell: Shell { program: program.into(), args, kind }, raw_args: false, then: None, then_once_over: false }
     }
 }
 
@@ -96,6 +108,16 @@ impl Launch {
 enum Run {
     Command(String),
     File { path: String, first_line: String },
+}
+
+impl Run {
+    /// Which script of its project it is: the one called `name`, or the file.
+    fn script(&self, name: &str) -> String {
+        match self {
+            Run::Command(_) => format!("script {name}"),
+            Run::File { path, .. } => format!("file {path}"),
+        }
+    }
 }
 
 /// The terminal's program for `run` in `dir`: in a distro, over SSH and on Linux through `sh`, on Windows through the
@@ -179,19 +201,20 @@ fn windows_command(command: &str, usual: &Shell, cmd: &str, banner: &str) -> Lau
         ShellKind::Posix if usual.name().eq_ignore_ascii_case("bash") && !has(&["-c"]) => {
             let shell: Vec<String> = std::iter::once(usual.program.clone()).chain(usual.args.iter().cloned()).collect();
             let args = vec!["--login".into(), "-c".into(), script::bash_line(command, &shell, banner)];
-            Launch::new(usual.program.clone(), args, ShellKind::Posix)
+            // The bash that ran the command waits for the one after it.
+            Launch { then: Some(usual.name()), then_once_over: true, ..Launch::new(usual.program.clone(), args, ShellKind::Posix) }
         }
-        _ => through_cmd(command, usual, true, cmd, banner),
+        _ => through_cmd(command, usual, false, cmd, banner),
     }
 }
 
-/// `line` by the command prompt, then the usual shell.
-fn through_cmd(line: &str, usual: &Shell, tells_apart: bool, cmd: &str, banner: &str) -> Launch {
+/// `line` by the command prompt, then the usual shell. `alike`: both go by the same name.
+fn through_cmd(line: &str, usual: &Shell, alike: bool, cmd: &str, banner: &str) -> Launch {
     // The command prompt itself goes on; but with a command of its own it is started again for it.
     let stays = usual.kind == ShellKind::Cmd && usual.args.is_empty();
     let then = (!stays).then(|| std::iter::once(script::cmd_quote(&usual.program)).chain(usual.args.iter().map(|a| word(a))).collect::<Vec<_>>().join(" "));
     let args = vec!["/d".into(), "/s".into(), "/k".into(), script::cmd_line(line, then.as_deref(), banner)];
-    Launch { raw_args: true, then: (then.is_some() && tells_apart).then(|| usual.name()), ..Launch::new(cmd, args, ShellKind::Cmd) }
+    Launch { raw_args: true, then: then.map(|_| usual.name()), then_once_over: alike, ..Launch::new(cmd, args, ShellKind::Cmd) }
 }
 
 /// An argument of the command prompt's line, quoted only if it has to be.
@@ -205,10 +228,13 @@ fn word(text: &str) -> String {
 
 /// A script file of a folder of this Windows computer.
 fn windows_file(file: &WindowsFile, usual: &Shell, programs: &WindowsPrograms, banner: &str) -> Result<Launch, String> {
-    let mut tells_apart = true;
+    let mut alike = false;
     let line = match file {
         WindowsFile::Bash(args) => match &programs.bash {
-            Some(bash) => std::iter::once(bash).chain(args).map(|w| word(w)).collect::<Vec<_>>().join(" "),
+            Some(bash) => {
+                alike = usual.name().eq_ignore_ascii_case("bash");
+                std::iter::once(bash).chain(args).map(|w| word(w)).collect::<Vec<_>>().join(" ")
+            }
             None => {
                 return Err(l(
                     "Running this script needs Git Bash, which comes with Git for Windows",
@@ -219,14 +245,16 @@ fn windows_file(file: &WindowsFile, usual: &Shell, programs: &WindowsPrograms, b
         WindowsFile::Python(file) => format!("{} {}", word(&programs.python), word(file)),
         WindowsFile::PowerShell(file) => {
             let program = if usual.kind == ShellKind::PowerShell { &usual.program } else { &programs.powershell };
-            // The shell after it is the same program: no telling which of the two runs.
-            tells_apart = usual.kind != ShellKind::PowerShell;
+            alike = usual.kind == ShellKind::PowerShell;
             format!("{} -NoLogo -ExecutionPolicy RemoteSigned -File {}", word(program), word(file))
         }
         // In a command prompt of its own: an `exit` in it ends only that.
-        WindowsFile::Batch(file) => format!("{} /d /c call {}", word(&programs.cmd), script::cmd_quote(file)),
+        WindowsFile::Batch(file) => {
+            alike = usual.kind == ShellKind::Cmd;
+            format!("{} /d /c call {}", word(&programs.cmd), script::cmd_quote(file))
+        }
     };
-    Ok(through_cmd(&line, usual, tells_apart, &programs.cmd, banner))
+    Ok(through_cmd(&line, usual, alike, &programs.cmd, banner))
 }
 
 impl App {
@@ -299,7 +327,8 @@ impl App {
         Some(MenuItem::new(l("Run Script", "运行脚本"), open).shortcut("›"))
     }
 
-    /// Runs a script in a terminal tab of its own, named after it, in the project's folder.
+    /// Runs a script in a terminal tab of its own, named after it, in the project's folder. Run again, it takes the tab of
+    /// its last run if that is over (#153).
     pub fn run_script(&mut self, script: &ProjectScript, id: ProjectId) {
         self.run(script.name.clone(), script.command.clone(), Run::Command(script.command.clone()), id);
     }
@@ -323,6 +352,7 @@ impl App {
         let waits = !self.viewer.remote_writes_on_their_way().is_empty() && Instant::now() < deadline;
         let Some(dir) = self.project(id).map(|p| p.url.clone()) else { return };
         let banner = format!("$ {shown}");
+        let script = run.script(&name);
         self.jobs.spawn(
             move || {
                 if waits {
@@ -334,23 +364,32 @@ impl App {
             },
             move |app: &mut App, result| match result {
                 Err((name, shown, run)) => app.run_once_saved(name, shown, run, id, deadline),
-                Ok((Ok(launch), name)) => app.open_script_terminal(launch, name, id),
+                Ok((Ok(launch), name)) => app.terminals.scripts_to_run.push(ScriptRun { launch, name, script, project: id }),
                 Ok((Err(missing), _)) => app.show_toast(missing),
             },
         );
     }
 
-    fn open_script_terminal(&mut self, launch: Launch, name: String, id: ProjectId) {
-        if self.project(id).is_none() {
-            return;
-        }
-        if self.selected != Some(id) {
-            self.select(id);
-        }
-        let Some(tab) = self.open_terminal_running(id, launch.shell, launch.raw_args) else { return };
-        if let Some(session) = self.terminals.session_mut(tab) {
-            session.name = Some(name);
-            session.then = launch.then;
+    /// Starts the scripts asked for: each in the tab of its last run once that is over, afresh and with the old output gone
+    /// (#153); else in a tab of its own.
+    pub fn start_scripts(&mut self, platform: &mut dyn Platform) {
+        for ScriptRun { launch, name, script, project } in std::mem::take(&mut self.terminals.scripts_to_run) {
+            let Some(directory) = self.project(project).map(|p| p.url.clone()) else { continue };
+            if self.selected != Some(project) {
+                self.select(project);
+            }
+            let terminal = match self.terminal_free_for(&script, project, platform) {
+                Some(last) => self.replace_terminal(last, directory),
+                None => self.open_terminal(project, None),
+            };
+            if let Some(session) = terminal.and_then(|id| self.terminals.session_mut(id)) {
+                session.process_name = launch.shell.name();
+                session.shell = launch.shell;
+                session.raw_args = launch.raw_args;
+                (session.then, session.then_once_over) = (launch.then, launch.then_once_over);
+                session.name = Some(name);
+                session.script = Some(script);
+            }
         }
     }
 
@@ -411,8 +450,8 @@ impl App {
             )
         } else {
             l(
-                "Each runs in a new terminal tab, in the folder of the project it is run for. They are kept in DiffCode's settings, not in the repository.",
-                "每个脚本在新的终端标签里运行，位置是所选项目的文件夹。脚本保存在 DiffCode 的设置里，不会写进仓库。",
+                "Each runs in a terminal tab of its own, in the folder of the project it is run for. Run again, it uses the same tab if the last run is over. They are kept in DiffCode's settings, not in the repository.",
+                "每个脚本在自己的终端标签里运行，位置是所选项目的文件夹。再次运行时，如果上一次已经结束，就在原来的标签里重新运行。脚本保存在 DiffCode 的设置里，不会写进仓库。",
             )
         };
         request.alternate_title = Some(l("Add Script…", "添加脚本…"));
@@ -514,6 +553,9 @@ mod tests {
     use super::*;
     use crate::app::project::Project;
     use crate::app::settings::Settings;
+    use crate::platform::desk::Desk;
+    use crate::terminal::{Session, SessionId};
+    use std::cell::Cell;
 
     fn shell(program: &str, args: &[&str], kind: ShellKind) -> Shell {
         Shell { program: program.into(), args: args.iter().map(|a| a.to_string()).collect(), kind }
@@ -533,24 +575,26 @@ mod tests {
         let pwsh = run(&shell("C:\\PS 7\\pwsh.exe", &["-NoLogo"], ShellKind::PowerShell));
         assert_eq!((pwsh.shell.program.as_str(), pwsh.raw_args, &pwsh.then), ("C:\\PS 7\\pwsh.exe", false, &None));
         assert_eq!(pwsh.shell.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
-        assert!(pwsh.shell.args[3].ends_with("; npm run dev"));
+        assert!(pwsh.shell.args[3].contains("; npm run dev\n"));
 
         let cmd = run(&shell("C:\\Windows\\cmd.exe", &[], ShellKind::Cmd));
         assert_eq!((cmd.shell.args[..2].join(" "), cmd.raw_args, &cmd.then), ("/s /k".into(), true, &None));
-        assert!(cmd.shell.args[2].ends_with("& npm run dev\""));
+        assert!(cmd.shell.args[2].ends_with("& npm run dev & title DiffCode: the script is over\""));
 
         let bash = run(&shell("C:\\Git\\bin\\bash.exe", &["--login", "-i"], ShellKind::Posix));
         assert_eq!(bash.shell.args[..2], ["--login", "-c"]);
-        assert!(bash.shell.args[2].ends_with("(eval 'npm run dev'); trap - INT; exec 'C:\\Git\\bin\\bash.exe' --login -i"), "{:?}", bash.shell.args);
+        assert!(bash.shell.args[2].contains("(eval 'npm run dev'); trap - INT; "), "{:?}", bash.shell.args);
+        assert!(bash.shell.args[2].ends_with("; exec 'C:\\Git\\bin\\bash.exe' --login -i"), "{:?}", bash.shell.args);
+        assert_eq!((bash.then.as_deref(), bash.then_once_over), (Some("bash"), true), "the first waits for the second");
 
         // Shells that cannot take it: the command prompt reads it, and they come after.
         let developer = run(&shell("powershell.exe", &["-NoExit", "-File", "C:\\dev tools\\init.ps1"], ShellKind::PowerShell));
         assert_eq!((developer.shell.program.as_str(), developer.raw_args, developer.then.as_deref()), ("C:\\Windows\\cmd.exe", true, Some("powershell")));
-        assert!(developer.shell.args[3].ends_with("npm run dev & \"powershell.exe\" -NoExit -File \"C:\\dev tools\\init.ps1\"\""), "{:?}", developer.shell.args);
+        assert!(developer.shell.args[3].ends_with("npm run dev & title DiffCode: the script is over & \"powershell.exe\" -NoExit -File \"C:\\dev tools\\init.ps1\"\""), "{:?}", developer.shell.args);
         let nu = run(&shell("C:\\nu.exe", &[], ShellKind::Posix));
-        assert!(nu.shell.args[3].ends_with("npm run dev & \"C:\\nu.exe\"\""));
+        assert!(nu.shell.args[3].ends_with("npm run dev & title DiffCode: the script is over & \"C:\\nu.exe\"\""));
         let vcvars = run(&shell("cmd.exe", &["/k", "C:\\vcvars.bat"], ShellKind::Cmd));
-        assert!(vcvars.shell.args[3].ends_with("npm run dev & \"cmd.exe\" /k C:\\vcvars.bat\""), "{:?}", vcvars.shell.args);
+        assert!(vcvars.shell.args[3].ends_with("npm run dev & title DiffCode: the script is over & \"cmd.exe\" /k C:\\vcvars.bat\""), "{:?}", vcvars.shell.args);
     }
 
     #[test]
@@ -567,8 +611,8 @@ mod tests {
             let file = script::windows_file(path, first).unwrap();
             let launch = windows_file(&file, usual, &programs(Some("C:\\Program Files\\Git\\bin\\bash.exe")), "$ x").unwrap();
             assert_eq!((launch.shell.program.as_str(), launch.raw_args), ("C:\\Windows\\cmd.exe", true));
-            let line = launch.shell.args[3].split_once("& echo.& ").unwrap().1.to_string();
-            (line.strip_suffix('"').unwrap().to_string(), launch.then)
+            let line = launch.shell.args[3].split_once("& echo.& ").unwrap().1.replace(" & title DiffCode: the script is over", "");
+            (line.strip_suffix('"').unwrap().to_string(), launch.then.map(|then| if launch.then_once_over { format!("{then}, once over") } else { then }))
         };
         let after = " & \"C:\\PS 7\\pwsh.exe\" -NoLogo";
         assert_eq!(
@@ -577,10 +621,10 @@ mod tests {
         );
         assert_eq!(run("tools/报告.py", "", &cmd), ("C:\\py.exe .\\tools\\报告.py".into(), None));
         assert_eq!(run("a & b.cmd", "", &cmd).0, "C:\\Windows\\cmd.exe /d /c call \".\\a & b.cmd\"");
-        // The same program runs the file and comes after it: they can't be told apart.
+        // The same program runs the file and comes after it: which of the two runs is told by the script's end.
         assert_eq!(
             run("run it.ps1", "", &pwsh),
-            (format!("\"C:\\PS 7\\pwsh.exe\" -NoLogo -ExecutionPolicy RemoteSigned -File \".\\run it.ps1\"{after}"), None)
+            (format!("\"C:\\PS 7\\pwsh.exe\" -NoLogo -ExecutionPolicy RemoteSigned -File \".\\run it.ps1\"{after}"), Some("pwsh, once over".into()))
         );
         assert!(run("run.ps1", "", &cmd).0.starts_with("pwsh.exe -NoLogo"));
         let bash = script::windows_file("build.sh", "").unwrap();
@@ -749,18 +793,172 @@ mod tests {
         assert!(app.run_script_item(9, at).is_none());
     }
 
+    /// Runs the script `name` in a project, with `program` in the foreground of every terminal; the terminal it got.
+    fn start(app: &mut App, name: &str, project: ProjectId, program: Option<&str>) -> SessionId {
+        let launch = Launch::new("/bin/sh", vec!["-c".into(), "x".into()], ShellKind::Posix);
+        let script = Run::Command("x".into()).script(name);
+        app.terminals.scripts_to_run.push(ScriptRun { launch, name: name.into(), script, project });
+        app.start_scripts(&mut Desk { running: program.map(str::to_string), ..Default::default() });
+        let session = app.terminals.sessions.last_mut().unwrap();
+        session.pid = Some(1);
+        session.id
+    }
+
+    /// What ran the script says that it is over.
+    fn end(app: &mut App, id: SessionId) {
+        app.terminals.session(id).unwrap().feed(format!("\x1b]2;{}\x07", script::OVER_TITLE).as_bytes());
+        app.drain_terminal_events();
+    }
+
+    fn tab(app: &App, id: SessionId) -> Option<SessionId> {
+        app.terminals.tab_of(id).map(|t| t.id)
+    }
+
     #[test]
-    #[cfg(unix)]
     fn a_run_opens_a_tab_named_after_the_script_in_the_projects_folder() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("blog")).unwrap();
         let mut app = app(dir.path());
-        app.open_script_terminal(Launch::new("/bin/sh", vec!["-c".into(), "x".into()], ShellKind::Posix), "Dev".into(), 3);
+        start(&mut app, "Dev", 3, None);
         assert_eq!(app.selected, Some(3));
         let session = app.terminals.sessions.last().unwrap();
         assert_eq!((session.display_title(), session.subtitle()), ("Dev", "Dev"));
         assert_eq!((session.project, &session.directory), (Some(3), &dir.path().join("blog")));
-        app.open_script_terminal(Launch::new("/bin/sh", vec![], ShellKind::Posix), "Dev".into(), 77);
+        start(&mut app, "Dev", 77, None);
         assert_eq!(app.terminals.sessions.len(), 1, "a project that has gone");
+    }
+
+    /// Run again, a script takes the tab of its last run once that is over and nothing else runs there, and only then (#153).
+    #[test]
+    fn run_again_a_script_takes_the_tab_of_a_run_that_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let first = start(&mut app, "Dev", 1, None);
+        let second = start(&mut app, "Dev", 1, None);
+        assert_eq!(app.terminals.tabs.len(), 2, "not known to be over, though nothing is seen to run");
+        end(&mut app, second);
+        assert_eq!(app.terminals.session(second).unwrap().title, "", "not for the user to read");
+        let (row, busy) = (tab(&app, second), start(&mut app, "Dev", 1, Some("vim")));
+        assert_eq!((app.terminals.tabs.len(), app.terminals.session(second).is_some()), (3, true), "something else runs there now");
+        // Over, and back at the prompt: the same tab, a new terminal in it, and the keyboard there.
+        end(&mut app, busy);
+        let (row_of_busy, again) = (tab(&app, busy), start(&mut app, "Dev", 1, None));
+        assert_eq!((tab(&app, again), app.terminals.tabs.len(), app.terminals.sessions.len()), (row_of_busy, 3, 3), "the tab on screen before others");
+        assert!(app.terminals.session(busy).is_none() && !app.terminals.session(again).unwrap().is_started);
+        assert_eq!(app.focus_request, Some(crate::app::ids::terminal(again)));
+        // That one runs: the next takes the other tab whose run is over.
+        let next = start(&mut app, "Dev", 1, None);
+        assert_eq!((tab(&app, next), app.terminals.tabs.len()), (row, 3));
+        assert!(app.terminals.session(first).is_some());
+
+        // Another script, a file of that name and another project have tabs of their own.
+        end(&mut app, next);
+        start(&mut app, "Build", 1, None);
+        start(&mut app, "Dev", 3, None);
+        assert_eq!(app.terminals.tabs.len(), 5);
+        assert_ne!(Run::File { path: "Dev".into(), first_line: String::new() }.script("Dev"), Run::Command("x".into()).script("Dev"));
+
+        // The pane beside it stays; a terminal that could not start is no loss.
+        let last = start(&mut app, "Pull", 3, None);
+        let beside = app.split_terminal(crate::pane_tree::PaneAxis::Row).unwrap();
+        app.terminals.session_mut(last).unwrap().has_ended = true;
+        let pull = start(&mut app, "Pull", 3, None);
+        assert_eq!(app.terminals.tab_of(beside).unwrap().panes.panes(), [pull, beside]);
+        assert_eq!(app.terminals.tab_of(beside).unwrap().active, pull);
+    }
+
+    /// PowerShell runs the script file and comes after it: a program running, then a shell at its prompt.
+    #[test]
+    fn a_shell_like_the_scripts_own_program_is_free_once_the_script_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let first = start(&mut app, "run.ps1", 1, None);
+        let session = app.terminals.session_mut(first).unwrap();
+        (session.then, session.then_once_over) = (Some("pwsh".into()), true);
+        start(&mut app, "run.ps1", 1, Some("pwsh"));
+        assert_eq!((app.terminals.tabs.len(), app.terminals.session(first).unwrap().is_busy), (2, true));
+        end(&mut app, first);
+        start(&mut app, "run.ps1", 1, Some("pwsh"));
+        assert_eq!((app.terminals.tabs.len(), app.terminals.session(first).is_none()), (2, true));
+    }
+
+    /// The shells there are here, for real: whatever ran the script says when it is over, and the terminal is free for the
+    /// next run (#153).
+    #[test]
+    fn real_shells_say_when_the_script_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut shells = Vec::new();
+        if cfg!(windows) {
+            // The third takes no script of ours: the command prompt runs it, and that shell comes after.
+            let known = ["cmd.exe", "powershell.exe -NoLogo", "powershell.exe -NoLogo -NoExit -Command Write-Host"];
+            shells.extend(known.iter().filter_map(|c| Shell::from_command(c)));
+            shells.extend(crate::core::external_editor::locate("pwsh.exe").and_then(|_| Shell::from_command("pwsh.exe -NoLogo")));
+            shells.extend(crate::terminal::git_bash().map(|p| shell(&p.to_string_lossy(), &["--login", "-i"], ShellKind::Posix)));
+        } else {
+            shells.push(shell("/bin/sh", &[], ShellKind::Posix));
+        }
+        // Runs `command` until `done` says so, given the terminal and what is on its screen.
+        let until = |usual: &Shell, command: &str, done: &dyn Fn(&Session, &str) -> bool| {
+            let mut app = app(dir.path());
+            let run = Run::Command(command.into());
+            let (launch, script) = (launch(&run, dir.path(), usual, "$ x").unwrap(), run.script("Dev"));
+            app.terminals.scripts_to_run.push(ScriptRun { launch, name: "Dev".into(), script, project: 1 });
+            app.start_scripts(&mut Desk::default());
+            let id = app.terminals.sessions[0].id;
+            app.terminals.session_mut(id).unwrap().start(80, 24, (8.0, 16.0));
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                app.drain_terminal_events();
+                let session = app.terminals.session(id).unwrap_or_else(|| panic!("{command} by {usual:?}: ended"));
+                let shown = {
+                    use alacritty_terminal::index::{Column, Line, Point};
+                    session.term.lock().bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(23), Column(79)))
+                };
+                if done(session, &shown) {
+                    break;
+                }
+                assert!(!session.has_ended && Instant::now() < deadline, "{command} by {usual:?}: {shown}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            app.terminals.terminate_all();
+        };
+        let has = |shown: &str, line: &str| shown.lines().any(|l| l.trim() == line);
+        for usual in &shells {
+            until(usual, "echo ran", &|session, shown| session.can_run_again() && has(shown, "ran"));
+            if usual.kind != ShellKind::Cmd && !usual.args.iter().any(|a| a == "-Command") {
+                until(usual, "echo ran # and a comment", &|session, shown| session.can_run_again() && has(shown, "ran"));
+            }
+            // Stopped with Ctrl+C; the shells of Windows itself say nothing then, the key is what counts.
+            if usual.kind == ShellKind::Posix {
+                let stopped = Cell::new(false);
+                until(usual, "echo runs; sleep 50; echo not reached", &|session, shown| {
+                    assert!(stopped.get() || !session.can_run_again(), "{usual:?}: {shown}");
+                    if !stopped.get() && has(shown, "runs") {
+                        session.write_input([3]);
+                        stopped.set(true);
+                    }
+                    stopped.get() && session.can_run_again() && !has(shown, "not reached")
+                });
+            }
+        }
+    }
+
+    /// Over SSH what runs is out of sight: once something was typed after the script, the terminal is left alone.
+    #[test]
+    fn over_ssh_a_terminal_typed_in_since_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.projects.push(Project::new(9, "ssh://tester@example.com/srv/app".into()));
+        let first = start(&mut app, "Dev", 9, None);
+        app.terminals.session(first).unwrap().write_input("\x03");
+        end(&mut app, first);
+        // The terminal's answers to the shell's questions are nobody's typing.
+        app.terminals.session(first).unwrap().write("\x1b[1;1R");
+        let second = start(&mut app, "Dev", 9, Some("nc"));
+        assert_eq!((app.terminals.tabs.len(), app.terminals.session(first).is_none()), (1, true));
+        end(&mut app, second);
+        app.terminals.session(second).unwrap().write_input("top\r");
+        start(&mut app, "Dev", 9, None);
+        assert_eq!((app.terminals.tabs.len(), app.terminals.session(second).is_some()), (2, true));
     }
 }

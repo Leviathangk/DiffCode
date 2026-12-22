@@ -84,11 +84,24 @@ pub fn file_line(path: &str, first_line: &str) -> Option<String> {
     })
 }
 
+/// The title a terminal is given once its script is over (#153): the way to know that works in WSL and over SSH too, where
+/// the programs that run are out of sight from here.
+pub const OVER_TITLE: &str = "DiffCode: the script is over";
+
+/// Gives the terminal that title, for `sh`. The console of Windows passes on only the last of the titles that come close
+/// together, and a shell may give one with its first prompt: `on_windows` it waits until this one is through.
+fn over_sh(on_windows: bool) -> String {
+    let pause = if on_windows { "sleep .1 2>/dev/null; " } else { "" };
+    format!("printf '\\033]2;{OVER_TITLE}\\007'; {pause}")
+}
+
 /// `job`, then the shell `then` (words for `sh`) in its place. The job is a process group of its own (`set -m`), as a
 /// command typed at a prompt is, so that ⌃C stops it and not what comes after. ⌃Z does nothing meanwhile, as the shell
-/// that would bring a stopped job back isn't there yet; the terminal is then put as it was, whatever the job left it as.
-pub fn line(job: &str, then: &str) -> String {
-    format!("t=$(stty -g 2>/dev/null); stty susp undef 2>/dev/null; set -m; trap : INT; {job}; trap - INT; set +m; stty \"$t\" 2>/dev/null; exec {then}")
+/// that would bring a stopped job back isn't there yet; the terminal is then put as it was, whatever the job left it as,
+/// and told that the job is over. `on_windows`: the terminal is on a Windows computer.
+fn line(job: &str, then: &str, on_windows: bool) -> String {
+    let over = over_sh(on_windows);
+    format!("t=$(stty -g 2>/dev/null); stty susp undef 2>/dev/null; set -m; trap : INT; {job}; trap - INT; set +m; stty \"$t\" 2>/dev/null; {over}exec {then}")
 }
 
 /// Prints `text` dimmed, for `sh`: what is about to run.
@@ -125,12 +138,12 @@ pub fn takes_commands(program: &str) -> bool {
 pub fn local_line(job: &Job, shell: &[String], path: Option<&str>, banner: &str) -> String {
     let reader = shell.first().filter(|p| takes_commands(p)).map_or("/bin/sh", |p| p.as_str());
     let then = shell.iter().map(|w| sh_quote(w)).collect::<Vec<_>>().join(" ");
-    format!("{}{}{}", banner_sh(banner), export_path(path), line(&job.read_by(&sh_quote(reader)), &then))
+    format!("{}{}{}", banner_sh(banner), export_path(path), line(&job.read_by(&sh_quote(reader)), &then, false))
 }
 
 /// `sh`'s line inside a WSL distro, with the login shell of its user.
 pub fn wsl_line(job: &Job, path: Option<&str>, banner: &str) -> String {
-    format!("{}{}{}; {}", banner_sh(banner), export_path(path), crate::ai::LOGIN_SHELL, line(&job.read_by("\"$s\""), "\"$s\" -l"))
+    format!("{}{}{}; {}", banner_sh(banner), export_path(path), crate::ai::LOGIN_SHELL, line(&job.read_by("\"$s\""), "\"$s\" -l", true))
 }
 
 fn export_path(path: Option<&str>) -> String {
@@ -149,7 +162,7 @@ pub fn remote_command(job: &Job, directory: &str, banner: &str) -> String {
         "{}s=${{SHELL:-/bin/sh}}; cd -- {} || exec \"$s\" -l; {}",
         banner_sh(banner),
         remote_quote(directory),
-        line(&job, "\"$s\" -l")
+        line(&job, "\"$s\" -l", cfg!(windows))
     );
     format!("exec sh -c {}", remote_quote(&there))
 }
@@ -210,23 +223,26 @@ pub fn cmd_quote(text: &str) -> String {
     format!("\"{}\"", text.replace('"', ""))
 }
 
-/// What PowerShell runs after `-NoExit -Command`: `banner` dimmed, then the command as typed.
+/// What PowerShell runs after `-NoExit -Command`: `banner` dimmed, then the command as typed, and on a line of its own, in
+/// case the command ends in a comment, the word that it is over, which a prompt with a title of its own waits for (see
+/// `over_sh`). Ctrl+C ends all of it at once, without that word.
 pub fn powershell_line(command: &str, banner: &str) -> String {
-    format!("Write-Host -ForegroundColor DarkGray {}; Write-Host; {command}", powershell_quote(banner))
+    let banner = powershell_quote(banner);
+    format!("Write-Host -ForegroundColor DarkGray {banner}; Write-Host; {command}\n$Host.UI.RawUI.WindowTitle = {}; Start-Sleep -Milliseconds 100", powershell_quote(OVER_TITLE))
 }
 
-/// What `cmd.exe /d /s /k` runs: `banner` dimmed, the command as typed, then the shell `then` (already quoted) when it is
-/// not cmd itself.
+/// What `cmd.exe /d /s /k` runs: `banner` dimmed, the command as typed, the word that it is over, then the shell `then`
+/// (already quoted) when it is not cmd itself.
 pub fn cmd_line(command: &str, then: Option<&str>, banner: &str) -> String {
     let then = then.map(|t| format!(" & {t}")).unwrap_or_default();
-    format!("\"{}{command}{then}\"", crate::ai::banner_cmd(banner))
+    format!("\"{}{command} & title {OVER_TITLE}{then}\"", crate::ai::banner_cmd(banner))
 }
 
 /// What a bash on Windows runs after `--login -c`: `banner` dimmed, the command as typed, in a shell of its own so that an
-/// `exit` in it ends only that, then the bash again (its words) as a terminal has it.
+/// `exit` in it ends only that, the word that it is over, then the bash again (its words) as a terminal has it.
 pub fn bash_line(command: &str, then: &[String], banner: &str) -> String {
     let then = then.iter().map(|w| sh_quote(w)).collect::<Vec<_>>().join(" ");
-    format!("{}trap : INT; (eval {}); trap - INT; exec {then}", banner_sh(banner), sh_quote(command))
+    format!("{}trap : INT; (eval {}); trap - INT; {}exec {then}", banner_sh(banner), sh_quote(command), over_sh(true))
 }
 
 #[cfg(test)]
@@ -278,15 +294,15 @@ mod tests {
 
     #[test]
     fn lines_for_windows_shells() {
-        assert_eq!(powershell_line("npm run dev", "$ it's"), "Write-Host -ForegroundColor DarkGray '$ it''s'; Write-Host; npm run dev");
+        assert_eq!(powershell_line("npm run dev # it", "$ it's"), "Write-Host -ForegroundColor DarkGray '$ it''s'; Write-Host; npm run dev # it\n$Host.UI.RawUI.WindowTitle = 'DiffCode: the script is over'; Start-Sleep -Milliseconds 100");
         assert_eq!(
             cmd_line("npm run dev", Some("\"C:\\a b\\nu.exe\""), "$ a & b"),
-            "\"echo \x1b[2m$ a ^& b\x1b[0m& echo.& npm run dev & \"C:\\a b\\nu.exe\"\""
+            "\"echo \x1b[2m$ a ^& b\x1b[0m& echo.& npm run dev & title DiffCode: the script is over & \"C:\\a b\\nu.exe\"\""
         );
-        assert!(cmd_line("call \".\\my build.bat\"", None, "x").ends_with("& echo.& call \".\\my build.bat\"\""));
+        assert!(cmd_line("call \".\\my build.bat\"", None, "x").ends_with("& echo.& call \".\\my build.bat\" & title DiffCode: the script is over\""));
         let bash = ["C:\\Program Files\\Git\\bin\\bash.exe".to_string(), "--login".into(), "-i".into()];
         assert!(bash_line("echo 'a b'", &bash, "x")
-            .ends_with("trap : INT; (eval 'echo '\\''a b'\\'''); trap - INT; exec 'C:\\Program Files\\Git\\bin\\bash.exe' --login -i"));
+            .ends_with("trap : INT; (eval 'echo '\\''a b'\\'''); trap - INT; printf '\\033]2;DiffCode: the script is over\\007'; sleep .1 2>/dev/null; exec 'C:\\Program Files\\Git\\bin\\bash.exe' --login -i"));
     }
 
     /// The lines, run for real by the `sh` here.
@@ -303,7 +319,8 @@ mod tests {
             if let Some(shell) = shell {
                 c.env("SHELL", shell);
             }
-            String::from_utf8_lossy(&c.output().unwrap().stdout).replace("\x1b[2m$ x\x1b[0m\n\n", "")
+            let said = String::from_utf8_lossy(&c.output().unwrap().stdout).replace("\x1b[2m$ x\x1b[0m\n\n", "");
+            said.replace(&format!("\x1b]2;{OVER_TITLE}\x07"), "<over>")
         }
 
         fn program(path: &Path, text: &str) {
@@ -324,7 +341,7 @@ mod tests {
             std::fs::write(&file, "#!/bin/sh\nprintf '%s|' \"$0\" ran; exit 3\n").unwrap();
             let job = Job::File(file_line(name, "#!/bin/sh").unwrap());
             let line = local_line(&job, &after(), None, "$ x");
-            let said = format!("./{name}|ran|then a shell\n");
+            let said = format!("./{name}|ran|<over>then a shell\n");
             assert_eq!(sh(&line, dir.path(), None), said, "not a program itself: through its interpreter");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(sh(&line, dir.path(), None), said);
@@ -335,7 +352,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let job = Job::Command("printf '%s,' \"it's\" '$HOME' \"$PATH\"; false".into());
             let line = local_line(&job, &after(), Some("/a b:/usr/bin:/bin"), "$ x");
-            assert_eq!(sh(&line, dir.path(), None), "it's,$HOME,/a b:/usr/bin:/bin,then a shell\n");
+            assert_eq!(sh(&line, dir.path(), None), "it's,$HOME,/a b:/usr/bin:/bin,<over>then a shell\n");
             let line = local_line(&job, &["/usr/bin/fish".into(), "-l".into()], None, "$ x");
             assert!(line.contains("; /usr/bin/fish -c 'printf ") && line.ends_with("; exec /usr/bin/fish -l"), "{line}");
         }
@@ -351,16 +368,16 @@ mod tests {
             let run = |job: &Job, at: &Path| sh(&remote_command(job, &at.to_string_lossy(), "$ x"), dir.path(), Some(&login));
 
             let command = Job::Command("basename \"$PWD\"; echo 'it'\\''s'".into());
-            assert_eq!(run(&command, &there), "it's there\nit's\nlogin -l\n");
+            assert_eq!(run(&command, &there), "it's there\nit's\n<over>login -l\n");
             std::fs::write(there.join("my build.sh"), "basename \"$0\"\n").unwrap();
             let file = Job::File(file_line("my build.sh", "").unwrap());
-            assert_eq!(run(&file, &there), "my build.sh\nlogin -l\n");
+            assert_eq!(run(&file, &there), "my build.sh\n<over>login -l\n");
             // The folder is gone: nothing runs, the shell comes all the same.
             assert_eq!(run(&command, &there.join("gone")), "login -l\n");
 
             let known = |line: String| line.replace(crate::ai::LOGIN_SHELL, "s=$SHELL");
-            assert_eq!(sh(&known(wsl_line(&command, None, "$ x")), &there, Some(&login)), "it's there\nit's\nlogin -l\n");
-            assert_eq!(sh(&known(wsl_line(&file, None, "$ x")), &there, Some(&login)), "my build.sh\nlogin -l\n");
+            assert_eq!(sh(&known(wsl_line(&command, None, "$ x")), &there, Some(&login)), "it's there\nit's\n<over>login -l\n");
+            assert_eq!(sh(&known(wsl_line(&file, None, "$ x")), &there, Some(&login)), "my build.sh\n<over>login -l\n");
         }
     }
 }

@@ -77,9 +77,10 @@ extension AppStore {
 
     // MARK: Running
 
-    /// Runs a script in a terminal tab of its own, named after it, in the project's folder.
+    /// Runs a script in a terminal tab of its own, named after it, in the project's folder. Run again, it takes the tab of
+    /// its last run if that is over (#153).
     func runScript(_ script: ProjectScript, in project: Project) {
-        run(named: script.name, banner: script.command, in: project) { shell in
+        run("script " + script.name, named: script.name, banner: script.command, in: project) { shell in
             if let target = project.url.sshTarget {
                 return ScriptCommand.remoteLine(command: script.command, target: target, directory: project.url.remotePath)
             }
@@ -90,7 +91,7 @@ extension AppStore {
     /// ▶ beside the first line of a script: the file runs the same way, from the project's folder.
     func runFile(_ path: String, firstLine: String, in project: Project) {
         guard let file = ScriptCommand.fileLine(path: path, firstLine: firstLine) else { return }
-        run(named: (path as NSString).lastPathComponent, banner: ScriptCommand.fileWord(path), in: project) { shell in
+        run("file " + path, named: (path as NSString).lastPathComponent, banner: ScriptCommand.fileWord(path), in: project) { shell in
             if let target = project.url.sshTarget {
                 return ScriptCommand.remoteLine(file: file, target: target, directory: project.url.remotePath)
             }
@@ -98,7 +99,7 @@ extension AppStore {
         }
     }
 
-    private func run(named name: String, banner: String, in project: Project, line: @escaping (Shell.Launch) -> String) {
+    private func run(_ script: String, named name: String, banner: String, in project: Project, line: @escaping (Shell.Launch) -> String) {
         // What was typed goes to the file first: it may be the script, or what the script builds.
         guard canRunScripts(in: project), viewer.saveEdits() else { return }
         Task { @MainActor [weak self, weak project] in
@@ -107,8 +108,8 @@ extension AppStore {
             while let self, !self.viewer.remoteWritesOnTheirWay.isEmpty, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
             guard let self, let project, self.projects.contains(where: { $0.id == project.id }) else { return }
             if project.id != self.selectedProjectID { self.select(project) }
-            let start = TerminalStart(line: line(Shell.launch(self.settings.terminalShell)), banner: "$ " + banner, name: name)
-            self.terminals.open(in: project, start: start)
+            let start = TerminalStart(line: line(Shell.launch(self.settings.terminalShell)), banner: "$ " + banner, name: name, script: script)
+            self.terminals.run(start, in: project)
         }
     }
 
@@ -152,8 +153,8 @@ extension AppStore {
         request.message = lines.isEmpty
             ? L("None yet. Add a command you run often, such as a build or a dev server, and run it from the project's right-click menu. Scripts are kept in DiffCode's settings, not in the repository.",
                 "还没有脚本。把常用的命令（编译、启动开发服务器……）加进来，就能从项目的右键菜单运行。脚本保存在 DiffCode 的设置里，不会写进仓库。")
-            : L("Each runs in a new terminal tab, in the folder of the project it is run for. They are kept in DiffCode's settings, not in the repository.",
-                "每个脚本在新的终端标签里运行，位置是所选项目的文件夹。脚本保存在 DiffCode 的设置里，不会写进仓库。")
+            : L("Each runs in a terminal tab of its own, in the folder of the project it is run for. Run again, it uses the same tab if the last run is over. They are kept in DiffCode's settings, not in the repository.",
+                "每个脚本在自己的终端标签里运行，位置是所选项目的文件夹。再次运行时，如果上一次已经结束，就在原来的标签里重新运行。脚本保存在 DiffCode 的设置里，不会写进仓库。")
         request.alternateTitle = L("Add Script…", "添加脚本…")
         request.onAlternate = { [weak self] in self?.askScript(nil, owner: owner, then: reopen) }
         request.onItemAction = { [weak self, weak project] line, action in

@@ -394,6 +394,16 @@ pub struct Session {
     /// The shell that comes after a script as a child of what ran it (#121), by its process's name: it is no program the
     /// shell is busy with.
     pub then: Option<String>,
+    /// What runs the script goes by that name too: until the script is over, it is the program running.
+    pub then_once_over: bool,
+    /// Which script of the project the tab was opened for: run again, it takes the place of a run that is over (#153).
+    pub script: Option<String>,
+    /// That script is over: what ran it gave the terminal a title that says so.
+    script_is_over: bool,
+    /// Something was typed since then.
+    used_since: Cell<bool>,
+    /// Ctrl+C was typed.
+    interrupted: Cell<bool>,
     /// What the notification of a finished command goes by (#134).
     pub watch: crate::app::command_watch::CommandWatch,
     notifier: Option<Notifier>,
@@ -442,6 +452,11 @@ impl Session {
             mouse_cell: None,
             raw_args: false,
             then: None,
+            then_once_over: false,
+            script: None,
+            script_is_over: false,
+            used_since: Cell::new(false),
+            interrupted: Cell::new(false),
             watch: Default::default(),
             notifier: None,
             listener,
@@ -483,6 +498,41 @@ impl Session {
         let mut activity = self.activity.get();
         activity.poke(Instant::now());
         self.activity.set(activity);
+    }
+
+    /// The program gave the terminal a title.
+    pub fn set_title(&mut self, title: String) {
+        // Windows puts words of its own around it ("Administrator:", the program the command prompt runs next).
+        if self.script.is_some() && title.contains(crate::core::script::OVER_TITLE) {
+            self.script_is_over = true;
+            self.title.clear();
+        } else {
+            self.title = title;
+        }
+    }
+
+    /// Whether the program running, `name`, is only the shell that came after the script.
+    pub fn is_shell_after(&self, name: &str) -> bool {
+        (self.script_is_over || !self.then_once_over) && self.then.as_ref().is_some_and(|then| then.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether the script it was opened for may run here again (#153): the last run is over, and nothing else goes on in
+    /// the terminal. Where that is out of sight, only one nothing was typed in since will do.
+    pub fn can_run_again(&self) -> bool {
+        if self.has_ended {
+            return true;
+        }
+        if !self.script_is_over {
+            // PowerShell and the command prompt drop the rest of the line at Ctrl+C, the word that the script is over with it.
+            return cfg!(windows) && self.shell.kind != ShellKind::Posix && self.interrupted.get() && !self.is_busy;
+        }
+        if crate::core::wsl::location(&self.directory).is_some() || crate::core::ssh::location(&self.directory).is_some() {
+            return !self.used_since.get();
+        }
+        // The programs of Git Bash and its like (vim, say) are to Windows no children of the shell.
+        let shell = self.then.clone().unwrap_or_else(|| self.shell.name());
+        let hidden = cfg!(windows) && ["bash", "sh", "zsh", "fish"].iter().any(|s| shell.eq_ignore_ascii_case(s));
+        !self.is_busy && !(hidden && self.used_since.get())
     }
 
     pub fn display_title(&self) -> &str {
@@ -620,6 +670,9 @@ impl Session {
             }
             term.selection = None;
         }
+        let bytes: Vec<u8> = bytes.into();
+        self.used_since.set(self.used_since.get() || self.script_is_over);
+        self.interrupted.set(self.interrupted.get() || bytes == [3]);
         self.write(bytes);
     }
 
@@ -724,6 +777,16 @@ pub fn foreground_among(processes: &[(u32, u32, String)], shell: u32, born: &dyn
         let n = name.to_ascii_lowercase();
         n == "conhost.exe" || n == "openconsole.exe" || n == "wslhost.exe"
     };
+    let is_child = |pid: u32, parent: u32| match (born(pid), born(parent)) {
+        (Some(child), Some(parent)) => child >= parent,
+        _ => true,
+    };
+    let bash = |pid: u32| processes.iter().any(|(p, _, name)| *p == pid && (name.eq_ignore_ascii_case("bash.exe") || name.eq_ignore_ascii_case("sh.exe")));
+    let mut below = processes.iter().filter(|(pid, parent, name)| *parent == shell && !host(name) && is_child(*pid, shell)).map(|(pid, ..)| *pid);
+    let shell = match (below.next(), below.next()) {
+        (Some(only), None) if bash(shell) && bash(only) => only,
+        _ => shell,
+    };
     let mut best: Option<(usize, usize)> = None;
     let mut level: Vec<u32> = vec![shell];
     let mut depth = 0;
@@ -776,16 +839,6 @@ pub fn key_bytes(key: Key, mods: Modifiers, mode: TermMode) -> Option<Vec<u8>> {
         }
         out.extend_from_slice(bytes);
         out
-    };
-    let is_child = |pid: u32, parent: u32| match (born(pid), born(parent)) {
-        (Some(child), Some(parent)) => child >= parent,
-        _ => true,
-    };
-    let bash = |pid: u32| processes.iter().any(|(p, _, name)| *p == pid && (name.eq_ignore_ascii_case("bash.exe") || name.eq_ignore_ascii_case("sh.exe")));
-    let mut below = processes.iter().filter(|(pid, parent, name)| *parent == shell && !host(name) && is_child(*pid, shell)).map(|(pid, ..)| *pid);
-    let shell = match (below.next(), below.next()) {
-        (Some(only), None) if bash(shell) && bash(only) => only,
-        _ => shell,
     };
     Some(match key {
         Key::Up => cursor('A'),
@@ -1041,6 +1094,7 @@ mod tests {
 
     #[test]
     fn foreground_is_the_deepest_child() {
+        let foreground_among = |list: &[(u32, u32, String)], shell| super::foreground_among(list, shell, &|_| None);
         let p = |pid: u32, parent: u32, name: &str| (pid, parent, name.to_string());
         let list = vec![p(10, 1, "pwsh.exe"), p(11, 1, "conhost.exe"), p(20, 10, "node.exe"), p(30, 20, "git.exe"), p(31, 10, "OpenConsole.exe")];
         assert_eq!(foreground_among(&list, 10).as_deref(), Some("git"));
@@ -1053,6 +1107,18 @@ mod tests {
         let mut from_pwsh = vec![p(5, 1, "pwsh.exe")];
         from_pwsh.extend(list.iter().map(|(pid, parent, name)| (*pid, if *parent == 1 { 5 } else { *parent }, name.clone())));
         assert_eq!(foreground_among(&from_pwsh, 5).as_deref(), Some("wsl"), "wsl run from PowerShell");
+        // Git Bash at its prompt, with a program of Windows', and with a script.
+        let mut list = vec![p(10, 1, "bash.exe"), p(20, 10, "bash.exe"), p(30, 20, "bash.exe"), p(40, 30, "PING.EXE")];
+        assert_eq!(foreground_among(&list[..2], 10), None);
+        assert_eq!(foreground_among(&list, 10).as_deref(), Some("PING"));
+        assert_eq!(foreground_among(&list[..3], 10).as_deref(), Some("bash"));
+        list[0].2 = "pwsh.exe".into();
+        assert_eq!(foreground_among(&list[..2], 10).as_deref(), Some("bash"), "bash run from PowerShell");
+        // Its parent has gone, and the shell has that id now: older than the shell, it is no child of it.
+        let list = vec![p(10, 1, "pwsh.exe"), p(20, 10, "browser.exe"), p(30, 20, "browser.exe"), p(40, 10, "node.exe")];
+        let born = |pid: u32| Some(if pid == 20 || pid == 30 { 5 } else { u64::from(pid) });
+        assert_eq!(super::foreground_among(&list, 10, &born).as_deref(), Some("node"));
+        assert_eq!(super::foreground_among(&list[..3], 10, &born), None);
     }
 
     #[test]
@@ -1094,7 +1160,6 @@ mod tests {
         assert_eq!(process_name(r"C:\Program Files\PowerShell\7\pwsh.exe"), "pwsh");
         assert_eq!(process_name("-zsh"), "zsh");
     }
-        let foreground_among = |list: &[(u32, u32, String)], shell| super::foreground_among(list, shell, &|_| None);
 
     #[test]
     fn mouse_reports() {
@@ -1107,18 +1172,6 @@ mod tests {
     #[test]
     fn palette_cube() {
         let p = Palette::of(&crate::theme_file::standard().dark);
-        // Git Bash at its prompt, with a program of Windows', and with a script.
-        let mut list = vec![p(10, 1, "bash.exe"), p(20, 10, "bash.exe"), p(30, 20, "bash.exe"), p(40, 30, "PING.EXE")];
-        assert_eq!(foreground_among(&list[..2], 10), None);
-        assert_eq!(foreground_among(&list, 10).as_deref(), Some("PING"));
-        assert_eq!(foreground_among(&list[..3], 10).as_deref(), Some("bash"));
-        list[0].2 = "pwsh.exe".into();
-        assert_eq!(foreground_among(&list[..2], 10).as_deref(), Some("bash"), "bash run from PowerShell");
-        // Its parent has gone, and the shell has that id now: older than the shell, it is no child of it.
-        let list = vec![p(10, 1, "pwsh.exe"), p(20, 10, "browser.exe"), p(30, 20, "browser.exe"), p(40, 10, "node.exe")];
-        let born = |pid: u32| Some(if pid == 20 || pid == 30 { 5 } else { u64::from(pid) });
-        assert_eq!(super::foreground_among(&list, 10, &born).as_deref(), Some("node"));
-        assert_eq!(super::foreground_among(&list[..3], 10, &born), None);
         assert_eq!(p.indexed(16), 0x000000);
         assert_eq!(p.indexed(231), 0xFFFFFF);
         assert_eq!(p.indexed(232), 0x080808);

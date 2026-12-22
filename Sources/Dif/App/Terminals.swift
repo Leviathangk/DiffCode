@@ -210,8 +210,9 @@ struct TerminalCursorWatch {
 /// typed in as quoted paths. The program it shows is run by `PTYProcess`, not by SwiftTerm.
 final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate {
     var onBell: (() -> Void)?
-    /// Keystrokes, pasted text and the terminal's own replies, on their way to the program.
-    var onInput: ((ArraySlice<UInt8>) -> Void)?
+    /// Keystrokes and pasted text, and the terminal's own replies, on their way to the program.
+    var onInput: ((ArraySlice<UInt8>, _ isReply: Bool) -> Void)?
+    private var isReplying = false
     var onResize: (() -> Void)?
     var onTitle: ((String) -> Void)?
     /// ⌘1–⌘9 and ⌃Tab / ⌃⇧Tab, as in Terminal: they pick tabs while this terminal has the keyboard.
@@ -288,7 +289,14 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
     // MARK: TerminalViewDelegate
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        onInput?(data)
+        onInput?(data, isReplying)
+    }
+
+    /// What the terminal answers a program by itself, which nobody typed.
+    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        isReplying = true
+        super.send(source: source, data: data)
+        isReplying = false
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -654,6 +662,8 @@ struct TerminalStart {
     var banner: String
     /// What the tab goes by, whatever runs in it: the script's name.
     var name: String?
+    /// Which script it is: run again, it takes the tab of a run that is over (#153).
+    var script: String?
 }
 
 /// Whether a program is at work, told from what it prints: an agent waiting for its next task keeps running, but goes
@@ -718,6 +728,10 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var cursor: TerminalCursor
     @ObservationIgnored private var cursorWatch = TerminalCursorWatch()
     @ObservationIgnored private let start: TerminalStart?
+    /// The script the tab was opened for is over: what ran it says so.
+    @ObservationIgnored private var scriptIsOver = false
+    /// Something was typed since then.
+    @ObservationIgnored private var isUsedSince = false
     /// The shell it runs on this Mac (#92).
     @ObservationIgnored let launch: Shell.Launch
 
@@ -734,8 +748,9 @@ final class TerminalSession: Identifiable {
         view.enableFileDrops()
         view.useOverlayScroller()
         view.onBell = { [weak self] in self?.rang() }
-        view.onInput = { [weak self] bytes in
+        view.onInput = { [weak self] bytes, isReply in
             guard let self else { return }
+            if self.scriptIsOver, !isReply { self.isUsedSince = true }
             self.activity.poke(at: ProcessInfo.processInfo.systemUptime)
             self.pty?.write(bytes)
         }
@@ -747,6 +762,11 @@ final class TerminalSession: Identifiable {
         }
         view.onTitle = { [weak self] title in
             guard let self, self.title != title else { return }
+            if start?.script != nil, title == ScriptCommand.overTitle {
+                self.scriptIsOver = true
+                self.title = ""
+                return
+            }
             self.title = title
         }
         view.onSwitchTab = { [weak self] step in
@@ -922,6 +942,13 @@ final class TerminalSession: Identifiable {
     var hasForegroundJob: Bool {
         guard !hasEnded, let pty, let foreground = pty.foregroundGroup else { return false }
         return foreground != pty.pid
+    }
+
+    /// Whether `script` may run here again (#153): its last run is over, and nothing else goes on in the terminal. Over
+    /// SSH, where that is out of sight, only one nothing was typed in since will do.
+    func canRunAgain(_ script: String) -> Bool {
+        guard start?.script == script else { return false }
+        return hasEnded || (scriptIsOver && (directory.isSSH ? !isUsedSince : !hasForegroundJob))
     }
 
     private func rang() {
@@ -1381,6 +1408,26 @@ final class TerminalManager {
         add(projectID: project.id, directory: directory ?? project.url, start: start, takeFocus: takeFocus)
     }
 
+    /// Runs a script: once its last run in the project is over, in that one's tab, afresh and with the old output gone
+    /// (#153); else in a tab of its own.
+    func run(_ start: TerminalStart, in project: Project) {
+        let free = sessions(for: project).filter { session in start.script.map(session.canRunAgain) == true }
+        let shown = shownTab(in: project)
+        guard let old = free.last(where: { shown?.panes.contains($0.id) == true }) ?? free.last,
+              let index = openTabs.firstIndex(where: { $0.panes.contains(old.id) }) else {
+            open(in: project, start: start)
+            return
+        }
+        let new = makeSession(projectID: project.id, directory: project.url, start: start)
+        openTabs[index].panes = openTabs[index].panes.map { $0 == old.id ? new.id : $0 }
+        openTabs[index].active = new.id
+        old.terminate()
+        sessions.removeAll { $0.id == old.id }
+        isVisible = true
+        focus(new)
+        tabsChanged()
+    }
+
     /// Opens a tab of no project, in the home folder.
     @discardableResult
     func openHome(takeFocus: Bool = true) -> TerminalSession? {
@@ -1494,6 +1541,9 @@ final class TerminalManager {
         if let shown = shown(in: project) { focus(shown) }
     }
 
+    /// Back at once, for something else in the window to show.
+    func leaveMaximized() { restore(animated: false) }
+
     private func restore(animated: Bool) {
         guard isMaximized, let store else { return }
         let picked = selectedID.flatMap(tab).flatMap { session($0.active) }
@@ -1541,9 +1591,6 @@ final class TerminalManager {
     /// ⌘D and ⇧⌘D, or the right-click menu: divides the terminal that has the keyboard (else the one used last) in two
     /// halves, side by side or one above the other. The new one starts in the same folder and takes the keyboard.
     @discardableResult
-    /// Back at once, for something else in the window to show.
-    func leaveMaximized() { restore(animated: false) }
-
     func split(_ axis: PaneAxis) -> TerminalSession? {
         guard AppEnvironment.hasTerminal, still == nil, let session = focused ?? shown(in: store?.currentProject),
               let index = openTabs.firstIndex(where: { $0.panes.contains(session.id) }) else { return nil }
