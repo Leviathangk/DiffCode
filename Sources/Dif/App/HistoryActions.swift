@@ -400,7 +400,7 @@ extension AppStore {
             guard let self, let filter = self.historyFilter(for: request, lines: nil, in: project) else { return }
             self.showHistory(filter, in: project)
         }
-        history.isEnabled = historyFilter(for: request, lines: nil, in: project) != nil
+        history.isAvailable = historyFilter(for: request, lines: nil, in: project) != nil
         menu.addItem(history)
         menu.addItem(.separator())
         addCopyPathItems(to: menu, paths: [change.path], in: project.url)
@@ -418,16 +418,16 @@ extension AppStore {
         guard let request = viewer.request, request.root == project.url else { return }
         let annotate = ClosureMenuItem(L("Annotate with Git Blame", "逐行追溯 (Blame)")) { [weak self] in self?.viewer.toggleAnnotate() }
         annotate.state = viewer.annotating ? .on : .off
-        annotate.isEnabled = viewer.annotating || viewer.canAnnotate
+        annotate.isAvailable = viewer.annotating || viewer.canAnnotate
         menu.addItem(annotate)
         let file = ClosureMenuItem(L("Show History", "查看历史")) { [weak self] in self?.showHistoryForCurrentFile() }
-        file.isEnabled = historyFilter(for: request, lines: nil, in: project) != nil
+        file.isAvailable = historyFilter(for: request, lines: nil, in: project) != nil
         menu.addItem(file)
         if let canvas = viewer.container?.canvas, let lines = canvas.selectedLines(), canvas.selectedText() != nil {
             let selection = ClosureMenuItem(L("Show History for Selection", "查看所选内容的历史")) { [weak self] in
                 self?.showHistoryForSelection()
             }
-            selection.isEnabled = selectionMayHaveHistory(request, lines, in: project)
+            selection.isAvailable = selectionMayHaveHistory(request, lines, in: project)
             menu.addItem(selection)
         }
         menu.addItem(.separator())

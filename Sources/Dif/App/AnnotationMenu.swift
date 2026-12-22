@@ -12,10 +12,7 @@ extension AppStore {
         let origin = line.flatMap { annotations?.origin(atLine: $0) }
         func add(_ title: String, enabled: Bool = true, _ action: @escaping (AppStore) -> Void) {
             let item = ClosureMenuItem(title) { [weak self] in if let self { action(self) } }
-            if !enabled {
-                item.isEnabled = false
-                item.enabledWhen = { false }
-            }
+            item.isAvailable = enabled
             menu.addItem(item)
         }
         add(L("Close Annotations", "关闭追溯")) { store in

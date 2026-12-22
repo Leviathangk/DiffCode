@@ -108,6 +108,22 @@ final class PatchActionsTests: XCTestCase {
         }
     }
 
+    /// AppKit asks every item again as its menu opens: what cannot be done for a commit has to stay grey then.
+    func testWhatACommitCannotDoStaysGreyOnceItsMenuOpens() async throws {
+        let commits = try await Git.log(in: root, skip: 0, limit: 10, query: "")
+        project.status = try await Git.status(in: root)
+        project.commits = commits
+        let head = try XCTUnwrap(commits.first)
+        XCTAssertTrue(head.isMerge && head.hash == project.status.headOID)
+        let first = try XCTUnwrap(commits.first { $0.parents.isEmpty })
+        func grey(_ commit: Commit) -> [String] {
+            store.logCommitMenu(commit, in: project).items.compactMap { $0 as? ClosureMenuItem }.filter { !$0.validateMenuItem($0) }.map(\.title)
+        }
+        let main = ["Merge into main", "Rebase main onto Here"]
+        XCTAssertEqual(grey(head), ["Cherry-Pick", "Revert Commit"] + main + ["Reset main to Here…", "Drop Commit…", "Create Patch…", "Copy as Patch"])
+        XCTAssertEqual(grey(first), ["Cherry-Pick"] + main + ["Drop Commit…"])
+    }
+
     func testWithNothingLeftToPutInNoFileIsMade() async throws {
         let changes = try await Git.status(in: root).changes.filter { $0.path == "cart.py" }
         try git(root, "checkout", "-q", "--", "cart.py")

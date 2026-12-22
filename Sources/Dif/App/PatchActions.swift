@@ -35,11 +35,7 @@ extension AppStore {
         let create = ClosureMenuItem(title) { [weak self] in self?.presentPatch(source, in: project) }
         let copy = ClosureMenuItem(L("Copy as Patch", "复制为补丁")) { [weak self] in self?.copyPatch(source, in: project) }
         for item in [create, copy] {
-            if count == 0 {
-                item.isEnabled = false
-                // The menu asks again as it opens.
-                item.enabledWhen = { false }
-            }
+            item.isAvailable = count > 0
             menu.addItem(item)
         }
     }

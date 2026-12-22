@@ -5,6 +5,15 @@ final class ClosureMenuItem: NSMenuItem, NSMenuItemValidation {
     private var handler: (() -> Void)?
     /// Whether it can run now. A disabled item also lets its key through to the view that has the keyboard.
     var enabledWhen: (() -> Bool)?
+    /// Whether it can run, for a menu made anew each time it opens. `isEnabled` alone does not last: AppKit asks every
+    /// item again as the menu opens (`validateMenuItem`), and sets it to the answer.
+    var isAvailable: Bool {
+        get { enabledWhen?() ?? true }
+        set {
+            isEnabled = newValue
+            enabledWhen = { newValue }
+        }
+    }
 
     convenience init(_ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = [], handler: @escaping () -> Void) {
         self.init(title: title, action: #selector(fire), keyEquivalent: key)

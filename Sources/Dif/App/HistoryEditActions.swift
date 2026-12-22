@@ -672,13 +672,13 @@ extension AppStore {
                                                  : L("Cherry-Pick", "拣选到当前分支 (Cherry-Pick)")) { [weak self] in
             self?.cherryPick(pickable, in: project)
         }
-        cherryPick.isEnabled = !pickable.isEmpty
+        cherryPick.isAvailable = !pickable.isEmpty
         menu.addItem(cherryPick)
         let revert = ClosureMenuItem(several ? L("Revert \(revertible.count) Commits", "还原 \(revertible.count) 个提交 (Revert)")
                                              : L("Revert Commit", "还原提交 (Revert)")) { [weak self] in
             self?.revert(revertible, in: project)
         }
-        revert.isEnabled = !revertible.isEmpty
+        revert.isAvailable = !revertible.isEmpty
         menu.addItem(revert)
         let name = project.status.branch ?? "HEAD"
         // A commit the branch does not have yet can be merged into it, or the branch moved on top of it.
@@ -686,22 +686,22 @@ extension AppStore {
         let merge = ClosureMenuItem(L("Merge into \(name)", "合并到 \(name)")) { [weak self] in
             self?.merge(commit.hash, title: commit.shortHash, in: project)
         }
-        merge.isEnabled = elsewhere
+        merge.isAvailable = elsewhere
         menu.addItem(merge)
         let rebase = ClosureMenuItem(L("Rebase \(name) onto Here", "将 \(name) 变基到这里")) { [weak self] in
             self?.rebase(onto: commit.hash, title: commit.shortHash, in: project)
         }
-        rebase.isEnabled = elsewhere
+        rebase.isAvailable = elsewhere
         menu.addItem(rebase)
         let reset = ClosureMenuItem(L("Reset \(name) to Here…", "将 \(name) 重置到这里…")) { [weak self] in
             self?.resetCurrentBranch(to: commit, in: project)
         }
-        reset.isEnabled = !several && commit.hash != project.status.headOID
+        reset.isAvailable = !several && commit.hash != project.status.headOID
         menu.addItem(reset)
         let drop = ClosureMenuItem(L("Drop Commit…", "丢弃提交…")) { [weak self] in
             self?.dropCommit(commit, in: project)
         }
-        drop.isEnabled = !several && !commit.isMerge && !commit.parents.isEmpty && inHead?.contains(commit.hash) != false
+        drop.isAvailable = !several && !commit.isMerge && !commit.parents.isEmpty && inHead?.contains(commit.hash) != false
             && project.status.branch != nil
         menu.addItem(drop)
     }
@@ -726,13 +726,13 @@ extension AppStore {
         switch ref.kind {
         case .local:
             let push = ClosureMenuItem(L("Push…", "推送…")) { [weak self] in self?.pushBranch(ref, in: project) }
-            push.isEnabled = !remotes.isEmpty
+            push.isAvailable = !remotes.isEmpty
             menu.addItem(push)
             if let pullRequest { menu.addItem(pullRequest) }
             menu.addItem(.separator())
             menu.addItem(ClosureMenuItem(L("Rename…", "重命名…")) { [weak self] in self?.renameBranch(ref, in: project) })
             let delete = ClosureMenuItem(L("Delete", "删除")) { [weak self] in self?.deleteBranch(ref, in: project) }
-            delete.isEnabled = !ref.isHead
+            delete.isAvailable = !ref.isHead
             menu.addItem(delete)
             menu.addItem(.separator())
         case .remote:
@@ -740,7 +740,7 @@ extension AppStore {
             let branch = ref.shortName.split(separator: "/", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
             if let pullRequest { menu.addItem(pullRequest) }
             let delete = ClosureMenuItem(L("Delete from \(remote)…", "从 \(remote) 删除…")) { [weak self] in self?.deleteRemoteBranch(ref, in: project) }
-            delete.isEnabled = !Git.protectedBranches.contains(branch) && branch != "HEAD"
+            delete.isAvailable = !Git.protectedBranches.contains(branch) && branch != "HEAD"
             menu.addItem(delete)
             menu.addItem(.separator())
         case .tag:
