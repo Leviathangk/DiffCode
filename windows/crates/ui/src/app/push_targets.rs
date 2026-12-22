@@ -413,6 +413,11 @@ mod tests {
             git(&other, &["push", "-q", "origin", branch]);
         }
 
+        /// The other remote, by a path from the clone: Windows' `\\?\C:\…` for the whole path is no address to git.
+        fn add_mirror(&self) {
+            git(&self.shop, &["remote", "add", "mirror", "../mirror.git"]);
+        }
+
         fn upstream(&self) -> String {
             git(&self.shop, &["rev-parse", "--abbrev-ref", "@{upstream}"])
         }
@@ -458,8 +463,8 @@ mod tests {
     #[test]
     fn a_new_branch_is_typed_and_followed_when_ticked() {
         let mut s = shop();
+        s.add_mirror();
         let mirror = s.root.join("mirror.git");
-        git(&s.shop, &["remote", "add", "mirror", &mirror.to_string_lossy()]);
         // Nothing to push to the one it follows; the message leads on.
         s.app.push_project(1);
         s.told("origin/main");
@@ -483,7 +488,7 @@ mod tests {
     fn several_remotes_and_no_upstream_asks_which_rather_than_giving_up() {
         let mut s = shop();
         git(&s.shop, &["remote", "rename", "origin", "home"]);
-        git(&s.shop, &["remote", "add", "mirror", &s.root.join("mirror.git").to_string_lossy()]);
+        s.add_mirror();
         git(&s.shop, &["switch", "-q", "-c", "topic"]);
         s.read();
         s.app.push_project(1);
