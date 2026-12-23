@@ -735,7 +735,13 @@ enum DebugHooks {
             if halves.count > 1 { store.setMessageRequirements(halves[1]) } else { store.setMessageStyle(Settings.MessageStyle(rawValue: argument) ?? .recent) }
         case "aireview": store.reviewLastCommit()
         case "aistate":
-            let target = store.messageGeneration.map { "\($0.target)" } ?? "-"
+            let running = store.messageGenerations.keys.map { target -> String in
+                switch target {
+                case .project(let id): return store.project(id)?.name ?? "?"
+                case .group(let folder): return (folder as NSString).lastPathComponent
+                }
+            }
+            let target = running.isEmpty ? "-" : running.sorted().joined(separator: ",")
             FileHandle.standardError.write(Data("ai: command=\(store.settings.aiCommand ?? "-") tool=\(store.settings.aiTool?.name ?? "-") hasKey=\(store.settings.aiHasKey) generating=\(target) message=\((store.groupInView.map { store.groupMessage($0) } ?? store.currentProject?.commitMessage ?? "").debugDescription) toast=\(store.toast ?? "-") dialog=\(store.dialog?.title ?? "-") output=\((store.dialog?.output ?? "").prefix(200).debugDescription) terminals=\(store.terminals.sessions.count)\n".utf8))
         case "termpixels":
             // "termpixels[:/abs/out.png]": the focused terminal's layer scale and where each view up the chain lands

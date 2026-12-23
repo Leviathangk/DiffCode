@@ -54,7 +54,7 @@ pub mod update;
 pub mod viewer;
 pub mod viewer_tabs;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -311,8 +311,10 @@ pub struct App {
     /// The message under each group's list, by its folder's key.
     pub group_messages: HashMap<String, crate::text_field::TextField>,
     pub is_group_committing: bool,
-    /// The AI command writing a commit message (#35), while it runs.
-    pub message_generation: Option<ai_actions::MessageGeneration>,
+    /// The AI writing commit messages (#35), while it runs: one for every box that asked (#161).
+    pub message_generations: Vec<ai_actions::MessageGeneration>,
+    /// What the AI's runs have to ask or to report, each with its run, until nothing else is asked (#161).
+    waiting_questions: VecDeque<(u64, AppCallback)>,
     /// Commits' whole messages, for their cards (#55); None while one is read.
     pub commit_messages: HashMap<String, Option<String>>,
     next_project_id: ProjectId,
@@ -480,7 +482,8 @@ impl App {
             group_filter: Default::default(),
             group_messages: HashMap::new(),
             is_group_committing: false,
-            message_generation: None,
+            message_generations: Vec::new(),
+            waiting_questions: VecDeque::new(),
             next_project_id: 1,
             awaited_selection: None,
             jobs: Jobs::default(),
@@ -805,6 +808,7 @@ impl App {
     /// Runs what finished in the background and what models asked for. Returns when something next wants to run.
     fn tick(&mut self) -> Option<Instant> {
         Jobs::run(self, |a| &mut a.jobs);
+        self.ask_next();
         self.tick_updates();
         let mut next = self.viewer.tick();
         let visible = self.window_visible;
@@ -1232,6 +1236,7 @@ impl App {
             p.stop_watching();
         }
         self.remove_terminals_for(id);
+        self.stop_generating_message(&ai_actions::MessageTarget::Project(id));
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
         if let Some(url) = self.project(id).map(|p| p.url.clone()).filter(|_| self.single.is_none()) {
             self.settings.project_names.remove(&project_tree::key(&url));
@@ -1629,6 +1634,7 @@ impl App {
     /// The repositories stay, each on its own in the list; only the group goes.
     pub fn ungroup(&mut self, folder: PathBuf) {
         let key = project_tree::key(&folder);
+        self.stop_generating_message(&ai_actions::MessageTarget::Group(folder));
         if self.selected_group.as_ref().is_some_and(|g| project_tree::key(g) == key) {
             self.selected_group = None;
         }
@@ -3300,6 +3306,10 @@ impl Program for App {
         commands::handle_shortcuts(self, ui);
         crate::views::root(self, ui, platform);
         self.drain_events();
+        if self.asks_next() {
+            // What was asked is answered: the next frame asks what waited for it.
+            ui.request_repaint();
+        }
         if let Some(id) = self.focus_request.take() {
             ui.focus(id);
             ui.request_repaint();

@@ -1,13 +1,15 @@
 import AppKit
 
-/// The AI writing a commit message: for which box, and the work, to stop it.
+/// The AI writing a commit message for one box: the work, to stop it.
 struct MessageGeneration {
-    enum Target: Equatable {
+    /// A commit box: a project's, or a group's by its folder.
+    enum Target: Hashable {
         case project(UUID)
         case group(String)
     }
 
-    var target: Target
+    /// Tells this run from one stopped before it in the same box.
+    var id: UUID
     var task: Task<Void, Never>
 }
 
@@ -23,7 +25,31 @@ extension AppStore {
 
     /// Whether the commit box `target` is waiting for the AI.
     func isGeneratingMessage(for target: MessageGeneration.Target) -> Bool {
-        messageGeneration?.target == target
+        messageGenerations[target] != nil
+    }
+
+    /// Stops the AI writing for the box `target`; false when it was not.
+    @discardableResult
+    func stopGeneratingMessage(for target: MessageGeneration.Target) -> Bool {
+        guard let running = messageGenerations.removeValue(forKey: target) else { return false }
+        running.task.cancel()
+        return true
+    }
+
+    /// Takes the run `id` off the list as it ends; false for one that was stopped, whose answer nobody waits for.
+    private func endGeneration(_ id: UUID, for target: MessageGeneration.Target) -> Bool {
+        guard messageGenerations[target]?.id == id else { return false }
+        messageGenerations[target] = nil
+        return true
+    }
+
+    /// Whose commit box it is, to say so; nil for the one on screen, which needs no telling.
+    private func owner(of target: MessageGeneration.Target) -> String? {
+        guard target != messageTarget else { return nil }
+        switch target {
+        case .group(let folder): return (folder as NSString).lastPathComponent
+        case .project(let id): return project(id)?.name
+        }
     }
 
     /// The name of what writes commit messages, for the tooltips: "claude", a service's model, or "AI" until one is
@@ -31,14 +57,10 @@ extension AppStore {
     var aiName: String { settings.aiTool?.name ?? "AI" }
 
     /// Asks the AI for a message for what would be committed, and puts it in the box. A second press while it
-    /// runs stops it.
+    /// runs stops it. What it is writing for other projects goes on (#161).
     func generateCommitMessage() {
         guard AppEnvironment.canRunAI, let target = messageTarget else { return }
-        if let running = messageGeneration {
-            running.task.cancel()
-            messageGeneration = nil
-            if running.target == target { return }
-        }
+        if stopGeneratingMessage(for: target) { return }
         guard let tool = settings.aiTool else { return askForAI() }
         let projects: [Project]
         var amend = false
@@ -67,6 +89,7 @@ extension AppStore {
         let root = projects[0].url
         let format = settings.messageFormat
         let keys = aiKeys, hasKey = settings.aiHasKey
+        let id = UUID()
         let task = Task { @MainActor [weak self] in
             do {
                 var diffs: [String] = []
@@ -91,9 +114,8 @@ extension AppStore {
                 var limit = AICommand.diffLimit
                 if diff.utf8.count > AICommand.askAbove {
                     // A large diff (#54): all of it, or only its start, which is quicker. The box keeps waiting meanwhile.
-                    guard let self, let answer = await self.askToSend(size: diff.utf8.count, to: tool.name) else {
-                        try Task.checkCancellation()
-                        if let self, self.messageGeneration?.target == target { self.messageGeneration = nil }
+                    guard let self, let answer = try await self.askToSend(size: diff.utf8.count, to: tool.name, for: target, run: id) else {
+                        _ = self?.endGeneration(id, for: target)
                         return
                     }
                     try Task.checkCancellation()
@@ -114,31 +136,41 @@ extension AppStore {
                 guard let message = AICommand.message(from: output) else {
                     throw AICommand.Failure(message: L("“\(tool.name)” printed nothing.", "“\(tool.name)”没有输出任何内容。"))
                 }
-                self?.messageGenerated(message, for: target)
+                guard let self, self.endGeneration(id, for: target) else { return }
+                self.messageGenerated(message, by: tool.name, for: target)
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, self.messageGeneration?.target == target else { return }
-                self.messageGeneration = nil
-                self.aiFailed(error, tool: tool)
+                // It is on the list until it has told: stopped before that, there is nothing to tell.
+                guard let self, (try? await self.untilNothingIsAsked()) != nil, self.endGeneration(id, for: target) else { return }
+                self.aiFailed(error, tool: tool, for: target)
             }
         }
-        messageGeneration = MessageGeneration(target: target, task: task)
+        messageGenerations[target] = MessageGeneration(id: id, task: task)
+    }
+
+    /// Waits until a question of the AI's may come up. Nobody clicked for it just now: it must not take away one that is
+    /// being answered, another project's among them, nor a popup the user opened (#161). The Git graph stays open under it.
+    private func untilNothingIsAsked() async throws {
+        while let popup, popup != .gitGraph { try await Task.sleep(nanoseconds: 100_000_000) }
     }
 
     /// Asks whether to send all of a large diff (up to `diffLimit`) or only its first `askAbove`; nil for Cancel. A run
     /// stopped while it asks takes the question away.
-    private func askToSend(size: Int, to tool: String) async -> Int? {
+    private func askToSend(size: Int, to tool: String, for target: MessageGeneration.Target, run: UUID) async throws -> Int? {
+        try await untilNothingIsAsked()
         let total = AICommand.kilobytes(size), short = AICommand.kilobytes(AICommand.askAbove), most = AICommand.kilobytes(AICommand.diffLimit)
         let whole = size <= AICommand.diffLimit
-        var request = DialogRequest(style: .info, symbol: "sparkles",
-                                    title: L("Send \(total) of changes to \(tool)?", "要把 \(total) 的改动交给 \(tool) 吗？"),
+        let title = owner(of: target).map { L("Send \(total) of changes in \($0) to \(tool)?", "要把 \($0) 里 \(total) 的改动交给 \(tool) 吗？") }
+            ?? L("Send \(total) of changes to \(tool)?", "要把 \(total) 的改动交给 \(tool) 吗？")
+        var request = DialogRequest(style: .info, symbol: "sparkles", title: title,
                                     confirmTitle: whole ? L("Send All", "全部发送") : L("Send the First \(most)", "发送前 \(most)"))
         request.message = (whole ? "" : L("At most the first \(most) is ever sent. ", "最多只会发送前 \(most)。"))
             + L("The more it reads, the longer it takes. The first \(short) is quicker, but the message may leave out what comes after it.",
                 "改动越多，生成越慢。只发前 \(short) 会快一些，但提交说明可能漏掉后面的改动。")
         request.alternateTitle = L("First \(short) Only", "只发前 \(short)")
-        request.tag = Self.sendDiffTag
+        let tag = "ai.sendDiff.\(run)"
+        request.tag = tag
         let answer = AnswerOnce()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -150,28 +182,24 @@ extension AppStore {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                if let self, self.dialog?.tag == Self.sendDiffTag { self.dismissPopup() }
+                if let self, self.dialog?.tag == tag { self.dismissPopup() }
                 answer.give(nil)
             }
         }
     }
 
-    private static let sendDiffTag = "ai.sendDiff"
-
-    private func messageGenerated(_ message: String, for target: MessageGeneration.Target) {
-        guard messageGeneration?.target == target else { return }
-        messageGeneration = nil
+    private func messageGenerated(_ message: String, by name: String, for target: MessageGeneration.Target) {
         let previous = commitMessage(for: target)
         setCommitMessage(message, for: target)
-        let name = aiName
+        let text = owner(of: target).map { L("Commit message for \($0) written by \(name)", "\(name) 写好了 \($0) 的提交说明") }
+            ?? L("Commit message written by \(name)", "\(name) 写好了提交说明")
         if previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || previous == message {
-            showToast(L("Commit message written by \(name)", "\(name) 写好了提交说明"))
+            showToast(text)
         } else {
-            showToast(L("Commit message written by \(name)", "\(name) 写好了提交说明"),
-                      action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
-                          guard let self, self.commitMessage(for: target) == message else { return }
-                          self.setCommitMessage(previous, for: target)
-                      })
+            showToast(text, action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
+                guard let self, self.commitMessage(for: target) == message else { return }
+                self.setCommitMessage(previous, for: target)
+            })
         }
     }
 
@@ -203,11 +231,12 @@ extension AppStore {
     }
 
     /// The AI failed or answered nothing useful: what it said, and a way to change it.
-    private func aiFailed(_ error: Error, tool: AITool) {
+    private func aiFailed(_ error: Error, tool: AITool, for target: MessageGeneration.Target) {
         var isEndpoint = false
         if case .endpoint = tool { isEndpoint = true }
-        var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
-                                    title: L("\(tool.name) could not write a commit message", "\(tool.name) 没能写出提交说明"),
+        let title = owner(of: target).map { L("\(tool.name) could not write a commit message for \($0)", "\(tool.name) 没能写出 \($0) 的提交说明") }
+            ?? L("\(tool.name) could not write a commit message", "\(tool.name) 没能写出提交说明")
+        var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle", title: title,
                                     message: error.localizedDescription,
                                     confirmTitle: isEndpoint ? L("API Settings…", "接口设置…") : L("Change Command…", "更换命令…"))
         if let failure = error as? AICommand.Failure, !failure.output.isEmpty {

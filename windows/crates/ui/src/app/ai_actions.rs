@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::dialog::{DialogRequest, DialogStyle};
 use super::project::ProjectId;
 use super::settings::{AiTool, MessageStyle};
-use super::{App, AppCallback, MenuItem};
+use super::{App, AppCallback, MenuItem, Popup};
 use crate::ai_api::{self, ApiKey, Endpoint, HttpPost, KeyPlace, KeyStore};
 use crate::core::ai::{self, RunError};
 use crate::core::commit::{self, PartialFile};
@@ -34,7 +34,7 @@ pub struct AiWeb {
     pub keys: Arc<dyn KeyStore>,
 }
 
-/// The AI writing a commit message: for which box, and how to stop it.
+/// The AI writing a commit message for one box, and how to stop it.
 pub struct MessageGeneration {
     pub target: MessageTarget,
     cancel: CancelToken,
@@ -80,7 +80,67 @@ impl App {
 
     /// Whether the commit box `target` is waiting for the AI.
     pub fn is_generating_message(&self, target: &MessageTarget) -> bool {
-        self.message_generation.as_ref().is_some_and(|g| &g.target == target)
+        self.message_generations.iter().any(|g| &g.target == target)
+    }
+
+    /// Stops the AI writing for the box `target`; false when it was not.
+    pub fn stop_generating_message(&mut self, target: &MessageTarget) -> bool {
+        let Some(at) = self.message_generations.iter().position(|g| &g.target == target) else { return false };
+        let running = self.message_generations.remove(at);
+        running.cancel.cancel();
+        // With what it still had to ask.
+        self.waiting_questions.retain(|(serial, _)| *serial != running.serial);
+        true
+    }
+
+    /// Whether the run `serial` goes on: one that was stopped is not waited for.
+    fn is_running(&self, serial: u64) -> bool {
+        self.message_generations.iter().any(|g| g.serial == serial)
+    }
+
+    /// Takes the run `serial` off the list as it ends; false for one that was stopped.
+    fn end_generation(&mut self, serial: u64) -> bool {
+        let running = self.is_running(serial);
+        self.message_generations.retain(|g| g.serial != serial);
+        running
+    }
+
+    /// Whose commit box it is, to say so; None for the one on screen, which needs no telling.
+    fn owner_of(&self, target: &MessageTarget) -> Option<String> {
+        if self.message_target().as_ref() == Some(target) {
+            return None;
+        }
+        match target {
+            MessageTarget::Group(folder) => Some(super::group_name(folder)),
+            MessageTarget::Project(id) => self.project(*id).map(|p| p.name.clone()),
+        }
+    }
+
+    /// Whether a question may come up by itself: not while one is being answered, nor over a popup the user opened. The
+    /// Git graph stays open under it (#84).
+    fn may_ask(&self) -> bool {
+        self.popup.is_none_or(|p| p == Popup::GitGraph)
+    }
+
+    /// Whether something waits to be asked, and may be now.
+    pub(super) fn asks_next(&self) -> bool {
+        !self.waiting_questions.is_empty() && self.may_ask()
+    }
+
+    /// Asks what has waited longest, once nothing else is asked.
+    pub(super) fn ask_next(&mut self) {
+        if self.may_ask() {
+            if let Some((_, ask)) = self.waiting_questions.pop_front() {
+                ask(self);
+            }
+        }
+    }
+
+    /// Asks something for the run `serial`, in its turn. Nobody clicked for it just now: it must not take away a question
+    /// that is being answered, another project's among them (#161).
+    fn ask_in_turn(&mut self, serial: u64, ask: impl FnOnce(&mut App) + 'static) {
+        self.waiting_questions.push_back((serial, Box::new(ask)));
+        self.ask_next();
     }
 
     /// The name of what writes commit messages, for the tooltips: "claude", a service's model, or "AI" until one is
@@ -104,14 +164,11 @@ impl App {
     }
 
     /// Asks the AI for a message for what would be committed, and puts it in the box. A second press while it
-    /// runs stops it.
+    /// runs stops it. What it is writing for other projects goes on (#161).
     pub fn generate_commit_message(&mut self) {
         let Some(target) = self.message_target() else { return };
-        if let Some(running) = self.message_generation.take() {
-            running.cancel.cancel();
-            if running.target == target {
-                return;
-            }
+        if self.stop_generating_message(&target) {
+            return;
         }
         let Some(tool) = self.settings.ai_tool() else {
             self.ask_for_ai();
@@ -165,7 +222,7 @@ impl App {
         let Some(root) = work.first().map(|w| w.0.clone()) else { return };
         let cancel = CancelToken::new();
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let job_root = root.clone();
+        let (job_root, done_target) = (root.clone(), target.clone());
         self.jobs.spawn(
             move || -> Result<(String, Vec<String>), RunError> {
                 let mut diffs = Vec::new();
@@ -197,27 +254,26 @@ impl App {
                 Ok((diffs.join("\n"), recent.lines().map(str::to_string).collect()))
             },
             move |app: &mut App, result| {
-                if !app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
+                if !app.is_running(serial) {
                     return;
                 }
                 match result {
-                    Ok((diff, recent)) if diff.len() > ai::ASK_ABOVE => app.ask_to_send_diff(serial, tool, root, diff, recent),
-                    Ok((diff, recent)) => app.write_message(serial, tool, root, diff, recent, ai::DIFF_LIMIT),
-                    Err(RunError::Cancelled) => app.message_generation = None,
-                    Err(RunError::Failed { message, output }) => {
-                        app.message_generation = None;
-                        app.ai_failed(&tool, message, output);
+                    Ok((diff, recent)) if diff.len() > ai::ASK_ABOVE => {
+                        app.ask_in_turn(serial, move |app| app.ask_to_send_diff(serial, tool, root, diff, recent));
                     }
+                    Ok((diff, recent)) => app.write_message(serial, tool, root, diff, recent, ai::DIFF_LIMIT),
+                    Err(error) => app.message_not_generated(serial, tool, done_target, error),
                 }
             },
         );
-        self.message_generation = Some(MessageGeneration { target, cancel, serial });
+        self.message_generations.push(MessageGeneration { target, cancel, serial });
     }
 
     /// A large diff (#54): asks whether to send all of it (up to `DIFF_LIMIT`) or only its start, which is quicker.
     /// The commit box keeps waiting meanwhile; Cancel ends the run.
     fn ask_to_send_diff(&mut self, serial: u64, tool: AiTool, root: PathBuf, diff: String, recent: Vec<String>) {
         let name = tool.name();
+        let owner = self.message_generations.iter().find(|g| g.serial == serial).and_then(|g| self.owner_of(&g.target));
         let size = ai::kilobytes(diff.len());
         let short = ai::kilobytes(ai::ASK_ABOVE);
         let most = ai::kilobytes(ai::DIFF_LIMIT);
@@ -225,7 +281,10 @@ impl App {
         let mut request = DialogRequest::new(
             DialogStyle::Info,
             Icon::TextGrammarWand,
-            lf!("Send {size} of changes to {name}?", "要把 {size} 的改动交给 {name} 吗？"),
+            match owner {
+                Some(owner) => lf!("Send {size} of changes in {owner} to {name}?", "要把 {owner} 里 {size} 的改动交给 {name} 吗？"),
+                None => lf!("Send {size} of changes to {name}?", "要把 {size} 的改动交给 {name} 吗？"),
+            },
             if whole { l("Send All", "全部发送") } else { lf!("Send the First {most}", "发送前 {most}") },
         );
         let mut message = lf!(
@@ -242,9 +301,7 @@ impl App {
         request.on_alternate =
             Some(Box::new(move |app: &mut App| app.write_message(serial, alt_tool, alt_root, alt_diff, alt_recent, ai::ASK_ABOVE)));
         request.on_cancel = Some(Box::new(move |app: &mut App| {
-            if app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
-                app.message_generation = None;
-            }
+            app.end_generation(serial);
         }));
         self.ask(request);
     }
@@ -252,7 +309,7 @@ impl App {
     /// Hands the AI the prompt for `diff`, cut past `limit`, and puts what it writes in the box. A command and a service
     /// get the same prompt.
     fn write_message(&mut self, serial: u64, tool: AiTool, root: PathBuf, diff: String, recent: Vec<String>, limit: usize) {
-        let Some(generation) = self.message_generation.as_ref().filter(|g| g.serial == serial) else { return };
+        let Some(generation) = self.message_generations.iter().find(|g| g.serial == serial) else { return };
         let token = generation.cancel.clone();
         let done_target = generation.target.clone();
         let chinese = is_chinese();
@@ -273,25 +330,22 @@ impl App {
                     RunError::Failed { message: lf!("“{tool}” printed nothing.", "“{tool}”没有输出任何内容。"), output: String::new() }
                 })
             },
-            move |app: &mut App, result| {
-                if !app.message_generation.as_ref().is_some_and(|g| g.serial == serial) {
-                    return;
-                }
-                app.message_generation = None;
-                match result {
-                    Ok(message) => app.message_generated(message, done_target),
-                    Err(RunError::Cancelled) => {}
-                    Err(RunError::Failed { message, output }) => app.ai_failed(&tool, message, output),
-                }
+            move |app: &mut App, result| match result {
+                Ok(message) if app.end_generation(serial) => app.message_generated(message, &tool, done_target),
+                Ok(_) => {}
+                Err(error) => app.message_not_generated(serial, tool, done_target, error),
             },
         );
     }
 
-    fn message_generated(&mut self, message: String, target: MessageTarget) {
+    fn message_generated(&mut self, message: String, tool: &AiTool, target: MessageTarget) {
         let previous = self.commit_message_for(&target);
         self.set_commit_message_for(&target, &message);
-        let name = self.ai_name();
-        let text = lf!("Commit message written by {name}", "{name} 写好了提交说明");
+        let name = tool.name();
+        let text = match self.owner_of(&target) {
+            Some(owner) => lf!("Commit message for {owner} written by {name}", "{name} 写好了 {owner} 的提交说明"),
+            None => lf!("Commit message written by {name}", "{name} 写好了提交说明"),
+        };
         if previous.trim().is_empty() || previous == message {
             self.show_toast(text);
         } else {
@@ -321,14 +375,27 @@ impl App {
         }
     }
 
+    /// The run `serial` ended without a message. Nothing to say about one that was stopped.
+    fn message_not_generated(&mut self, serial: u64, tool: AiTool, target: MessageTarget, error: RunError) {
+        if !self.end_generation(serial) {
+            return;
+        }
+        if let RunError::Failed { message, output } = error {
+            self.ask_in_turn(serial, move |app| app.ai_failed(&tool, &target, message, output));
+        }
+    }
+
     /// The AI failed or answered nothing useful: what it said, and a way to change it.
-    fn ai_failed(&mut self, tool: &AiTool, message: String, output: String) {
+    fn ai_failed(&mut self, tool: &AiTool, target: &MessageTarget, message: String, output: String) {
         let is_api = matches!(tool, AiTool::Api(_));
         let tool = tool.name();
         let mut request = DialogRequest::new(
             DialogStyle::Caution,
             Icon::Warning,
-            lf!("{tool} could not write a commit message", "{tool} 没能写出提交说明"),
+            match self.owner_of(target) {
+                Some(owner) => lf!("{tool} could not write a commit message for {owner}", "{tool} 没能写出 {owner} 的提交说明"),
+                None => lf!("{tool} could not write a commit message", "{tool} 没能写出提交说明"),
+            },
             if is_api { l("API Settings…", "接口设置…") } else { l("Change Command…", "更换命令…") },
         )
         .message(message)
@@ -622,6 +689,229 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("timed out: {what}");
+    }
+
+    /// Repository `name` in `dir`, with one file changed to say its name.
+    fn changed_repository(dir: &Path, name: &str) -> PathBuf {
+        let root = dir.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test Author"]);
+        git(&root, &["config", "user.email", "test@example.com"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("notes.txt"), "one\n").unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "Start"]);
+        std::fs::write(root.join("notes.txt"), format!("this is {name}\n")).unwrap();
+        root
+    }
+
+    /// What a service that waits to be told to answer has been asked, and which answers it may give.
+    #[derive(Default)]
+    struct Slow {
+        asked: Mutex<Vec<&'static str>>,
+        may_answer: Mutex<Vec<&'static str>>,
+        fails: Mutex<Vec<&'static str>>,
+        stopped: Mutex<Vec<&'static str>>,
+    }
+
+    impl Slow {
+        fn has_asked(&self, name: &str) -> bool {
+            self.asked.lock().unwrap().contains(&name)
+        }
+
+        fn was_stopped(&self, name: &str) -> bool {
+            self.stopped.lock().unwrap().contains(&name)
+        }
+
+        fn go_on(&self, name: &'static str) {
+            self.may_answer.lock().unwrap().push(name);
+        }
+    }
+
+    /// The repositories "shop" (1) and "blog" (2), and a service that answers "Message for shop" when told to.
+    fn two_projects(dir: &Path) -> (App, Arc<Slow>) {
+        let mut app = App::new(Settings::load(&dir.join("settings.ini")));
+        app.projects = vec![Project::new(1, changed_repository(dir, "shop")), Project::new(2, changed_repository(dir, "blog"))];
+        app.next_project_id = 3;
+        app.selected = Some(1);
+        app.projects[0].refresh();
+        app.projects[1].refresh();
+        wait(&mut app, "the changes", |a| a.projects.iter().all(|p| p.included_changes().len() == 1));
+        let slow = Arc::new(Slow::default());
+        let service = slow.clone();
+        let post: HttpPost = Arc::new(move |request, cancel| {
+            let body = String::from_utf8(request.body.clone()).unwrap();
+            let name = ["shop", "blog"].into_iter().find(|n| body.contains(&format!("+this is {n}"))).unwrap();
+            service.asked.lock().unwrap().push(name);
+            for _ in 0..2000 {
+                if cancel.is_cancelled() {
+                    service.stopped.lock().unwrap().push(name);
+                    break;
+                }
+                if service.may_answer.lock().unwrap().contains(&name) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if service.fails.lock().unwrap().contains(&name) {
+                return Ok((500, format!(r#"{{"error":{{"message":"no answer for {name}"}}}}"#).into_bytes()));
+            }
+            Ok((200, format!(r#"{{"choices":[{{"message":{{"content":"Message for {name}"}}}}]}}"#).into_bytes()))
+        });
+        app.ai_web = Some(AiWeb { post: Some(post), keys: Arc::new(MemoryKeys::default()) });
+        app.set_ai_api("https://api.example.com/v1", "small-1", None, None);
+        wait(&mut app, "the service", |a| a.settings.ai_tool().is_some());
+        (app, slow)
+    }
+
+    fn messages(app: &App) -> Vec<&str> {
+        app.projects.iter().map(|p| p.commit_message.text.as_str()).collect()
+    }
+
+    fn toast(app: &App) -> &str {
+        app.toast.as_ref().map_or("", |t| t.text.as_str())
+    }
+
+    fn asked(app: &App) -> &str {
+        app.dialog.as_ref().map_or("", |d| d.title.as_str())
+    }
+
+    /// Starts the AI in both projects, "blog" left on screen.
+    fn start_both(app: &mut App, service: &Slow) {
+        for id in [1, 2] {
+            app.select(id);
+            app.generate_commit_message();
+        }
+        wait(app, "both requests", |_| service.has_asked("shop") && service.has_asked("blog"));
+    }
+
+    /// Lets the app go on for a while in which nothing is to change.
+    fn go_on_for(app: &mut App, ms: u64) {
+        let until = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < until {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// ✨ in several projects at the same time (#161): each commit box has a run of its own.
+    #[test]
+    fn each_project_has_a_run_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, service) = two_projects(dir.path());
+        let (shop, blog) = (MessageTarget::Project(1), MessageTarget::Project(2));
+        app.select(1);
+        app.generate_commit_message();
+        wait(&mut app, "shop's request", |_| service.has_asked("shop"));
+        app.select(2);
+        assert!(app.is_generating_message(&shop), "stopped by going to another project");
+        assert!(!app.is_generating_message(&blog));
+        app.generate_commit_message();
+        wait(&mut app, "blog's request", |_| service.has_asked("blog"));
+        assert!(app.is_generating_message(&shop), "stopped by the wand in another project");
+        assert!(app.is_generating_message(&blog));
+
+        // They end in any order, each in its own box.
+        service.go_on("blog");
+        wait(&mut app, "blog's message", |a| !a.is_generating_message(&blog));
+        assert_eq!(messages(&app), ["", "Message for blog"]);
+        assert_eq!(toast(&app), l("Commit message written by small-1", "small-1 写好了提交说明"));
+        assert!(app.is_generating_message(&shop));
+        service.go_on("shop");
+        wait(&mut app, "shop's message", |a| !a.is_generating_message(&shop));
+        assert_eq!(messages(&app), ["Message for shop", "Message for blog"]);
+        assert_eq!(toast(&app), l("Commit message for shop written by small-1", "small-1 写好了 shop 的提交说明"), "the one not on screen is named");
+    }
+
+    #[test]
+    fn a_second_press_stops_that_projects_run_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, service) = two_projects(dir.path());
+        let (shop, blog) = (MessageTarget::Project(1), MessageTarget::Project(2));
+        start_both(&mut app, &service);
+        app.generate_commit_message();
+        assert!(!app.is_generating_message(&blog) && app.is_generating_message(&shop));
+        wait(&mut app, "the end of blog's request", |_| service.was_stopped("blog"));
+        assert!(!service.was_stopped("shop"));
+        // A project taken out of the list: nobody could stop its run any more.
+        app.remove_project(1);
+        assert!(!app.is_generating_message(&shop));
+        wait(&mut app, "the end of shop's request", |_| service.was_stopped("shop"));
+        go_on_for(&mut app, 50);
+        assert_eq!(messages(&app), [""]);
+        assert!(app.dialog.is_none() && app.message_generations.is_empty());
+    }
+
+    /// Both have more to send than goes without asking: each is asked about, one after the other, and an answer is for
+    /// that one alone.
+    #[test]
+    fn questions_wait_for_one_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, service) = two_projects(dir.path());
+        let (shop, blog) = (MessageTarget::Project(1), MessageTarget::Project(2));
+        for name in ["shop", "blog"] {
+            let lines: String = (0..4000).map(|n| format!("line {n} of notes\n")).collect();
+            std::fs::write(dir.path().join(name).join("notes.txt"), format!("this is {name}\n{lines}")).unwrap();
+        }
+        // A popup the user has open is not taken away.
+        app.select(1);
+        app.generate_commit_message();
+        app.select(2);
+        app.generate_commit_message();
+        app.present(Popup::Keymap);
+        wait(&mut app, "both questions", |a| a.waiting_questions.len() == 2);
+        go_on_for(&mut app, 50);
+        assert_eq!(app.popup, Some(Popup::Keymap));
+        app.dismiss_popup(true);
+        assert!(app.asks_next());
+        app.tick();
+        // Nor one question by the other.
+        let first = asked(&app).to_string();
+        go_on_for(&mut app, 50);
+        assert_eq!(asked(&app), first);
+        assert!(!first.is_empty() && !first.contains("blog"), "{first}");
+        assert!(app.is_generating_message(&shop) && app.is_generating_message(&blog));
+        // Whichever came first: the one for the project that is not on screen says which it is.
+        let shop_asks = first.contains("shop");
+        app.answer_dialog(false);
+        assert_eq!(app.is_generating_message(&shop), !shop_asks, "Cancel is for the one that asked");
+        assert_eq!(app.is_generating_message(&blog), shop_asks);
+        app.tick();
+        assert_eq!(asked(&app).contains("shop"), !shop_asks);
+        app.answer_dialog(true);
+        let other = if shop_asks { "blog" } else { "shop" };
+        wait(&mut app, "the other request", |_| service.has_asked(other));
+        service.go_on(other);
+        wait(&mut app, "the other message", |a| a.message_generations.is_empty());
+        assert_eq!(messages(&app), if shop_asks { ["", "Message for blog"] } else { ["Message for shop", ""] });
+        assert!(!app.asks_next());
+    }
+
+    /// A failure says whose it is, waits until a question on screen is answered, and leaves the other run alone.
+    #[test]
+    fn a_failure_is_named_and_waits_its_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, service) = two_projects(dir.path());
+        let (shop, blog) = (MessageTarget::Project(1), MessageTarget::Project(2));
+        start_both(&mut app, &service);
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mark = answered.clone();
+        app.ask(DialogRequest::new(DialogStyle::Info, Icon::Folder, "Something else?", "Yes").confirm(move |_| mark.set(true)));
+        service.fails.lock().unwrap().push("shop");
+        service.go_on("shop");
+        wait(&mut app, "the failure", |a| !a.is_generating_message(&shop));
+        go_on_for(&mut app, 50);
+        assert_eq!(asked(&app), "Something else?");
+        app.answer_dialog(true);
+        assert!(answered.get());
+        app.tick();
+        assert_eq!(asked(&app), l("small-1 could not write a commit message for shop", "small-1 没能写出 shop 的提交说明"));
+        assert!(app.is_generating_message(&blog));
+        app.answer_dialog(false);
+        service.go_on("blog");
+        wait(&mut app, "blog's message", |a| !a.is_generating_message(&blog));
+        assert_eq!(messages(&app), ["", "Message for blog"]);
     }
 
     /// A service set up in the dialog (#123), then ✨: the message in the box is the service's, the prompt is the

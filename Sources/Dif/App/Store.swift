@@ -144,8 +144,8 @@ final class AppStore {
     var gitGraphAnchor: CGPoint?
     /// Bumped to put the keyboard in the commit message.
     var commitFocusToken = 0
-    /// The AI writing a commit message (#35), while it runs.
-    var messageGeneration: MessageGeneration?
+    /// The AI writing commit messages (#35), by the box each is for, while it runs: one for every box that asked (#161).
+    var messageGenerations: [MessageGeneration.Target: MessageGeneration] = [:]
     /// Where the AI service's key is kept (#123).
     @ObservationIgnored var aiKeys: any AIKeyStore = KeychainKeys.standard
     @ObservationIgnored var commitFocusRequestedAt: CFTimeInterval = 0
@@ -308,12 +308,13 @@ final class AppStore {
         syncViewer()
     }
 
-    /// The window of one folder is closing: what it typed goes to the files, its terminals end, and nothing of it
-    /// keeps watching or ticking.
+    /// The window of one folder is closing: what it typed goes to the files, its terminals and what the AI was writing
+    /// for it end, and nothing of it keeps watching or ticking.
     func closeDown() {
         stopComparingFolders()
         _ = viewer.saveEdits()
         terminals.terminateAll()
+        messageGenerations.keys.forEach { stopGeneratingMessage(for: $0) }
         projects.forEach { $0.stopWatching() }
         memoryTimer?.invalidate()
         memoryTimer = nil
@@ -695,6 +696,7 @@ final class AppStore {
             if worktree.isDerived { remove(worktree) }
         }
         terminals.removeAll(for: project)
+        stopGeneratingMessage(for: .project(project.id))
         project.stopWatching()
         if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
@@ -813,6 +815,7 @@ final class AppStore {
 
     /// The repositories stay, each on its own in the list; only the group goes.
     func ungroup(_ folder: String) {
+        stopGeneratingMessage(for: .group(folder))
         if selectedGroup == folder { selectedGroup = nil }
         projectGroups.removeAll { $0 == folder }
         collapsedProjects.remove(folder)
