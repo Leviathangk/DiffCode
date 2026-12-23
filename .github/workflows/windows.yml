@@ -1,6 +1,7 @@
 # Builds DiffCode for Windows: runs the tests, builds DiffCode.exe, and packages an installer (Inno Setup) and a
 # portable zip with their SHA-256 checksums.
-# - Every push to main and every pull request that touches windows/ keeps them as a workflow artifact.
+# - Every push to main and every pull request that touches windows/ keeps them as a workflow artifact, and has
+#   Microsoft Defender look at them.
 # - Publishing a GitHub release, or running this by hand with a release tag, attaches them to that release.
 # The executables are not code-signed (see windows/PORTING.md, "Releases").
 name: Windows
@@ -118,6 +119,25 @@ jobs:
           name: DiffCode-windows-${{ steps.version.outputs.version }}
           path: windows/target/dist/*
           if-no-files-found: error
+
+  # A new, unsigned program is now and then taken for a trojan by mistake (#164): found here, Microsoft can be told
+  # before anybody runs into it. A release does not wait for this.
+  defender:
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: DiffCode-windows-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          Expand-Archive dist/DiffCode-windows-x64.zip dist/portable
+          windows/installer/defender-scan.ps1 dist
 
   release:
     needs: build

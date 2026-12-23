@@ -166,6 +166,11 @@ release only once it carries the package for the system. The version is
 executable's fourth version number is `BUILD_NUMBER`. The file names carry no version, so
 `releases/latest/download/DiffCode-Setup-x64.exe` always fetches the newest, like `DiffCode.pkg` for the Mac.
 
+Every build is then scanned with Microsoft Defender (`installer/defender-scan.ps1`), which asks Microsoft's servers
+about files it does not know: a new program without a signature is now and then taken for a trojan by mistake (#164).
+When that job fails, look at what was found, and report a mistake as such at
+<https://www.microsoft.com/wdsi/filesubmission> before the release. The assets are attached either way.
+
 The executables are not code-signed, as with most open-source Windows software: a certificate costs money every
 year. Windows SmartScreen therefore warns on the first run of a downloaded installer ("Windows protected your PC"
 → More info → Run anyway) until the download has built up reputation. Users who would rather not can compare the
