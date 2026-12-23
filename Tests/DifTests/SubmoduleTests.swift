@@ -2,9 +2,11 @@ import XCTest
 @testable import DifKit
 
 /// What a diff shows of a submodule (#170): the commit it is at. The same cases as in `submodule.rs`.
-final class SubmoduleTests: XCTestCase {
+class SubmoduleTests: XCTestCase {
     private var base: URL!
-    private var app: URL!
+    fileprivate var app: URL!
+    /// The app as DiffCode has it: here its folder.
+    var repo: URL { app }
     private var library: URL { app.appendingPathComponent("libs/core") }
     /// The library's three commits, the oldest first.
     private var steps: [String] = []
@@ -56,7 +58,7 @@ final class SubmoduleTests: XCTestCase {
     /// Checks both sides of a diff: a step of the library as `1`, with what is behind its commit, or nil for nothing.
     private func check(_ source: DiffRequest.Source, _ kind: FileChange.Kind?, _ old: String?, _ new: String?, path: String = "libs/core",
                        from oldPath: String? = nil, line: UInt = #line) async {
-        let doc = await DiffLoader.load(DiffRequest(root: app, path: path, oldPath: oldPath, kind: kind, source: source))
+        let doc = await DiffLoader.load(DiffRequest(root: repo, path: path, oldPath: oldPath, kind: kind, source: source))
         func named(_ buffer: TextBuffer) -> String? {
             guard let line = buffer.lines.first, !line.isEmpty else { return nil }
             var text = line.replacingOccurrences(of: "Subproject commit ", with: "")
@@ -119,7 +121,7 @@ final class SubmoduleTests: XCTestCase {
         try git(app, "add", "-f", "libs/core")
         try git(app, "commit", "-q", "-m", "Our own step")
         try git(app, "merge", "-q", "main")
-        let status = try await Git.status(in: app)
+        let status = try await Git.status(in: repo)
         XCTAssertEqual(status.changes.map(\.kind), [.conflicted])
         await check(.worktree(base: ConflictBase.head.rev), .conflicted, "4", "4")
         await check(.worktree(base: ConflictBase.base.rev), .conflicted, "1", "4")
@@ -141,7 +143,7 @@ final class SubmoduleTests: XCTestCase {
         XCTAssertNil(read("new file mode 120000\nindex 0000000..5f6a7b8\n"))
         XCTAssertNil(Submodule.read(""))
         func message(_ path: String, _ kind: FileChange.Kind) async -> String? {
-            let doc = await DiffLoader.load(DiffRequest(root: app, path: path, oldPath: nil, kind: kind, source: .worktree(base: "HEAD")))
+            let doc = await DiffLoader.load(DiffRequest(root: repo, path: path, oldPath: nil, kind: kind, source: .worktree(base: "HEAD")))
             XCTAssertFalse(doc.isSubmodule)
             guard case .message(let title, _) = doc.content else { return nil }
             return title
@@ -154,7 +156,7 @@ final class SubmoduleTests: XCTestCase {
         try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
         try git(tools, "init", "-q", "-b", "main")
         try "tool\n".write(to: tools.appendingPathComponent("tool.txt"), atomically: true, encoding: .utf8)
-        let listed = try await Git.status(in: app).changes
+        let listed = try await Git.status(in: repo).changes
         XCTAssertEqual(listed.map(\.path), ["tools/"])
         let nested = await message("tools/", .untracked)
         XCTAssertEqual(nested, L("A repository of its own", "独立的仓库"))
@@ -166,7 +168,7 @@ final class SubmoduleTests: XCTestCase {
         // Set to "all" it would not be in the list at all, as in `git status`.
         try git(app, "config", "--unset", "diff.ignoreSubmodules")
         let store = AppStore(single: SingleRepository(folder: app, roots: [], inRepository: true))
-        let project = Project(url: app)
+        let project = Project(url: repo)
         store.addInstalled(project)
         defer { project.stopWatching(); store.closeDown() }
         func waitUntil(line: UInt = #line, _ condition: () -> Bool) async throws {
@@ -202,5 +204,23 @@ final class SubmoduleTests: XCTestCase {
         project.refresh()
         try await waitUntil { shows(4) }
         XCTAssertEqual(project.changes, list)
+    }
+}
+
+/// The same, in a repository on another computer (#13), with a local shell standing in for ssh as in `SSHTests`.
+final class RemoteSubmoduleTests: SubmoduleTests {
+    private static var savedLauncher: (@Sendable (SSHTarget, String) -> (executable: String, arguments: [String]))?
+
+    override var repo: URL { .ssh(SSHTarget(user: "test", host: "stand-in"), path: app.path) }
+
+    override func setUp() async throws {
+        if Self.savedLauncher == nil { Self.savedLauncher = SSH.launcher }
+        SSH.launcher = { _, _ in ("/bin/sh", ["-c", "exec /bin/sh"]) }
+        try await super.setUp()
+    }
+
+    override func tearDown() {
+        super.tearDown()
+        if let saved = Self.savedLauncher { SSH.launcher = saved }
     }
 }

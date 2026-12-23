@@ -91,12 +91,29 @@ mod tests {
     struct Fixture {
         _dir: tempfile::TempDir,
         app: PathBuf,
+        /// The app as DiffCode has it: its folder, or the same on another computer, with a shell standing in for ssh.
+        repo: PathBuf,
         library: PathBuf,
         /// The library's commits, the oldest first.
         steps: Vec<String>,
     }
 
     impl Fixture {
+        /// One here, and one on another computer.
+        fn both() -> Vec<Self> {
+            let here = Self::new();
+            #[cfg(unix)]
+            {
+                crate::ssh::tests::stand_in();
+                let mut there = Self::new();
+                let target = crate::ssh::Target::parse("test@stand-in-submodules").unwrap();
+                there.repo = crate::ssh::Location { target, path: there.app.to_string_lossy().into_owned() }.to_path();
+                vec![here, there]
+            }
+            #[cfg(not(unix))]
+            vec![here]
+        }
+
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let base = dir.path().canonicalize().unwrap();
@@ -124,11 +141,11 @@ mod tests {
                 git(&app, &["add", "-f", "libs/core"]);
                 git(&app, &["commit", "-q", "-m", "The library's next step"]);
             }
-            Self { _dir: dir, app, library, steps }
+            Self { _dir: dir, repo: app.clone(), app, library, steps }
         }
 
         fn request(&self, source: Source, kind: Option<ChangeKind>, path: &str) -> DiffRequest {
-            let (root, path) = (self.app.clone(), path.to_string());
+            let (root, path) = (self.repo.clone(), path.to_string());
             DiffRequest { root, path, old_path: None, kind, source, ignore_whitespace: false, index_version: None }
         }
 
@@ -163,7 +180,10 @@ mod tests {
         if !git::is_available() {
             return;
         }
-        let f = Fixture::new();
+        Fixture::both().iter().for_each(check_the_commits);
+    }
+
+    fn check_the_commits(f: &Fixture) {
         let (app, library) = (f.app.as_path(), f.library.as_path());
         // Another commit checked out inside; then changes there that are not committed, which git calls dirty.
         git(library, &["checkout", "-q", "--detach", &f.steps[2]]);
@@ -215,7 +235,10 @@ mod tests {
         if !git::is_available() {
             return;
         }
-        let mut f = Fixture::new();
+        Fixture::both().iter_mut().for_each(check_a_conflict);
+    }
+
+    fn check_a_conflict(f: &mut Fixture) {
         git(&f.app, &["switch", "-q", "-c", "other", "HEAD~1"]);
         // A commit of their own, so that neither side is ahead of the other.
         git(&f.library, &["checkout", "-q", "--detach", &f.steps[0]]);
@@ -224,7 +247,7 @@ mod tests {
         git(&f.app, &["add", "-f", "libs/core"]);
         git(&f.app, &["commit", "-q", "-m", "Our own step"]);
         git(&f.app, &["merge", "-q", "main"]);
-        let changes = git::status(&f.app, None).unwrap().changes;
+        let changes = git::status(&f.repo, None).unwrap().changes;
         assert_eq!(changes.iter().map(|c| c.kind).collect::<Vec<_>>(), [ChangeKind::Conflicted]);
         for (base, old) in [(ConflictBase::Head, "4"), (ConflictBase::Base, "1"), (ConflictBase::Incoming, "2")] {
             let source = Source::Worktree { base: base.rev().to_string() };
@@ -252,7 +275,10 @@ mod tests {
         if !git::is_available() {
             return;
         }
-        let f = Fixture::new();
+        Fixture::both().iter().for_each(check_the_messages);
+    }
+
+    fn check_the_messages(f: &Fixture) {
         let message = |path: &str, kind| {
             let doc = diff::load(&f.request(Source::Worktree { base: "HEAD".into() }, Some(kind), path));
             assert!(!doc.is_submodule);
@@ -268,7 +294,7 @@ mod tests {
         std::fs::create_dir_all(&tools).unwrap();
         git(&tools, &["init", "-q", "-b", "main"]);
         std::fs::write(tools.join("tool.txt"), "tool\n").unwrap();
-        let listed: Vec<String> = git::status(&f.app, None).unwrap().changes.into_iter().map(|c| c.path).collect();
+        let listed: Vec<String> = git::status(&f.repo, None).unwrap().changes.into_iter().map(|c| c.path).collect();
         assert_eq!(listed, ["tools/"]);
         assert_eq!(message("tools/", ChangeKind::Untracked), crate::lang::l("A repository of its own", "独立的仓库"));
     }
