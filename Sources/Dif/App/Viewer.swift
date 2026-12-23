@@ -147,7 +147,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     var canRevertHunks: Bool {
         guard let request, let doc = document, !isLoading, request.isAgainstHead, case .text = doc.content,
-              !doc.isPlainFile, !doc.hunks.isEmpty else { return false }
+              !doc.isPlainFile, !doc.isSubmodule, !doc.hunks.isEmpty else { return false }
         return request.kind == .modified || request.kind == .renamed
     }
 
@@ -248,6 +248,7 @@ final class ViewerModel: CodeCanvasDelegate {
         guard let request, !isLoading else { return }
         if case .commit = request.source { return }
         if case .revision = request.source { return }
+        if document?.isSubmodule == true { return reloadSubmodule(request) }
         let current = Self.signature(for: request, base: base)
         guard current != signature else { return }
         guard let editor, document === editor.document else { reload(); return }
@@ -264,6 +265,17 @@ final class ViewerModel: CodeCanvasDelegate {
             guard let self, self.editor === editor, self.request == request, !self.isLoading,
                   editor.remoteWritesSent == sent, self.remoteWritesOnTheirWay.isEmpty else { return }
             self.compareWithFile(data, editor: editor, current: current, baseMoved: baseMoved)
+        }
+    }
+
+    /// The commit a submodule is at (#170) shows in no date or size: git is asked again. What is on screen stays, with
+    /// what is selected in it, while the answer is the same.
+    private func reloadSubmodule(_ request: DiffRequest) {
+        Task { @MainActor [weak self] in
+            let fresh = await DiffLoader.load(request)
+            guard let self, self.request == request, !self.isLoading, let shown = self.document, shown.isSubmodule,
+                  !fresh.isSubmodule || fresh.left.lines != shown.left.lines || fresh.right.lines != shown.right.lines else { return }
+            self.reload()
         }
     }
 

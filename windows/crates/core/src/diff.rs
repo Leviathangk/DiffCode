@@ -12,6 +12,7 @@ use crate::folder_comparison;
 use crate::git::{self, ChangeKind, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
 use crate::remote::ConflictBase;
+use crate::submodule;
 use crate::syntax::{self, LanguageSpec, State, SyntaxSpan};
 use crate::text_codec::{self, TextFormat};
 use crate::text_editing::{self, Replacement, TextPosition};
@@ -285,6 +286,8 @@ pub struct DiffDocument {
     pub load_milliseconds: f64,
     /// Set when the right side is a file in the working tree: how to write it back, or why it cannot be.
     pub editing: Option<EditInfo>,
+    /// No file, but the commit a submodule is at (`submodule`): nothing to edit, roll back line by line or annotate.
+    pub is_submodule: bool,
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     pub left_file: SideFile,
     pub right_file: SideFile,
@@ -308,6 +311,7 @@ impl DiffDocument {
             note: None,
             load_milliseconds: 0.0,
             editing: None,
+            is_submodule: false,
             left_file: SideFile::default(),
             right_file: SideFile::default(),
             unified_cache: std::cell::OnceCell::new(),
@@ -1115,6 +1119,9 @@ fn build(request: &DiffRequest) -> DiffDocument {
         Source::File => {
             let full = request.full_path();
             let Some(data) = read_worktree(&full) else {
+                if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
+                    return submodule_alone(&commit, request, String::new());
+                }
                 return DiffDocument::message(l("File not found", "文件不存在"), request.path.clone());
             };
             if is_image(&request.path) {
@@ -1139,6 +1146,9 @@ fn build(request: &DiffRequest) -> DiffDocument {
         Source::Revision { hash } => {
             let short: String = hash.chars().take(7).collect();
             let Some(data) = git::blob(hash, &request.path, root) else {
+                if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
+                    return submodule_alone(&commit, request, short);
+                }
                 return DiffDocument::message(
                     l("Not in this commit", "这次提交里没有这个文件"),
                     format!("{} @ {short}", request.path),
@@ -1237,13 +1247,30 @@ fn build(request: &DiffRequest) -> DiffDocument {
         doc
     };
 
-    if old_data.is_none() && new_data.is_none() {
-        return finish(DiffDocument::message(
-            l("Nothing to show", "没有可显示的内容"),
-            l("The file does not exist on either side.", "文件在两侧都不存在。"),
-        ));
-    }
-    if is_image(&request.path) {
+    let is_submodule = old_data.is_none() && new_data.is_none();
+    let (old_data, new_data) = if is_submodule {
+        // The slash is how git lists a folder it does not look into: a repository in it that is no submodule.
+        if request.path.ends_with('/') {
+            return finish(DiffDocument::message(
+                l("A repository of its own", "独立的仓库"),
+                l(
+                    "This folder is a git repository. What changes in it is not part of this one.",
+                    "这个文件夹本身是一个 git 仓库，里面的改动不算在当前仓库里。",
+                ),
+            ));
+        }
+        let Some(sides) = submodule::sides(request) else {
+            return finish(DiffDocument::message(
+                l("Nothing to show", "没有可显示的内容"),
+                l("The file does not exist on either side.", "文件在两侧都不存在。"),
+            ));
+        };
+        sides
+    } else {
+        (old_data, new_data)
+    };
+    let language = if is_submodule { &syntax::PLAIN } else { language };
+    if is_image(&request.path) && !is_submodule {
         return finish(
             DiffDocument::new(TextBuffer::default(), TextBuffer::default(), Vec::new(), &syntax::PLAIN)
                 .with_content(Content::Image { old: old_data, new: new_data }),
@@ -1264,8 +1291,8 @@ fn build(request: &DiffRequest) -> DiffDocument {
     }
 
     // Decode and highlight both sides in parallel. The working tree side is read so that it can be edited.
-    let worktree_path =
-        if matches!(request.source, Source::Worktree { .. }) && new_data.is_some() { Some(request.full_path()) } else { None };
+    let is_file = matches!(request.source, Source::Worktree { .. }) && new_data.is_some() && !is_submodule;
+    let worktree_path = is_file.then(|| request.full_path());
     let (left, (right, editing), raw_hunks) = std::thread::scope(|s| {
         let left = s.spawn(|| make_buffer(old_data.as_deref(), language));
         let hunks = s.spawn(|| compute_hunks(old_data.as_deref(), new_data.as_deref(), request.ignore_whitespace, &request.root));
@@ -1302,10 +1329,32 @@ fn build(request: &DiffRequest) -> DiffDocument {
     let note = note(&hunks, old_data.as_deref(), new_data.as_deref(), request.ignore_whitespace);
     let mut doc = DiffDocument::new(left, right, hunks, language);
     doc.editing = editing;
+    if is_submodule {
+        mark_submodule(&mut doc, request);
+    }
     doc.note = note;
     doc.left_file = SideFile::of(old_data.as_deref());
     doc.right_file = SideFile::of(new_data.as_deref());
     finish(doc)
+}
+
+/// A submodule on its own, as a plain file shows: the commit it is at, or was at in the commit `title` names.
+fn submodule_alone(commit: &[u8], request: &DiffRequest, title: String) -> DiffDocument {
+    let buffer = make_buffer(Some(commit), &syntax::PLAIN);
+    let mut doc = DiffDocument::new(TextBuffer::default(), buffer, Vec::new(), &syntax::PLAIN).plain_file();
+    doc.right_title = title;
+    mark_submodule(&mut doc, request);
+    doc
+}
+
+/// Where a file could be typed in, a submodule says why it cannot.
+fn mark_submodule(doc: &mut DiffDocument, request: &DiffRequest) {
+    doc.is_submodule = true;
+    if !matches!(request.source, Source::Worktree { .. } | Source::File) || doc.right.lines().is_empty() {
+        return;
+    }
+    let reason = l("The commit a submodule is at · read-only", "子模块所在的提交 · 只读");
+    doc.editing = Some(EditInfo { read_only_reason: Some(reason), ..EditInfo::default() });
 }
 
 /// Word-level highlights for the changed lines of each modified hunk (left alone above 200 lines a side).

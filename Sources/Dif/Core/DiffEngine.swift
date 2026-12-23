@@ -169,6 +169,8 @@ final class DiffDocument {
     var loadMilliseconds: Double = 0
     /// Set when the right side is a file in the working tree: how to write it back, or why it cannot be.
     var editing: EditInfo?
+    /// No file, but the commit a submodule is at (`Submodule`): nothing to edit, roll back line by line or annotate.
+    var isSubmodule = false
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     var leftFile = SideFile(), rightFile = SideFile()
 
@@ -760,6 +762,7 @@ enum DiffLoader {
         case .file:
             newData = await readWorktree(root, request.path)
             guard let data = newData else {
+                if let commit = await Submodule.sides(request)?.new { return await submodule(commit, request) }
                 return .message(L("File not found", "文件不存在"), detail: request.path)
             }
             if imageExtensions.contains(ext) {
@@ -779,6 +782,7 @@ enum DiffLoader {
 
         case .revision(let hash):
             guard let data = await Git.blob(rev: hash, path: request.path, in: root) else {
+                if let commit = await Submodule.sides(request)?.new { return await submodule(commit, request, title: String(hash.prefix(7))) }
                 return .message(L("Not in this commit", "这次提交里没有这个文件"), detail: "\(request.path) @ \(hash.prefix(7))")
             }
             if imageExtensions.contains(ext) {
@@ -846,11 +850,21 @@ enum DiffLoader {
             return doc
         }
 
+        var isSubmodule = false
         if oldData == nil && newData == nil {
-            return finish(.message(L("Nothing to show", "没有可显示的内容"),
-                                   detail: L("The file does not exist on either side.", "文件在两侧都不存在。")))
+            // The slash is how git lists a folder it does not look into: a repository in it that is no submodule.
+            if request.path.hasSuffix("/") {
+                return finish(.message(L("A repository of its own", "独立的仓库"),
+                                       detail: L("This folder is a git repository. What changes in it is not part of this one.",
+                                                 "这个文件夹本身是一个 git 仓库，里面的改动不算在当前仓库里。")))
+            }
+            guard let sides = await Submodule.sides(request) else {
+                return finish(.message(L("Nothing to show", "没有可显示的内容"),
+                                       detail: L("The file does not exist on either side.", "文件在两侧都不存在。")))
+            }
+            (oldData, newData, isSubmodule) = (sides.old, sides.new, true)
         }
-        if imageExtensions.contains(ext) {
+        if imageExtensions.contains(ext), !isSubmodule {
             return finish(DiffDocument(left: .empty, right: .empty, hunks: [], language: .plain,
                                        content: .image(old: oldData, new: newData)))
         }
@@ -864,12 +878,12 @@ enum DiffLoader {
         }
 
         // Decode and highlight both sides in parallel. The working tree side is read so that it can be edited.
-        let (oldBytes, newBytes) = (oldData, newData)
+        let (oldBytes, newBytes, lexer) = (oldData, newData, isSubmodule ? .plain : language)
         var worktreeURL: URL?
-        if case .worktree = request.source, newBytes != nil { worktreeURL = root.appendingPathComponent(request.path) }
+        if case .worktree = request.source, newBytes != nil, !isSubmodule { worktreeURL = root.appendingPathComponent(request.path) }
         let url = worktreeURL
-        async let leftBuffer: TextBuffer = makeBuffer(oldBytes, language)
-        async let rightSide: (TextBuffer, EditInfo?) = makeRightSide(newBytes, language, worktree: url, base: oldBytes)
+        async let leftBuffer: TextBuffer = makeBuffer(oldBytes, lexer)
+        async let rightSide: (TextBuffer, EditInfo?) = makeRightSide(newBytes, lexer, worktree: url, base: oldBytes)
         async let rawHunks: [Hunk]? = computeHunks(old: oldBytes, new: newBytes, ignoreWhitespace: request.ignoreWhitespace)
         let left = await leftBuffer
         let (right, editing) = await rightSide
@@ -889,12 +903,33 @@ enum DiffLoader {
         }
         addInlineHighlights(&hunks, left: left.lines, right: right.lines, ignoreWhitespace: request.ignoreWhitespace)
 
-        let doc = DiffDocument(left: left, right: right, hunks: hunks, language: language)
+        let doc = DiffDocument(left: left, right: right, hunks: hunks, language: lexer)
         doc.editing = editing
+        if isSubmodule { markSubmodule(doc, request) }
         doc.note = note(hunks: hunks, old: oldData, new: newData, ignoreWhitespace: request.ignoreWhitespace)
         doc.leftFile = SideFile(oldData)
         doc.rightFile = SideFile(newData)
         return finish(doc)
+    }
+
+    /// A submodule on its own, as a plain file shows: the commit it is at, or was at in the commit `title` names.
+    private static func submodule(_ commit: Data, _ request: DiffRequest, title: String = "") async -> DiffDocument {
+        let doc = DiffDocument(left: .empty, right: await makeBuffer(commit, .plain), hunks: [], language: .plain, isPlainFile: true)
+        doc.rightTitle = title
+        markSubmodule(doc, request)
+        return doc
+    }
+
+    /// Where a file could be typed in, a submodule says why it cannot.
+    private static func markSubmodule(_ doc: DiffDocument, _ request: DiffRequest) {
+        doc.isSubmodule = true
+        switch request.source {
+        case .worktree, .file:
+            guard !doc.right.lines.isEmpty else { return }
+            doc.editing = EditInfo(readOnlyReason: L("The commit a submodule is at · read-only", "子模块所在的提交 · 只读"))
+        default:
+            return
+        }
     }
 
     /// Word-level highlights for the changed lines of each modified hunk (left alone above 200 lines a side).

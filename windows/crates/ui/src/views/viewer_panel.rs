@@ -415,7 +415,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
     let directory = if loose {
         request.root.to_string_lossy().into_owned()
     } else {
-        request.path.rfind('/').map(|i| request.path[..i].to_string()).unwrap_or_default()
+        crate::core::util::parent_dir(&request.path).to_string()
     };
     let name_font = t.font_w(13.0, Weight::Semibold);
     // What does not fit beside the name gives way: the difference count first, then the line counts, then the chip.

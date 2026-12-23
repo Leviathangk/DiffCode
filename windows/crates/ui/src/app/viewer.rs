@@ -285,6 +285,9 @@ impl Viewer {
         if self.is_loading || !request.is_against_head() || !matches!(doc.content, Content::Text) || doc.is_plain_file || doc.hunks().is_empty() {
             return false;
         }
+        if doc.is_submodule {
+            return false;
+        }
         matches!(request.kind, Some(ChangeKind::Modified) | Some(ChangeKind::Renamed))
     }
 
@@ -398,6 +401,9 @@ impl Viewer {
         if self.is_loading || matches!(request.source, Source::Commit { .. } | Source::Revision { .. }) {
             return;
         }
+        if self.document().is_some_and(|d| d.is_submodule) {
+            return self.reload_submodule(request);
+        }
         let current = signature(&request, base.as_deref());
         if Some(&current) == self.signature.as_ref() {
             return;
@@ -426,6 +432,26 @@ impl Viewer {
         }
         let data = read_file(&editor.full_path());
         self.compare_with_file(data, current, base_moved);
+    }
+
+    /// The commit a submodule is at (#170) shows in no date or size: git is asked again. What is on screen stays, with
+    /// what is selected in it, while the answer is the same.
+    fn reload_submodule(&mut self, request: DiffRequest) {
+        self.jobs.spawn(
+            move || {
+                let fresh = diff::load(&request);
+                (request, fresh)
+            },
+            |viewer: &mut Viewer, (request, fresh): (DiffRequest, DiffDocument)| {
+                if viewer.is_loading || viewer.request.as_ref() != Some(&request) {
+                    return;
+                }
+                let Some(shown) = viewer.document().filter(|d| d.is_submodule) else { return };
+                if !fresh.is_submodule || fresh.left.lines() != shown.left.lines() || fresh.right.lines() != shown.right.lines() {
+                    viewer.reload();
+                }
+            },
+        );
     }
 
     /// `data`, just read from the file being edited (None when it is gone), against what was last read or written.
@@ -1586,7 +1612,7 @@ impl Viewer {
     /// What `git blame` reads for the document on screen: the file in the working tree (rev None) or in a commit.
     fn blame_target(&self) -> Option<(String, Option<String>)> {
         let request = self.request.as_ref()?;
-        if self.is_loading || !self.is_text_document() || self.loose {
+        if self.is_loading || !self.is_text_document() || self.loose || self.document().is_some_and(|d| d.is_submodule) {
             return None;
         }
         match &request.source {
@@ -1831,5 +1857,77 @@ mod tests {
             })
             .collect();
         assert_eq!(led, ["file README.md", "address https://example.com"]);
+    }
+
+    /// Another commit checked out in a submodule (#170) shows in no date or size of a file: the diff on screen follows.
+    #[test]
+    fn a_submodule_on_screen_follows_its_commit() {
+        if !crate::core::git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let git = |at: &str, args: &[&str]| {
+            let identity = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"];
+            std::fs::create_dir_all(base.join(at)).unwrap();
+            let output = crate::core::git::cmd(&base.join(at), identity.iter().chain(args).copied()).run().unwrap();
+            String::from_utf8_lossy(&output).trim().to_string()
+        };
+        git("core", &["init", "-q", "-b", "main"]);
+        let steps: Vec<String> = (0..3)
+            .map(|_| {
+                git("core", &["commit", "-q", "--allow-empty", "-m", "Step"]);
+                git("core", &["rev-parse", "HEAD"])
+            })
+            .collect();
+        git("app", &["init", "-q", "-b", "main"]);
+        git("app", &["submodule", "add", "-q", "../core", "lib"]);
+        git("app", &["commit", "-q", "-m", "With the library"]);
+        git("app/lib", &["checkout", "-q", "--detach", &steps[0]]);
+
+        let mut viewer = Viewer::default();
+        viewer.open(
+            DiffRequest {
+                root: base.join("app"),
+                path: "lib".to_string(),
+                old_path: None,
+                kind: Some(ChangeKind::Modified),
+                source: Source::Worktree { base: "HEAD".to_string() },
+                ignore_whitespace: false,
+                index_version: None,
+            },
+            None,
+            false,
+        );
+        let shown = |viewer: &Viewer| {
+            let doc = viewer.document()?;
+            Some((doc.left.lines().first()?.clone(), doc.right.lines().first()?.clone()))
+        };
+        let sides = |step: usize| Some((format!("Subproject commit {}", steps[2]), format!("Subproject commit {}", steps[step])));
+        let settle = |viewer: &mut Viewer, step: usize| {
+            for _ in 0..500 {
+                viewer.tick();
+                if !viewer.is_loading && shown(viewer) == sides(step) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("still {:?}", shown(viewer));
+        };
+        settle(&mut viewer, 0);
+        assert!(!viewer.can_revert_hunks() && !viewer.can_annotate() && viewer.editor().is_none());
+
+        // The same answer leaves what is on screen, with what is selected in it.
+        let generation = viewer.load_generation;
+        viewer.reload_if_stale(None);
+        for _ in 0..40 {
+            viewer.tick();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(viewer.load_generation, generation);
+
+        git("app/lib", &["checkout", "-q", "--detach", &steps[1]]);
+        viewer.reload_if_stale(None);
+        settle(&mut viewer, 1);
     }
 }
