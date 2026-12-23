@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::dialog::{DialogRequest, DialogStyle};
 use super::project::ProjectId;
@@ -40,6 +41,35 @@ pub struct MessageGeneration {
     cancel: CancelToken,
     /// Tells this run's answer from that of one stopped before it.
     serial: u64,
+    /// What writes: "claude", or a service's model.
+    name: String,
+    /// When it was given the changes; None while they are read, and while the user is asked how much of them it gets.
+    writing_since: Option<Instant>,
+    /// What a command prints meanwhile (#169).
+    progress: ai::Progress,
+}
+
+impl MessageGeneration {
+    /// What the commit box says of it (#169): "claude is writing · 23 s".
+    pub fn status(&self) -> String {
+        let Some(since) = self.writing_since else { return l("Reading the changes…", "正在读取改动…") };
+        let (name, time) = (&self.name, duration(since.elapsed().as_secs()));
+        lf!("{name} is writing · {time}", "{name} 正在写 · {time}")
+    }
+
+    /// The newest line a command printed; a service prints nothing.
+    pub fn newest_line(&self) -> Option<String> {
+        self.progress.line()
+    }
+}
+
+/// "23 s", "1 min 5 s".
+fn duration(seconds: u64) -> String {
+    let (minutes, seconds) = (seconds / 60, seconds % 60);
+    if minutes == 0 {
+        return lf!("{seconds} s", "{seconds} 秒");
+    }
+    lf!("{minutes} min {seconds} s", "{minutes} 分 {seconds} 秒")
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -80,7 +110,12 @@ impl App {
 
     /// Whether the commit box `target` is waiting for the AI.
     pub fn is_generating_message(&self, target: &MessageTarget) -> bool {
-        self.message_generations.iter().any(|g| &g.target == target)
+        self.message_generation(target).is_some()
+    }
+
+    /// The AI writing for the commit box `target`.
+    pub fn message_generation(&self, target: &MessageTarget) -> Option<&MessageGeneration> {
+        self.message_generations.iter().find(|g| &g.target == target)
     }
 
     /// Stops the AI writing for the box `target`; false when it was not.
@@ -222,6 +257,7 @@ impl App {
         let Some(root) = work.first().map(|w| w.0.clone()) else { return };
         let cancel = CancelToken::new();
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = tool.name();
         let (job_root, done_target) = (root.clone(), target.clone());
         self.jobs.spawn(
             move || -> Result<(String, Vec<String>), RunError> {
@@ -266,7 +302,14 @@ impl App {
                 }
             },
         );
-        self.message_generations.push(MessageGeneration { target, cancel, serial });
+        self.message_generations.push(MessageGeneration {
+            target,
+            cancel,
+            serial,
+            name,
+            writing_since: None,
+            progress: ai::Progress::default(),
+        });
     }
 
     /// A large diff (#54): asks whether to send all of it (up to `DIFF_LIMIT`) or only its start, which is quicker.
@@ -309,8 +352,9 @@ impl App {
     /// Hands the AI the prompt for `diff`, cut past `limit`, and puts what it writes in the box. A command and a service
     /// get the same prompt.
     fn write_message(&mut self, serial: u64, tool: AiTool, root: PathBuf, diff: String, recent: Vec<String>, limit: usize) {
-        let Some(generation) = self.message_generations.iter().find(|g| g.serial == serial) else { return };
-        let token = generation.cancel.clone();
+        let Some(generation) = self.message_generations.iter_mut().find(|g| g.serial == serial) else { return };
+        generation.writing_since = Some(Instant::now());
+        let (token, progress) = (generation.cancel.clone(), generation.progress.clone());
         let done_target = generation.target.clone();
         let chinese = is_chinese();
         let format = self.settings.message_format();
@@ -322,7 +366,7 @@ impl App {
             move || -> Result<String, RunError> {
                 let prompt = ai::message_prompt(&diff, &recent, chinese, limit, &format);
                 let output = match &job_tool {
-                    AiTool::Command(command) => ai::run(command, prompt.as_bytes(), &root, &token)?,
+                    AiTool::Command(command) => ai::run(command, prompt.as_bytes(), &root, &token, &progress)?,
                     AiTool::Api(api) => ask_service(api, has_key, web, &prompt, &token)?,
                 };
                 ai::message_from(&output).ok_or_else(|| {
@@ -811,6 +855,13 @@ mod tests {
         wait(&mut app, "blog's request", |_| service.has_asked("blog"));
         assert!(app.is_generating_message(&shop), "stopped by the wand in another project");
         assert!(app.is_generating_message(&blog));
+        // Each says what it does, and for how long (#169); a service prints nothing.
+        for target in [&shop, &blog] {
+            let running = app.message_generations.iter_mut().find(|g| &g.target == target).unwrap();
+            running.writing_since = Some(running.writing_since.unwrap() - Duration::from_secs(65));
+            assert_eq!(running.status(), l("small-1 is writing · 1 min 5 s", "small-1 正在写 · 1 分 5 秒"));
+            assert_eq!(running.newest_line(), None);
+        }
 
         // They end in any order, each in its own box.
         service.go_on("blog");
@@ -857,6 +908,9 @@ mod tests {
         // A popup the user has open is not taken away.
         app.select(1);
         app.generate_commit_message();
+        // While the changes are read, and while the user is asked how much of them to send, nothing is written yet.
+        let reading = l("Reading the changes…", "正在读取改动…");
+        assert_eq!(app.message_generation(&shop).unwrap().status(), reading);
         app.select(2);
         app.generate_commit_message();
         app.present(Popup::Keymap);
@@ -872,6 +926,7 @@ mod tests {
         assert_eq!(asked(&app), first);
         assert!(!first.is_empty() && !first.contains("blog"), "{first}");
         assert!(app.is_generating_message(&shop) && app.is_generating_message(&blog));
+        assert_eq!(app.message_generation(&shop).unwrap().status(), reading);
         // Whichever came first: the one for the project that is not on screen says which it is.
         let shop_asks = first.contains("shop");
         app.answer_dialog(false);
@@ -886,6 +941,26 @@ mod tests {
         wait(&mut app, "the other message", |a| a.message_generations.is_empty());
         assert_eq!(messages(&app), if shop_asks { ["", "Message for blog"] } else { ["Message for shop", ""] });
         assert!(!app.asks_next());
+    }
+
+    /// A command's newest line is there for the commit box while it runs (#169).
+    #[cfg(unix)]
+    #[test]
+    fn a_command_shows_what_it_prints() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _service) = two_projects(dir.path());
+        app.settings.ai_uses_api = false;
+        app.settings.ai_command = Some("cat > /dev/null; echo '**Reading the diff**' >&2; until [ -e go ]; do sleep 0.02; done; echo Done".into());
+        let blog = MessageTarget::Project(2);
+        app.select(2);
+        app.generate_commit_message();
+        wait(&mut app, "its newest line", |a| a.message_generation(&blog).is_some_and(|g| g.newest_line().is_some()));
+        assert_eq!(app.message_generation(&blog).unwrap().newest_line().as_deref(), Some("Reading the diff"));
+        let status = app.message_generation(&blog).unwrap().status();
+        assert!(status.starts_with(&l("cat is writing · ", "cat 正在写 · ")), "{status}");
+        std::fs::write(dir.path().join("blog/go"), "").unwrap();
+        wait(&mut app, "the message", |a| !a.is_generating_message(&blog));
+        assert_eq!(messages(&app), ["", "Done"]);
     }
 
     /// A failure says whose it is, waits until a question on screen is answered, and leaves the other run alone.

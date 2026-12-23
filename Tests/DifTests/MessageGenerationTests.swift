@@ -18,6 +18,7 @@ final class MessageGenerationTests: XCTestCase {
         try """
             cat > /dev/null
             name=$(basename "$PWD")
+            printf 'thinking\\n**Reading %s**\\n' "$name" >&2
             echo $$ > "../$name.started"
             for i in $(seq 400); do [ -e "../$name.go" ] && break; sleep 0.05; done
             [ -e "../$name.fails" ] && { echo "no answer for $name" >&2; exit 3; }
@@ -93,6 +94,13 @@ final class MessageGenerationTests: XCTestCase {
         try await waitUntil { hasStarted("blog") }
         XCTAssertTrue(isGenerating(shop), "stopped by ✨ in another project")
         XCTAssertTrue(isGenerating(blog))
+        // Each says what it does, and for how long (#169).
+        for (project, line) in [(shop, "Reading shop"), (blog, "Reading blog")] {
+            let running = try XCTUnwrap(store.messageGenerations[.project(project.id)])
+            XCTAssertEqual(running.progress.line, line)
+            let since = try XCTUnwrap(running.writingSince)
+            XCTAssertEqual(running.status(at: since.addingTimeInterval(23.9)), L("sh is writing · 23 s", "sh 正在写 · 23 秒"))
+        }
 
         // They end in any order, each in its own box.
         goOn("blog")
@@ -199,12 +207,31 @@ final class MessageGenerationTests: XCTestCase {
         try await waitUntil { store.dialog != nil }
         XCTAssertFalse(isGenerating(shop))
         XCTAssertEqual(store.dialog?.title, L("sh could not write a commit message for shop", "sh 没能写出 shop 的提交说明"))
-        XCTAssertEqual(store.dialog?.output, "no answer for shop")
+        XCTAssertEqual(store.dialog?.output, "thinking\n**Reading shop**\nno answer for shop")
         XCTAssertTrue(isGenerating(blog))
         store.answerDialog(confirmed: false)
         goOn("blog")
         try await waitUntil { !isGenerating(blog) }
         XCTAssertEqual([shop.commitMessage, blog.commitMessage], ["", "Message for blog"])
+    }
+
+    /// While the changes are read, and while the user is asked how much of them to send, nothing is being written yet.
+    func testTheStatusSaysWhatIsGoingOn() async throws {
+        let blog = projects[1]
+        try await makeChangesLarge()
+        store.select(blog)
+        store.generateCommitMessage()
+        let reading = L("Reading the changes…", "正在读取改动…")
+        XCTAssertEqual(store.messageGenerations[.project(blog.id)]?.status(at: Date()), reading)
+        try await waitUntil { store.dialog != nil }
+        XCTAssertEqual(store.messageGenerations[.project(blog.id)]?.status(at: Date()), reading)
+        store.answerDialog(confirmed: true)
+        try await waitUntil { hasStarted("blog") }
+        XCTAssertNotNil(store.messageGenerations[.project(blog.id)]?.writingSince)
+        XCTAssertTrue(store.stopGeneratingMessage(for: .project(blog.id)))
+        try await waitUntil { !isAlive("blog") }
+        XCTAssertEqual([0, 59, 60, 65, 754].map(MessageGeneration.duration),
+                       Localization.isChinese ? ["0 秒", "59 秒", "1 分 0 秒", "1 分 5 秒", "12 分 34 秒"] : ["0 s", "59 s", "1 min 0 s", "1 min 5 s", "12 min 34 s"])
     }
 
     private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {

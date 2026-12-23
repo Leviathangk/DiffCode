@@ -11,6 +11,25 @@ struct MessageGeneration {
     /// Tells this run from one stopped before it in the same box.
     var id: UUID
     var task: Task<Void, Never>
+    /// What writes: "claude", or a service's model.
+    var name: String
+    /// When it was given the changes; nil while they are read, and while the user is asked how much of them it gets.
+    var writingSince: Date?
+    /// What a command prints meanwhile (#169).
+    var progress: AICommand.Progress
+
+    /// What the commit box says of it (#169): "claude is writing · 23 s".
+    func status(at date: Date) -> String {
+        guard let writingSince else { return L("Reading the changes…", "正在读取改动…") }
+        let time = Self.duration(Int(max(0, date.timeIntervalSince(writingSince))))
+        return L("\(name) is writing · \(time)", "\(name) 正在写 · \(time)")
+    }
+
+    /// "23 s", "1 min 5 s".
+    static func duration(_ all: Int) -> String {
+        let minutes = all / 60, seconds = all % 60
+        return minutes == 0 ? L("\(seconds) s", "\(seconds) 秒") : L("\(minutes) min \(seconds) s", "\(minutes) 分 \(seconds) 秒")
+    }
 }
 
 /// AI for commits (#35, #123), only ever at the user's click. A command of the user's own writes the commit message for
@@ -89,7 +108,7 @@ extension AppStore {
         let root = projects[0].url
         let format = settings.messageFormat
         let keys = aiKeys, hasKey = settings.aiHasKey
-        let id = UUID()
+        let id = UUID(), progress = AICommand.Progress()
         let task = Task { @MainActor [weak self] in
             do {
                 var diffs: [String] = []
@@ -123,9 +142,10 @@ extension AppStore {
                 }
                 let prompt = AICommand.messagePrompt(diff: diff, recent: recent.components(separatedBy: "\n"),
                                                      chinese: Localization.isChinese, limit: limit, format: format)
+                if self?.messageGenerations[target]?.id == id { self?.messageGenerations[target]?.writingSince = Date() }
                 let output: String
                 switch tool {
-                case .command(let command): output = try await AICommand.run(command, input: Data(prompt.utf8), in: root)
+                case .command(let command): output = try await AICommand.run(command, input: Data(prompt.utf8), in: root, progress: progress)
                 case .endpoint(let endpoint):
                     // The key is fetched from its store only now, for this one request, and only when there is one.
                     let key = hasKey ? try await Self.savedKey(of: endpoint, in: keys) : nil
@@ -146,7 +166,7 @@ extension AppStore {
                 self.aiFailed(error, tool: tool, for: target)
             }
         }
-        messageGenerations[target] = MessageGeneration(id: id, task: task)
+        messageGenerations[target] = MessageGeneration(id: id, task: task, name: tool.name, progress: progress)
     }
 
     /// Waits until a question of the AI's may come up. Nobody clicked for it just now: it must not take away one that is

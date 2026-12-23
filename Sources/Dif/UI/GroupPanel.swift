@@ -248,6 +248,7 @@ struct GroupCommitPanel: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 5)
                         .frame(maxHeight: .infinity)
+                    GenerationStatus(target: .group(folder))
                     HStack(spacing: 8) {
                         Spacer(minLength: 4)
                         if AppEnvironment.canRunAI {

@@ -171,6 +171,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     }
     let buttons = Rect::new(b.x + t.s(6.0), b.bottom() - t.s(6.0) - t.s(24.0), b.w - t.s(12.0), t.s(24.0));
     let text_rect = Rect::new(b.x + t.s(4.0) + t.s(6.0), b.y + t.s(5.0) + t.s(2.0), b.w - t.s(20.0), buttons.y - t.s(4.0) - b.y - t.s(7.0));
+    let text_rect = above_generation(ui, app, &MessageTarget::Project(id), text_rect);
     if let Some(p) = app.project_mut(id) {
         if !p.commit_message.multiline {
             p.commit_message.multiline = true;
@@ -381,6 +382,43 @@ fn commit_title(merging: bool, amend: bool, then_push: bool) -> String {
         (_, _, true) => l("Commit and Push", "提交并推送"),
         _ => l("Commit", "提交"),
     }
+}
+
+/// While the AI writes the message for the box `target` (#169): what it is doing and for how long, a way to stop it, and
+/// under that the newest line a command printed. Drawn at the bottom of `area`; returns what is left for the message.
+pub fn above_generation(ui: &mut Ui, app: &mut App, target: &MessageTarget, area: Rect) -> Rect {
+    let t = ui.theme;
+    let Some(running) = app.message_generation(target) else { return area };
+    let (status, name) = (running.status(), app.ai_name());
+    let (first, second) = (t.s(20.0), t.s(16.0));
+    // A line of the message stays in view, however low the box is.
+    let room = area.h - t.s(20.0);
+    if room < first {
+        return area;
+    }
+    let newest = running.newest_line().filter(|_| room >= first + second);
+    let h = first + if newest.is_some() { second } else { 0.0 };
+    let line = Rect::new(area.x, area.bottom() - h, area.w, first);
+    let font = t.font(11.0);
+    let stop = l("Stop", "停止");
+    let stop_w = ui.text_width(&stop, font).ceil() + t.s(12.0);
+    let button = Rect::new(line.right() + t.s(4.0) - stop_w, line.y, stop_w, line.h);
+    let r = ui.interact(Id::new("ai-stop"), button);
+    if r.hovered {
+        ui.round(button, t.s(5.0), t.hover);
+    }
+    ui.label_with(button, &stop, font, t.accent, Align::Center, Overflow::Clip);
+    ui.tooltip(&r, &lf!("Stop {name}", "停止 {name}"));
+    ui.label(Rect::new(line.x, line.y, (button.x - t.s(4.0) - line.x).max(0.0), line.h), &status, font, t.text2);
+    if let Some(text) = newest {
+        ui.label(Rect::new(area.x, line.bottom(), area.w, second), &text, t.mono(10.5), t.text3);
+    }
+    // The seconds go on.
+    ui.repaint_after(std::time::Duration::from_millis(250));
+    if r.clicked {
+        app.stop_generating_message(target);
+    }
+    Rect::new(area.x, area.y, area.w, area.h - h)
 }
 
 /// The wand beside Commit: the AI command writes the message for what would be committed (#35). While it runs, a

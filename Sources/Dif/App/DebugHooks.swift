@@ -735,10 +735,11 @@ enum DebugHooks {
             if halves.count > 1 { store.setMessageRequirements(halves[1]) } else { store.setMessageStyle(Settings.MessageStyle(rawValue: argument) ?? .recent) }
         case "aireview": store.reviewLastCommit()
         case "aistate":
-            let running = store.messageGenerations.keys.map { target -> String in
+            let running = store.messageGenerations.map { target, generation -> String in
+                let status = "[\(generation.status(at: Date())) | \(generation.progress.line ?? "-")]"
                 switch target {
-                case .project(let id): return store.project(id)?.name ?? "?"
-                case .group(let folder): return (folder as NSString).lastPathComponent
+                case .project(let id): return (store.project(id)?.name ?? "?") + status
+                case .group(let folder): return (folder as NSString).lastPathComponent + status
                 }
             }
             let target = running.isEmpty ? "-" : running.sorted().joined(separator: ",")

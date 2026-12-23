@@ -94,6 +94,7 @@ struct CommitPanel: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 5)
                         .frame(maxHeight: .infinity)
+                    GenerationStatus(target: .project(project.id))
                     buttonRow(canCommit: canCommit, included: totals.files, amend: amend)
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
@@ -283,7 +284,6 @@ struct CommitPanel: View {
     }
 }
 
-/// A plain multi-line text view: ⌘↩ submits, Esc goes back to the list, ⇥ moves on rather than typing a tab.
 /// ✨ beside Commit: the AI command writes the message for what would be committed (#35). While it runs, the button
 /// shows that it does, and stops it.
 struct GenerateMessageButton: View {
@@ -316,6 +316,55 @@ struct GenerateMessageButton: View {
     }
 }
 
+/// While the AI writes the message for a commit box (#169): what it is doing and for how long, a way to stop it, and
+/// under that the newest line a command printed.
+struct GenerationStatus: View {
+    var target: MessageGeneration.Target
+    @Environment(AppStore.self) private var store
+    @State private var hovering = false
+
+    var body: some View {
+        if let running = store.messageGenerations[target] {
+            // Looked at once a second, however much the command prints.
+            TimelineView(.periodic(from: running.writingSince ?? Date(), by: 1)) { context in
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(running.status(at: context.date))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.difText2)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button { store.stopGeneratingMessage(for: target) } label: {
+                            Text(L("Stop", "停止"))
+                                .foregroundStyle(Color.difAccent)
+                                .padding(.horizontal, 6)
+                                .frame(height: UI.s(18))
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .onHover { hovering = $0 }
+                        .help(L("Stop \(running.name)", "停止 \(running.name)"))
+                    }
+                    .font(.ui(size: 11))
+                    if let line = running.progress.line {
+                        Text(line)
+                            .font(.ui(size: 10.5, design: .monospaced))
+                            .foregroundStyle(Color.difText3)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .padding(.top, 3)
+        }
+    }
+}
+
+/// A plain multi-line text view: ⌘↩ submits, Esc goes back to the list, ⇥ moves on rather than typing a tab.
 struct CommitMessageEditor: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String

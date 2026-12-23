@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::git::{self, CancelToken};
@@ -186,8 +186,26 @@ pub fn truncated(text: &str, limit: usize) -> String {
 /// What the command printed, as a commit message: without terminal colours, a code fence around it, or a
 /// "Commit message:" heading; None when nothing is left.
 pub fn message_from(output: &str) -> Option<String> {
-    let mut plain = String::with_capacity(output.len());
-    let mut chars = output.chars().peekable();
+    let mut text = without_escapes(output).replace("\r\n", "\n").trim().to_string();
+    if text.starts_with("```") {
+        let mut lines: Vec<&str> = text.split('\n').skip(1).collect();
+        if lines.last().is_some_and(|l| l.trim() == "```") {
+            lines.pop();
+        }
+        text = lines.join("\n").trim().to_string();
+    }
+    for heading in ["Commit message:", "commit message:", "提交说明：", "提交信息："] {
+        if let Some(rest) = text.strip_prefix(heading) {
+            text = rest.trim().to_string();
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// `text` without the sequences that colour a terminal or move about in it, one cut short at its end among them.
+fn without_escapes(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' && chars.peek() == Some(&'[') {
             chars.next();
@@ -202,20 +220,55 @@ pub fn message_from(output: &str) -> Option<String> {
         }
         plain.push(c);
     }
-    let mut text = plain.replace("\r\n", "\n").trim().to_string();
-    if text.starts_with("```") {
-        let mut lines: Vec<&str> = text.split('\n').skip(1).collect();
-        if lines.last().is_some_and(|l| l.trim() == "```") {
-            lines.pop();
-        }
-        text = lines.join("\n").trim().to_string();
+    plain
+}
+
+/// What a command has printed last while it runs (#169), for the commit box: its newest line.
+#[derive(Clone, Default)]
+pub struct Progress(Arc<Mutex<Option<String>>>);
+
+impl Progress {
+    pub fn line(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    for heading in ["Commit message:", "commit message:", "提交说明：", "提交信息："] {
-        if let Some(rest) = text.strip_prefix(heading) {
-            text = rest.trim().to_string();
-        }
+
+    fn show(&self, line: String) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
     }
-    (!text.is_empty()).then_some(text)
+}
+
+/// Finds the newest line in what a command prints, which comes in pieces.
+#[derive(Default)]
+struct NewestLine {
+    /// The line that has not ended yet.
+    open: Vec<u8>,
+}
+
+impl NewestLine {
+    /// The most of a line that is looked at, and that is shown.
+    const LOOKED: usize = 4096;
+    const SHOWN: usize = 200;
+
+    /// The newest line with something to read in it, now that `piece` has come; None when that brought none. A carriage
+    /// return ends a line too: progress is often written over itself.
+    fn after(&mut self, piece: &[u8]) -> Option<String> {
+        let mut text = std::mem::take(&mut self.open);
+        text.extend_from_slice(piece);
+        let lines: Vec<&[u8]> = text.split(|b| matches!(b, b'\n' | b'\r')).collect();
+        let last = lines.last().copied().unwrap_or_default();
+        self.open = last[..last.len().min(Self::LOOKED)].to_vec();
+        lines.iter().rev().find_map(|line| Self::readable(line))
+    }
+
+    /// `line` as text, without colours and Markdown's marks around it; None for a rule, a blank line or no text at all.
+    fn readable(line: &[u8]) -> Option<String> {
+        let text = String::from_utf8_lossy(&line[..line.len().min(Self::LOOKED)]);
+        // Cut inside a character: the rest of it is still to come.
+        let text = without_escapes(text.trim_end_matches('\u{fffd}'));
+        let text: String = text.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+        let text = text.trim_matches(|c: char| c == '*' || c == '#' || c.is_whitespace());
+        (!text.contains('\u{fffd}') && text.contains(char::is_alphanumeric)).then(|| text.chars().take(Self::SHOWN).collect())
+    }
 }
 
 /// Why the command gave no answer.
@@ -236,8 +289,8 @@ impl RunError {
 }
 
 /// Runs `command` in `dir` with `input` on its standard input and returns what it printed. Cancelling `cancel` stops
-/// it, and everything it started, and returns at once.
-pub fn run(command: &str, input: &[u8], dir: &Path, cancel: &CancelToken) -> Result<String, RunError> {
+/// it, and everything it started, and returns at once. `progress` has its newest line meanwhile.
+pub fn run(command: &str, input: &[u8], dir: &Path, cancel: &CancelToken, progress: &Progress) -> Result<String, RunError> {
     let mut c = runner(command, dir);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| {
@@ -258,12 +311,24 @@ pub fn run(command: &str, input: &[u8], dir: &Path, cancel: &CancelToken) -> Res
         }
     });
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        let progress = progress.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
+            let mut all = Vec::new();
+            let Some(mut pipe) = pipe else { return all };
+            let (mut newest, mut buffer) = (NewestLine::default(), vec![0; 65_536]);
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => return all,
+                    Ok(count) => {
+                        all.extend_from_slice(&buffer[..count]);
+                        if let Some(line) = newest.after(&buffer[..count]) {
+                            progress.show(line);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return all,
+                }
             }
-            buf
         })
     };
     let out = reader(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
@@ -657,18 +722,18 @@ mod tests {
     fn the_command_reads_the_prompt_and_its_failure_is_told() {
         let dir = std::env::temp_dir();
         let token = CancelToken::new();
-        assert_eq!(run("cat", b"Add search\n", &dir, &token).unwrap(), "Add search\n");
+        assert_eq!(run("cat", b"Add search\n", &dir, &token, &Progress::default()).unwrap(), "Add search\n");
         let long = "x".repeat(300_000);
-        let counted = run("echo start; wc -c", long.as_bytes(), &dir, &token).unwrap();
+        let counted = run("echo start; wc -c", long.as_bytes(), &dir, &token, &Progress::default()).unwrap();
         assert_eq!(counted.lines().last().map(str::trim), Some("300000"));
-        match run("echo bad key >&2; exit 3", b"", &dir, &token) {
+        match run("echo bad key >&2; exit 3", b"", &dir, &token, &Progress::default()) {
             Err(RunError::Failed { message, output }) => {
                 assert!(message.contains('3'));
                 assert_eq!(output, "bad key");
             }
             other => panic!("{other:?}"),
         }
-        match run("dif-no-such-tool-xyz -p", b"", &dir, &token) {
+        match run("dif-no-such-tool-xyz -p", b"", &dir, &token, &Progress::default()) {
             Err(RunError::Failed { message, .. }) => assert!(message.contains("dif-no-such-tool-xyz")),
             other => panic!("{other:?}"),
         }
@@ -685,11 +750,67 @@ mod tests {
         });
         let started = Instant::now();
         // A pipeline: the shell stays, and the sleep under it must go too.
-        assert_eq!(run("sleep 20 | cat", b"", &std::env::temp_dir(), &token), Err(RunError::Cancelled));
+        assert_eq!(run("sleep 20 | cat", b"", &std::env::temp_dir(), &token, &Progress::default()), Err(RunError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(5));
         // Without the terminal DiffCode may have been started from: a background group there would be stopped.
-        let alone = run("(exec 3</dev/tty) 2>/dev/null && echo terminal || echo none", b"", &std::env::temp_dir(), &CancelToken::new());
+        let alone = run("(exec 3</dev/tty) 2>/dev/null && echo terminal || echo none", b"", &std::env::temp_dir(), &CancelToken::new(), &Progress::default());
         assert_eq!(alone.as_deref(), Ok("none\n"));
+    }
+
+    /// What the commit box shows while a tool works (#169). The same cases as in the Mac app's `AICommandTests`.
+    #[test]
+    fn the_newest_line_is_the_last_one_with_something_to_read() {
+        let newest = |pieces: &[&[u8]]| {
+            let mut finder = NewestLine::default();
+            let mut found = None;
+            for piece in pieces {
+                found = finder.after(piece).or(found);
+            }
+            found
+        };
+        let line = |text: &str| newest(&[text.as_bytes()]);
+        assert_eq!(line("one\ntwo\n").as_deref(), Some("two"));
+        assert_eq!(line("one\r\ntwo\r\n\r\n").as_deref(), Some("two"));
+        assert_eq!(line("Reading 10%\rReading 60%").as_deref(), Some("Reading 60%"), "written over itself");
+        assert_eq!(line("model: small-1\n--------\n").as_deref(), Some("model: small-1"), "a rule says nothing");
+        assert_eq!(line("\u{1b}[1m**Reading the diff**\u{1b}[0m\n").as_deref(), Some("Reading the diff"));
+        assert_eq!(line("## 正在\t分析 ##").as_deref(), Some("正在 分析"));
+        assert_eq!(line("\n --- \n"), None);
+        assert_eq!(line(""), None);
+        // In pieces: a line that goes on, a character and a colour cut in the middle.
+        assert_eq!(newest(&[b"Look", b"ing at it"]).as_deref(), Some("Looking at it"));
+        let text = "分析改动".as_bytes();
+        assert_eq!(newest(&[&text[..4]]).as_deref(), Some("分"));
+        assert_eq!(newest(&[&text[..4], &text[4..]]).as_deref(), Some("分析改动"));
+        assert_eq!(newest(&[b"done \x1b[3"]).as_deref(), Some("done"));
+        assert_eq!(newest(&[b"done \x1b[3", b"2mwell"]).as_deref(), Some("done well"));
+        assert_eq!(newest(&[b"one\n", b"\xff\xfe\x00a\n"]).as_deref(), Some("one"), "no text");
+        // A line without an end is not kept whole.
+        let long = "x".repeat(300_000);
+        assert_eq!(line(&long).map(|t| t.len()), Some(NewestLine::SHOWN));
+        let mut finder = NewestLine::default();
+        finder.after(long.as_bytes());
+        assert_eq!(finder.open.len(), NewestLine::LOOKED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_tells_what_it_does_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (progress, token) = (Progress::default(), CancelToken::new());
+        let (seen, folder, stop) = (progress.clone(), dir.path().to_path_buf(), token.clone());
+        let run = std::thread::spawn(move || {
+            let line = "cat > /dev/null; echo Reading >&2; until [ -e go ]; do sleep 0.02; done; echo Done";
+            run(line, b"prompt", &folder, &stop, &progress)
+        });
+        let until = Instant::now() + Duration::from_secs(20);
+        while seen.line().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(seen.line().as_deref(), Some("Reading"));
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        assert_eq!(run.join().unwrap().as_deref(), Ok("Done\n"));
+        assert_eq!(seen.line().as_deref(), Some("Done"));
     }
 
     #[cfg(windows)]
@@ -698,16 +819,16 @@ mod tests {
         let dir = std::env::temp_dir();
         let token = CancelToken::new();
         // findstr with a pattern every line matches: cmd's own cat.
-        let echoed = run("findstr \"^\"", "Add search 提交\r\n".as_bytes(), &dir, &token).unwrap();
+        let echoed = run("findstr \"^\"", "Add search 提交\r\n".as_bytes(), &dir, &token, &Progress::default()).unwrap();
         assert_eq!(echoed.trim(), "Add search 提交");
-        match run("echo bad key 1>&2 & exit /b 3", b"", &dir, &token) {
+        match run("echo bad key 1>&2 & exit /b 3", b"", &dir, &token, &Progress::default()) {
             Err(RunError::Failed { message, output }) => {
                 assert!(message.contains('3'), "{message}");
                 assert_eq!(output, "bad key");
             }
             other => panic!("{other:?}"),
         }
-        match run("dif-no-such-tool-xyz -p", b"", &dir, &token) {
+        match run("dif-no-such-tool-xyz -p", b"", &dir, &token, &Progress::default()) {
             Err(RunError::Failed { message, .. }) => assert!(message.contains("dif-no-such-tool-xyz"), "{message}"),
             other => panic!("{other:?}"),
         }
@@ -717,7 +838,7 @@ mod tests {
             stopper.cancel();
         });
         let started = Instant::now();
-        assert_eq!(run("ping -n 30 127.0.0.1", b"", &dir, &token), Err(RunError::Cancelled));
+        assert_eq!(run("ping -n 30 127.0.0.1", b"", &dir, &token, &Progress::default()), Err(RunError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

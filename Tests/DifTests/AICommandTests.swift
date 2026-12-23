@@ -124,6 +124,50 @@ final class AICommandTests: XCTestCase {
         }
     }
 
+    /// What the commit box shows while a tool works (#169). The same cases as in `ai.rs`.
+    func testTheNewestLineIsTheLastOneWithSomethingToRead() {
+        func newest(_ pieces: Data...) -> String? {
+            var finder = AICommand.NewestLine(), found: String?
+            for piece in pieces { found = finder.after(piece) ?? found }
+            return found
+        }
+        func line(_ text: String) -> String? { newest(Data(text.utf8)) }
+        XCTAssertEqual(line("one\ntwo\n"), "two")
+        XCTAssertEqual(line("one\r\ntwo\r\n\r\n"), "two")
+        XCTAssertEqual(line("Reading 10%\rReading 60%"), "Reading 60%", "written over itself")
+        XCTAssertEqual(line("model: small-1\n--------\n"), "model: small-1", "a rule says nothing")
+        XCTAssertEqual(line("\u{1B}[1m**Reading the diff**\u{1B}[0m\n"), "Reading the diff")
+        XCTAssertEqual(line("## 正在\t分析 ##"), "正在 分析")
+        XCTAssertNil(line("\n --- \n"))
+        XCTAssertNil(line(""))
+        // In pieces: a line that goes on, a character and a colour cut in the middle.
+        XCTAssertEqual(newest(Data("Look".utf8), Data("ing at it".utf8)), "Looking at it")
+        let text = Data("分析改动".utf8)
+        XCTAssertEqual(newest(text.prefix(4)), "分")
+        XCTAssertEqual(newest(text.prefix(4), text.dropFirst(4)), "分析改动")
+        XCTAssertEqual(newest(Data("done \u{1B}[3".utf8)), "done")
+        XCTAssertEqual(newest(Data("done \u{1B}[3".utf8), Data("2mwell".utf8)), "done well")
+        XCTAssertEqual(newest(Data("one\n".utf8), Data([0xFF, 0xFE, 0, 0x61, 0x0A])), "one", "no text")
+        XCTAssertEqual(line(String(repeating: "x", count: 300_000))?.count, AICommand.NewestLine.shown)
+    }
+
+    func testACommandTellsWhatItDoesWhileItRuns() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dif-progress-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let progress = AICommand.Progress()
+        let task = Task {
+            try await AICommand.run("cat > /dev/null; echo Reading >&2; until [ -e go ]; do sleep 0.02; done; echo Done",
+                                    input: Data("prompt".utf8), in: folder, progress: progress)
+        }
+        for _ in 0..<1000 where progress.line == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(progress.line, "Reading")
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("go").path, contents: nil)
+        let printed = try await task.value
+        XCTAssertEqual(printed, "Done\n")
+        XCTAssertEqual(progress.line, "Done")
+    }
+
     func testStoppingTheCommandReturnsAtOnce() async throws {
         let started = Date()
         let task = Task { try await AICommand.run("sleep 20", input: Data(), in: FileManager.default.temporaryDirectory) }

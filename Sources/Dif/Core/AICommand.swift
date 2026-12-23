@@ -125,8 +125,7 @@ enum AICommand {
     /// What the command printed, as a commit message: without terminal colours, a code fence around it, or a
     /// "Commit message:" heading; nil when nothing is left.
     static func message(from output: String) -> String? {
-        var text = output.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "\r\n", with: "\n")
+        var text = withoutEscapes(output).replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("```") {
             var lines = text.components(separatedBy: "\n")
@@ -140,6 +139,53 @@ enum AICommand {
         return text.isEmpty ? nil : text
     }
 
+    /// `text` without the sequences that colour a terminal or move about in it, one cut short at its end among them.
+    private static func withoutEscapes(_ text: String) -> String {
+        guard text.contains("\u{1B}") else { return text }
+        return text.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*([A-Za-z]|$)", with: "", options: .regularExpression)
+    }
+
+    /// What a command has printed last while it runs (#169), for the commit box: its newest line.
+    final class Progress: @unchecked Sendable {
+        private let lock = NSLock()
+        private var newest: String?
+
+        var line: String? { lock.withLock { newest } }
+
+        fileprivate func show(_ line: String) { lock.withLock { newest = line } }
+    }
+
+    /// Finds the newest line in what a command prints, which comes in pieces.
+    struct NewestLine {
+        /// The most of a line that is looked at, and that is shown.
+        static let looked = 4096, shown = 200
+        /// The line that has not ended yet.
+        private var open = Data()
+
+        /// The newest line with something to read in it, now that `piece` has come; nil when that brought none. A
+        /// carriage return ends a line too: progress is often written over itself.
+        mutating func after(_ piece: Data) -> String? {
+            let lines = (open + piece).split(omittingEmptySubsequences: false) { $0 == 0x0A || $0 == 0x0D }
+            open = Data((lines.last ?? Data()).prefix(Self.looked))
+            for line in lines.reversed() {
+                if let text = Self.readable(line) { return text }
+            }
+            return nil
+        }
+
+        /// `line` as text, without colours and Markdown's marks around it; nil for a rule, a blank line or no text at all.
+        private static func readable(_ line: Data) -> String? {
+            var text = String(decoding: line.prefix(looked), as: UTF8.self)
+            // Cut inside a character: the rest of it is still to come.
+            while text.hasSuffix("\u{FFFD}") { text.removeLast() }
+            text = String(String.UnicodeScalarView(withoutEscapes(text).unicodeScalars.map { $0 == "\t" ? " " : $0 }
+                .filter { $0.properties.generalCategory != .control }))
+            text = text.trimmingCharacters(in: CharacterSet(charactersIn: "*#").union(.whitespaces))
+            guard !text.contains("\u{FFFD}"), text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+            return String(text.prefix(shown))
+        }
+    }
+
     struct Failure: LocalizedError {
         let message: String
         /// What the command wrote to standard error, for the dialog.
@@ -149,8 +195,8 @@ enum AICommand {
 
     /// Runs `command` through `/bin/sh` in `directory`, with `input` on its standard input, and returns what it printed.
     /// The PATH is the user's login shell's, as for git hooks, so tools put there by Homebrew, nvm or npm are found.
-    /// Cancelling the task stops it, and returns straight away.
-    static func run(_ command: String, input: Data, in directory: URL) async throws -> String {
+    /// Cancelling the task stops it, and returns straight away. `progress` has its newest line meanwhile.
+    static func run(_ command: String, input: Data, in directory: URL, progress: Progress = Progress()) async throws -> String {
         guard !Sandbox.isActive else {
             throw Failure(message: L("This edition of DiffCode cannot run commands of its own.", "这个版本的 DiffCode 不能运行命令。"))
         }
@@ -191,10 +237,10 @@ enum AICommand {
                     let errors = Collected()
                     group.enter()
                     DispatchQueue.global(qos: .utility).async {
-                        errors.data = stderr.fileHandleForReading.readDataToEndOfFile()
+                        errors.data = readAll(stderr, telling: progress)
                         group.leave()
                     }
-                    let output = stdout.fileHandleForReading.readDataToEndOfFile()
+                    let output = readAll(stdout, telling: progress)
                     group.wait()
                     process.waitUntilExit()
                     let printed = String(decoding: output, as: UTF8.self)
@@ -212,6 +258,23 @@ enum AICommand {
             }
         } onCancel: {
             box.cancel()
+        }
+    }
+
+    /// Everything a command prints to `pipe`, and as it comes, its newest line to `progress`.
+    private static func readAll(_ pipe: Pipe, telling progress: Progress) -> Data {
+        var all = Data(), newest = NewestLine()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        return withExtendedLifetime(pipe) {
+            let file = pipe.fileHandleForReading.fileDescriptor
+            while true {
+                let count = read(file, &buffer, buffer.count)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return all }
+                let piece = Data(buffer[..<count])
+                all.append(piece)
+                if let line = newest.after(piece) { progress.show(line) }
+            }
         }
     }
 
