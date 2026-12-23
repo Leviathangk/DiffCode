@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.56.2</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.56.2</h2>
+
+<h3>修复</h3>
+<ul>
+  <li><b>点开子模块，现在能看到它从哪个提交换到了哪个提交。</b>以前显示「文件在两侧都不存在」。现在左右两边是换之前和换之后的提交号，写法和 <code>git diff</code> 一样：<code>Subproject commit …</code>，里面还有没提交的改动时末尾多一个 <code>-dirty</code>。本地变更、提交历史和冲突里都一样；在子模块里提交或检出别的提交，正在看的这一页会跟着变。没有加为子模块的嵌套仓库，以前也是这句提示，现在会说明它是一个独立的仓库。</li>
+  <li><b>一台电脑上有很多 SSH 仓库时，不再互相拖慢。</b>DiffCode 每隔几秒会去看一次每个仓库。仓库和 worktree 有几十个时，这些查看可能占满连接，你点的操作要排队。现在正在看的仓库仍然约 5 秒看一次，其他的轮流看，并且总留一条连接给你的操作。</li>
+</ul>
+
+<hr>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>The diff of a submodule shows its commits.</b> It used to say “The file does not exist on either side.” Now the two sides are the commit before and the commit after, worded as <code>git diff</code> does: <code>Subproject commit …</code>, with <code>-dirty</code> at the end when something inside is not committed. This goes for the Changes list, the history and conflicts, and the one on screen follows when you commit or check out something inside the submodule. A repository inside that was never added as a submodule had the same message; it now says what it is.</li>
+  <li><b>Many repositories on one computer over SSH no longer hold each other up.</b> DiffCode looks at each of them every few seconds. With dozens of repositories and worktrees, those looks could take every connection, and what you clicked had to wait. The one on screen is still looked at about every 5 seconds; the others now take turns, and one connection is kept free for what you do.</li>
+</ul>
+</body>
+</html>
