@@ -889,7 +889,8 @@ fn banner_width(ui: &mut Ui, title: &str) -> f32 {
 }
 
 /// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
-/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do. Pull is
+/// there whenever the bar is: whether there is something to pull, only a fetch can tell (#171).
 fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
@@ -913,15 +914,14 @@ fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         }
         right -= t.s(6.0);
     }
-    if behind > 0 {
-        let pull = l("Pull", "拉取");
-        right -= banner_width(ui, &pull);
-        if banner_button(ui, Id::new("sync-pull"), right, cy, &pull, ahead == 0, !busy, "").0 {
-            app.pull_project(id, PullMode::Configured, false);
-            return;
-        }
-        right -= t.s(6.0);
+    let pull = l("Pull", "拉取");
+    right -= banner_width(ui, &pull);
+    let tip = if behind == 0 { l("Fetches, and pulls what is new", "先获取，有新提交就拉取") } else { String::new() };
+    if banner_button(ui, Id::new("sync-pull"), right, cy, &pull, ahead == 0, !busy, &tip).0 {
+        app.pull_project(id, PullMode::Configured, false);
+        return;
     }
+    right -= t.s(6.0);
     // "↑2 to push  ↓1 to pull", then the upstream as far as there is room.
     let bold = t.font_w(11.5, Weight::Semibold);
     let mut counts = Vec::new();

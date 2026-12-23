@@ -355,7 +355,8 @@ struct ChangesList: View {
 }
 
 /// How far the branch is from its upstream, at the top of the Changes list (#35) and of the Log (#61): commits to push,
-/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do.
+/// commits to pull (as of the last fetch), and the buttons for each. Shown only while there is something to do. Pull is
+/// there whenever the bar is: whether there is something to pull, only a fetch can tell (#171).
 private struct SyncBar: View {
     let project: Project
     @Environment(AppStore.self) private var store
@@ -386,11 +387,10 @@ private struct SyncBar: View {
             .layoutPriority(1)
             .help(L("Compared with \(project.status.upstream ?? "") as of the last fetch", "与 \(project.status.upstream ?? "") 比较，以上次获取为准"))
             Spacer(minLength: 4)
-            if behind > 0 {
-                BannerButton(title: L("Pull", "拉取"), prominent: ahead == 0) { store.pull(in: project) }
-                    .fixedSize()
-                    .disabled(project.activity != nil)
-            }
+            BannerButton(title: L("Pull", "拉取"), prominent: ahead == 0) { store.pull(in: project) }
+                .fixedSize()
+                .disabled(project.activity != nil)
+                .help(behind == 0 ? L("Fetches, and pulls what is new", "先获取，有新提交就拉取") : "")
             if ahead > 0 {
                 BannerButton(title: L("Push", "推送"), prominent: true) { store.pushFromPanel(in: project) }
                     .fixedSize()

@@ -489,7 +489,7 @@ impl App {
                                 Some(l("Your changes also stay in git's stash until you drop it.", "你的改动也仍保存在 git 的 stash 里，直到你删除它。")),
                             );
                         } else if pulled.before == pulled.after {
-                            app.show_toast(lf!("Already up to date with {upstream}", "已是最新，与 {upstream} 一致"));
+                            app.show_toast(lf!("Already up to date · nothing new on {upstream}", "已是最新 · {upstream} 没有新提交"));
                         } else {
                             let count = pulled.count;
                             app.show_toast(if count == 1 {

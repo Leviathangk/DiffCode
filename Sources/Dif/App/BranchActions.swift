@@ -305,7 +305,7 @@ extension AppStore {
                     self.showConflictsNotice(L("Pulled · your local changes clash with what came in", "已拉取 · 本地改动与拉下来的内容冲突"),
                                              note: L("Your changes also stay in git's stash until you drop it.", "你的改动也仍保存在 git 的 stash 里，直到你删除它。"))
                 } else if before == after {
-                    self.showToast(L("Already up to date with \(upstream)", "已是最新，与 \(upstream) 一致"))
+                    self.showToast(L("Already up to date · nothing new on \(upstream)", "已是最新 · \(upstream) 没有新提交"))
                 } else {
                     self.showToast(count == 1 ? L("Pulled 1 commit from \(upstream)", "已从 \(upstream) 拉取 1 个提交")
                                               : L("Pulled \(count) commits from \(upstream)", "已从 \(upstream) 拉取 \(count) 个提交"))
