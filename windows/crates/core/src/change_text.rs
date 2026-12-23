@@ -220,15 +220,15 @@ mod tests {
         };
         // A new file: the app's own change covers every line of the editor's.
         let mut added = DiffDocument::new(TextBuffer::new(Vec::new()), TextBuffer::new(strings(&["a", "b", ""])), vec![Hunk::lines(0, 0, 0, 3)], &crate::syntax::PLAIN);
-        added.right_file = SideFile { exists: true, final_newline: false };
+        added.right_file = SideFile { exists: true, ..SideFile::default() };
         assert_eq!(
             added.change_text(0, &request("new.txt", ChangeKind::Added), Some(false)).unwrap(),
             "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n"
         );
         // A changed one: git's change, the old side still without its line break.
         let mut changed = DiffDocument::new(TextBuffer::new(strings(&["a", "b"])), TextBuffer::new(strings(&["x", "b", ""])), vec![Hunk::lines(0, 2, 0, 2)], &crate::syntax::PLAIN);
-        changed.left_file = SideFile { exists: true, final_newline: false };
-        changed.right_file = SideFile { exists: true, final_newline: false };
+        changed.left_file = SideFile { exists: true, ..SideFile::default() };
+        changed.right_file = SideFile { exists: true, ..SideFile::default() };
         assert_eq!(
             changed.change_text(0, &request("n.txt", ChangeKind::Modified), Some(false)).unwrap(),
             "--- a/n.txt\n+++ b/n.txt\n@@ -1,2 +1,2 @@\n-a\n-b\n\\ No newline at end of file\n+x\n+b\n"

@@ -1,6 +1,7 @@
 //! Decoding and line-splitting for file contents, and lossless write-back of edited text.
 
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Encoding {
@@ -297,8 +298,92 @@ pub fn split_lines(text: &str) -> Vec<String> {
     lines
 }
 
+/// `data` with every line ending in `\n` alone, where `split_lines` would see the same lines.
+pub fn with_plain_line_breaks(data: &[u8]) -> Cow<'_, [u8]> {
+    let ends_a_line = |i: usize| data[i] == b'\r' && data.get(i + 1).is_none_or(|&next| next == b'\n');
+    let Some(first) = (0..data.len()).find(|&i| ends_a_line(i)) else { return Cow::Borrowed(data) };
+    let mut plain = Vec::with_capacity(data.len());
+    plain.extend_from_slice(&data[..first]);
+    plain.extend((first..data.len()).filter(|&i| !ends_a_line(i)).map(|i| data[i]));
+    Cow::Owned(plain)
+}
+
+/// How the lines of a file end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineBreak {
+    Lf,
+    Crlf,
+    /// Some one way, some the other.
+    Mixed,
+}
+
+impl LineBreak {
+    /// None when there is no line break in `data`. Not for UTF-16.
+    pub fn of(data: &[u8]) -> Option<LineBreak> {
+        let mut breaks = (0..data.len()).filter(|&i| data[i] == b'\n').map(|i| i > 0 && data[i - 1] == b'\r');
+        let crlf = breaks.next()?;
+        if !breaks.all(|other| other == crlf) {
+            return Some(LineBreak::Mixed);
+        }
+        Some(if crlf { LineBreak::Crlf } else { LineBreak::Lf })
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            LineBreak::Lf => "LF".into(),
+            LineBreak::Crlf => "CRLF".into(),
+            LineBreak::Mixed => crate::lang::l("mixed LF and CRLF", "LF、CRLF 混用"),
+        }
+    }
+}
+
+/// `old` with its lines ending as those of `new` do, for lines of `old` that go into `new`: a file that ends all of its
+/// lines one way keeps doing so. `old` as it is when either has lines that end both ways, or none.
+pub fn ending_like<'a>(old: &'a [u8], new: &[u8]) -> Cow<'a, [u8]> {
+    let (from, to): (&[u8], &[u8]) = match (LineBreak::of(old), LineBreak::of(new)) {
+        (Some(LineBreak::Lf), Some(LineBreak::Crlf)) => (b"\n", b"\r\n"),
+        (Some(LineBreak::Crlf), Some(LineBreak::Lf)) => (b"\r\n", b"\n"),
+        _ => return Cow::Borrowed(old),
+    };
+    let mut changed = Vec::with_capacity(old.len() + old.len() / 16);
+    for line in old.split_inclusive(|&b| b == b'\n') {
+        match line.strip_suffix(from) {
+            Some(text) => changed.extend(text.iter().chain(to)),
+            None => changed.extend_from_slice(line),
+        }
+    }
+    Cow::Owned(changed)
+}
+
 #[cfg(test)]
 mod tests {
+    /// The same samples as in the Mac app's `LineEndingTests`.
+    #[test]
+    fn line_breaks_are_read_and_carried_over() {
+        let samples: [(&[u8], &[u8], Option<LineBreak>); 9] = [
+            (b"", b"", None),
+            (b"one", b"one", None),
+            (b"one\r", b"one", None),
+            (b"one\ntwo\n", b"one\ntwo\n", Some(LineBreak::Lf)),
+            (b"one\r\ntwo\r\n", b"one\ntwo\n", Some(LineBreak::Crlf)),
+            (b"one\r\ntwo", b"one\ntwo", Some(LineBreak::Crlf)),
+            (b"one\r\ntwo\n", b"one\ntwo\n", Some(LineBreak::Mixed)),
+            (b"o\rne\ntwo\n", b"o\rne\ntwo\n", Some(LineBreak::Lf)),
+            (b"one\r\r\n\r\n", b"one\r\n\n", Some(LineBreak::Crlf)),
+        ];
+        for (data, plain, kind) in samples {
+            assert_eq!((&*with_plain_line_breaks(data), LineBreak::of(data)), (plain, kind), "{data:?}");
+            assert_eq!(split_lines(&decode(plain)).len(), split_lines(&decode(data)).len(), "{data:?}");
+        }
+        assert_eq!(&*ending_like(b"one\ntwo", b"1\r\n"), b"one\r\ntwo");
+        assert_eq!(&*ending_like(b"one\r\ntwo\r\n", b"1\n2"), b"one\ntwo\n");
+        // Lines that end both ways, or alike already, or no line break to go by: as they are.
+        for new in [&b"1\r\n2\n"[..], b"1\n", b"1"] {
+            assert_eq!(&*ending_like(b"one\ntwo\n", new), b"one\ntwo\n");
+        }
+        assert_eq!(&*ending_like(b"one\r\ntwo\n", b"1\r\n"), b"one\r\ntwo\n");
+    }
+
     #[test]
     fn the_checksum_is_what_cksum_prints() {
         let mut samples: Vec<Vec<u8>> =

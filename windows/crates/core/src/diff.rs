@@ -14,7 +14,7 @@ use crate::lang::l;
 use crate::remote::ConflictBase;
 use crate::submodule;
 use crate::syntax::{self, LanguageSpec, State, SyntaxSpan};
-use crate::text_codec::{self, TextFormat};
+use crate::text_codec::{self, LineBreak, TextFormat};
 use crate::text_editing::{self, Replacement, TextPosition};
 use crate::util::byte_size_string;
 
@@ -260,12 +260,18 @@ pub struct SideFile {
     pub exists: bool,
     /// Its last line ends with a line break.
     pub final_newline: bool,
+    /// How its lines end; None when it has no line break.
+    pub line_break: Option<LineBreak>,
 }
 
 impl SideFile {
     /// For the bytes a side was read from; None when there is no file there.
     pub fn of(data: Option<&[u8]>) -> Self {
-        SideFile { exists: data.is_some(), final_newline: data.is_some_and(text_codec::ends_with_newline) }
+        SideFile {
+            exists: data.is_some(),
+            final_newline: data.is_some_and(text_codec::ends_with_newline),
+            line_break: data.filter(|d| !is_utf16(d)).and_then(LineBreak::of),
+        }
     }
 }
 
@@ -354,6 +360,21 @@ impl DiffDocument {
 
     pub fn deletions(&self) -> usize {
         self.hunks.iter().map(|h| h.left_count).sum()
+    }
+
+    /// The titles over the two sides, with how their lines end where that is a change of its own: the text of the lines
+    /// is what is compared, so nothing else shows it. In the working tree CRLF may only be git's doing
+    /// (`core.autocrlf`, `.gitattributes`). Then git counts no more lines than differ here: `counted` is how many it
+    /// says were added and removed.
+    pub fn titles(&self, counted: impl FnOnce() -> Option<(usize, usize)>) -> (String, String) {
+        let titles = (self.left_title.clone(), self.right_title.clone());
+        let (Some(old), Some(new)) = (self.left_file.line_break, self.right_file.line_break) else { return titles };
+        let is_worktree = self.editing.is_some();
+        let is_change = || counted().is_some_and(|(added, removed)| added > self.additions() && removed > self.deletions());
+        if old == new || (is_worktree && !is_change()) {
+            return titles;
+        }
+        (format!("{} · {}", titles.0, old.name()), format!("{} · {}", titles.1, new.name()))
     }
 
     pub fn buffer(&self, side: Side) -> &TextBuffer {
@@ -1505,8 +1526,10 @@ fn make_buffer(data: Option<&[u8]>, language: &'static LanguageSpec) -> TextBuff
     buffer
 }
 
-/// Line-level hunks via `git diff --no-index` on the exact bytes being displayed, so the
+/// Line-level hunks via `git diff --no-index` on the exact text being displayed, so the
 /// hunks always agree with the text on screen regardless of filters, renames or repo state.
+/// Lines are the same when their text is: how they end shows nowhere, and the repository's own rules, which may have
+/// git turn CRLF into LF, do not reach the scratch files (with them unheeded, every line showed as changed).
 /// `near` is the folder the texts come from: with no git on this computer, a repository inside WSL has its distro's
 /// git compare them (#112). None when git could not compare them.
 pub fn compute_hunks(old: Option<&[u8]>, new: Option<&[u8]>, ignore_whitespace: bool, near: &Path) -> Option<Vec<Hunk>> {
@@ -1559,6 +1582,10 @@ fn compute_hunks_with(
     } else {
         (old, new)
     };
+    let (old, new) = (&*text_codec::with_plain_line_breaks(old), &*text_codec::with_plain_line_breaks(new));
+    if old == new {
+        return Some(Vec::new());
+    }
     let scratch = scratch_directory();
     let id = unique_name();
     let a = format!("{id}.a");
@@ -1815,6 +1842,63 @@ mod tests {
         // A textconv driver that turns everything into nothing would make any two files the same.
         let textconv = settings("textconv", "* diff=nothing\n", "[diff \"nothing\"]\n\ttextconv = true\n");
         assert_eq!(compute_hunks_with(Some(old), Some(new), false, Path::new("."), &[("GIT_CONFIG_GLOBAL", &textconv)]), expected);
+    }
+
+    /// How lines end is not compared, whatever git is set to: a repository's own rules (`.gitattributes`, a
+    /// `core.autocrlf` of its own) do not reach the scratch files, and then every line of a file with CRLF in the working
+    /// tree and LF in git showed as changed. The same cases as in the Mac app's `LineEndingTests`.
+    #[test]
+    fn how_lines_end_is_no_change_of_them() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let utf16 = |text: &str| [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+        let wide = utf16("one\r\nTWO\r\nthree\r\n");
+        let second = vec![Hunk::lines(1, 1, 1, 1)];
+        let cases: [(&[u8], &[u8], Vec<Hunk>); 8] = [
+            (b"one\ntwo\nthree\n", b"one\r\nTWO\r\nthree\r\n", second.clone()),
+            (b"one\r\ntwo\r\nthree\r\n", b"one\nTWO\nthree\n", second.clone()),
+            (b"one\ntwo\nthree\n", &wide, second.clone()),
+            (b"one\ntwo\nthree\n", b"one\r\nTWO\nthree\n", second.clone()),
+            (b"one\ntwo\n", b"one\r\ntwo\r\n", vec![]),
+            (b"one\ntwo", b"one\r\ntwo", vec![]),
+            // A last line that got its line break is a change, and so is a return within a line.
+            (b"one\ntwo", b"one\r\ntwo\r\n", second.clone()),
+            (b"one\ntwo\n", b"one\r\nt\rwo\r\n", second),
+        ];
+        for setting in ["false", "true", "input"] {
+            let config = dir.path().join(setting);
+            std::fs::write(&config, format!("[core]\n\tautocrlf = {setting}\n")).unwrap();
+            let env = [("GIT_CONFIG_GLOBAL", config.to_str().unwrap()), ("GIT_CONFIG_NOSYSTEM", "1")];
+            for (old, new, expected) in &cases {
+                let found = compute_hunks_with(Some(old), Some(new), false, Path::new("."), &env);
+                assert_eq!(found.as_ref(), Some(expected), "autocrlf={setting} {:?} {:?}", String::from_utf8_lossy(old), String::from_utf8_lossy(new));
+            }
+        }
+    }
+
+    /// Where the endings are a change of their own, the titles name them.
+    #[test]
+    fn titles_name_line_endings_that_changed() {
+        let doc = |old: &[u8], new: &[u8], is_worktree: bool| {
+            let side = |d: &[u8]| TextBuffer::new(text_codec::split_lines(&text_codec::decode(d)));
+            let mut doc = DiffDocument::new(side(old), side(new), vec![Hunk::lines(1, 1, 1, 1)], &syntax::PLAIN);
+            (doc.left_title, doc.right_title) = ("HEAD".into(), "now".into());
+            (doc.left_file, doc.right_file) = (SideFile::of(Some(old)), SideFile::of(Some(new)));
+            doc.editing = is_worktree.then(EditInfo::default);
+            doc
+        };
+        let (lf, crlf) = (&b"one\ntwo\nthree\n"[..], &b"one\r\nTWO\r\nthree\r\n"[..]);
+        let plain = ("HEAD".to_string(), "now".to_string());
+        let named = ("HEAD · LF".to_string(), "now · CRLF".to_string());
+        // Two versions git keeps: they differ as they are.
+        assert_eq!(doc(lf, crlf, false).titles(|| unreachable!()), named);
+        assert_eq!(doc(lf, b"one\nTWO\nthree\n", false).titles(|| unreachable!()), plain);
+        // The working tree: git counts one line when it turns CRLF into LF itself, and all of them when it does not.
+        assert_eq!(doc(lf, crlf, true).titles(|| Some((1, 1))), plain);
+        assert_eq!(doc(lf, crlf, true).titles(|| None), plain);
+        assert_eq!(doc(lf, crlf, true).titles(|| Some((3, 3))), named);
     }
 
     #[test]

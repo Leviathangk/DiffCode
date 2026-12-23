@@ -25,10 +25,11 @@ enum HunkPatch {
         data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
     }
 
-    /// `new` with the lines of `hunk` put back the way they are in `old`.
+    /// `new` with the lines of `hunk` put back the way they are in `old`; they end like the lines around them.
     /// Returns nil when the hunk does not fit the two files.
     static func revert(_ hunk: Hunk, old: Data, new: Data) -> Data? {
         guard !isUTF16(old), !isUTF16(new) else { return nil }
+        let old = LineEndings.matching(old, to: new)
         let oldLines = lineRanges(old), newLines = lineRanges(new)
         guard hunk.leftStart >= 0, hunk.leftCount >= 0, hunk.rightStart >= 0, hunk.rightCount >= 0,
               hunk.leftStart + hunk.leftCount <= oldLines.count,

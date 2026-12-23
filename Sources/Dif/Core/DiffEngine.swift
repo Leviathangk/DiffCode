@@ -138,12 +138,15 @@ struct SideFile: Equatable {
     var exists = false
     /// Its last line ends with a line break.
     var finalNewline = false
+    /// How its lines end; nil when it has no line break.
+    var lineBreak: LineBreak?
 }
 
 extension SideFile {
     /// For the bytes a side was read from; nil when there is no file there.
     init(_ data: Data?) {
-        self.init(exists: data != nil, finalNewline: data.map(TextCodec.endsWithNewline) ?? false)
+        self.init(exists: data != nil, finalNewline: data.map(TextCodec.endsWithNewline) ?? false,
+                  lineBreak: data.flatMap { HunkPatch.isUTF16($0) ? nil : LineBreak($0) })
     }
 }
 
@@ -186,6 +189,18 @@ final class DiffDocument {
 
     var additions: Int { hunks.reduce(0) { $0 + $1.rightCount } }
     var deletions: Int { hunks.reduce(0) { $0 + $1.leftCount } }
+
+    /// The titles over the two sides, with how their lines end where that is a change of its own: the text of the lines is
+    /// what is compared, so nothing else shows it. In the working tree CRLF may only be git's doing (`core.autocrlf`,
+    /// `.gitattributes`). Then git counts no more lines than differ here: `counted` is how many it says were added and
+    /// removed.
+    func titles(counted: () -> (additions: Int, deletions: Int)?) -> (left: String, right: String) {
+        guard let old = leftFile.lineBreak, let new = rightFile.lineBreak, old != new else { return (leftTitle, rightTitle) }
+        if editing != nil {
+            guard let counted = counted(), counted.additions > additions, counted.deletions > deletions else { return (leftTitle, rightTitle) }
+        }
+        return ("\(leftTitle) · \(old.name)", "\(rightTitle) · \(new.name)")
+    }
 
     init(left: TextBuffer, right: TextBuffer, hunks: [Hunk], language: LanguageSpec,
          content: Content = .text, isPlainFile: Bool = false) {
@@ -1014,8 +1029,10 @@ enum DiffLoader {
         return buffer
     }
 
-    /// Line-level hunks via `git diff --no-index` on the exact bytes being displayed, so the
+    /// Line-level hunks via `git diff --no-index` on the exact text being displayed, so the
     /// hunks always agree with the text on screen regardless of filters, renames or repo state.
+    /// Lines are the same when their text is: how they end shows nowhere, and the repository's own rules, which may have
+    /// git turn CRLF into LF, do not reach the scratch files (with them unheeded, every line showed as changed).
     /// Nil when git could not compare them.
     /// - Parameter environment: added to git's (tests give it settings of their own).
     static func computeHunks(old: Data?, new: Data?, ignoreWhitespace: Bool,
@@ -1026,8 +1043,9 @@ enum DiffLoader {
         if HunkPatch.isUTF16(old) || HunkPatch.isUTF16(new) {
             old = Data(TextCodec.decode(old).utf8)
             new = Data(TextCodec.decode(new).utf8)
-            if old == new { return [] }
         }
+        (old, new) = (LineEndings.plain(old), LineEndings.plain(new))
+        if old == new { return [] }
         let id = UUID().uuidString
         let a = scratch.appendingPathComponent("\(id).a"), b = scratch.appendingPathComponent("\(id).b")
         defer {

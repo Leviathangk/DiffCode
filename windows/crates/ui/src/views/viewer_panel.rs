@@ -167,7 +167,7 @@ pub(super) fn text_content(app: &mut App, ui: &mut Ui, platform: &mut dyn Platfo
 
     let mut actions = Vec::new();
     if let Some(code) = code_area.as_mut() {
-        let titles = app.viewer.document().filter(|d| !d.is_plain_file).map(|d| (d.left_title.clone(), d.right_title.clone()));
+        let titles = app.viewer.document().filter(|d| !d.is_plain_file).map(|d| d.titles(|| app.counted_on_screen()));
         if let Some((left, right)) = titles {
             let bar = code.take_top(t.s(22.0));
             // The canvas below is as wide as the bar: the titles follow the line between the sides wherever it was dragged.

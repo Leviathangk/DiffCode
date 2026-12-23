@@ -80,11 +80,13 @@ fn newline_style(new: &[u8], old: &[u8]) -> &'static [u8] {
 }
 
 /// `new` with the lines of `hunk` put back the way they are in `old`. Works on bytes, so the lines that are not
-/// touched keep their encoding, line endings and trailing-newline state exactly. None when the hunk does not fit.
+/// touched keep their encoding, line endings and trailing-newline state exactly; those put back end like them.
+/// None when the hunk does not fit.
 pub fn revert_hunk_bytes(hunk: &Hunk, old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
     if diff::is_utf16(old) || diff::is_utf16(new) {
         return None;
     }
+    let old = &*text_codec::ending_like(old, new);
     let old_lines = line_ranges(old);
     let new_lines = line_ranges(new);
     if hunk.left_end() > old_lines.len() || hunk.right_end() > new_lines.len() {
@@ -986,6 +988,8 @@ pub(crate) mod tests {
         let back = revert_hunk_bytes(&Hunk::lines(3, 0, 3, 1), old, new).unwrap();
         assert_eq!(back, b"a\r\nB\r\nc\r\n");
         assert_eq!(line_ranges(b"x\ny"), vec![0..2, 2..3]);
+        // LF in git, CRLF on disk: what comes back ends like the rest of the file.
+        assert_eq!(revert_hunk_bytes(&Hunk::lines(1, 1, 1, 1), b"a\nb\nc\n", new).unwrap(), b"a\r\nb\r\nc\r\nd");
     }
 
     #[test]

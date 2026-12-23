@@ -52,7 +52,7 @@ struct ViewerPanel: View {
                 ZStack(alignment: .topLeading) {
                     VStack(spacing: 0) {
                         if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, mode != .rendered {
-                            PaneTitles(left: doc.leftTitle, right: doc.rightTitle, unified: store.settings.unified, dividerX: viewer.dividerX)
+                            DocumentTitles(document: doc)
                         }
                         ZStack {
                             // Always mounted, so switching between a diff and an image never rebuilds the canvas.
@@ -733,6 +733,18 @@ private struct AnnotationCard: View {
         )
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.difHairline, lineWidth: 1))
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The titles of a document, which follow edits to it and git's count of its lines.
+private struct DocumentTitles: View {
+    let document: DiffDocument
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let _ = store.viewer.diffRevision
+        let titles = document.titles { store.countedOnScreen }
+        PaneTitles(left: titles.left, right: titles.right, unified: store.settings.unified, dividerX: store.viewer.dividerX)
     }
 }
 

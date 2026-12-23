@@ -389,10 +389,12 @@ extension WorkingTree {
     /// with each of those lines the way HEAD's (`old`) has it. A removed line stays; an added one does not come.
     ///
     /// Within a change the two sides go row by row, so a modified line that stays out keeps its place among the lines
-    /// that go in. Bytes are copied as they are, so encodings and line endings stay what they were.
+    /// that go in. Bytes are copied as they are, so encodings and line endings stay what they were; only when HEAD's
+    /// version ends all of its lines another way than `new` does, its lines take the ending of those around them.
     /// Returns nil when `hunks` do not fit the two versions, or a line of `excluded` does not hold its text.
     static func partialContent(old: Data, new: Data, hunks: [Hunk], excluded: Set<ChangeLine>) -> Data? {
         guard !HunkPatch.isUTF16(old), !HunkPatch.isUTF16(new) else { return nil }
+        let old = LineEndings.matching(old, to: new)
         let oldLines = HunkPatch.lineRanges(old), newLines = HunkPatch.lineRanges(new)
         let oldText = TextCodec.splitLines(TextCodec.decode(old)), newText = TextCodec.splitLines(TextCodec.decode(new))
         guard oldText.count == oldLines.count, newText.count == newLines.count else { return nil }

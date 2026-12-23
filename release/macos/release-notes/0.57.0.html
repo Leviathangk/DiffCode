@@ -33,6 +33,7 @@
 <h3>修复</h3>
 <ul>
   <li><b>只改了一点的文件，不会再偶尔整个显示成新增或删除。</b>git 或磁盘偶尔没读到文件的某个版本时，以前会当成这个版本不存在，把每一行都标成改动，要切换到别的文件再回来才恢复。现在会自动重试，一直读不到时会直接说明。文件在读取时又被别的工具改写，也会重新读取。</li>
+  <li><b>只改了一行，不会再因为换行符把整个文件标成改动。</b>仓库自己规定了换行符（比如 Windows 上 <code>.gitattributes</code> 里的 <code>* text=auto</code>）、而本机的 <code>core.autocrlf</code> 关着时，文件在磁盘上是 CRLF，在 git 里是 LF，以前每一行都会标成改动。现在只比较每行的文字；换行符真的变了时，左右两侧的标题会写明，比如「HEAD · LF」和「工作区 · CRLF」。</li>
 </ul>
 
 <hr>
@@ -53,6 +54,7 @@
 <h3>Fixed</h3>
 <ul>
   <li><b>A changed file no longer shows as all new or all deleted now and then.</b> When git or the disk failed to read one version of it for a moment, DiffCode took that version for one that does not exist: every line was marked as changed, until you had looked at another file and come back. It now tries again by itself, and says so when a file cannot be read. A file that another tool writes again while it is being read is read again too.</li>
+  <li><b>One changed line no longer marks the whole file because of its line endings.</b> Where a repository sets the line endings itself, with <code>* text=auto</code> in <code>.gitattributes</code> on Windows for example, and <code>core.autocrlf</code> is off on your computer, a file has CRLF on disk and LF in Git, and every line was shown as changed. Lines are now compared by their text. When the line endings of a file did change, the titles above its two sides say so, as in <code>HEAD · LF</code> and <code>Working Tree · CRLF</code>.</li>
 </ul>
 </body>
 </html>

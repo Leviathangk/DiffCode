@@ -25,6 +25,7 @@ pub mod jobs;
 pub mod keymap;
 pub mod launch;
 pub mod layout_actions;
+pub mod line_endings;
 pub mod listing;
 pub mod partial;
 pub mod patch_actions;

@@ -489,12 +489,14 @@ pub fn relocate(
 /// with each of those lines the way HEAD's (`old`) has it. A removed line stays; an added one does not come.
 ///
 /// Within a change the two sides go row by row, so a modified line that stays out keeps its place among the lines
-/// that go in. Bytes are copied as they are, so encodings and line endings stay what they were.
+/// that go in. Bytes are copied as they are, so encodings and line endings stay what they were; only when HEAD's version
+/// ends all of its lines another way than `new` does, its lines take the ending of those around them.
 /// Returns None when `hunks` do not fit the two versions, or a line of `excluded` does not hold its text.
 pub fn partial_content(old: &[u8], new: &[u8], hunks: &[Hunk], excluded: &HashSet<ChangeLine>) -> Option<Vec<u8>> {
     if diff::is_utf16(old) || diff::is_utf16(new) {
         return None;
     }
+    let old = &*text_codec::ending_like(old, new);
     let old_lines = line_ranges(old);
     let new_lines = line_ranges(new);
     let old_text = text_codec::split_lines(&text_codec::decode(old));
@@ -592,6 +594,17 @@ mod tests {
         assert!(partial_content(old, new, &hunks, &ex).is_none());
     }
 
+    /// Lines left out of a file whose line endings changed end like the rest of it: the commit's version has no mixture.
+    #[test]
+    fn lines_left_out_end_like_the_others() {
+        let hunks = [Hunk::lines(1, 1, 1, 1), Hunk::lines(3, 0, 3, 1)];
+        let ex: HashSet<_> = [removed(1, "b"), added(1, "B")].into_iter().collect();
+        assert_eq!(partial_content(b"a\nb\nc\n", b"a\r\nB\r\nc\r\nd\r\n", &hunks, &ex).unwrap(), b"a\r\nb\r\nc\r\nd\r\n");
+        assert_eq!(partial_content(b"a\r\nb\r\nc\r\n", b"a\nB\nc\nd\n", &hunks, &ex).unwrap(), b"a\nb\nc\nd\n");
+        // Both ways in one of them already: as they are.
+        assert_eq!(partial_content(b"a\nb\nc\n", b"a\r\nB\nc\r\nd\r\n", &hunks, &ex).unwrap(), b"a\r\nb\nc\r\nd\r\n");
+    }
+
     #[test]
     fn relocate_follows_moved_lines() {
         let new: Vec<String> = ["new top", "a", "B", "c", "d"].iter().map(|s| s.to_string()).collect();
@@ -676,6 +689,29 @@ mod tests {
 
         undo_commit(&result, root).unwrap();
         assert_eq!(sh(root, &["log", "--format=%s"]).trim(), "init");
+    }
+
+    /// The same where the repository's own rules have CRLF in the working tree and LF in git: only the change that was
+    /// ticked is in the commit.
+    #[test]
+    fn commit_partial_where_the_repository_converts_line_endings() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join(".gitattributes"), "* text eol=crlf\n").unwrap();
+        std::fs::write(root.join("f.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        sh(root, &["add", "."]);
+        sh(root, &["commit", "-q", "-m", "init"]);
+        std::fs::write(root.join("f.txt"), "a\r\nB\r\nc\r\nd\r\n").unwrap();
+        let change = git::status(root, None).unwrap().changes.remove(0);
+        assert_eq!(partial_sides(&change, root).unwrap().hunks, [Hunk::lines(1, 1, 1, 1), Hunk::lines(3, 0, 3, 1)]);
+        let partial = PartialFile { change, excluded: [removed(1, "b"), added(1, "B")].into_iter().collect() };
+        commit_partial("Part", &[], &[partial], false, root).unwrap();
+        assert_eq!(sh(root, &["show", "HEAD:f.txt"]), "a\nb\nc\nd\n");
+        assert_eq!(sh(root, &["diff", "--numstat"]), "1\t1\tf.txt\n");
+        assert_eq!(std::fs::read(root.join("f.txt")).unwrap(), b"a\r\nB\r\nc\r\nd\r\n");
     }
 
     /// A merge whose other side deleted a file: git staged the deletion, so the file is in neither the index nor the
