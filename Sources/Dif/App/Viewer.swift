@@ -46,6 +46,9 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var onDocumentChanged: (() -> Void)?
 
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    /// Asks again for a file that could not be read, and how often that was in vain (#172).
+    @ObservationIgnored private var unreadTask: Task<Void, Never>?
+    @ObservationIgnored private var unreadTries = 0
     @ObservationIgnored private var pendingLine: Int?
     @ObservationIgnored private var landOnLastHunk = false
     @ObservationIgnored var detachedFromFocus = false
@@ -315,6 +318,7 @@ final class ViewerModel: CodeCanvasDelegate {
         saveEdits()
         isStandalone = false
         loadTask?.cancel()
+        unreadTask?.cancel()
         blameTask?.cancel()
         annotationHover = nil
         request = nil
@@ -352,6 +356,8 @@ final class ViewerModel: CodeCanvasDelegate {
             onLeave?(leaving, container.scrollOrigin)
         }
         let showsIt = !isLoading && self.request == request && document?.isUnread == false
+        if self.request != request { unreadTries = 0 }
+        unreadTask?.cancel()
         self.request = request
         pendingLine = line
         loadTask?.cancel()
@@ -362,6 +368,7 @@ final class ViewerModel: CodeCanvasDelegate {
         loadTask = Task { @MainActor [weak self] in
             let doc = await DiffLoader.load(request)
             guard let self, !Task.isCancelled, self.request == request else { return }
+            if doc.isUnread { self.askAgainLater() } else { self.unreadTries = 0 }
             if doc.isUnread, showsIt {
                 // What is on screen stays there, and the next look at the file asks again (#172).
                 self.signature = nil
@@ -372,6 +379,20 @@ final class ViewerModel: CodeCanvasDelegate {
             self.signature = signature
             self.loadedStamp = stamp
             self.apply(doc, preserveScroll: preserveScroll)
+        }
+    }
+
+    /// Git or the disk may give the file a moment later, and until then nothing else need happen in the project (#172):
+    /// asks again after a second, then after two, four, up to half a minute. What is on another computer is looked at
+    /// every few seconds anyway.
+    private func askAgainLater() {
+        guard request?.root.isSSH == false else { return }
+        let pause = min(1 << min(unreadTries, 5), 30)
+        unreadTries += 1
+        unreadTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(pause) * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.reloadIfStale(base: self.baseStamp)
         }
     }
 

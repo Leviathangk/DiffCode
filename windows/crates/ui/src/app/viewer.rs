@@ -138,6 +138,9 @@ pub struct Viewer {
     /// Moves on whenever the diff of the text being edited is recomputed.
     pub diff_revision: u64,
     save_at: Option<Instant>,
+    /// When a file that could not be read is asked for again, and how often that was in vain (#172).
+    unread_at: Option<Instant>,
+    unread_tries: u32,
     pub(super) diff_at: Option<Instant>,
     pub(super) diff_generation: u64,
     /// Undo histories of files edited earlier, most recent last, so Ctrl+Z still works after coming back to one.
@@ -201,6 +204,8 @@ impl Default for Viewer {
             read_only_reason: None,
             diff_revision: 0,
             save_at: None,
+            unread_at: None,
+            unread_tries: 0,
             diff_at: None,
             diff_generation: 0,
             histories: Vec::new(),
@@ -321,7 +326,11 @@ impl Viewer {
             self.blame_at = None;
             self.load_annotations(false);
         }
-        [self.save_at, self.diff_at, self.blame_at].into_iter().flatten().min()
+        if self.unread_at.is_some_and(|t| t <= now) {
+            self.unread_at = None;
+            self.reload_if_stale(self.base_stamp.clone());
+        }
+        [self.save_at, self.diff_at, self.blame_at, self.unread_at].into_iter().flatten().min()
     }
 
     // MARK: Loading
@@ -539,6 +548,10 @@ impl Viewer {
             }
         }
         let shows_it = !self.is_loading && self.request.as_ref() == Some(&request) && self.document().is_some_and(|d| !d.is_unread);
+        if self.request.as_ref() != Some(&request) {
+            self.unread_tries = 0;
+        }
+        self.unread_at = None;
         self.request = Some(request.clone());
         self.pending_line = line;
         self.load_generation += 1;
@@ -556,6 +569,11 @@ impl Viewer {
                 if viewer.load_generation != generation || viewer.request.as_ref() != Some(&request) {
                     return;
                 }
+                if doc.is_unread {
+                    viewer.ask_again_later();
+                } else {
+                    viewer.unread_tries = 0;
+                }
                 if doc.is_unread && shows_it {
                     // What is on screen stays there, and the next look at the file asks again (#172).
                     viewer.signature = None;
@@ -568,6 +586,18 @@ impl Viewer {
                 viewer.apply(doc, preserve_scroll);
             },
         );
+    }
+
+    /// Git or the disk may give the file a moment later, and until then nothing else need happen in the project (#172):
+    /// asks again after a second, then after two, four, up to half a minute. What is on another computer is looked at
+    /// every few seconds anyway.
+    fn ask_again_later(&mut self) {
+        if self.request.as_ref().is_some_and(|r| crate::core::ssh::is_remote(&r.root)) {
+            return;
+        }
+        let pause = Duration::from_secs((1 << self.unread_tries.min(5)).min(30));
+        self.unread_tries += 1;
+        self.unread_at = Some(Instant::now() + pause);
     }
 
     fn apply(&mut self, doc: DiffDocument, preserve_scroll: bool) {
@@ -2063,6 +2093,28 @@ mod tests {
         std::fs::rename(&away, &object).unwrap();
         viewer.open(commit(), None, false);
         assert_eq!(settled(&mut viewer), "4 lines, -1 +2");
+
+        // Nobody asks: it is read again by itself, where the message is and where the file is on screen already.
+        let by_itself = |viewer: &mut Viewer, expected: &str| {
+            let started = Instant::now();
+            while settled(viewer) != expected {
+                assert!(started.elapsed() < Duration::from_secs(20), "still {}", settled(viewer));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        std::fs::rename(&branch, &away).unwrap();
+        std::fs::write(&notes, "one\ntwo\nthree\nfour, changed\n").unwrap();
+        viewer.open(local(), None, false);
+        assert_eq!(settled(&mut viewer), "not read");
+        std::fs::rename(&away, &branch).unwrap();
+        by_itself(&mut viewer, "4 lines, -2 +2");
+        std::fs::rename(&branch, &away).unwrap();
+        std::fs::write(&notes, "one\n").unwrap();
+        viewer.reload_if_stale(None);
+        assert_eq!(settled(&mut viewer), "4 lines, -2 +2");
+        std::fs::rename(&away, &branch).unwrap();
+        by_itself(&mut viewer, "1 lines, -3 +0");
+        assert!(viewer.unread_at.is_none() && viewer.unread_tries == 0);
 
         // What the commit really does not have is new, whatever the list said.
         std::fs::write(root.join("new.txt"), "new\n").unwrap();

@@ -157,6 +157,29 @@ final class UnreadFileTests: XCTestCase {
         viewer.open(shown)
         try await check(viewer, "4 lines, -1 +2")
 
+        // Nobody asks: it is read again by itself, where the message is and where the file is on screen already.
+        func byItself(_ expected: String, line: UInt = #line) async throws {
+            let started = Date()
+            var shown = try await settled(viewer)
+            while shown != expected, Date().timeIntervalSince(started) < 20 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+                shown = try await settled(viewer)
+            }
+            XCTAssertEqual(shown, expected, line: line)
+        }
+        try move(branch, away)
+        try write("notes.txt", "one\ntwo\nthree\nfour, changed\n")
+        viewer.open(local)
+        try await check(viewer, "not read")
+        try move(away, branch)
+        try await byItself("4 lines, -2 +2")
+        try move(branch, away)
+        try write("notes.txt", "one\n")
+        viewer.reloadIfStale(base: nil)
+        try await check(viewer, "4 lines, -2 +2")
+        try move(away, branch)
+        try await byItself("1 lines, -3 +0")
+
         // What the commit really does not have is new, whatever the list said.
         try write("new.txt", "new\n")
         viewer.open(DiffRequest(root: root, path: "new.txt", oldPath: nil, kind: .modified, source: .worktree(base: "HEAD")))
