@@ -1596,9 +1596,10 @@ enum DebugHooks {
             }
             FileHandle.standardError.write(Data(("ssh: selected=\(store.currentProject?.key ?? "-") viewer=\(describeViewer(store)) readOnly=\(store.viewer.document?.editing?.readOnlyReason ?? "-")\n" + lines.joined(separator: "\n") + "\n").utf8))
         case "insight":
-            // The window counts as in sight though others cover it: the repositories over SSH listed now are looked at
-            // regularly, as they are in front of the user.
-            for project in store.projects { project.isVisibleProvider = { true } }
+            // The window counts as in front though others cover it: the repositories over SSH are looked at as often as
+            // they are then.
+            store.countsAsInFront = true
+            store.visibilityChanged()
         case "comparepick": store.showComparePicker()
         case "endcompare": store.endComparison()
         case "comparecommits":

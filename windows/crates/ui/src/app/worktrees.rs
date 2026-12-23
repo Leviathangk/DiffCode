@@ -271,8 +271,9 @@ mod tests {
             assert_eq!(app.projects[0].status.changes.len(), 0);
 
             // One made there meanwhile comes at the next look, with no Refresh asked for; a folder deleted goes.
+            wait(&mut app, "the last look", |a| a.projects.iter().all(|p| !p.is_being_read()));
             git(&shop, &["worktree", "add", "-q", "-b", "cart", "../cart"]);
-            app.project_mut(main).unwrap().refresh();
+            app.project_mut(main).unwrap().poll_soon();
             wait(&mut app, "the new one", |a| a.projects.len() == 3);
             assert_eq!(listed(&app, &dir)[2], ("cart".into(), true));
             std::fs::remove_dir_all(dir.join(".worktrees")).unwrap();

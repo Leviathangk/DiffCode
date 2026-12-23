@@ -9,6 +9,7 @@ use super::listing::Versioned;
 use super::change_tree::{self, ChangeRow};
 use super::file_tree::{self, FileTreeIndex, TreeRow};
 use super::jobs::Jobs;
+use super::polling::Polled;
 use super::AppCallback;
 use crate::canvas::Inclusion;
 use crate::core::commit::{ChangeLine, CommitResult};
@@ -196,6 +197,8 @@ pub const ICON_PIXELS: u32 = 96;
 pub struct Project {
     pub id: ProjectId,
     pub url: PathBuf,
+    /// The other computer it is on (#13), out of its address.
+    computer: Option<crate::core::ssh::Target>,
     /// What the project goes by wherever it shows: the name the user gave it in DiffCode (#127), else its folder's.
     /// Set with `set_display_name`.
     pub name: String,
@@ -420,6 +423,7 @@ impl Project {
         let name = url.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| url.display().to_string());
         Project {
             id,
+            computer: crate::core::ssh::location(&url).map(|at| at.target),
             url,
             name: name.clone(),
             folder_name: name,
@@ -560,9 +564,8 @@ impl Project {
         self.git_directory.as_deref()
     }
 
-    /// Runs what finished in the background, and what is due. Returns when it next wants to run. A repository that
-    /// cannot be watched is looked at again every `poll_every`.
-    pub fn tick(&mut self, visible: bool, poll_every: Duration) -> Option<Instant> {
+    /// Runs what finished in the background, and what is due. Returns when it next wants to run.
+    pub fn tick(&mut self, visible: bool) -> Option<Instant> {
         Jobs::run(self, |p| &mut p.jobs);
         if self.refresh_at.is_some_and(|t| t <= Instant::now()) {
             self.refresh_at = None;
@@ -572,23 +575,28 @@ impl Project {
                 self.needs_refresh_when_visible = true;
             }
         }
-        // Not while a refresh runs: its end wakes the loop, and a deadline already past would spin it.
-        let polling = self.polls && !self.is_dormant && self.has_loaded && !self.refresh_running && self.refresh_at.is_none();
-        let mut poll_at = None;
-        if polling && visible {
-            let at = if self.poll_due { Instant::now() } else { self.last_refresh.map_or_else(Instant::now, |t| t + poll_every) };
-            if at <= Instant::now() {
-                self.poll_due = false;
-                self.run_refresh(true);
-            } else {
-                poll_at = Some(at);
-            }
-        }
         if self.tree_flash.as_ref().is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(900)) {
             self.tree_flash = None;
         }
         let flash = self.tree_flash.as_ref().map(|(_, at)| *at + Duration::from_millis(900));
-        [self.refresh_at, flash, poll_at].into_iter().flatten().min()
+        [self.refresh_at, flash].into_iter().flatten().min()
+    }
+
+    /// How the next look at a repository that cannot be watched is planned (`polling::plan`). None for one that is
+    /// watched or folded away, and for one that is about to be read anyway.
+    pub fn polled(&self, on_screen: bool) -> Option<Polled<'_>> {
+        let is_idle = self.has_loaded && self.refresh_at.is_none();
+        (self.polls && !self.is_dormant && (self.refresh_running || is_idle)).then(|| Polled {
+            computer: self.computer.as_ref(),
+            on_screen,
+            is_busy: self.refresh_running,
+            last: self.last_refresh.filter(|_| !self.poll_due),
+        })
+    }
+
+    /// Looks at a repository that cannot be watched, now that its turn has come.
+    pub fn poll(&mut self) {
+        self.run_refresh(true);
     }
 
     /// Whether a refresh is on its way or due, so that `last_change` may be about to move.
@@ -817,6 +825,7 @@ impl Project {
             return;
         }
         self.refresh_running = true;
+        self.poll_due = false;
         self.is_refreshing = !quietly;
         self.needs_refresh_when_visible = false;
         let url = self.url.clone();

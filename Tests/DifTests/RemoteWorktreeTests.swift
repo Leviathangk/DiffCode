@@ -138,9 +138,16 @@ final class RemoteWorktreeTests: XCTestCase {
         XCTAssertEqual(main.status.changes.count, 0)
 
         // One made there meanwhile comes at the next look, with no Refresh asked for; a folder deleted goes.
+        store.countsAsInFront = true
+        store.select(main)
+        try await waitUntil("the last look") { store.projects.allSatisfy { !$0.isBeingRead } }
         try git("worktree", "add", "-q", "-b", "cart", "../cart")
-        main.refresh()
-        try await waitUntil("the new one") { store.projects.count == 3 }
+        try await waitUntil("the new one") { store.projects.count == 3 && store.projects.allSatisfy { $0.hasLoaded && !$0.isBeingRead } }
+        // Shown with no refresh of its own, as a file found by a search is: looked at now, not when it was planned.
+        let shown = Date()
+        store.selectedProjectID = fix.id
+        try await waitUntil("a look at the one on screen") { fix.isBeingRead }
+        XCTAssertLessThan(Date().timeIntervalSince(shown), 2)
         XCTAssertEqual(listed.last, "+cart")
         try FileManager.default.removeItem(at: base.appendingPathComponent(".worktrees"))
         main.refresh()

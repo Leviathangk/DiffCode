@@ -380,9 +380,8 @@ final class Project: Identifiable {
     var compareError: String?
 
     @ObservationIgnored private var watcher: FileWatcher?
-    /// A repository on another computer (#13) has no file events: it is asked again every few seconds instead.
-    @ObservationIgnored private var pollTimer: Timer?
-    @ObservationIgnored private var pollTicks = 0
+    /// A repository on another computer (#13) has no file events: the store looks at it every few seconds instead.
+    @ObservationIgnored private var isPolled = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var refreshScheduled = false
@@ -602,25 +601,9 @@ final class Project: Identifiable {
 
     // MARK: Watching and refresh
 
-    /// Seconds between looks at a repository on another computer: while DiffCode is in front, and behind other apps
-    /// (still in sight, as when an agent works in a terminal next to it).
-    static let remotePollSeconds = 5.0
-    static let remoteBackgroundPollTicks = 3
-
     func startWatching() {
         if isRemote {
-            guard pollTimer == nil, !isDormant else { return }
-            let timer = Timer(timeInterval: Self.remotePollSeconds, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.pollTicks += 1
-                    guard NSApp?.isActive ?? true || self.pollTicks % Self.remoteBackgroundPollTicks == 0 else { return }
-                    self.scheduleRefresh()
-                }
-            }
-            timer.tolerance = 1
-            RunLoop.main.add(timer, forMode: .common)
-            pollTimer = timer
+            isPolled = !isDormant
             return
         }
         guard watcher == nil, !needsAccess, !isDormant else { return }
@@ -638,8 +621,14 @@ final class Project: Identifiable {
     func stopWatching() {
         watcher?.stop()
         watcher = nil
-        pollTimer?.invalidate()
-        pollTimer = nil
+        isPolled = false
+    }
+
+    /// How the next look at a repository on another computer is planned. nil for one on this Mac or folded away, and for
+    /// one that is about to be read anyway.
+    func polled(isOnScreen: Bool) -> Polling.Repository? {
+        guard isPolled, let computer = url.sshTarget, refreshTask != nil || (hasLoaded && !refreshScheduled) else { return nil }
+        return .init(computer: computer, isOnScreen: isOnScreen, isBusy: refreshTask != nil, last: lastRefresh)
     }
 
     @ObservationIgnored var logStale = false

@@ -97,6 +97,8 @@ final class AppStore {
             terminals.projectChanged()
             // A project outside the group on screen was picked (a search, Quick Open): the group's list gives way.
             if let folder = selectedGroup, let project = currentProject, !isInGroup(project, folder) { selectedGroup = nil }
+            // The one on screen is looked at more often. Not before what changed the selection has refreshed it itself.
+            if currentProject?.isRemote == true { DispatchQueue.main.async { [weak self] in self?.pollRepositories() } }
         }
     }
     /// The group whose repositories' changes the list column shows together (#32); the current project is then the
@@ -160,6 +162,10 @@ final class AppStore {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var toastWork: DispatchWorkItem?
     @ObservationIgnored private var memoryTimer: Timer?
+    /// When the next look at a repository on another computer is due (`pollRepositories`).
+    @ObservationIgnored var pollTimer: Timer?
+    /// A test's window works as one in front of the user, though others cover it.
+    @ObservationIgnored var countsAsInFront = false
     /// Fetches every project's remotes now and then while the window shows (#51).
     @ObservationIgnored private(set) lazy var autoFetcher = AutoFetcher(store: self)
     @ObservationIgnored private weak var responderBeforePopup: NSResponder?
@@ -316,6 +322,8 @@ final class AppStore {
         terminals.terminateAll()
         messageGenerations.keys.forEach { stopGeneratingMessage(for: $0) }
         projects.forEach { $0.stopWatching() }
+        pollTimer?.invalidate()
+        pollTimer = nil
         memoryTimer?.invalidate()
         memoryTimer = nil
         reorderTask?.cancel()
@@ -347,6 +355,7 @@ final class AppStore {
         terminals.updatePolling()
         autoFetcher.update()
         if visible { windowBecameVisible() }
+        pollRepositories()
     }
 
     /// Settings' automatic fetch: how often, in minutes; 0 off.
@@ -454,7 +463,7 @@ final class AppStore {
     }
 
     var isWindowVisible: Bool {
-        guard let window else { return true }
+        guard let window, !countsAsInFront else { return true }
         return window.occlusionState.contains(.visible) && !NSApp.isHidden
     }
 
@@ -1073,6 +1082,7 @@ final class AppStore {
 
     private func projectDidRefresh(_ project: Project) {
         syncWorktrees(of: project)
+        if project.isRemote { pollRepositories() }
         guard project.id == selectedProjectID else { return }
         if sidebarVisible { project.loadTree() }
         syncViewer()

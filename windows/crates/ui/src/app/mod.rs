@@ -28,6 +28,7 @@ pub mod layout_actions;
 pub mod listing;
 pub mod partial;
 pub mod patch_actions;
+pub mod polling;
 pub mod project;
 pub mod project_names;
 pub mod project_order;
@@ -815,21 +816,13 @@ impl App {
         self.tick_updates();
         let mut next = self.viewer.tick();
         let visible = self.window_visible;
-        let selected = self.selected;
         for p in &mut self.projects {
-            // How often a repository that cannot be watched (inside WSL, or on another computer) is looked at: the one on
-            // screen often enough to follow an agent at work, the others for their counts in the list. One on another
-            // computer a little less often: each look is a few round trips over the network.
-            let remote = crate::core::ssh::is_remote(&p.url);
-            let poll_every = Duration::from_secs(match (Some(p.id) == selected, remote) {
-                (true, false) => 2,
-                (false, false) => 10,
-                (true, true) => 5,
-                (false, true) => 15,
-            });
-            if let Some(t) = p.tick(visible, poll_every) {
+            if let Some(t) = p.tick(visible) {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
+        }
+        if let Some(t) = visible.then(|| self.poll_repositories()).flatten() {
+            next = Some(next.map_or(t, |n| n.min(t)));
         }
         if let Some(t) = self.tick_auto_fetch(visible, Instant::now()) {
             next = Some(next.map_or(t, |n| n.min(t)));
