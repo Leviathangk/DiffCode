@@ -149,6 +149,50 @@ final class SSHTests: XCTestCase {
         XCTAssertEqual(found.map(\.projectKey), ["ssh://home/E:/work/business", "ssh://home/E:/work/infra"])
     }
 
+    /// What `conhost.exe` makes of a command it starts in a terminal: the words a C program would get, each put in quotes
+    /// again only when it has a space in it.
+    private func throughConhost(_ line: String) -> String {
+        var words: [String] = [], word = "", quoted = false, begun = false
+        for c in line {
+            if c == "\"" {
+                (quoted, begun) = (!quoted, true)
+            } else if c == " ", !quoted {
+                if begun { words.append(word) }
+                (word, begun) = ("", false)
+            } else {
+                word.append(c)
+                begun = true
+            }
+        }
+        if begun { words.append(word) }
+        return words.map { $0.contains(" ") || $0.isEmpty ? "\"\($0)\"" : $0 }.joined(separator: " ")
+    }
+
+    /// A terminal on a computer that runs Windows gets a line `cmd.exe` takes (#168), which starts its Git Bash in the
+    /// folder and comes through `conhost.exe` as it was written.
+    func testATerminalOnAWindowsComputerStartsItsGitBash() {
+        let new = SSHTarget(user: "me", host: "terminal-new"), known = SSHTarget(user: "me", host: "terminal-known")
+        // Not connected yet: the drive tells, and Git is where it usually is.
+        XCTAssertEqual(SSH.terminalCommand(in: "D:/code/app", on: new),
+                       #"set CHERE_INVOKING=1& cd /d D:\code\app & if exist "C:\Program Files\Git\bin\bash.exe" ( "C:\Program Files\Git\bin\bash.exe" --login -i ) else cmd"#)
+        // Where the connection found it; a folder with a space is quoted, one without has its odd characters marked.
+        SSHShell.remember(.windows(#"E:\Git\bin\bash.exe"#), for: known)
+        XCTAssertEqual(SSH.terminalCommand(in: "D:/R&D (new)/app", on: known),
+                       #"set CHERE_INVOKING=1& cd /d "D:\R&D (new)\app" & if exist E:\Git\bin\bash.exe ( E:\Git\bin\bash.exe --login -i ) else cmd"#)
+        XCTAssertTrue(SSH.terminalCommand(in: "D:/R&D(1)^x", on: known).contains(#"cd /d D:\R^&D^(1^)^^x & "#))
+        for path in ["D:/", "D:/code/app", "D:/R&D (new) ^x!", "D:/R&D(1)^x", "D:/50% off", "D:/登录 页/app"] {
+            for target in [new, known] {
+                let line = SSH.terminalCommand(in: path, on: target)
+                XCTAssertEqual(throughConhost(line), line)
+            }
+        }
+        // A Windows computer whose sshd starts a bash by itself takes the line of a Unix one, as it did.
+        let bash = SSHTarget(user: "me", host: "terminal-bash")
+        SSHShell.remember(.posix, for: bash)
+        XCTAssertEqual(SSH.terminalCommand(in: "D:/code/app", on: bash), "cd -- 'D:/code/app' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
+        XCTAssertEqual(SSH.terminalCommand(in: "/srv/my app", on: new), "cd -- '/srv/my app' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l")
+    }
+
     func testAFolderOfRepositoriesThereIsFoundByOneCommand() async throws {
         // Outside the test's own repository, which would be found as the folder's.
         let workspace = fm.temporaryDirectory.appendingPathComponent("dif-ssh-workspace-\(UUID().uuidString)")

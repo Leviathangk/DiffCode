@@ -414,6 +414,17 @@ pub fn config_arguments() -> Vec<String> {
     }
 }
 
+/// A shell of this computer that tests put in the place of ssh, running `script` before it.
+///
+/// It lives as long as the tests do, so on a Mac it first closes what it was not meant to get: a pipe is made there and
+/// kept from other programs in two steps, and a shell started by another test in between holds it open. Whoever reads
+/// that pipe to its end then waits for ever.
+#[doc(hidden)]
+pub fn stand_in_shell(script: &str) -> (PathBuf, Vec<String>) {
+    let close = if cfg!(target_os = "macos") { "for f in /dev/fd/*; do n=${f##*/}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done; " } else { "" };
+    (PathBuf::from("/bin/sh"), vec!["-c".to_string(), format!("{close}{script}exec /bin/sh")])
+}
+
 /// ssh's arguments for `target`, up to the command to run there: no terminal, no questions asked, and a connection
 /// that is given up when the computer stops answering.
 fn ssh_arguments(target: &Target) -> Vec<String> {
@@ -445,7 +456,7 @@ fn launch(target: &Target, shell: &Shell) -> (PathBuf, Vec<String>) {
 /// the conversation from standard input, exactly as the commands are sent.
 fn shell_command(shell: &Shell) -> String {
     match shell {
-        Shell::Windows(command) => command.clone(),
+        Shell::Windows(bash) => windows_shell(bash),
         Shell::Posix => "exec /bin/sh".to_string(),
     }
 }
@@ -467,6 +478,47 @@ fn windows_shell(path: &str) -> String {
     format!("\"{path}\" -s")
 }
 
+/// Where Git for Windows puts its Git Bash, unless told otherwise.
+const USUAL_GIT_BASH: &str = "C:\\Program Files\\Git\\bin\\bash.exe";
+
+/// What ssh is told to run for a terminal in a folder there: the login shell of that computer, in that folder.
+///
+/// On a computer that runs Windows (#168) that is its Git Bash, which everything else there goes through too. An
+/// earlier connection says so, and where it is; before the first one (a terminal put back at launch) the folder's
+/// drive says so, and the Git Bash is looked for in the usual place. Without one there, it is the command prompt.
+///
+/// The line for `cmd.exe` has to survive a terminal. Windows starts a command in one through `conhost.exe`, which takes
+/// the line apart into words as a C program would, and puts it together again: quotes stay only around a word that has
+/// a space in it, and then around all of it. So every word here has its quotes around the whole, or none at all, and a
+/// bracket is a word of its own. No `%ProgramFiles%` either: it has no space, what it stands for has.
+pub fn terminal_command(at: &Location) -> String {
+    let known = shells().lock().unwrap().get(&at.target).cloned();
+    let bash = match known {
+        Some(Shell::Windows(bash)) => cmd_word(&bash),
+        None if is_drive_path(&at.path) => cmd_word(USUAL_GIT_BASH),
+        _ => return format!("cd -- {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l", quote(&at.path)),
+    };
+    // A login bash of MSYS2's goes home unless told to stay in the folder it starts in; Git for Windows' stays.
+    format!("set CHERE_INVOKING=1& cd /d {} & if exist {bash} ( {bash} --login -i ) else cmd", cmd_word(&at.path))
+}
+
+/// A Windows path as one word for `cmd.exe`, as `terminal_command` needs it: in quotes when it has a space, else with a
+/// `^` before each character that means something there.
+fn cmd_word(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if path.contains(' ') {
+        return format!("\"{path}\"");
+    }
+    let mut word = String::with_capacity(path.len());
+    for c in path.chars() {
+        if "&()^".contains(c) {
+            word.push('^');
+        }
+        word.push(c);
+    }
+    word
+}
+
 /// Opens each piece of input sent there: the line whose first two characters the shell loses. A comment, so that
 /// losing them costs nothing.
 const PAD: &str = "# padding: the first two characters of this line are lost on the way in\n";
@@ -476,7 +528,7 @@ const PAD: &str = "# padding: the first two characters of this line are lost on 
 enum Shell {
     /// `exec /bin/sh`: every Unix computer, and what is tried first everywhere.
     Posix,
-    /// Windows: the command that starts its Git Bash (see `windows_shell`).
+    /// Windows: where its Git Bash is (see `windows_shell`).
     Windows(String),
 }
 
@@ -683,7 +735,11 @@ impl Session {
         let result = Self::start(target, &shell, timeout);
         // Only the first attempt on a computer is worth a second look, and only when it failed for the Windows
         // reason: a refused login or an unreachable host says nothing about the shell there.
-        let Err(error) = result else { return result };
+        let Err(error) = result else {
+            // Known from now on, for a terminal there: also a Windows computer whose `sshd` starts a bash by itself.
+            remember_shell(target, tried);
+            return result;
+        };
         if tried != Shell::Posix || error.kind != Kind::Remote {
             return Err(error);
         }
@@ -701,7 +757,7 @@ impl Session {
             }
             Some(Answer::NotWindows) | None => return Err(error),
         };
-        let shell = Shell::Windows(windows_shell(&bash));
+        let shell = Shell::Windows(bash);
         let result = Self::start(target, &shell, timeout);
         if result.is_ok() {
             remember_shell(target, shell);
@@ -1270,15 +1326,14 @@ pub(crate) mod tests {
             if !target.host.contains("stand-in") {
                 return None;
             }
-            let script = if target.host.starts_with("refused") && REFUSE.load(Ordering::SeqCst) {
-                "echo 'me@host: Permission denied (publickey).' >&2; exit 255".to_string()
+            Some(if target.host.starts_with("refused") && REFUSE.load(Ordering::SeqCst) {
+                stand_in_shell("echo 'me@host: Permission denied (publickey).' >&2; exit 255; ")
             } else if target.host.starts_with("old-git-bash") {
                 // A Git Bash by its `$OSTYPE`, with a `uname` of the test's own.
-                format!("export OSTYPE=msys PATH=\"{}:$PATH\"; exec /bin/sh", old_uname().display())
+                stand_in_shell(&format!("export OSTYPE=msys PATH=\"{}:$PATH\"; ", old_uname().display()))
             } else {
-                "exec /bin/sh".to_string()
-            };
-            Some((PathBuf::from("/bin/sh"), vec!["-c".to_string(), script]))
+                stand_in_shell("")
+            })
         })));
     }
 
@@ -1500,6 +1555,68 @@ pub(crate) mod tests {
         // A quoted path on its own is what `cmd.exe` takes, and `-s` is what reads the conversation from standard
         // input. No `&` in front: that is PowerShell's way of calling one, and `cmd.exe` would not take it.
         assert_eq!(windows_shell("C:\\Program Files\\Git\\bin\\bash.exe"), "\"C:\\Program Files\\Git\\bin\\bash.exe\" -s");
+    }
+
+    /// What `conhost.exe` makes of a command it starts in a terminal: the words a C program would get, each put in
+    /// quotes again only when it has a space in it.
+    fn through_conhost(line: &str) -> String {
+        let mut words: Vec<String> = Vec::new();
+        let (mut word, mut quoted, mut begun) = (String::new(), false, false);
+        for c in line.chars() {
+            match c {
+                '"' => (quoted, begun) = (!quoted, true),
+                ' ' if !quoted => {
+                    if begun {
+                        words.push(std::mem::take(&mut word));
+                    }
+                    begun = false;
+                }
+                c => {
+                    word.push(c);
+                    begun = true;
+                }
+            }
+        }
+        if begun {
+            words.push(word);
+        }
+        words.iter().map(|w| if w.contains(' ') || w.is_empty() { format!("\"{w}\"") } else { w.clone() }).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A terminal on a computer that runs Windows gets a line `cmd.exe` takes (#168), which starts its Git Bash in the
+    /// folder and comes through `conhost.exe` as it was written.
+    #[test]
+    fn a_terminal_on_a_windows_computer_starts_its_git_bash() {
+        let at = |host: &str, path: &str| Location { target: Target::parse(host).unwrap(), path: path.to_string() };
+        // Not connected yet: the drive tells, and Git is where it usually is.
+        assert_eq!(
+            terminal_command(&at("me@terminal-new", "D:/code/app")),
+            "set CHERE_INVOKING=1& cd /d D:\\code\\app & if exist \"C:\\Program Files\\Git\\bin\\bash.exe\" \
+             ( \"C:\\Program Files\\Git\\bin\\bash.exe\" --login -i ) else cmd"
+        );
+        // Where the connection found it; a folder with a space is quoted, one without has its odd characters marked.
+        let known = Target::parse("me@terminal-known").unwrap();
+        remember_shell(&known, Shell::Windows("E:\\Git\\bin\\bash.exe".into()));
+        assert_eq!(
+            terminal_command(&at("me@terminal-known", "D:/R&D (new)/app")),
+            "set CHERE_INVOKING=1& cd /d \"D:\\R&D (new)\\app\" & if exist E:\\Git\\bin\\bash.exe ( E:\\Git\\bin\\bash.exe --login -i ) else cmd"
+        );
+        assert!(terminal_command(&at("me@terminal-known", "D:/R&D(1)^x")).contains("cd /d D:\\R^&D^(1^)^^x & "));
+        for path in ["D:/", "D:/code/app", "D:/R&D (new) ^x!", "D:/R&D(1)^x", "D:/50% off", "D:/登录 页/app"] {
+            for host in ["me@terminal-new", "me@terminal-known"] {
+                let line = terminal_command(&at(host, path));
+                assert_eq!(through_conhost(&line), line);
+            }
+        }
+        // One with quotes around less than a word does not.
+        let taken_apart = "cd /d \"D:\\code\" & if exist \"%ProgramFiles%\\Git\\bin\\bash.exe\" (\"%ProgramFiles%\\Git\\bin\\bash.exe\")";
+        assert_ne!(through_conhost(taken_apart), taken_apart);
+
+        // A Windows computer whose sshd starts a bash by itself takes the line of a Unix one, as it did.
+        let unix = "cd -- 'D:/code/app' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l";
+        remember_shell(&Target::parse("me@terminal-bash").unwrap(), Shell::Posix);
+        assert_eq!(terminal_command(&at("me@terminal-bash", "D:/code/app")), unix);
+        assert_eq!(terminal_command(&at("me@terminal-new", "/srv/app")), "cd -- '/srv/app' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l");
     }
 
     /// The subshell keeps a command's `exit` from ending the shell the whole conversation goes through.

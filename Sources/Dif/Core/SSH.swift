@@ -317,6 +317,41 @@ enum SSH {
         "\"\(path)\" -s"
     }
 
+    /// Where Git for Windows puts its Git Bash, unless told otherwise.
+    private static let usualGitBash = "C:\\Program Files\\Git\\bin\\bash.exe"
+
+    /// What ssh is told to run for a terminal in a folder there: the login shell of that computer, in that folder.
+    ///
+    /// On a computer that runs Windows (#168) that is its Git Bash, which everything else there goes through too. An
+    /// earlier connection says so, and where it is; before the first one (a terminal put back at launch) the folder's
+    /// drive says so, and the Git Bash is looked for in the usual place. Without one there, it is the command prompt.
+    ///
+    /// The line for `cmd.exe` has to survive a terminal. Windows starts a command in one through `conhost.exe`, which
+    /// takes the line apart into words as a C program would, and puts it together again: quotes stay only around a word
+    /// that has a space in it, and then around all of it. So every word here has its quotes around the whole, or none at
+    /// all, and a bracket is a word of its own. No `%ProgramFiles%` either: it has no space, what it stands for has.
+    static func terminalCommand(in path: String, on target: SSHTarget) -> String {
+        let bash: String
+        switch SSHShell.known(target) {
+        case .windows(let found): bash = cmdWord(found)
+        case nil where isDrivePath(path): bash = cmdWord(usualGitBash)
+        default: return "cd -- \(quote(path)) 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l"
+        }
+        // A login bash of MSYS2's goes home unless told to stay in the folder it starts in; Git for Windows' stays.
+        return "set CHERE_INVOKING=1& cd /d \(cmdWord(path)) & if exist \(bash) ( \(bash) --login -i ) else cmd"
+    }
+
+    /// A Windows path as one word for `cmd.exe`, as `terminalCommand` needs it: in quotes when it has a space, else with
+    /// a `^` before each character that means something there.
+    private static func cmdWord(_ path: String) -> String {
+        let path = path.replacingOccurrences(of: "/", with: "\\")
+        if path.contains(" ") { return "\"\(path)\"" }
+        return path.reduce(into: "") { word, c in
+            if "&()^".contains(c) { word.append("^") }
+            word.append(c)
+        }
+    }
+
     /// The repositories in a plain folder there, `maxDepth` levels down, as `Git.nestedRepositories` finds them on
     /// this Mac: one `find` there rather than a round trip per folder, skipping folders whose name starts with `.`.
     static func nestedRepositories(in folder: URL, maxDepth: Int = 3) async -> [URL] {
@@ -549,13 +584,13 @@ enum SSH {
 enum SSHShell: Hashable, Sendable {
     /// `exec /bin/sh`: every Unix computer, and what is tried first everywhere.
     case posix
-    /// Windows: the command that starts its Git Bash (see `SSH.windowsShell`).
+    /// Windows: where its Git Bash is (see `SSH.windowsShell`).
     case windows(String)
 
     var command: String {
         switch self {
         case .posix: return "exec /bin/sh"
-        case .windows(let command): return command
+        case .windows(let bash): return SSH.windowsShell(bash)
         }
     }
 
@@ -563,7 +598,10 @@ enum SSHShell: Hashable, Sendable {
     nonisolated(unsafe) private static var found: [SSHTarget: SSHShell] = [:]
 
     /// The shell an earlier connection found; a computer not tried yet is taken for a Unix one, as almost all are.
-    static func of(_ target: SSHTarget) -> SSHShell { lock.withLock { found[target] } ?? .posix }
+    static func of(_ target: SSHTarget) -> SSHShell { known(target) ?? .posix }
+
+    /// What an earlier connection found; nil before the first one.
+    static func known(_ target: SSHTarget) -> SSHShell? { lock.withLock { found[target] } }
 
     static func remember(_ shell: SSHShell, for target: SSHTarget) { lock.withLock { found[target] = shell } }
 }
@@ -604,6 +642,8 @@ final class SSHSession: @unchecked Sendable {
         let first = SSHSession(target: target, shell: shell)
         do {
             try first.connect()
+            // Known from now on, for a terminal there: also a Windows computer whose sshd starts a bash by itself.
+            SSHShell.remember(shell, for: target)
             return first
         } catch let error as SSHError where error.kind == .remote && shell == .posix {
             guard let said = SSH.ask(SSH.askWindows, on: target), let bash = SSH.gitBash(inAnswer: said) else { throw error }
@@ -612,7 +652,7 @@ final class SSHSession: @unchecked Sendable {
                                detail: L("This computer runs Windows, but no Git Bash was found there. Install Git for Windows first.",
                                          "这台电脑是 Windows，但没有找到 Git Bash，请先安装 Git for Windows。"))
             }
-            let windows = SSHShell.windows(SSH.windowsShell(bash))
+            let windows = SSHShell.windows(bash)
             let second = SSHSession(target: target, shell: windows)
             try second.connect()
             SSHShell.remember(windows, for: target)

@@ -144,7 +144,7 @@ impl Shell {
             let mut args = crate::core::ssh::config_arguments();
             args.push("-t".into());
             args.extend(at.target.arguments());
-            args.push(format!("cd -- {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l", crate::core::ssh::quote(&at.path)));
+            args.push(crate::core::ssh::terminal_command(&at));
             return Shell { program: crate::core::ssh::program().to_string_lossy().into_owned(), args, kind: ShellKind::Posix };
         }
         match crate::core::wsl::location(directory) {
@@ -1090,6 +1090,10 @@ mod tests {
         assert_eq!(&shell.args[n - 5..n - 1], ["-t", "-p", "2222", "me@server"]);
         assert_eq!(shell.args[n - 1], "cd -- '/srv/my app/src' 2>/dev/null; exec \"${SHELL:-/bin/sh}\" -l");
         assert_eq!(shell.name(), "me@server");
+        // One that runs Windows (#168): a line for its command prompt, which starts Git Bash; the rest is the same.
+        let shell = Shell::for_directory(Path::new("ssh://me@pc/D:/my app"));
+        assert_eq!((shell.kind, shell.name().as_str()), (ShellKind::Posix, "me@pc"));
+        assert!(shell.args.last().unwrap().contains("& cd /d \"D:\\my app\" & "), "{:?}", shell.args);
     }
 
     #[test]

@@ -215,7 +215,7 @@ mod tests {
         /// A repository `shop` in `dir`, whose commit has a file, and an app without projects.
         fn start(dir: &Path) -> (PathBuf, App) {
             ssh::set_launcher(Some(Arc::new(|target: &ssh::Target| {
-                target.host.contains("stand-in").then(|| (PathBuf::from("/bin/sh"), vec!["-c".to_string(), "exec /bin/sh".to_string()]))
+                target.host.contains("stand-in").then(|| ssh::stand_in_shell(""))
             })));
             let shop = dir.join("shop");
             std::fs::create_dir(&shop).unwrap();
