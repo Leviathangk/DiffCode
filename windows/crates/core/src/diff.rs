@@ -363,18 +363,33 @@ impl DiffDocument {
     }
 
     /// The titles over the two sides, with how their lines end where that is a change of its own: the text of the lines
-    /// is what is compared, so nothing else shows it. In the working tree CRLF may only be git's doing
-    /// (`core.autocrlf`, `.gitattributes`). Then git counts no more lines than differ here: `counted` is how many it
-    /// says were added and removed.
+    /// is what is compared, so nothing else shows it. In the working tree CRLF is mostly git's doing (`core.autocrlf`,
+    /// `.gitattributes`): `counted`, how many lines git says were added and removed, tells whether it is.
     pub fn titles(&self, counted: impl FnOnce() -> Option<(usize, usize)>) -> (String, String) {
         let titles = (self.left_title.clone(), self.right_title.clone());
         let (Some(old), Some(new)) = (self.left_file.line_break, self.right_file.line_break) else { return titles };
-        let is_worktree = self.editing.is_some();
-        let is_change = || counted().is_some_and(|(added, removed)| added > self.additions() && removed > self.deletions());
-        if old == new || (is_worktree && !is_change()) {
+        let is_change = || {
+            let is_mixed = old == LineBreak::Mixed || new == LineBreak::Mixed;
+            counted().is_some_and(|counted| self.counts_line_endings(counted, is_mixed))
+        };
+        if old == new || (self.editing.is_some() && !is_change()) {
             return titles;
         }
         (format!("{} · {}", titles.0, old.name()), format!("{} · {}", titles.1, new.name()))
+    }
+
+    /// Whether git, which says how many lines were added and removed, takes lines for changed that only end otherwise.
+    fn counts_line_endings(&self, (added, removed): (usize, usize), is_mixed: bool) -> bool {
+        let same = self.left.len().saturating_sub(self.deletions());
+        if same * 2 < self.left.len().min(self.right.len()) {
+            // Written anew: that counts whole too, though a blank line of it may be the same as before.
+            return false;
+        }
+        if is_mixed {
+            return added > self.additions() && removed > self.deletions();
+        }
+        // Every line of the old version that has a line break is gone then, whatever was typed since git counted.
+        removed + usize::from(!self.left_file.final_newline) >= self.left.len()
     }
 
     pub fn buffer(&self, side: Side) -> &TextBuffer {
@@ -1881,9 +1896,13 @@ mod tests {
     /// Where the endings are a change of their own, the titles name them.
     #[test]
     fn titles_name_line_endings_that_changed() {
+        if !git::is_available() {
+            return;
+        }
         let doc = |old: &[u8], new: &[u8], is_worktree: bool| {
             let side = |d: &[u8]| TextBuffer::new(text_codec::split_lines(&text_codec::decode(d)));
-            let mut doc = DiffDocument::new(side(old), side(new), vec![Hunk::lines(1, 1, 1, 1)], &syntax::PLAIN);
+            let hunks = compute_hunks(Some(old), Some(new), false, Path::new(".")).unwrap();
+            let mut doc = DiffDocument::new(side(old), side(new), hunks, &syntax::PLAIN);
             (doc.left_title, doc.right_title) = ("HEAD".into(), "now".into());
             (doc.left_file, doc.right_file) = (SideFile::of(Some(old)), SideFile::of(Some(new)));
             doc.editing = is_worktree.then(EditInfo::default);
@@ -1899,6 +1918,20 @@ mod tests {
         assert_eq!(doc(lf, crlf, true).titles(|| Some((1, 1))), plain);
         assert_eq!(doc(lf, crlf, true).titles(|| None), plain);
         assert_eq!(doc(lf, crlf, true).titles(|| Some((3, 3))), named);
+        // More than differ here, but not all: a count from before the last change was taken back.
+        assert_eq!(doc(lf, crlf, true).titles(|| Some((2, 2))), plain);
+        // Written anew: only its blank line is the same, and CRLF is git's doing.
+        assert_eq!(doc(b"one\n\ntwo\nthree\n", b"1\r\n\r\n2\r\n3\r\n", true).titles(|| Some((4, 4))), plain);
+        // A line typed since git counted.
+        assert_eq!(doc(lf, b"one\r\nTWO\r\nthree\r\nfour\r\n", true).titles(|| Some((3, 3))), named);
+        // A last line without a line break is the same to git.
+        let (lf_open, crlf_open) = (&b"one\ntwo\nthree"[..], &b"one\r\nTWO\r\nthree"[..]);
+        assert_eq!(doc(lf_open, crlf_open, true).titles(|| Some((2, 2))), named);
+        assert_eq!(doc(lf_open, crlf_open, true).titles(|| Some((1, 1))), plain);
+        // Only some lines end otherwise.
+        let mixed = &b"one\r\ntwo\nthree\n"[..];
+        assert_eq!(doc(lf, mixed, true).titles(|| Some((1, 1))), (named.0, format!("now · {}", LineBreak::Mixed.name())));
+        assert_eq!(doc(lf, mixed, true).titles(|| Some((0, 0))), plain);
     }
 
     #[test]

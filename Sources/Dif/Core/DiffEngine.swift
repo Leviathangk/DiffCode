@@ -191,15 +191,26 @@ final class DiffDocument {
     var deletions: Int { hunks.reduce(0) { $0 + $1.leftCount } }
 
     /// The titles over the two sides, with how their lines end where that is a change of its own: the text of the lines is
-    /// what is compared, so nothing else shows it. In the working tree CRLF may only be git's doing (`core.autocrlf`,
-    /// `.gitattributes`). Then git counts no more lines than differ here: `counted` is how many it says were added and
-    /// removed.
+    /// what is compared, so nothing else shows it. In the working tree CRLF is mostly git's doing (`core.autocrlf`,
+    /// `.gitattributes`): `counted`, how many lines git says were added and removed, tells whether it is.
     func titles(counted: () -> (additions: Int, deletions: Int)?) -> (left: String, right: String) {
         guard let old = leftFile.lineBreak, let new = rightFile.lineBreak, old != new else { return (leftTitle, rightTitle) }
         if editing != nil {
-            guard let counted = counted(), counted.additions > additions, counted.deletions > deletions else { return (leftTitle, rightTitle) }
+            guard let counted = counted(), countsLineEndings(counted, isMixed: old == .mixed || new == .mixed) else {
+                return (leftTitle, rightTitle)
+            }
         }
         return ("\(leftTitle) · \(old.name)", "\(rightTitle) · \(new.name)")
+    }
+
+    /// Whether git, which says how many lines were added and removed, takes lines for changed that only end otherwise.
+    private func countsLineEndings(_ counted: (additions: Int, deletions: Int), isMixed: Bool) -> Bool {
+        let same = left.lines.count - deletions
+        // Written anew: that counts whole too, though a blank line of it may be the same as before.
+        guard same * 2 >= min(left.lines.count, right.lines.count) else { return false }
+        if isMixed { return counted.additions > additions && counted.deletions > deletions }
+        // Every line of the old version that has a line break is gone then, whatever was typed since git counted.
+        return counted.deletions + (leftFile.finalNewline ? 0 : 1) >= left.lines.count
     }
 
     init(left: TextBuffer, right: TextBuffer, hunks: [Hunk], language: LanguageSpec,

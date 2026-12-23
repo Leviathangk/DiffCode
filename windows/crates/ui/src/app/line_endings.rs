@@ -6,9 +6,9 @@ use crate::core::diff::Source;
 
 impl App {
     /// How many lines git says were added to and removed from the working tree's file on screen, against the version it
-    /// is shown with.
+    /// is shown with. None while the diff leaves out spaces, which git's count does not.
     pub fn counted_on_screen(&self) -> Option<(usize, usize)> {
-        let request = self.viewer.request.as_ref()?;
+        let request = self.viewer.request.as_ref().filter(|r| !r.ignore_whitespace)?;
         let Source::Worktree { base } = &request.source else { return None };
         let p = self.projects.iter().find(|p| p.url == request.root)?;
         let change = match &p.comparison {
@@ -26,6 +26,7 @@ mod tests {
     use crate::app::settings::Settings;
     use crate::core::diff::DiffRequest;
     use crate::core::git;
+    use crate::core::text_codec::LineBreak;
     use std::path::Path;
     use std::time::Duration;
 
@@ -59,15 +60,19 @@ mod tests {
         run(&root, &["init", "-q", "-b", "main"]);
         run(&root, &["config", "core.autocrlf", "false"]);
         std::fs::write(root.join(".gitattributes"), "converted.txt text eol=crlf\n").unwrap();
-        for name in ["converted.txt", "rewritten.txt"] {
-            std::fs::write(root.join(name), "one\ntwo\nthree\n").unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        for name in ["converted.txt", "rewritten.txt", "mixed.txt"] {
+            write(name, "one\ntwo\nthree\n");
         }
+        write("open.txt", "one\ntwo\nthree");
         run(&root, &["add", "-A"]);
         run(&root, &["commit", "-q", "-m", "Start"]);
         let first = run(&root, &["rev-parse", "HEAD"]);
         for name in ["converted.txt", "rewritten.txt"] {
-            std::fs::write(root.join(name), "one\r\nTWO\r\nthree\r\n").unwrap();
+            write(name, "one\r\nTWO\r\nthree\r\n");
         }
+        write("open.txt", "one\r\nTWO\r\nthree");
+        write("mixed.txt", "one\r\ntwo\nthree\n");
 
         let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
         let mut p = Project::new(1, root.clone());
@@ -76,10 +81,10 @@ mod tests {
         app.next_project_id = 2;
         app.selected = Some(1);
         settle(&mut app, |app| app.projects[0].has_loaded && !app.projects[0].is_refreshing);
-        let shown = |app: &mut App, path: &str, commit: Option<&str>| {
+        let shown = |app: &mut App, path: &str, commit: Option<&str>, ignore_whitespace: bool| {
             let change = app.projects[0].changes().iter().find(|c| c.path == path).cloned();
             let request = match commit {
-                None => app.projects[0].request_for(&change.unwrap(), false),
+                None => app.projects[0].request_for(&change.unwrap(), ignore_whitespace),
                 Some(hash) => DiffRequest {
                     root: root.clone(),
                     path: path.to_string(),
@@ -97,12 +102,15 @@ mod tests {
             let name = |title: &str| title.split(" · ").nth(1).unwrap_or("-").to_string();
             format!("+{} -{} {} {}", doc.additions(), doc.deletions(), name(&left), name(&right))
         };
-        assert_eq!(shown(&mut app, "converted.txt", None), "+1 -1 - -");
-        assert_eq!(shown(&mut app, "rewritten.txt", None), "+1 -1 LF CRLF");
+        assert_eq!(shown(&mut app, "converted.txt", None, false), "+1 -1 - -");
+        assert_eq!(shown(&mut app, "rewritten.txt", None, false), "+1 -1 LF CRLF");
+        assert_eq!(shown(&mut app, "rewritten.txt", None, true), "+1 -1 - -");
+        assert_eq!(shown(&mut app, "open.txt", None, false), "+1 -1 LF CRLF");
+        assert_eq!(shown(&mut app, "mixed.txt", None, false), format!("+0 -0 LF {}", LineBreak::Mixed.name()));
 
         run(&root, &["commit", "-q", "-a", "-m", "Rewrite"]);
         let second = run(&root, &["rev-parse", "HEAD"]);
-        assert_eq!(shown(&mut app, "converted.txt", Some(&second)), "+1 -1 - -");
-        assert_eq!(shown(&mut app, "rewritten.txt", Some(&second)), "+1 -1 LF CRLF");
+        assert_eq!(shown(&mut app, "converted.txt", Some(&second), false), "+1 -1 - -");
+        assert_eq!(shown(&mut app, "rewritten.txt", Some(&second), false), "+1 -1 LF CRLF");
     }
 }

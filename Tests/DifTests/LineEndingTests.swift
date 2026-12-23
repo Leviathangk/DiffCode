@@ -65,10 +65,11 @@ final class LineEndingTests: XCTestCase {
     }
 
     /// Where the endings are a change of their own, the titles name them.
-    func testTitlesNameLineEndingsThatChanged() {
-        func titles(_ old: String, _ new: String, worktree: Bool, counted: (Int, Int)?) -> [String] {
+    func testTitlesNameLineEndingsThatChanged() async {
+        func titles(_ old: String, _ new: String, worktree: Bool, counted: (Int, Int)?) async -> [String] {
             func side(_ text: String) -> TextBuffer { TextBuffer(lines: TextCodec.splitLines(text)) }
-            let doc = DiffDocument(left: side(old), right: side(new), hunks: second, language: .plain)
+            let hunks = await DiffLoader.computeHunks(old: data(old), new: data(new), ignoreWhitespace: false)
+            let doc = DiffDocument(left: side(old), right: side(new), hunks: hunks ?? [], language: .plain)
             (doc.leftTitle, doc.rightTitle) = ("HEAD", "now")
             (doc.leftFile, doc.rightFile) = (SideFile(data(old)), SideFile(data(new)))
             doc.editing = worktree ? EditInfo() : nil
@@ -76,13 +77,33 @@ final class LineEndingTests: XCTestCase {
             return [titles.left, titles.right]
         }
         let lf = "one\ntwo\nthree\n", crlf = "one\r\nTWO\r\nthree\r\n"
-        // Two versions git keeps: they differ as they are.
-        XCTAssertEqual(titles(lf, crlf, worktree: false, counted: nil), ["HEAD · LF", "now · CRLF"])
-        XCTAssertEqual(titles(lf, "one\nTWO\nthree\n", worktree: false, counted: nil), ["HEAD", "now"])
-        // The working tree: git counts one line when it turns CRLF into LF itself, and all of them when it does not.
-        XCTAssertEqual(titles(lf, crlf, worktree: true, counted: (1, 1)), ["HEAD", "now"])
-        XCTAssertEqual(titles(lf, crlf, worktree: true, counted: nil), ["HEAD", "now"])
-        XCTAssertEqual(titles(lf, crlf, worktree: true, counted: (3, 3)), ["HEAD · LF", "now · CRLF"])
+        let lfOpen = "one\ntwo\nthree", crlfOpen = "one\r\nTWO\r\nthree", mixed = "one\r\ntwo\nthree\n"
+        let cases: [(old: String, new: String, worktree: Bool, counted: (Int, Int)?, named: Bool)] = [
+            // Two versions git keeps: they differ as they are.
+            (lf, crlf, false, nil, true),
+            (lf, "one\nTWO\nthree\n", false, nil, false),
+            // The working tree: git counts one line when it turns CRLF into LF itself, and all of them when it does not.
+            (lf, crlf, true, (1, 1), false),
+            (lf, crlf, true, nil, false),
+            (lf, crlf, true, (3, 3), true),
+            // More than differ here, but not all: a count from before the last change was taken back.
+            (lf, crlf, true, (2, 2), false),
+            // Written anew: only its blank line is the same, and CRLF is git's doing.
+            ("one\n\ntwo\nthree\n", "1\r\n\r\n2\r\n3\r\n", true, (4, 4), false),
+            // A line typed since git counted.
+            (lf, "one\r\nTWO\r\nthree\r\nfour\r\n", true, (3, 3), true),
+            // A last line without a line break is the same to git.
+            (lfOpen, crlfOpen, true, (2, 2), true),
+            (lfOpen, crlfOpen, true, (1, 1), false),
+            // Only some lines end otherwise.
+            (lf, mixed, true, (1, 1), true),
+            (lf, mixed, true, (0, 0), false),
+        ]
+        for one in cases {
+            let found = await titles(one.old, one.new, worktree: one.worktree, counted: one.counted)
+            let ending = one.new == mixed ? LineBreak.mixed : .crlf
+            XCTAssertEqual(found, one.named ? ["HEAD · LF", "now · \(ending.name)"] : ["HEAD", "now"], "\(one)")
+        }
     }
 
     /// Lines left out of a commit, or put back in the working tree, end like the rest of the file.
@@ -112,7 +133,7 @@ final class LineEndingTests: XCTestCase {
         for name in names { try data(text).write(to: root.appendingPathComponent(name)) }
     }
 
-    /// A repository with a file whose CRLF git turns into LF, by a rule of its own, and one whose line endings it leaves.
+    /// A repository with a file whose CRLF git turns into LF, by a rule of its own, and others whose line endings it leaves.
     private func makeRepository() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("dif-endings-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -124,10 +145,13 @@ final class LineEndingTests: XCTestCase {
         _ = try await git("config", "user.email", "test@example.com")
         _ = try await git("config", "commit.gpgsign", "false")
         try write("converted.txt text eol=crlf\n", to: ".gitattributes")
-        try write("one\ntwo\nthree\n", to: "converted.txt", "rewritten.txt")
+        try write("one\ntwo\nthree\n", to: "converted.txt", "rewritten.txt", "mixed.txt")
+        try write("one\ntwo\nthree", to: "open.txt")
         _ = try await git("add", "-A")
         _ = try await git("commit", "-q", "-m", "Start")
         try write("one\r\nTWO\r\nthree\r\nfour\r\n", to: "converted.txt", "rewritten.txt")
+        try write("one\r\nTWO\r\nthree", to: "open.txt")
+        try write("one\r\ntwo\nthree\n", to: "mixed.txt")
     }
 
     /// Only the change that was ticked is in the commit.
@@ -158,10 +182,10 @@ final class LineEndingTests: XCTestCase {
             for _ in 0..<500 where !done() { try await Task.sleep(nanoseconds: 10_000_000) }
             XCTAssertTrue(done(), "timed out")
         }
-        func shown(_ path: String, commit: String? = nil) async throws -> String {
+        func shown(_ path: String, commit: String? = nil, ignoreWhitespace: Bool = false) async throws -> String {
             let change = project.changes.first { $0.path == path }
             let request = commit.map { DiffRequest(root: project.url, path: path, oldPath: nil, kind: .modified, source: .commit(hash: $0, parent: first)) }
-                ?? project.request(for: change!, ignoreWhitespace: false)
+                ?? project.request(for: change!, ignoreWhitespace: ignoreWhitespace)
             store.viewer.open(request)
             try await settle { store.viewer.request == request && !store.viewer.isLoading && store.viewer.document != nil }
             let doc = store.viewer.document!, titles = doc.titles { store.countedOnScreen }
@@ -169,9 +193,12 @@ final class LineEndingTests: XCTestCase {
                 title.components(separatedBy: " · ").dropFirst().first ?? "-"
             }.joined(separator: " ")
         }
-        try await settle { project.hasLoaded && !project.isRefreshing && project.changes.count == 2 }
-        let worktree = [try await shown("converted.txt"), try await shown("rewritten.txt")]
-        XCTAssertEqual(worktree, ["+2 -1 - -", "+2 -1 LF CRLF"])
+        try await settle { project.hasLoaded && !project.isRefreshing && project.changes.count == 4 }
+        let worktree = [try await shown("converted.txt"), try await shown("rewritten.txt"),
+                        try await shown("rewritten.txt", ignoreWhitespace: true)]
+        XCTAssertEqual(worktree, ["+2 -1 - -", "+2 -1 LF CRLF", "+2 -1 - -"])
+        let others = [try await shown("open.txt"), try await shown("mixed.txt")]
+        XCTAssertEqual(others, ["+1 -1 LF CRLF", "+0 -0 LF \(LineBreak.mixed.name)"])
 
         _ = try await git("commit", "-q", "-a", "-m", "Rewrite")
         let second = try await git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
