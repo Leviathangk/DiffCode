@@ -40,8 +40,8 @@ struct ViewerPanel: View {
         VStack(spacing: 0) {
             ViewerHeader(project: project)
             Rectangle().fill(Color.difHairline).frame(height: 1)
-            if viewer.showsConflicts, let request = viewer.request, let project, request.root == project.url {
-                ConflictBar(project: project, path: request.path)
+            if viewer.showsConflicts || viewer.showsStagedConflicts, let request = viewer.request, let project, request.root == project.url {
+                ConflictBar(project: project, request: request)
             }
             if viewer.findVisible { FindBar() }
             GeometryReader { geometry in
@@ -116,9 +116,10 @@ struct DocumentNote: View {
 }
 
 /// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved.
+/// Over one that git takes for resolved while its conflict markers are still in it (D#156): that they are.
 private struct ConflictBar: View {
     @Bindable var project: Project
-    let path: String
+    let request: DiffRequest
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -131,38 +132,53 @@ private struct ConflictBar: View {
                 .font(.ui(size: 12, weight: .semibold))
                 .foregroundStyle(Color.difText)
                 .fixedSize()
-            Text(L("Left:", "左侧：")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3).fixedSize()
-            Picker("", selection: Binding(get: { project.conflictBase }, set: { base in
-                project.conflictBase = base
-                store.syncViewer()
-            })) {
-                ForEach(ConflictBase.allCases, id: \.self) { Text($0.title).tag($0) }
+            if request.kind == .conflicted {
+                Text(L("Left:", "左侧：")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3).fixedSize()
+                Picker("", selection: Binding(get: { project.conflictBase }, set: { base in
+                    project.conflictBase = base
+                    store.syncViewer()
+                })) {
+                    ForEach(ConflictBase.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help(L("What the left side shows: HEAD’s version, the common ancestor, or the incoming one", "左侧显示的版本：HEAD 的、共同祖先的，或传入的"))
+                Spacer(minLength: 8)
+                button(L("Mark as Resolved", "标记为已解决"), prominent: count == 0) { store.markResolved(request.path, in: project) }
+            } else {
+                Text(request.isStaged
+                     ? L("Staged with the conflict markers still in it. Unstage it to resolve them here.", "暂存时冲突标记还在文件里，取消暂存后可以在这里解决")
+                     : L("git takes this file for resolved, but the conflict markers are still in it", "git 已把这个文件当作解决了，但冲突标记还在里面"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText2)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if request.isStaged {
+                    button(L("Unstage", "取消暂存"), prominent: false) { store.unstageToResolve(request.path, in: project) }
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .help(L("What the left side shows: HEAD’s version, the common ancestor, or the incoming one", "左侧显示的版本：HEAD 的、共同祖先的，或传入的"))
-            Spacer(minLength: 8)
-            Button {
-                store.markResolved(path, in: project)
-            } label: {
-                Text(L("Mark as Resolved", "标记为已解决"))
-                    .font(.ui(size: 11.5, weight: .semibold))
-                    .foregroundStyle(count == 0 ? Color.difOnAccent : Color.difText)
-                    .padding(.horizontal, 10)
-                    .frame(height: UI.s(24))
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(count == 0 ? Color.difAccent : Color.difText.opacity(0.1)))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .frame(height: UI.s(36))
         .background((count > 0 ? Color.orange : Color.difAdded).opacity(0.1))
         .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+    }
+
+    private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.ui(size: 11.5, weight: .semibold))
+                .foregroundStyle(prominent ? Color.difOnAccent : Color.difText)
+                .padding(.horizontal, 10)
+                .frame(height: UI.s(24))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(prominent ? Color.difAccent : Color.difText.opacity(0.1)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 }
 

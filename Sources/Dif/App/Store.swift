@@ -1105,6 +1105,7 @@ final class AppStore {
             viewer.clear()
             return
         }
+        viewer.setMerging(project.status.operation != nil)
         // Closed with the header's × (#87): nothing until a file is picked again, not even the list's first one.
         if project.viewerClosed {
             viewer.clear()
@@ -1465,6 +1466,7 @@ final class AppStore {
     func browse(_ path: String, in project: Project, line: Int?) {
         noteRecent(project, path)
         project.browsedPath = path
+        viewer.setMerging(project.status.operation != nil)
         viewer.setBaseStamp(project.status.headOID)
         let request = worktreeRequest(for: path, in: project)
         if keptTabTakes(request, in: project, line: line) { return }

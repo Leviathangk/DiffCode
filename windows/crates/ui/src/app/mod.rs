@@ -1952,6 +1952,8 @@ impl App {
             self.viewer.clear();
             return;
         };
+        let merging = self.project(id).is_some_and(|p| p.status.operation.is_some());
+        self.viewer.set_merging(merging);
         // Closed with the header's × (#87): nothing until a file is picked again, not even the list's first one.
         if let Some(p) = self.project_mut(id) {
             if p.viewer_stays_closed() {
@@ -2460,6 +2462,8 @@ impl App {
         self.viewer.set_base_stamp(head);
         let Some(p) = self.project(id) else { return };
         let request = self.worktree_request(&path, p);
+        let merging = p.status.operation.is_some();
+        self.viewer.set_merging(merging);
         if self.kept_tab_takes(&request, id, line) {
             return;
         }

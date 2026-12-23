@@ -15,8 +15,16 @@ extension AppStore {
         setStaged(staged, [(project, changes)])
     }
 
-    /// The same in several repositories at once (a group's list, #32): one ⌘Z takes all of it back.
-    func setStaged(_ staged: Bool, _ parts: [(project: Project, files: [FileChange])]) {
+    /// The bar over a staged file that still has conflict markers (D#156): takes the file out of the index and stays on
+    /// it, where the working tree's text has a conflict's buttons.
+    func unstageToResolve(_ path: String, in project: Project) {
+        guard let change = project.changes.first(where: { $0.path == path && $0.stage == .staged }) else { return }
+        setStaged(false, [(project, [change])], staying: true)
+    }
+
+    /// The same in several repositories at once (a group's list, #32): one ⌘Z takes all of it back. `staying`: the
+    /// highlight goes with the file to its other half, not on to the next one.
+    func setStaged(_ staged: Bool, _ parts: [(project: Project, files: [FileChange])], staying: Bool = false) {
         let wanted: FileChange.Stage = staged ? .unstaged : .staged
         var work: [(Project, [FileChange])] = []
         for (project, changes) in parts {
@@ -41,7 +49,7 @@ extension AppStore {
         // Unstaging a file that was changed again after it was staged drops a version that is nowhere else: say how to
         // get it back. Everything else is plain to see in the list and needs no word.
         let losesVersion = !staged && all.contains { $0.worktreeState != " " }
-        for (project, targets) in work { moveHighlightOn(from: targets, in: project) }
+        if !staying { for (project, targets) in work { moveHighlightOn(from: targets, in: project) } }
         runStaging(work.map { project, targets in
             (project, { root in staged ? try await WorkingTree.stage(targets, in: root) : try await WorkingTree.unstage(targets, in: root) })
         }, summary: summary, announce: losesVersion)

@@ -7,7 +7,8 @@ use crate::app::project::{ProjectId, ProjectTab};
 use crate::app::viewer::ViewerEvent;
 use crate::app::{ids, App, ClipboardCommand};
 use crate::canvas::CanvasAction;
-use crate::core::diff::{Content, Source};
+use crate::core::diff::{Content, DiffRequest, Source};
+use crate::core::git::ChangeKind;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::ConflictBase;
@@ -61,15 +62,15 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
 fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, id: Option<ProjectId>, mut area: Rect) {
     let t = ui.theme;
     let url = id.and_then(|id| app.project(id)).map(|p| p.url.clone());
-    let conflict_path = app
+    let in_conflict = app
         .viewer
         .request
         .as_ref()
-        .filter(|r| app.viewer.shows_conflicts() && Some(&r.root) == url.as_ref())
-        .map(|r| r.path.clone());
-    if let (Some(path), Some(id)) = (conflict_path, id) {
+        .filter(|r| (app.viewer.shows_conflicts() || app.viewer.shows_staged_conflicts()) && Some(&r.root) == url.as_ref())
+        .cloned();
+    if let (Some(request), Some(id)) = (in_conflict, id) {
         let bar = area.take_top(t.s(36.0));
-        conflict_bar(app, ui, id, &path, bar);
+        conflict_bar(app, ui, id, &request, bar);
     }
     if app.viewer.find_visible {
         let bar = area.take_top(t.s(34.0));
@@ -871,7 +872,8 @@ fn difference_text(app: &App) -> Option<String> {
 // MARK: - Bars
 
 /// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved.
-fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, path: &str, rect: Rect) {
+/// Over one that git takes for resolved while its conflict markers are still in it (D#156): that they are.
+fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, request: &DiffRequest, rect: Rect) {
     let t = ui.theme;
     let count = app.viewer.conflict_count;
     let tint = if count > 0 { Color::hex(0xF0A030) } else { t.added };
@@ -891,6 +893,31 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, path: &str, rect: Rec
     let w = ui.text_width(&title, font).ceil();
     ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &title, font, t.text, Align::Left, Overflow::Clip);
     x += w + t.s(10.0);
+    if request.kind != Some(ChangeKind::Conflicted) {
+        let staged = request.is_staged();
+        let mut end = rect.right() - t.s(12.0);
+        if staged {
+            let label = l("Unstage", "取消暂存");
+            let font = t.font_w(11.5, Weight::Semibold);
+            let w = ui.text_width(&label, font).ceil() + t.s(20.0);
+            let b = Rect::new(end - w, cy - t.s(12.0), w, t.s(24.0));
+            let r = ui.interact(Id::new("unstage-to-resolve"), b);
+            let fill = t.text.alpha(0.1);
+            ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
+            ui.label_with(b, &label, font, t.text, Align::Center, Overflow::Clip);
+            if r.clicked {
+                app.unstage_to_resolve(&request.path, id);
+            }
+            end = b.x - t.s(8.0);
+        }
+        let text = if staged {
+            l("Staged with the conflict markers still in it. Unstage it to resolve them here.", "暂存时冲突标记还在文件里，取消暂存后可以在这里解决")
+        } else {
+            l("git takes this file for resolved, but the conflict markers are still in it", "git 已把这个文件当作解决了，但冲突标记还在里面")
+        };
+        ui.label_with(Rect::new(x, rect.y, (end - x).max(0.0), rect.h), &text, t.font(11.5), t.text2, Align::Left, Overflow::Ellipsis);
+        return;
+    }
     let left = l("Left:", "左侧：");
     let w = ui.text_width(&left, t.font(11.5)).ceil();
     ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &left, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
@@ -936,7 +963,7 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, path: &str, rect: Rec
     ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
     ui.label_with(b, &label, font, color, Align::Center, Overflow::Clip);
     if r.clicked {
-        app.mark_resolved(path.to_string(), id);
+        app.mark_resolved(request.path.clone(), id);
     }
 }
 

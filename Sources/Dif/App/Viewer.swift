@@ -147,7 +147,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Not a file in conflict: its conflicts have buttons of their own, which take a whole conflict at a time.
     var canRevertHunks: Bool {
         guard let request, let doc = document, !isLoading, request.isAgainstHead, case .text = doc.content,
-              !doc.isPlainFile, !doc.isSubmodule, !doc.hunks.isEmpty else { return false }
+              !doc.isPlainFile, !doc.isSubmodule, !doc.hunks.isEmpty, !showsConflicts else { return false }
         return request.kind == .modified || request.kind == .renamed
     }
 
@@ -329,6 +329,15 @@ final class ViewerModel: CodeCanvasDelegate {
     private(set) var baseStamp: String?
 
     func setBaseStamp(_ stamp: String?) { baseStamp = stamp }
+
+    /// A merge, rebase, cherry-pick or revert is going on in the project on screen.
+    private(set) var isMerging = false
+
+    func setMerging(_ merging: Bool) {
+        guard isMerging != merging else { return }
+        isMerging = merging
+        if !isLoading { refreshConflicts() }
+    }
 
     private func load(_ request: DiffRequest, line: Int?, preserveScroll: Bool) {
         // Leaving the text, or reading it again: what was typed goes to the file first.

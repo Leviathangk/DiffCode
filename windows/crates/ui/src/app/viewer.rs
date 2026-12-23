@@ -128,6 +128,7 @@ pub struct Viewer {
     base_stamp: Option<String>,
     /// The base the document on screen was loaded against.
     loaded_stamp: Option<String>,
+    is_merging: bool,
 
     // Editing.
     /// The text on screen has changes that are not in the file yet.
@@ -195,6 +196,7 @@ impl Default for Viewer {
             signature: None,
             base_stamp: None,
             loaded_stamp: None,
+            is_merging: false,
             is_dirty: false,
             read_only_reason: None,
             diff_revision: 0,
@@ -285,7 +287,7 @@ impl Viewer {
         if self.is_loading || !request.is_against_head() || !matches!(doc.content, Content::Text) || doc.is_plain_file || doc.hunks().is_empty() {
             return false;
         }
-        if doc.is_submodule {
+        if doc.is_submodule || self.shows_conflicts() {
             return false;
         }
         matches!(request.kind, Some(ChangeKind::Modified) | Some(ChangeKind::Renamed))
@@ -389,6 +391,16 @@ impl Viewer {
 
     pub fn set_base_stamp(&mut self, stamp: Option<String>) {
         self.base_stamp = stamp;
+    }
+
+    /// Whether a merge, rebase, cherry-pick or revert is going on in the project on screen.
+    pub fn set_merging(&mut self, merging: bool) {
+        if self.is_merging != merging {
+            self.is_merging = merging;
+            if !self.is_loading {
+                self.refresh_conflicts();
+            }
+        }
     }
 
     /// Reloads when the file on disk (or the base revision) changed since it was loaded.
@@ -1474,16 +1486,34 @@ impl Viewer {
 
     // MARK: Conflicts
 
-    /// A file git is merging, shown against one of its versions: its conflict markers get buttons.
+    /// A file git is merging, shown against one of its versions: its conflict markers get buttons. One that was
+    /// `git add`ed with them still in it is resolved as far as git knows; until the merge is done they count all the
+    /// same (D#156).
     pub fn shows_conflicts(&self) -> bool {
-        self.request.as_ref().is_some_and(|r| r.kind == Some(ChangeKind::Conflicted) && matches!(r.source, Source::Worktree { .. }))
+        self.request.as_ref().is_some_and(|r| {
+            matches!(r.source, Source::Worktree { .. })
+                && (r.kind == Some(ChangeKind::Conflicted) || (self.is_merging && r.is_against_head() && self.conflict_count > 0))
+        })
     }
 
-    /// Finds the conflicts in the text on screen again (after it loaded, or was edited).
+    /// A staged file (#35) with conflict markers in it, during a merge: they can be resolved once it is unstaged.
+    pub fn shows_staged_conflicts(&self) -> bool {
+        self.is_merging && self.conflict_count > 0 && self.request.as_ref().is_some_and(|r| r.is_staged())
+    }
+
+    /// Finds the conflicts in the text on screen again (after it loaded, or was edited, or a merge began or ended).
     fn refresh_conflicts(&mut self) {
-        let blocks = if self.shows_conflicts() { self.document().map(|d| ConflictBlock::find(d.right.lines())).unwrap_or_default() } else { Vec::new() };
+        let looks = self.request.as_ref().is_some_and(|r| {
+            (r.kind == Some(ChangeKind::Conflicted) && matches!(r.source, Source::Worktree { .. }))
+                || (self.is_merging && (r.is_against_head() || r.is_staged()))
+        });
+        let blocks = match self.document() {
+            Some(d) if looks && !d.is_plain_file && matches!(d.content, Content::Text) => ConflictBlock::find(d.right.lines()),
+            _ => Vec::new(),
+        };
         self.conflict_count = blocks.len();
-        self.canvas.conflicts = blocks;
+        self.canvas.conflicts = if self.shows_conflicts() { blocks } else { Vec::new() };
+        self.canvas.shows_revert_buttons = self.can_revert_hunks();
     }
 
     /// Replaces conflict `index` with HEAD's lines, the incoming ones, or both: an edit of the text, which Ctrl+Z
@@ -1929,5 +1959,99 @@ mod tests {
         git("app/lib", &["checkout", "-q", "--detach", &steps[1]]);
         viewer.reload_if_stale(None);
         settle(&mut viewer, 1);
+    }
+
+    /// Conflict markers in a file that git takes for resolved, because it was `git add`ed with them (D#156): until the
+    /// merge is done they get their buttons all the same. The same cases as in `MergeConflictTests.swift`.
+    #[test]
+    fn a_file_added_with_its_markers_keeps_the_buttons() {
+        use crate::app::project::Project;
+        use crate::app::settings::Settings;
+        use crate::app::App;
+        use crate::core::git::Stage;
+        if !crate::core::git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| crate::core::git::cmd(&root, args.iter().copied()).run().is_ok();
+        let story = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
+        let commit = |text: &str, message: &str| {
+            std::fs::write(root.join("story.txt"), text).unwrap();
+            assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", message]));
+        };
+        assert!(git(&["init", "-q", "-b", "main"]));
+        for (key, value) in [
+            ("user.name", "Test Author"),
+            ("user.email", "test@example.com"),
+            ("commit.gpgsign", "false"),
+            ("merge.conflictStyle", "merge"),
+            ("core.autocrlf", "false"),
+        ] {
+            assert!(git(&["config", key, value]));
+        }
+        commit(story, "Start");
+        assert!(git(&["checkout", "-q", "-b", "other"]));
+        commit(&story.replace("two", "two of theirs").replace("eight", "eight of theirs"), "Theirs");
+        assert!(git(&["checkout", "-q", "main"]));
+        commit(&story.replace("two", "two of ours").replace("eight", "eight of ours"), "Ours");
+        assert!(!git(&["merge", "-q", "other"]), "it stops at the conflicts");
+
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        app.projects = vec![Project::new(1, root.clone())];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        let settle = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+            app.projects[0].refresh();
+            for _ in 0..500 {
+                app.tick();
+                app.drain_events();
+                if !app.projects[0].is_refreshing && !app.is_applying_edit {
+                    app.sync_viewer();
+                    if !app.viewer.is_loading && app.viewer.document().is_some() && done(app) {
+                        return;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{what}: {:?}, {} conflicts", app.viewer.request, app.viewer.conflict_count);
+        };
+
+        // As git left it: a conflict, also with none of its markers left.
+        settle(&mut app, "in conflict", &|app| app.viewer.conflict_count == 2);
+        assert_eq!(app.viewer.request.as_ref().unwrap().kind, Some(ChangeKind::Conflicted));
+        assert!(app.viewer.shows_conflicts() && app.viewer.canvas.conflicts.len() == 2);
+
+        // With the staging area (#35) the staged half cannot be typed in: it says so, and leads to the one that can.
+        assert!(git(&["add", "story.txt"]));
+        app.set_staging_area(true);
+        settle(&mut app, "staged", &|app| app.viewer.shows_staged_conflicts());
+        assert!(!app.viewer.shows_conflicts() && app.viewer.canvas.conflicts.is_empty());
+        app.unstage_to_resolve("story.txt", 1);
+        settle(&mut app, "unstaged", &|app| app.viewer.shows_conflicts());
+        assert!(!app.viewer.shows_staged_conflicts());
+        assert_eq!(app.projects[0].changes().iter().map(|c| c.stage).collect::<Vec<_>>(), [Some(Stage::Unstaged)]);
+
+        // Without it the file is a changed one, resolved as far as git knows.
+        app.set_staging_area(false);
+        settle(&mut app, "a changed file", &|app| app.viewer.shows_conflicts() && app.projects[0].changes()[0].stage.is_none());
+        assert_eq!(app.viewer.request.as_ref().unwrap().kind, Some(ChangeKind::Modified));
+        assert!(app.viewer.canvas.conflicts.len() == 2 && !app.viewer.can_revert_hunks());
+        app.viewer.resolve_conflict(0, ConflictChoice::Theirs);
+        assert!(app.viewer.conflict_count == 1 && app.viewer.shows_conflicts());
+        app.viewer.resolve_conflict(0, ConflictChoice::Both);
+        assert!(app.viewer.conflict_count == 0 && !app.viewer.shows_conflicts(), "nothing left to say");
+        let resolved = story.replace("two", "two of theirs").replace("eight", "eight of ours\neight of theirs");
+        assert_eq!(std::fs::read_to_string(root.join("story.txt")).unwrap(), resolved);
+        settle(&mut app, "resolved", &|app| app.viewer.can_revert_hunks() && app.viewer.canvas.shows_revert_buttons);
+        // Taken back in the editor, the last one is there again.
+        app.viewer.undo_in_editor();
+        assert!(app.viewer.conflict_count == 1 && !app.viewer.canvas.shows_revert_buttons);
+
+        // With the merge over, markers are text.
+        assert!(git(&["merge", "--quit"]));
+        settle(&mut app, "after the merge", &|app| !app.viewer.is_merging);
+        assert!(!app.viewer.shows_conflicts() && app.viewer.canvas.conflicts.is_empty() && app.viewer.can_revert_hunks());
     }
 }

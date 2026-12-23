@@ -65,6 +65,20 @@ impl App {
 
     /// Stages the files (their unstaged half), or takes them out of the index (their staged half).
     pub fn set_staged(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>, staged: bool) {
+        self.move_staged(parts, staged, false);
+    }
+
+    /// The bar over a staged file that still has conflict markers (D#156): takes the file out of the index and stays on
+    /// it, where the working tree's text has a conflict's buttons.
+    pub fn unstage_to_resolve(&mut self, path: &str, id: ProjectId) {
+        let change = self.project(id).and_then(|p| p.changes().iter().find(|c| c.path == path && c.stage == Some(Stage::Staged)).cloned());
+        if let Some(change) = change {
+            self.move_staged(vec![(id, vec![change])], false, true);
+        }
+    }
+
+    /// `staying`: the highlight goes with the file to its other half, not on to the next one.
+    fn move_staged(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>, staged: bool, staying: bool) {
         let wanted = if staged { Stage::Unstaged } else { Stage::Staged };
         let conflicted = parts.iter().any(|(_, files)| files.iter().any(|c| c.kind == ChangeKind::Conflicted));
         let mut work: Vec<(ProjectId, Vec<FileChange>)> = Vec::new();
@@ -108,8 +122,10 @@ impl App {
         // Unstaging a file that was changed again after it was staged drops a version that is nowhere else: say how to
         // get it back. Everything else is plain to see in the list and needs no word.
         let loses_version = !staged && targets.iter().any(|c| c.worktree_state != ' ');
-        for (id, targets) in &work {
-            self.move_highlight_on(targets, *id);
+        if !staying {
+            for (id, targets) in &work {
+                self.move_highlight_on(targets, *id);
+            }
         }
         let jobs: Vec<(ProjectId, StagingWork)> = work
             .into_iter()
