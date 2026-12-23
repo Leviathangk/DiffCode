@@ -944,20 +944,24 @@ mod tests {
     }
 
     /// A command's newest line is there for the commit box while it runs (#169).
-    #[cfg(unix)]
     #[test]
     fn a_command_shows_what_it_prints() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _service) = two_projects(dir.path());
         app.settings.ai_uses_api = false;
-        app.settings.ai_command = Some("cat > /dev/null; echo '**Reading the diff**' >&2; until [ -e go ]; do sleep 0.02; done; echo Done".into());
+        let (tool, line) = if cfg!(windows) {
+            ("echo", "echo **Reading the diff** 1>&2 & (for /l %i in (1,1,60) do @if not exist go ping -n 2 127.0.0.1 >nul) & echo Done")
+        } else {
+            ("cat", "cat > /dev/null; echo '**Reading the diff**' >&2; until [ -e go ]; do sleep 0.02; done; echo Done")
+        };
+        app.settings.ai_command = Some(line.into());
         let blog = MessageTarget::Project(2);
         app.select(2);
         app.generate_commit_message();
         wait(&mut app, "its newest line", |a| a.message_generation(&blog).is_some_and(|g| g.newest_line().is_some()));
         assert_eq!(app.message_generation(&blog).unwrap().newest_line().as_deref(), Some("Reading the diff"));
         let status = app.message_generation(&blog).unwrap().status();
-        assert!(status.starts_with(&l("cat is writing · ", "cat 正在写 · ")), "{status}");
+        assert!(status.starts_with(&lf!("{tool} is writing · ", "{tool} 正在写 · ")), "{status}");
         std::fs::write(dir.path().join("blog/go"), "").unwrap();
         wait(&mut app, "the message", |a| !a.is_generating_message(&blog));
         assert_eq!(messages(&app), ["", "Done"]);

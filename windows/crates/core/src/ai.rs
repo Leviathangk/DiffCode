@@ -793,14 +793,17 @@ mod tests {
         assert_eq!(finder.open.len(), NewestLine::LOOKED);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_command_tells_what_it_does_while_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let (progress, token) = (Progress::default(), CancelToken::new());
         let (seen, folder, stop) = (progress.clone(), dir.path().to_path_buf(), token.clone());
         let run = std::thread::spawn(move || {
-            let line = "cat > /dev/null; echo Reading >&2; until [ -e go ]; do sleep 0.02; done; echo Done";
+            let line = if cfg!(windows) {
+                "echo Reading 1>&2 & (for /l %i in (1,1,60) do @if not exist go ping -n 2 127.0.0.1 >nul) & echo Done"
+            } else {
+                "cat > /dev/null; echo Reading >&2; until [ -e go ]; do sleep 0.02; done; echo Done"
+            };
             run(line, b"prompt", &folder, &stop, &progress)
         });
         let until = Instant::now() + Duration::from_secs(20);
@@ -809,7 +812,7 @@ mod tests {
         }
         assert_eq!(seen.line().as_deref(), Some("Reading"));
         std::fs::write(dir.path().join("go"), "").unwrap();
-        assert_eq!(run.join().unwrap().as_deref(), Ok("Done\n"));
+        assert_eq!(run.join().unwrap().as_deref().map(str::trim), Ok("Done"));
         assert_eq!(seen.line().as_deref(), Some("Done"));
     }
 
