@@ -81,6 +81,21 @@ pub struct GraphDetails {
     pub branches: Option<Vec<String>>,
 }
 
+/// What was read of a project's branches when its graph was last open: shown at once when it opens again, until they
+/// have been read anew (#162).
+#[derive(Default)]
+pub struct ReadBranches {
+    refs: Vec<GitRef>,
+    recent_checkouts: Vec<String>,
+    checked_out: HashSet<String>,
+    remote_urls: HashMap<String, String>,
+    unpushed: HashSet<String>,
+    on_github: bool,
+}
+
+/// Of how many projects the branches are kept, those looked at last.
+const KEPT_BRANCHES: usize = 10;
+
 pub struct GitGraph {
     pub project: Option<ProjectId>,
     pub scope: GraphScope,
@@ -236,6 +251,28 @@ impl GitGraph {
         let path = ref_path(r);
         let branch = if r.kind == RefKind::Remote { path.split_once('/').map(|(_, name)| name).unwrap_or(path) } else { path };
         r.kind != RefKind::Tag && matches!(branch, "main" | "master")
+    }
+
+    /// Lets go of what was read of the branches, to keep it for the next time.
+    fn take_branches(&mut self) -> ReadBranches {
+        ReadBranches {
+            refs: std::mem::take(&mut self.refs),
+            recent_checkouts: std::mem::take(&mut self.recent_checkouts),
+            checked_out: std::mem::take(&mut self.checked_out),
+            remote_urls: std::mem::take(&mut self.remote_urls),
+            unpushed: std::mem::take(&mut self.unpushed),
+            on_github: self.on_github,
+        }
+    }
+
+    fn show_branches(&mut self, kept: ReadBranches) {
+        self.refs = kept.refs;
+        self.recent_checkouts = kept.recent_checkouts;
+        self.checked_out = kept.checked_out;
+        self.remote_urls = kept.remote_urls;
+        self.unpushed = kept.unpushed;
+        self.on_github = kept.on_github;
+        self.reveal_head_path();
     }
 
     fn reveal_head_path(&mut self) {
@@ -491,15 +528,28 @@ impl App {
         let key = url.to_string_lossy().into_owned();
         let favorites = self.settings.branch_favorites.get(&key).cloned().unwrap_or_default();
         let folds = self.settings.branch_folds.get(&key).cloned();
-        let g = &mut self.git_graph;
-        if g.project != Some(id) {
-            *g = GitGraph { anchor: g.anchor, ..GitGraph::default() };
+        if self.git_graph.project != Some(id) {
+            let g = &mut self.git_graph;
+            // The counts go on: what is still being read for the other project must not pass for this one's.
+            let fresh = GitGraph { anchor: g.anchor, generation: g.generation, refs_generation: g.refs_generation, ..GitGraph::default() };
+            let mut left = std::mem::replace(g, fresh);
             g.project = Some(id);
             g.root = Some(url);
             if let Some(folds) = folds {
                 g.restore_folds(&folds);
             }
+            if let Some(other) = left.project {
+                self.read_branches.push((other, left.take_branches()));
+            }
+            let mut kept = std::mem::take(&mut self.read_branches);
+            if let Some(at) = kept.iter().position(|(project, _)| *project == id) {
+                self.git_graph.show_branches(kept.remove(at).1);
+            }
+            kept.retain(|(project, _)| self.project(*project).is_some());
+            let over = kept.len().saturating_sub(KEPT_BRANCHES);
+            self.read_branches = kept.split_off(over);
         }
+        let g = &mut self.git_graph;
         g.favorite_overrides = favorites;
         g.drop_search();
         g.graph_scroll = Scroll::default();
@@ -516,11 +566,10 @@ impl App {
         self.load_git_graph(true);
     }
 
-    /// Lets go of everything loaded; the dropdown is closed.
+    /// Lets go of the commits; the dropdown is closed. The branches stay for the next time, those still being read too.
     pub fn release_git_graph(&mut self) {
         let g = &mut self.git_graph;
         g.generation += 1;
-        g.refs_generation += 1;
         g.commits = Vec::new();
         g.rows = Vec::new();
         g.details = None;
@@ -533,21 +582,25 @@ impl App {
         let Some(root) = self.git_graph.root.clone() else { return };
         self.git_graph.refs_generation += 1;
         let generation = self.git_graph.refs_generation;
+        let dir = root.clone();
         self.jobs.spawn(
+            // Side by side: one after the other they took several times as long as the commits beside them (#162).
             move || {
-                let remote_urls = ref_edits::remote_urls(&root);
-                let unpushed = commit_places::unpushed_commits(&root, &remote_urls);
-                let recent = history::recent_branches(&root);
-                (history::refs(&root).unwrap_or_default(), git::checked_out_branches(&root), remote_urls, unpushed, recent)
+                std::thread::scope(|s| {
+                    let checked_out = s.spawn(|| git::checked_out_branches(&dir));
+                    let remote_urls = s.spawn(|| ref_edits::remote_urls(&dir));
+                    let recent = s.spawn(|| history::recent_branches(&dir));
+                    let refs = history::refs(&dir).unwrap_or_default();
+                    (refs, checked_out.join().unwrap_or_default(), remote_urls.join().unwrap_or_default(), recent.join().unwrap_or_default())
+                })
             },
-            move |app: &mut App, (refs, checked_out, remote_urls, unpushed, recent): (Vec<GitRef>, HashSet<String>, HashMap<String, String>, HashSet<String>, Vec<String>)| {
+            move |app: &mut App, (refs, checked_out, remote_urls, recent): (Vec<GitRef>, HashSet<String>, HashMap<String, String>, Vec<String>)| {
                 if app.git_graph.refs_generation != generation {
                     return;
                 }
                 app.git_graph.checked_out = checked_out;
                 app.git_graph.on_github = commit_places::is_on_github(&remote_urls);
-                app.git_graph.remote_urls = remote_urls;
-                app.git_graph.unpushed = unpushed;
+                app.git_graph.remote_urls = remote_urls.clone();
                 if refs != app.git_graph.refs {
                     app.git_graph.refs = refs;
                     app.git_graph.reveal_head_path();
@@ -555,6 +608,15 @@ impl App {
                 if recent != app.git_graph.recent_checkouts {
                     app.git_graph.recent_checkouts = recent;
                 }
+                // What is not pushed yet only marks commits: the branches do not wait for it.
+                app.jobs.spawn(
+                    move || commit_places::unpushed_commits(&root, &remote_urls),
+                    move |app: &mut App, unpushed: HashSet<String>| {
+                        if app.git_graph.refs_generation == generation {
+                            app.git_graph.unpushed = unpushed;
+                        }
+                    },
+                );
             },
         );
     }
@@ -1114,7 +1176,132 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::project::Project;
+    use super::super::settings::Settings;
     use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn git(dir: &Path, args: &[&str]) {
+        crate::core::git::cmd(dir, args.iter().copied()).run().unwrap();
+    }
+
+    /// Repository `name` in `dir` with a remote, a commit that is not pushed, and `checked_out` beside main.
+    fn repository(dir: &Path, name: &str, checked_out: &str) -> PathBuf {
+        let root = dir.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        git(dir, &["init", "-q", "--bare", "-b", "main", &format!("{name}.git")]);
+        git(&root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+            git(&root, &["config", key, value]);
+        }
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+        git(&root, &["remote", "add", "origin", &format!("../{name}.git")]);
+        git(&root, &["push", "-q", "origin", "main"]);
+        git(&root, &["checkout", "-q", "-b", checked_out]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "Not pushed"]);
+        root
+    }
+
+    /// "shop" (1) with feature/cart checked out, "blog" (2) with drafts.
+    fn two_projects(dir: &Path) -> App {
+        let mut app = App::new(Settings::load(&dir.join("settings.ini")));
+        app.projects = vec![Project::new(1, repository(dir, "shop", "feature/cart")), Project::new(2, repository(dir, "blog", "drafts"))];
+        app.next_project_id = 3;
+        app.selected = Some(1);
+        app
+    }
+
+    fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        for _ in 0..1000 {
+            app.tick();
+            app.drain_events();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out: {what}");
+    }
+
+    fn local_branches(app: &App) -> Vec<&str> {
+        let mut names: Vec<&str> = app.git_graph.refs.iter().filter(|r| r.kind == RefKind::Local).map(|r| r.short_name.as_str()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// Going from project to project and back (#162): the branches seen before are there at once, and are read anew.
+    #[test]
+    fn each_projects_branches_are_kept_for_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        app.open_git_graph(1, None);
+        assert!(local_branches(&app).is_empty(), "never read before");
+        wait(&mut app, "shop's branches", |a| local_branches(a) == ["feature/cart", "main"] && a.git_graph.unpushed.len() == 1);
+        app.dismiss_popup(true);
+        app.open_git_graph(2, None);
+        assert!(local_branches(&app).is_empty() && app.git_graph.unpushed.is_empty() && app.git_graph.remote_urls.is_empty());
+        wait(&mut app, "blog's branches", |a| local_branches(a) == ["drafts", "main"]);
+        app.dismiss_popup(true);
+
+        git(&dir.path().join("shop"), &["branch", "search"]);
+        app.open_git_graph(1, None);
+        assert_eq!(local_branches(&app), ["feature/cart", "main"]);
+        let g = &app.git_graph;
+        assert!(g.unpushed.len() == 1 && g.remote_urls.contains_key("origin") && g.checked_out.contains("refs/heads/feature/cart"));
+        assert!(g.expanded_paths.contains("local:feature"), "open where the current branch is, as when it has just been read");
+        wait(&mut app, "the branch made meanwhile", |a| local_branches(a) == ["feature/cart", "main", "search"]);
+        app.dismiss_popup(true);
+        app.open_git_graph(2, None);
+        assert_eq!(local_branches(&app), ["drafts", "main"]);
+    }
+
+    /// Closed before its branches were read: they are read on and there the next time. Another project's graph opened
+    /// meanwhile never shows them.
+    #[test]
+    fn branches_still_being_read_are_for_their_own_project_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        app.open_git_graph(1, None);
+        app.dismiss_popup(true);
+        app.open_git_graph(2, None);
+        for _ in 0..1000 {
+            app.tick();
+            app.drain_events();
+            assert!(!local_branches(&app).contains(&"feature/cart"), "shop's branches in blog's graph");
+            if local_branches(&app) == ["drafts", "main"] && !app.git_graph.unpushed.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(local_branches(&app), ["drafts", "main"]);
+        app.dismiss_popup(true);
+        app.open_git_graph(1, None);
+        app.dismiss_popup(true);
+        wait(&mut app, "shop's branches, its graph closed", |a| local_branches(a) == ["feature/cart", "main"]);
+    }
+
+    #[test]
+    fn the_branches_of_the_projects_looked_at_last_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        app.projects = (1..=13).map(|id| Project::new(id, dir.path().join(format!("p{id}")))).collect();
+        for id in 1..=13 {
+            app.prepare_git_graph(id);
+            assert!(app.git_graph.refs.is_empty());
+            app.git_graph.refs = vec![branch(&format!("b{id}"), None)];
+        }
+        let kept = |a: &App| a.read_branches.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        assert_eq!(kept(&app), (3..=12).collect::<Vec<_>>());
+        app.prepare_git_graph(5);
+        assert_eq!(local_branches(&app), ["b5"]);
+        assert_eq!(kept(&app), [3, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
+        // A project that has left the list.
+        app.projects.retain(|p| p.id != 4);
+        app.prepare_git_graph(3);
+        assert_eq!(local_branches(&app), ["b3"]);
+        assert_eq!(kept(&app), [6, 7, 8, 9, 10, 11, 12, 13, 5]);
+    }
 
     fn branch(name: &str, upstream: Option<&str>) -> GitRef {
         GitRef {

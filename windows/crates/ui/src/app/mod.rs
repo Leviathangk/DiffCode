@@ -383,6 +383,8 @@ pub struct App {
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
     pub git_graph: git_graph::GitGraph,
+    /// The branches of the projects whose graph was open before, the last one at the end (#162).
+    read_branches: Vec<(ProjectId, git_graph::ReadBranches)>,
     pub terminals: terminal::Terminals,
     /// Where each project's branch label sits in the sidebar, for the Git graph to hang from.
     pub branch_label_anchors: HashMap<ProjectId, Point>,
@@ -529,6 +531,7 @@ impl App {
             quick_open: Default::default(),
             find_in_path: Default::default(),
             git_graph: Default::default(),
+            read_branches: Vec::new(),
             terminals: Default::default(),
             branch_label_anchors: HashMap::new(),
             last_shift: None,

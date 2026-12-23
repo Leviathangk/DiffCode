@@ -4,8 +4,8 @@ import SwiftUI
 
 /// The Git graph dropdown: the repository's branches and tags, and the commit graph of whichever is picked.
 ///
-/// Loaded when the dropdown opens and dropped when another project's is opened, so nothing is kept
-/// around for a dropdown that is closed.
+/// Loaded when the dropdown opens. Closed, it keeps no commits, only the branches of the projects it was last open for,
+/// to have them at once the next time (#162).
 @MainActor
 @Observable
 final class GitGraphModel {
@@ -133,6 +133,24 @@ final class GitGraphModel {
     var details: Details?
     @ObservationIgnored private var detailsTask: Task<Void, Never>?
 
+    /// What was read of a project's branches when its graph was last open: shown at once when it opens again, until they
+    /// have been read anew (#162).
+    private struct ReadBranches {
+        var project: UUID
+        var refs: [GitRef]
+        var recentCheckouts: [String]
+        var checkedOut: Set<String>
+        var remoteURLs: [String: String]
+        var unpushed: Set<String>
+        var onGitHub: Bool
+    }
+
+    /// The branches of the projects whose graph was open before, the last one at the end.
+    @ObservationIgnored private var kept: [ReadBranches] = []
+    /// Of how many projects the branches are kept, those looked at last.
+    static let keptBranches = 10
+    var keptProjects: [UUID] { kept.map(\.project) }
+
     @ObservationIgnored private var root: URL?
     @ObservationIgnored private var commits: [Commit] = []
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -141,6 +159,7 @@ final class GitGraphModel {
     /// Called as the dropdown opens: reloads, since commits and branches may have moved since last time.
     func prepare(for project: Project) {
         if projectID != project.id {
+            let known = branchesKept(for: project)
             projectID = project.id
             root = project.url
             scope = .all
@@ -151,11 +170,13 @@ final class GitGraphModel {
             expandedPaths = ["remote:origin"]
             revealedHead = nil
             refs = []
-            recentCheckouts = []
+            recentCheckouts = known?.recentCheckouts ?? []
+            checkedOut = known?.checkedOut ?? []
+            remoteURLs = known?.remoteURLs ?? [:]
             rows = []
             commits = []
-            unpushed = []
-            onGitHub = false
+            unpushed = known?.unpushed ?? []
+            onGitHub = known?.onGitHub ?? false
             query = ""
             author = nil
             authors = []
@@ -164,12 +185,26 @@ final class GitGraphModel {
             details = nil
             keepFolds = false
             if let folds = (store?.settings ?? Settings.shared).branchFolds[project.key] { restoreFolds(folds) }
+            // After the folds, which the current branch opens or leaves as when the branches have just been read.
+            if let known { refs = known.refs }
         }
         favoriteOverrides = (store?.settings ?? Settings.shared).branchFavorites[project.key] ?? [:]
         dropSearch()
         reloadRefs()
         load(reset: true)
         focusGraph()
+    }
+
+    /// Puts by what was read of the branches of the project shown so far, and hands over what was put by of `project`'s.
+    private func branchesKept(for project: Project) -> ReadBranches? {
+        if let projectID {
+            kept.append(ReadBranches(project: projectID, refs: refs, recentCheckouts: recentCheckouts, checkedOut: checkedOut,
+                                     remoteURLs: remoteURLs, unpushed: unpushed, onGitHub: onGitHub))
+        }
+        let known = kept.first { $0.project == project.id }
+        kept.removeAll { $0.project == project.id || store?.project($0.project) == nil }
+        kept.removeFirst(max(0, kept.count - Self.keptBranches))
+        return known
     }
 
     /// Reads the branches and the graph again, keeping what is picked (after a checkout, a fetch or a push).
@@ -180,10 +215,9 @@ final class GitGraphModel {
         load(reset: true)
     }
 
-    /// Lets go of everything loaded; the dropdown is closed.
+    /// Lets go of the commits; the dropdown is closed. The branches stay for the next time, those still being read too.
     func release() {
         task?.cancel()
-        refsTask?.cancel()
         detailsTask?.cancel()
         commits = []
         rows = []
