@@ -34,7 +34,7 @@ struct UndoItem {
 extension AppStore {
     static let undoLimit = 20
 
-    nonisolated static func canRollback(_ change: FileChange) -> Bool { change.kind != .untracked && !change.isSubmodule }
+    nonisolated static func canRollback(_ change: FileChange) -> Bool { WorkingTree.canRollBack(change) }
 
     nonisolated static func canDelete(_ change: FileChange) -> Bool { change.kind == .untracked || change.kind == .added }
 
@@ -152,15 +152,71 @@ extension AppStore {
     func rollback(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canRollback)
         guard !targets.isEmpty else { return }
-        let run: () -> Void = { [weak self] in self?.rollbackNow([(project, targets)]) }
         guard confirm else {
-            run()
+            rollbackNow([(project, targets)])
             return
         }
+        lookIntoSubmodules([(project, targets)]) { [weak self] parts, notes in
+            self?.askToRollBack(parts[0].files, in: project, notes: notes)
+        }
+    }
+
+    /// Looks into the submodules among the files about to be rolled back (#170), then goes on. One that cannot go back is
+    /// left out, and `notes` says why; when nothing is left, a toast says it and that is all.
+    func lookIntoSubmodules(_ parts: [(project: Project, files: [FileChange])],
+                            then: @escaping (_ parts: [(project: Project, files: [FileChange])], _ notes: [String]) -> Void) {
+        func moves(_ change: FileChange) -> Bool { change.isSubmodule && change.kind != .added }
+        guard parts.contains(where: { $0.files.contains(where: moves) }) else { return then(parts, []) }
+        Task { @MainActor [weak self] in
+            var left: [(project: Project, files: [FileChange])] = []
+            var stuck: [String] = [], notes: [String] = []
+            for (project, files) in parts {
+                var kept: [FileChange] = []
+                for change in files {
+                    guard moves(change) else {
+                        kept.append(change)
+                        continue
+                    }
+                    let outlook = await Submodule.outlook(for: change, in: project.url)
+                    if let obstacle = outlook.obstacle {
+                        stuck.append(obstacle.message(change.name))
+                        continue
+                    }
+                    kept.append(change)
+                    if let commit = outlook.unnamedCommit {
+                        notes.append(L("“\(change.name)” is at \(commit.prefix(7)), which no branch or tag has: keep the hash if you may need it.",
+                                       "“\(change.name)”现在的提交 \(commit.prefix(7)) 不在任何分支或标签上，以后可能要用的话请记下它。"))
+                    }
+                    if outlook.needsFetch {
+                        notes.append(L("The commit “\(change.name)” goes back to is not here yet: git fetches it first.",
+                                       "“\(change.name)”要回到的提交还不在本地，git 会先去获取。"))
+                    }
+                }
+                if !kept.isEmpty { left.append((project, kept)) }
+            }
+            if left.isEmpty {
+                self?.showToast(stuck[0])
+            } else {
+                then(left, notes + stuck)
+            }
+        }
+    }
+
+    /// - Parameter notes: what else there is to say of the submodules among them, each as a sentence.
+    private func askToRollBack(_ targets: [FileChange], in project: Project, notes: [String]) {
+        let run: () -> Void = { [weak self] in self?.rollbackNow([(project, targets)]) }
+        let submodules = targets.filter { $0.isSubmodule && $0.kind != .added }
         var message = targets.count == 1
             ? L("Its local changes will be discarded. ⌘Z brings them back.", "本地修改会被丢弃，可以用 ⌘Z 撤销。")
             : L("Their local changes will be discarded. ⌘Z brings them back.", "这些文件的本地修改会被丢弃，可以用 ⌘Z 撤销。")
-        if project.isStaging {
+        if submodules.count == targets.count {
+            // The commit the repository has for it: HEAD's, or in the staging-area mode what is staged.
+            message = submodules.count == 1
+                ? L("The submodule goes back to the commit recorded in this repository. ⌘Z brings it back.",
+                    "这个子模块会回到当前仓库记录的那次提交，可以用 ⌘Z 撤销。")
+                : L("The submodules go back to the commits recorded in this repository. ⌘Z brings them back.",
+                    "这些子模块会回到当前仓库记录的提交，可以用 ⌘Z 撤销。")
+        } else if project.isStaging {
             // #35: an unstaged change goes back to what is staged; a staged one, and all of its file, to HEAD.
             let staged = targets.contains { $0.stage == .staged }, unstaged = targets.contains { $0.stage != .staged }
             message = staged && unstaged
@@ -175,6 +231,10 @@ extension AppStore {
         if targets.contains(where: { $0.kind == .added }) {
             message += " " + L("Newly added files stay on disk, unversioned.", "新增的文件会保留在磁盘上，变为未跟踪。")
         }
+        if !submodules.isEmpty, submodules.count < targets.count {
+            message += " " + L("Submodules go back to the commits recorded in this repository.", "子模块会回到当前仓库记录的提交。")
+        }
+        for note in notes { message += "\n\n" + note }
         let (items, hidden) = DialogRequest.files(targets)
         ask(DialogRequest(style: .destructive, symbol: "arrow.uturn.backward",
                           title: targets.count == 1

@@ -208,20 +208,23 @@ extension WorkingTree {
 
     /// Puts unstaged changes back to what the index has, in the working tree; the index is not touched.
     static func rollbackToIndex(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failure: Error?) {
-        let targets = changes.filter { $0.kind != .untracked && !$0.isSubmodule && $0.kind != .conflicted }
+        let targets = changes.filter { canRollBack($0) && $0.kind != .conflicted }
         guard !targets.isEmpty else {
             throw Failure(message: L("Nothing here can be rolled back.", "这里没有可以回滚的内容。"))
         }
-        let directory = try await makeBackupDirectory(for: root)
-        var record = Record(root: root, directory: directory)
-        let paths = targets.map(\.path)
-        do {
-            for (path, backup) in zip(paths, try await backUp(paths, in: root, to: directory)) {
-                record.entries.append(Entry(path: path, backup: backup))
+        let paths = targets.filter { !$0.isSubmodule }.map(\.path)
+        var record = Record(root: root)
+        if !paths.isEmpty {
+            let directory = try await makeBackupDirectory(for: root)
+            record.directory = directory
+            do {
+                for (path, backup) in zip(paths, try await backUp(paths, in: root, to: directory)) {
+                    record.entries.append(Entry(path: path, backup: backup))
+                }
+            } catch {
+                record.discard()
+                throw error
             }
-        } catch {
-            record.discard()
-            throw error
         }
         var failure: Error?
         do {
@@ -229,6 +232,9 @@ extension WorkingTree {
         } catch {
             failure = error
         }
+        let failed = await follow(targets.filter(\.isSubmodule).map(\.path), into: &record)
+        failure = failure ?? failed
+        if paths.isEmpty, record.submodules.isEmpty, let failure { throw failure }
         for (index, after) in await stamps(paths, in: root).enumerated() {
             record.entries[index].after = after
         }
@@ -254,6 +260,7 @@ extension WorkingTree {
                 let (done, failed) = try await rollback(toHead, in: root)
                 if var first = record {
                     first.entries += done.entries
+                    first.submodules += done.submodules
                     first.moreDirectories += [done.directory].compactMap { $0 } + done.moreDirectories
                     record = first
                 } else {

@@ -162,6 +162,267 @@ class SubmoduleTests: XCTestCase {
         XCTAssertEqual(nested, L("A repository of its own", "独立的仓库"))
     }
 
+    // MARK: Rolling back
+
+    /// The app's changes as its list has them.
+    private func changes(staging: Bool = false) async throws -> [FileChange] {
+        try git(app, "config", "diff.ignoreSubmodules", "none")
+        let status = try await Git.status(in: repo, staging: staging)
+        return staging ? status.split : status.changes
+    }
+
+    /// Where the library is: its step, what is checked out, and the step the index and HEAD have for it.
+    private func places() throws -> String {
+        func step(_ hash: String) -> String { steps.firstIndex(of: hash).map { "\($0 + 1)" } ?? hash }
+        let branch = try git(library, "rev-parse", "--abbrev-ref", "HEAD")
+        return "\(step(try git(library, "rev-parse", "HEAD"))) \(branch), index \(step(try git(app, "rev-parse", ":libs/core"))), "
+            + "HEAD \(step(try git(app, "rev-parse", "HEAD:libs/core")))"
+    }
+
+    func testRollingBackChecksOutTheCommitOfTheRepositoryAroundIt() async throws {
+        // On its branch, which is at the last step, and staged that way. A file goes back with it.
+        try git(library, "checkout", "-q", "main")
+        try git(app, "add", "-f", "libs/core")
+        try git(app, "commit", "-q", "--allow-empty", "--only", "-m", "Nothing")
+        try "note\n".write(to: app.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        try git(app, "add", "note.txt")
+        try git(app, "commit", "-q", "-m", "A note", "--only", "note.txt")
+        try "changed\n".write(to: app.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try places(), "3 main, index 3, HEAD 2")
+        let listed = try await changes()
+        XCTAssertEqual(listed.map(\.path), ["libs/core", "note.txt"])
+        XCTAssertTrue(listed.allSatisfy(WorkingTree.canRollBack))
+        let outlook = await Submodule.outlook(for: listed[0], in: repo)
+        XCTAssertNil(outlook.obstacle)
+        XCTAssertNil(outlook.unnamedCommit)
+        XCTAssertFalse(outlook.needsFetch)
+
+        let (record, failure) = try await WorkingTree.rollback(listed, in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "2 HEAD, index 2, HEAD 2")
+        var left = try await changes()
+        XCTAssertEqual(left, [])
+
+        // Undone, it is on its branch again.
+        let undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(Set(undone.restored.keys), ["libs/core", "note.txt"])
+        XCTAssertEqual(try places(), "3 main, index 2, HEAD 2")
+        left = try await changes()
+        XCTAssertEqual(left.map(\.path), ["libs/core", "note.txt"])
+    }
+
+    func testWhatIsNotCommittedInsideKeepsItWhereItIs() async throws {
+        let file = library.appendingPathComponent("core.txt")
+        try git(library, "checkout", "-q", "--detach", steps[2])
+        try "mine\n".write(to: file, atomically: true, encoding: .utf8)
+        var change = try await changes()[0]
+        var outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertEqual(outlook.obstacle, .changesInside)
+        do {
+            _ = try await WorkingTree.rollback([change], in: repo)
+            XCTFail("it was rolled back")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, Submodule.Obstacle.changesInside.message("core"))
+        }
+        XCTAssertEqual(try places(), "3 HEAD, index 2, HEAD 2")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "mine\n")
+
+        // Staged inside counts as well; a cherry-pick going on there too, with nothing changed.
+        try git(library, "add", "core.txt")
+        outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertEqual(outlook.obstacle, .changesInside)
+        try git(library, "reset", "-q", "--hard")
+        outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertNil(outlook.obstacle)
+        try git(library, "update-ref", "CHERRY_PICK_HEAD", steps[0])
+        outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertEqual(outlook.obstacle, .changesInside)
+        try git(library, "update-ref", "-d", "CHERRY_PICK_HEAD")
+
+        // Files git does not track there stay, and keep it in the list: with nothing else, there is nothing to do.
+        let new = library.appendingPathComponent("new.txt")
+        try "new\n".write(to: new, atomically: true, encoding: .utf8)
+        let (record, failure) = try await WorkingTree.rollback([change], in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(record.submodules.count, 1)
+        XCTAssertEqual(try places(), "2 HEAD, index 2, HEAD 2")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: new.path))
+        change = try await changes()[0]
+        outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertEqual(outlook.obstacle, .alreadyThere)
+
+        // Something happened inside since: undoing leaves it alone.
+        try "mine\n".write(to: file, atomically: true, encoding: .utf8)
+        var undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 1)
+        XCTAssertEqual(try places(), "2 HEAD, index 2, HEAD 2")
+        try git(library, "checkout", "-q", "--", "core.txt")
+        undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(try places(), "3 HEAD, index 2, HEAD 2")
+    }
+
+    /// A commit made on no branch is told about; one that is not here yet is fetched.
+    func testACommitOfItsOwnAndOneThatIsNotHere() async throws {
+        try git(library, "commit", "-q", "--allow-empty", "-m", "On its own")
+        steps.append(try git(library, "rev-parse", "HEAD"))
+        let change = try await changes()[0]
+        var outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertEqual(outlook.unnamedCommit, steps[3])
+        try git(library, "branch", "mine")
+        outlook = await Submodule.outlook(for: change, in: repo)
+        XCTAssertNil(outlook.unnamedCommit)
+
+        // The library got a step more, and the app takes it, as a pull brings it in.
+        let source = base.appendingPathComponent("core")
+        try git(source, "commit", "-q", "--allow-empty", "-m", "Step 5")
+        steps.append(try git(source, "rev-parse", "HEAD"))
+        try git(app, "update-index", "--cacheinfo", "160000,\(steps[4]),libs/core")
+        try git(app, "commit", "-q", "-m", "The library's step 5")
+        for place in [app!, library] { try git(place, "config", "protocol.file.allow", "always") }
+        XCTAssertEqual(try places(), "4 HEAD, index 5, HEAD 5")
+        let moved = try await changes()[0]
+        outlook = await Submodule.outlook(for: moved, in: repo)
+        XCTAssertNil(outlook.obstacle)
+        XCTAssertTrue(outlook.needsFetch)
+        let (record, failure) = try await WorkingTree.rollback([moved], in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "5 HEAD, index 5, HEAD 5")
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(try places(), "4 HEAD, index 5, HEAD 5")
+
+        // One that is nowhere: git's own words, and it stays where it is.
+        let gone = String(repeating: "5", count: 40)
+        try git(app, "update-index", "--cacheinfo", "160000,\(gone),libs/core")
+        try git(app, "commit", "-q", "-m", "A step nobody has")
+        let lost = try await changes()[0]
+        do {
+            let (record, failure) = try await WorkingTree.rollback([lost], in: repo)
+            XCTAssertNotNil(failure)
+            XCTAssertTrue(record.submodules.isEmpty)
+        }
+        XCTAssertTrue(try places().hasPrefix("4 HEAD"))
+    }
+
+    /// With the staging area (#35), the unstaged half goes back to what is staged, the staged one to HEAD.
+    func testTheStagingAreaHasACommitOfItsOwn() async throws {
+        try git(library, "checkout", "-q", "--detach", steps[0])
+        try git(app, "add", "-f", "libs/core")
+        try git(library, "checkout", "-q", "--detach", steps[2])
+        XCTAssertEqual(try places(), "3 HEAD, index 1, HEAD 2")
+        let halves = try await changes(staging: true)
+        XCTAssertEqual(Set(halves.map(\.stage)), [.staged, .unstaged])
+        let unstaged = try XCTUnwrap(halves.first { $0.stage == .unstaged }), staged = try XCTUnwrap(halves.first { $0.stage == .staged })
+        var (record, failure) = try await WorkingTree.rollbackStaging([unstaged], in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "1 HEAD, index 1, HEAD 2")
+        var undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(try places(), "3 HEAD, index 1, HEAD 2")
+
+        (record, failure) = try await WorkingTree.rollbackStaging([staged], in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "2 HEAD, index 2, HEAD 2")
+        undone = await WorkingTree.undo(record)
+        XCTAssertEqual(undone.skipped, 0)
+        XCTAssertEqual(try places(), "3 HEAD, index 1, HEAD 2")
+    }
+
+    /// A submodule inside the submodule goes along when it was at its own commit, and stays when it was not. In a merge
+    /// that stopped at the submodule, HEAD's commit is what it goes back to.
+    func testOneInsideGoesAlongAndAConflictGoesToHead() async throws {
+        let tool = base.appendingPathComponent("tool")
+        try FileManager.default.createDirectory(at: tool, withIntermediateDirectories: true)
+        try git(tool, "init", "-q", "-b", "main")
+        var tools: [String] = []
+        for step in 1...2 {
+            try git(tool, "commit", "-q", "--allow-empty", "-m", "Tool \(step)")
+            tools.append(try git(tool, "rev-parse", "HEAD"))
+        }
+        try git(library, "submodule", "--quiet", "add", tool.path, "tool")
+        let inside = library.appendingPathComponent("tool")
+        for hash in tools {
+            try git(inside, "checkout", "-q", "--detach", hash)
+            try git(library, "add", "-A")
+            try git(library, "commit", "-q", "-m", "With a tool")
+            steps.append(try git(library, "rev-parse", "HEAD"))
+        }
+        // The app takes the one with the first tool; the second is checked out.
+        try git(app, "update-index", "--cacheinfo", "160000,\(steps[3]),libs/core")
+        try git(app, "commit", "-q", "-m", "The library with a tool")
+        for place in [app!, library, inside] { try git(place, "config", "protocol.file.allow", "always") }
+        XCTAssertEqual(try places(), "5 HEAD, index 4, HEAD 4")
+        var (record, failure) = try await WorkingTree.rollback(try await changes(), in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "4 HEAD, index 4, HEAD 4")
+        XCTAssertEqual(try git(inside, "rev-parse", "HEAD"), tools[0])
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(try places(), "5 HEAD, index 4, HEAD 4")
+        XCTAssertEqual(try git(inside, "rev-parse", "HEAD"), tools[1])
+
+        // Not where the library has it: left alone, there and back.
+        try git(inside, "checkout", "-q", "--detach", tools[0])
+        (record, failure) = try await WorkingTree.rollback(try await changes(), in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "4 HEAD, index 4, HEAD 4")
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(try places(), "5 HEAD, index 4, HEAD 4")
+        XCTAssertEqual(try git(inside, "rev-parse", "HEAD"), tools[0])
+
+        // Each side of the merge has a commit the other has not.
+        try git(library, "checkout", "-q", "--force", "--detach", steps[1])
+        try git(app, "switch", "-q", "-c", "other", "HEAD~1")
+        try git(library, "commit", "-q", "--allow-empty", "-m", "Theirs")
+        steps.append(try git(library, "rev-parse", "HEAD"))
+        try git(app, "commit", "-q", "-a", "-m", "Theirs")
+        try git(app, "merge", "-q", "main")
+        let conflict = try await changes()
+        XCTAssertEqual(conflict.map(\.kind), [.conflicted])
+        XCTAssertEqual(conflict.map(\.isSubmodule), [true])
+        try git(library, "checkout", "-q", "--detach", steps[0])
+        (record, failure) = try await WorkingTree.rollback(conflict, in: repo)
+        XCTAssertNil(failure)
+        XCTAssertEqual(try places(), "6 HEAD, index 6, HEAD 6")
+    }
+
+    /// Asked first, with what there is to say; stuck ones are left out, and alone they are only told about.
+    @MainActor func testTheQuestionSaysWhatHappensToIt() async throws {
+        let store = AppStore(single: SingleRepository(folder: app, roots: [], inRepository: true))
+        let project = Project(url: repo)
+        store.addInstalled(project)
+        defer { project.stopWatching(); store.closeDown() }
+        func asked(_ files: [FileChange]) async throws -> String? {
+            (store.dialog, store.toast) = (nil, nil)
+            store.rollback(files, in: project)
+            for _ in 0..<500 where store.dialog == nil && store.toast == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+            return store.dialog?.message ?? store.toast.map { "toast: " + $0 }
+        }
+        try git(library, "commit", "-q", "--allow-empty", "-m", "On its own")
+        let own = try git(library, "rev-parse", "--short=7", "HEAD")
+        try "note\n".write(to: app.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+        try git(app, "add", "-N", "note.txt")
+        let listed = try await changes()
+        var text = try await asked([listed[0]])
+        let alone = L("The submodule goes back to the commit recorded in this repository. ⌘Z brings it back.",
+                      "这个子模块会回到当前仓库记录的那次提交，可以用 ⌘Z 撤销。")
+        XCTAssertEqual(text?.hasPrefix(alone), true, text ?? "nothing")
+        XCTAssertEqual(text?.contains(own), true, "its hash, as no branch has the commit")
+        text = try await asked(listed)
+        XCTAssertEqual(text?.contains(own), true)
+        XCTAssertEqual(text?.hasPrefix(alone), false)
+
+        try "mine\n".write(to: library.appendingPathComponent("core.txt"), atomically: true, encoding: .utf8)
+        let stuck = Submodule.Obstacle.changesInside.message("core")
+        text = try await asked(listed)
+        XCTAssertEqual(text?.hasSuffix(stuck), true, text ?? "nothing")
+        XCTAssertEqual(store.dialog?.items.count, 1)
+        text = try await asked([listed[0]])
+        XCTAssertEqual(text, "toast: " + stuck)
+    }
+
+    // MARK: On screen
+
     /// The list stays as it is when another commit is checked out in a submodule that is changed already; its diff follows.
     @MainActor func testTheOneOnScreenFollows() async throws {
         try git(library, "checkout", "-q", "--detach", steps[2])

@@ -94,6 +94,8 @@ enum WorkingTree {
         var moreDirectories: [URL] = []
         /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
         var index: IndexSnapshot?
+        /// Submodules put at another commit (#170).
+        var submodules: [Submodule.Move] = []
         /// Folders the operation made (a move into a new folder, #81), deepest first: undoing removes those left empty.
         var createdFolders: [String] = []
 
@@ -207,12 +209,13 @@ enum WorkingTree {
     // MARK: Rollback
 
     /// Puts `changes` back to what HEAD has. Files HEAD does not have (added, never committed) are taken
-    /// out of the index and left on disk, as Android Studio does; untracked files and submodules are not touched.
+    /// out of the index and left on disk, as Android Studio does; untracked files are not touched. A submodule goes back
+    /// to the commit HEAD has for it (#170), unless something in it is changed and not committed.
     ///
     /// Throws when nothing could be done. If git fails part of the way, what was done is returned
     /// together with the error, so that it can still be undone.
     static func rollback(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failure: Error?) {
-        let targets = changes.filter { $0.kind != .untracked && !$0.isSubmodule }
+        let targets = changes.filter(canRollBack)
         guard !targets.isEmpty else {
             throw Failure(message: L("Nothing here can be rolled back.", "这里没有可以回滚的内容。"))
         }
@@ -221,9 +224,17 @@ enum WorkingTree {
         var restore: [String] = []   // brought back from HEAD, in the index and on disk
         var unstage: [String] = []   // taken out of the index, left on disk
         var remove: [String] = []    // files that go away: the new name of a rename
+        var submodules: [String] = [] // back at HEAD's commit, in the index and on disk
         var record = Record(root: root)
+        var failure: Error?
         for change in targets {
-            if let old = change.oldPath, change.kind == .renamed, inHead.contains(old) {
+            if change.isSubmodule, inHead.contains(change.path) {
+                if let obstacle = await Submodule.outlook(for: change, in: root).obstacle {
+                    failure = failure ?? Failure(message: obstacle.message(change.name))
+                } else {
+                    submodules.append(change.path)
+                }
+            } else if let old = change.oldPath, change.kind == .renamed, inHead.contains(old) {
                 restore.append(old)
                 record.restageAbsent.append(old)
                 if inHead.contains(change.path) {
@@ -241,24 +252,29 @@ enum WorkingTree {
             }
         }
 
+        if let failure, restore.isEmpty, unstage.isEmpty, submodules.isEmpty { throw failure }
+
         // Keep a copy of everything about to be overwritten or removed.
-        let directory = try await makeBackupDirectory(for: root)
-        record.directory = directory
         let saved = restore + remove
-        do {
-            for (path, backup) in zip(saved, try await backUp(saved, in: root, to: directory)) {
-                record.entries.append(Entry(path: path, backup: backup))
+        if !saved.isEmpty {
+            let directory = try await makeBackupDirectory(for: root)
+            record.directory = directory
+            do {
+                for (path, backup) in zip(saved, try await backUp(saved, in: root, to: directory)) {
+                    record.entries.append(Entry(path: path, backup: backup))
+                }
+            } catch {
+                record.discard()
+                throw error
             }
-        } catch {
-            record.discard()
-            throw error
         }
 
-        var failure: Error?
         do {
-            try await git(["checkout", "HEAD"], paths: restore, in: root)
+            // Of a submodule, git sets only the index right here; not what is checked out in it, whatever the user set.
+            try await git(["-c", "submodule.recurse=false", "checkout", "HEAD"], paths: restore + submodules, in: root)
             try await git(["rm", "--cached", "-f", "-q", "--ignore-unmatch"], paths: unstage, in: root)
             try await removeFiles(remove, in: root)
+            failure = await follow(submodules, into: &record) ?? failure
         } catch {
             failure = error
         }
@@ -266,6 +282,23 @@ enum WorkingTree {
             record.entries[index].after = after
         }
         return (record, failure)
+    }
+
+    /// Whether a change can go back at all: what git tracks. A submodule (#170) goes back to another commit where it is;
+    /// one whose folder was deleted or moved does not.
+    static func canRollBack(_ change: FileChange) -> Bool {
+        change.isSubmodule ? change.kind == .modified || change.kind == .added || change.kind == .conflicted : change.kind != .untracked
+    }
+
+    /// Checks out in each of `submodules` the commit the index has for it. Returns the first failure.
+    static func follow(_ submodules: [String], into record: inout Record) async -> Error? {
+        var failure: Error?
+        for path in submodules {
+            let (move, failed) = await Submodule.follow(path, in: record.root)
+            if let move { record.submodules.append(move) }
+            failure = failure ?? failed
+        }
+        return failure
     }
 
     // MARK: One hunk
@@ -480,6 +513,9 @@ enum WorkingTree {
             } catch {
                 skipped += 1
             }
+        }
+        for move in record.submodules {
+            if await Submodule.undo(move, in: record.root) { restored[move.path] = .some(nil) } else { skipped += 1 }
         }
         await removeEmptyFolders(record.createdFolders, in: record.root)
         if let index = record.index {

@@ -303,12 +303,20 @@ extension AppStore {
             rollback(parts[0].1, in: parts[0].0)
             return
         }
+        lookIntoSubmodules(parts) { [weak self] parts, notes in self?.askToRollBackInGroup(parts, notes: notes) }
+    }
+
+    private func askToRollBackInGroup(_ parts: [(project: Project, files: [FileChange])], notes: [String]) {
         let total = parts.reduce(0) { $0 + $1.1.count }
         var request = DialogRequest(style: .destructive, symbol: "arrow.uturn.backward",
                                     title: L("Roll back \(total) files in \(parts.count) repositories?", "回滚 \(parts.count) 个仓库里的 \(total) 个文件？"),
                                     confirmTitle: L("Roll Back", "回滚"))
         request.message = L("Their local changes will be discarded. ⌘Z brings all of them back.",
                             "这些文件的本地修改会被丢弃，可以用 ⌘Z 一次全部撤销。")
+        if parts.contains(where: { $0.files.contains { $0.isSubmodule && $0.kind != .added } }) {
+            request.message += " " + L("Submodules go back to the commits recorded in their repositories.", "子模块会回到所在仓库记录的提交。")
+        }
+        for note in notes { request.message += "\n\n" + note }
         request.items = repositoryItems(parts)
         request.onConfirm = { [weak self] in self?.rollbackNow(parts) }
         ask(request)

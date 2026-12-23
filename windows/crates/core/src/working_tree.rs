@@ -12,6 +12,7 @@ use crate::host::{self, Expectation, WriteOutcome};
 use crate::lang::l;
 use crate::lf;
 use crate::ssh;
+use crate::submodule;
 use crate::text_codec;
 
 mod remote;
@@ -176,6 +177,8 @@ pub struct Record {
     pub more_directories: Vec<PathBuf>,
     /// What the index had before (#35): undoing gives it back, if the index still has what the operation left.
     pub index: Option<Box<crate::staging::IndexSnapshot>>,
+    /// Submodules put at another commit (#170).
+    pub submodules: Vec<submodule::Move>,
     /// Folders the operation made (a move into a new folder, #81), deepest first: undoing removes those left empty.
     pub created_folders: Vec<String>,
 }
@@ -197,7 +200,7 @@ impl Record {
 
 #[derive(Debug)]
 pub enum HunkResult {
-    Reverted(Record),
+    Reverted(Box<Record>),
     /// The file is no longer what the diff on screen was made from; nothing was changed.
     Stale,
 }
@@ -355,13 +358,13 @@ pub(crate) fn copy_file(source: &Path, target: &Path) -> std::io::Result<()> {
 // MARK: - Rollback
 
 /// Puts `changes` back to what HEAD has. Files HEAD does not have (added, never committed) are taken
-/// out of the index and left on disk; untracked files and submodules are not touched.
+/// out of the index and left on disk; untracked files are not touched. A submodule goes back to the commit HEAD has for
+/// it (#170), unless something in it is changed and not committed.
 ///
 /// Fails when nothing could be done. If git fails part of the way, what was done is returned
 /// together with the error, so that it can still be undone.
 pub fn rollback(changes: &[FileChange], root: &Path) -> Result<(Record, Option<Failure>)> {
-    let targets: Vec<&FileChange> =
-        changes.iter().filter(|c| c.kind != ChangeKind::Untracked && !c.is_submodule).collect();
+    let targets: Vec<&FileChange> = changes.iter().filter(|c| can_roll_back(c)).collect();
     if targets.is_empty() {
         return Err(Failure::new(l("Nothing here can be rolled back.", "这里没有可以回滚的内容。")));
     }
@@ -377,9 +380,15 @@ pub fn rollback(changes: &[FileChange], root: &Path) -> Result<(Record, Option<F
     let mut restore: Vec<String> = Vec::new(); // brought back from HEAD, in the index and on disk
     let mut unstage: Vec<String> = Vec::new(); // taken out of the index, left on disk
     let mut remove: Vec<String> = Vec::new(); // files that go away: the new name of a rename
+    let mut submodules: Vec<String> = Vec::new(); // back at HEAD's commit, in the index and on disk
     let mut record = Record::new(root);
+    let mut stuck: Option<Failure> = None;
     for change in targets {
         match &change.old_path {
+            _ if change.is_submodule && in_head.contains(&change.path) => match submodule::outlook(change, root).obstacle {
+                Some(obstacle) => stuck = stuck.or_else(|| Some(Failure::new(obstacle.message(change.name())))),
+                None => submodules.push(change.path.clone()),
+            },
             Some(old) if change.kind == ChangeKind::Renamed && in_head.contains(old) => {
                 restore.push(old.clone());
                 record.restage_absent.push(old.clone());
@@ -399,32 +408,69 @@ pub fn rollback(changes: &[FileChange], root: &Path) -> Result<(Record, Option<F
         }
     }
 
-    // Keep a copy of everything about to be overwritten or removed.
-    let directory = make_backup_directory_for(root)?;
-    record.directory = Some(directory.clone());
-    let saved: Vec<String> = restore.iter().chain(remove.iter()).cloned().collect();
-    match back_up(&saved, root, &directory, false) {
-        Ok(copies) => {
-            for (path, copy) in saved.iter().zip(copies) {
-                record.entries.push(Entry { path: path.clone(), backup: copy.map(Backup::Copy), after: None });
-            }
-        }
-        Err(error) => {
-            record.discard();
-            return Err(error);
-        }
+    if let Some(stuck) = stuck.take_if(|_| restore.is_empty() && unstage.is_empty() && submodules.is_empty()) {
+        return Err(stuck);
     }
 
+    // Keep a copy of everything about to be overwritten or removed.
+    let saved: Vec<String> = restore.iter().chain(remove.iter()).cloned().collect();
+    keep_copies(&saved, &mut record)?;
+
     let failure = (|| -> Result<()> {
-        git_paths(&["checkout", "HEAD"], &restore, root, &[])?;
+        // Of a submodule, git sets only the index right here; not what is checked out in it, whatever the user set.
+        let from_head: Vec<String> = restore.iter().chain(submodules.iter()).cloned().collect();
+        git_paths(&["-c", "submodule.recurse=false", "checkout", "HEAD"], &from_head, root, &[])?;
         git_paths(&["rm", "--cached", "-f", "-q", "--ignore-unmatch"], &unstage, root, &[])?;
-        remove_files(&remove, root)
+        remove_files(&remove, root)?;
+        follow(&submodules, &mut record).map_or(Ok(()), Err)
     })()
-    .err();
+    .err()
+    .or(stuck);
     for (entry, after) in record.entries.iter_mut().zip(stamps(&saved, root)) {
         entry.after = after;
     }
     Ok((record, failure))
+}
+
+/// Whether a change can go back at all: what git tracks. A submodule (#170) goes back to another commit where it is; one
+/// whose folder was deleted or moved does not.
+pub fn can_roll_back(change: &FileChange) -> bool {
+    if change.is_submodule {
+        return matches!(change.kind, ChangeKind::Modified | ChangeKind::Added | ChangeKind::Conflicted);
+    }
+    change.kind != ChangeKind::Untracked
+}
+
+/// Copies `paths` into a folder of the record's own, before they are overwritten or removed.
+pub(crate) fn keep_copies(paths: &[String], record: &mut Record) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let directory = make_backup_directory_for(&record.root)?;
+    record.directory = Some(directory.clone());
+    match back_up(paths, &record.root, &directory, false) {
+        Ok(copies) => {
+            for (path, copy) in paths.iter().zip(copies) {
+                record.entries.push(Entry { path: path.clone(), backup: copy.map(Backup::Copy), after: None });
+            }
+            Ok(())
+        }
+        Err(error) => {
+            record.discard();
+            Err(error)
+        }
+    }
+}
+
+/// Checks out in each of `submodules` the commit the index has for it. Returns the first failure.
+pub(crate) fn follow(submodules: &[String], record: &mut Record) -> Option<Failure> {
+    let mut failure = None;
+    for path in submodules {
+        let (moved, failed) = submodule::follow(path, &record.root);
+        record.submodules.extend(moved);
+        failure = failure.or(failed);
+    }
+    failure
 }
 
 // MARK: - One hunk
@@ -500,7 +546,7 @@ pub fn revert_hunk(
         let _ = git_paths(&["checkout", "HEAD"], std::slice::from_ref(&request.path), root, &[]);
     }
     record.entries[0].after = stamps(one, root).into_iter().next().flatten();
-    Ok(HunkResult::Reverted(record))
+    Ok(HunkResult::Reverted(Box::new(record)))
 }
 
 /// Overwrites a file's contents without replacing the file: new bytes over the old, then cut to length, so at no
@@ -791,6 +837,13 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
         match outcome {
             Ok(true) => restored.push((entry.path.clone(), stamp(&path))),
             _ => skipped += 1,
+        }
+    }
+    for moved in &record.submodules {
+        if submodule::undo(moved, &record.root) {
+            restored.push((moved.path.clone(), None));
+        } else {
+            skipped += 1;
         }
     }
     remove_empty_folders(&record.created_folders, &record.root);

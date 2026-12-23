@@ -238,8 +238,9 @@ final class ChangeSelectionTests: XCTestCase {
     func testOnlyTrackedChangesRollBackAndOnlyNewFilesAreDeleted() {
         XCTAssertEqual(changes.filter(AppStore.canRollback).map(\.path), ["app/src/Cart.kt", "app/src/ui/Screen.kt", "app/srcs/Other.kt"])
         XCTAssertEqual(changes.filter(AppStore.canDelete).map(\.path), ["app/src/ui/Screen.kt", "app/src/ui/Draft.kt", "notes.txt"])
-        var submodule = FileChange(path: "vendor/lib", oldPath: nil, kind: .modified)
-        submodule.isSubmodule = true
-        XCTAssertFalse(AppStore.canRollback(submodule))
+        // A submodule (#170) goes back to another commit, where its folder still is.
+        func submodule(_ kind: FileChange.Kind) -> FileChange { FileChange(path: "vendor/lib", oldPath: nil, kind: kind, isSubmodule: true) }
+        XCTAssertTrue([.modified, .added, .conflicted].map(submodule).allSatisfy(AppStore.canRollback))
+        XCTAssertFalse([.deleted, .renamed, .untracked].map(submodule).contains(where: AppStore.canRollback))
     }
 }

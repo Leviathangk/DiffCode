@@ -805,7 +805,8 @@ extension Git {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
                 let f = token.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false).map(String.init)
                 guard f.count == 11 else { continue }
-                status.changes.append(FileChange(path: f[10], oldPath: nil, kind: .conflicted, indexState: "U", worktreeState: "U"))
+                status.changes.append(FileChange(path: f[10], oldPath: nil, kind: .conflicted, isSubmodule: f[2].hasPrefix("S"),
+                                                 indexState: "U", worktreeState: "U"))
             case "?":
                 status.changes.append(FileChange(path: String(token.dropFirst(2)), oldPath: nil, kind: .untracked,
                                                  indexState: "?", worktreeState: "?"))

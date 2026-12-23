@@ -12,7 +12,7 @@ use crate::git::{self, ChangeKind, FileChange, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
 use crate::lf;
 use crate::text_codec;
-use crate::working_tree::{self, git_paths, Backup, Entry, Failure, Record, Result};
+use crate::working_tree::{self, git_paths, Failure, Record, Result};
 
 /// The index entries of some paths, before and after an operation: `path → "mode,hash"`, None for a path the index
 /// did not have.
@@ -231,27 +231,21 @@ fn disk_mode(path: &Path) -> &'static str {
 pub fn rollback_to_index(changes: &[FileChange], root: &Path) -> Result<(Record, Option<Failure>)> {
     let targets: Vec<&FileChange> = changes
         .iter()
-        .filter(|c| !matches!(c.kind, ChangeKind::Untracked | ChangeKind::Conflicted) && !c.is_submodule)
+        .filter(|c| working_tree::can_roll_back(c) && c.kind != ChangeKind::Conflicted)
         .collect();
     if targets.is_empty() {
         return Err(Failure::new(l("Nothing here can be rolled back.", "这里没有可以回滚的内容。")));
     }
-    let directory = working_tree::make_backup_directory_for(root)?;
     let mut record = Record::new(root);
-    record.directory = Some(directory.clone());
-    let paths: Vec<String> = targets.iter().map(|c| c.path.clone()).collect();
-    match working_tree::back_up(&paths, root, &directory, false) {
-        Ok(copies) => {
-            for (path, copy) in paths.iter().zip(copies) {
-                record.entries.push(Entry { path: path.clone(), backup: copy.map(Backup::Copy), after: None });
-            }
-        }
-        Err(error) => {
-            record.discard();
-            return Err(error);
-        }
-    }
+    let (submodules, files): (Vec<&FileChange>, Vec<&FileChange>) = targets.into_iter().partition(|c| c.is_submodule);
+    let paths: Vec<String> = files.iter().map(|c| c.path.clone()).collect();
+    working_tree::keep_copies(&paths, &mut record)?;
     let failure = git_paths(&["checkout"], &paths, root, &[]).err();
+    let submodules: Vec<String> = submodules.iter().map(|c| c.path.clone()).collect();
+    let failure = failure.or(working_tree::follow(&submodules, &mut record));
+    if let Some(failure) = failure.clone().filter(|_| paths.is_empty() && record.submodules.is_empty()) {
+        return Err(failure);
+    }
     for (entry, after) in record.entries.iter_mut().zip(working_tree::stamps(&paths, root)) {
         entry.after = after;
     }
@@ -285,6 +279,7 @@ pub fn rollback_staging(changes: &[FileChange], root: &Path) -> Result<(Record, 
                 record = Some(match record.take() {
                     Some(mut first) => {
                         first.entries.extend(done.entries);
+                        first.submodules.extend(done.submodules);
                         first.more_directories.extend(done.directory);
                         first.more_directories.extend(done.more_directories);
                         first

@@ -478,6 +478,22 @@ impl App {
             self.rollback(files, id, true);
             return;
         }
+        self.look_into_submodules(parts, |app, parts, notes| app.ask_to_roll_back_in_group(parts, &notes));
+    }
+
+    fn ask_to_roll_back_in_group(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>, notes: &[String]) {
+        let mut message = l(
+            "Their local changes will be discarded. Ctrl+Z brings all of them back.",
+            "这些文件的本地修改会被丢弃，可以用 Ctrl+Z 一次全部撤销。",
+        );
+        if parts.iter().any(|(_, files)| files.iter().any(|c| c.is_submodule && c.kind != ChangeKind::Added)) {
+            message.push(' ');
+            message.push_str(&l("Submodules go back to the commits recorded in their repositories.", "子模块会回到所在仓库记录的提交。"));
+        }
+        for note in notes {
+            message.push_str("\n\n");
+            message.push_str(note);
+        }
         let total: usize = parts.iter().map(|(_, f)| f.len()).sum();
         let repos = parts.len();
         let mut request = DialogRequest::new(
@@ -486,10 +502,7 @@ impl App {
             lf!("Roll back {total} files in {repos} repositories?", "回滚 {repos} 个仓库里的 {total} 个文件？"),
             l("Roll Back", "回滚"),
         )
-        .message(l(
-            "Their local changes will be discarded. Ctrl+Z brings all of them back.",
-            "这些文件的本地修改会被丢弃，可以用 Ctrl+Z 一次全部撤销。",
-        ));
+        .message(message);
         request.items = self.repository_items(&parts);
         self.ask(request.confirm(move |app| app.rollback_now(parts)));
     }

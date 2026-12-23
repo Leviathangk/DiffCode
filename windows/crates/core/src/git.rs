@@ -1259,6 +1259,7 @@ pub fn parse_status(data: &[u8]) -> RepoStatus {
                     continue;
                 }
                 let mut c = FileChange::new(f[10].clone(), None, ChangeKind::Conflicted);
+                c.is_submodule = f[2].starts_with('S');
                 (c.index_state, c.worktree_state) = ('U', 'U');
                 status.changes.push(c);
             }
