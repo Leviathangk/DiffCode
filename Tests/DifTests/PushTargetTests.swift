@@ -283,6 +283,52 @@ final class PushTargetTests: XCTestCase {
         XCTAssertEqual(project.logRange?.exclude, "refs/remotes/origin/release")
     }
 
+    /// The Push button over the changes (#163) asks, or pushes at once to the branch it follows, as the setting for Commit
+    /// and Push says. A new branch is asked about either way, and so is every push from a menu.
+    func testThePanelsPushButtonGoesByTheSettingForCommitAndPush() async throws {
+        let settings = store.settings, before = settings.confirmCommitPush
+        defer { settings.confirmCommitPush = before }
+        func pushed() -> String? { try? git(origin, "log", "-1", "--format=%s", "main") }
+        try commit("b.txt", "Second", in: project.url)
+        try await read()
+        settings.confirmCommitPush = true
+        store.pushFromPanel(in: project)
+        try await wait("asked") { store.dialog?.target?.title == "origin/main" }
+        store.answerDialog(confirmed: false)
+        settings.confirmCommitPush = false
+        // Pressed twice: pushed once, and no word about the other.
+        store.pushFromPanel(in: project)
+        store.pushFromPanel(in: project)
+        let done = L("Pushed 1 commit", "已推送 1 个提交")
+        try await wait("pushed") { store.toast?.contains(done) == true && project.activity == nil }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(store.toast?.contains(done) == true, store.toast ?? "-")
+        XCTAssertNil(store.dialog)
+        XCTAssertEqual(pushed(), "Second")
+
+        try commit("c.txt", "Third", in: project.url)
+        try await read()
+        store.push(in: project)
+        try await wait("a menu asks") { store.dialog?.target?.title == "origin/main" }
+        store.answerDialog(confirmed: false)
+        store.pushFromPanel(in: project)
+        try await wait("the next one") { project.activity == nil && pushed() == "Third" }
+
+        // Someone else's commits come first, and a new branch has nowhere to go yet.
+        try commitElsewhere("theirs.txt", "Theirs", on: "main")
+        try git(project.url, "fetch", "-q")
+        try commit("d.txt", "Fourth", in: project.url)
+        try await read()
+        store.pushFromPanel(in: project)
+        try await wait("asked to pull") { store.dialog != nil }
+        store.answerDialog(confirmed: false)
+        XCTAssertEqual(pushed(), "Theirs")
+        try git(project.url, "switch", "-q", "-c", "topic")
+        try await read()
+        store.pushFromPanel(in: project)
+        try await wait("a new branch") { store.dialog?.target?.title == "origin/topic" }
+    }
+
     /// The commit button does what was last picked in its menu (#121), and is named for it.
     func testTheCommitButtonGoesOnWithTheWayLastPicked() async throws {
         let origin = folder.appendingPathComponent("origin.git"), settings = store.settings

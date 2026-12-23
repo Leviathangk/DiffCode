@@ -462,6 +462,51 @@ mod tests {
         assert_eq!(git(&s.root.join("origin.git"), &["log", "-1", "--format=%s", "main"]), "Sent once");
     }
 
+    /// The Push button over the changes (#163) asks, or pushes at once to the branch it follows, as the setting for Commit
+    /// and Push says. A new branch is asked about either way, and so is every push from a menu.
+    #[test]
+    fn the_panels_push_button_goes_by_the_setting_for_commit_and_push() {
+        let mut s = shop();
+        let origin = s.root.join("origin.git");
+        commit(&s.shop, "b.txt", "Second");
+        s.read();
+        s.app.push_from_panel(1);
+        s.asked("origin/main");
+        s.app.answer_dialog(false);
+        s.app.settings.confirm_commit_push = false;
+        // Pressed twice: pushed once, and no word about the other.
+        s.app.push_from_panel(1);
+        s.app.push_from_panel(1);
+        s.told(&l("Pushed 1 commit to origin/main", "已推送 1 个提交到 origin/main"));
+        std::thread::sleep(Duration::from_millis(400));
+        s.app.drain_events();
+        assert!(s.app.toast.as_ref().unwrap().text.contains(&l("Pushed 1 commit", "已推送 1 个提交")));
+        assert!(s.app.dialog.is_none());
+        assert_eq!(git(&origin, &["log", "-1", "--format=%s", "main"]), "Second");
+
+        commit(&s.shop, "c.txt", "Third");
+        s.read();
+        s.app.push_project(1);
+        s.asked("origin/main");
+        s.app.answer_dialog(false);
+        s.app.push_from_panel(1);
+        s.wait("the next one", |a| a.projects[0].activity.is_none() && git(&origin, &["log", "-1", "--format=%s", "main"]) == "Third");
+
+        // Someone else's commits come first, and a new branch has nowhere to go yet.
+        s.commit_elsewhere("theirs.txt", "Theirs", "main");
+        git(&s.shop, &["fetch", "-q"]);
+        commit(&s.shop, "d.txt", "Fourth");
+        s.read();
+        s.app.push_from_panel(1);
+        s.wait("asked to pull", |a| a.dialog.is_some());
+        s.app.answer_dialog(false);
+        assert_eq!(git(&origin, &["log", "-1", "--format=%s", "main"]), "Theirs");
+        git(&s.shop, &["switch", "-q", "-c", "topic"]);
+        s.read();
+        s.app.push_from_panel(1);
+        s.asked("origin/topic");
+    }
+
     #[test]
     fn pushing_to_another_branch_leaves_the_one_it_follows() {
         let mut s = shop();

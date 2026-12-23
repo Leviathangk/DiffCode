@@ -880,7 +880,7 @@ fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         let push = l("Push", "推送");
         right -= banner_width(ui, &push);
         if banner_button(ui, Id::new("sync-push"), right, cy, &push, true, !busy, "").0 {
-            app.push_project(id);
+            app.push_from_panel(id);
             return;
         }
         right -= t.s(6.0);

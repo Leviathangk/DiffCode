@@ -622,14 +622,24 @@ impl App {
         self.push_project_asking(id, true);
     }
 
-    /// A push, asking first with the list of commits unless `ask` is false (Commit and Push with its dialog switched
-    /// off, #62). A branch with no upstream yet, or one that has to pull first, is always asked about.
+    /// The Push button over the Changes list and the Log: with the dialog, or at once, as the setting for Commit and Push
+    /// says (#163). Everywhere else a push asks, and can go to another branch.
+    pub fn push_from_panel(&mut self, id: ProjectId) {
+        self.push_project_asking(id, self.settings.confirm_commit_push);
+    }
+
+    /// A push, asking first with the list of commits unless `ask` is false (Commit and Push, or the panel's button, with
+    /// the dialog switched off, #62). A branch with no upstream yet, or one that has to pull first, is always asked about.
     pub fn push_project_asking(&mut self, id: ProjectId, ask: bool) {
-        let Some(p) = self.project(id) else { return };
+        let Some(p) = self.project_mut(id) else { return };
         let Some(branch) = p.status.branch.clone() else {
             self.show_toast(l("No branch is checked out (detached HEAD) · nothing to push", "当前不在任何分支上（游离 HEAD）· 无法推送"));
             return;
         };
+        // Pressed twice: with no dialog in between, the first is on its way.
+        if !ask && std::mem::replace(&mut p.push_begins, true) {
+            return;
+        }
         let upstream = p.status.upstream.clone();
         let url = p.url.clone();
         struct Plan {
@@ -677,6 +687,9 @@ impl App {
                 plan
             },
             move |app: &mut App, plan: Plan| {
+                if let Some(p) = app.project_mut(id).filter(|_| !ask) {
+                    p.push_begins = false;
+                }
                 if upstream.is_none() && plan.remote.is_none() {
                     if plan.remotes.is_empty() {
                         app.show_toast(l("This repository has no remote to push to", "这个仓库没有可推送的远程"));

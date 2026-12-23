@@ -1537,9 +1537,9 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 }
                 let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
                 let note = if app.settings.confirm_commit_push {
-                    l("After the commit, the commits to push are listed for a last look", "提交后先列出要推送的提交，确认后再推送")
+                    l("The commits to push are listed first, also for the Push button above the changes", "先列出要推送的提交，确认后再推送；变更列表上方的「推送」按钮也一样")
                 } else {
-                    l("Pushes to the upstream right after the commit; a new branch still asks", "提交后直接推送到上游分支；新分支仍会先问你")
+                    l("Pushes at once, as does the Push button above the changes; a new branch still asks", "直接推送到上游分支，变更列表上方的「推送」按钮也一样；新分支仍会先问你")
                 };
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);

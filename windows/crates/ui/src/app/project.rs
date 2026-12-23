@@ -246,6 +246,8 @@ pub struct Project {
     pub activity: Option<String>,
     /// A network operation, which can be stopped; a checkout runs to its end.
     pub activity_cancel: Option<git::CancelToken>,
+    /// A push without its dialog is being looked into, up to `activity`: pressed again, there is nothing to do.
+    pub push_begins: bool,
     /// `.git`, or a linked worktree's own directory, where git keeps the marker of a merge in progress.
     git_directory: Option<PathBuf>,
     /// What the left side shows for a file in conflict.
@@ -429,6 +431,7 @@ impl Project {
             amend_draft: None,
             activity: None,
             activity_cancel: None,
+            push_begins: false,
             git_directory: None,
             worktree_of: None,
             is_derived: false,

@@ -368,7 +368,7 @@ private struct SyncBar: View {
                     .disabled(project.activity != nil)
             }
             if ahead > 0 {
-                BannerButton(title: L("Push", "推送"), prominent: true) { store.push(in: project) }
+                BannerButton(title: L("Push", "推送"), prominent: true) { store.pushFromPanel(in: project) }
                     .fixedSize()
                     .disabled(project.activity != nil)
             }

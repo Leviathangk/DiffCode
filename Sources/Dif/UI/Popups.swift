@@ -1343,8 +1343,10 @@ struct SettingsView: View {
                     .frame(width: UI.s(240), alignment: .trailing)
                 }
                 Text(settings.confirmCommitPush
-                     ? L("After the commit, the commits to push are listed for a last look", "提交后先列出要推送的提交，确认后再推送")
-                     : L("Pushes to the upstream right after the commit; a new branch still asks", "提交后直接推送到上游分支；新分支仍会先问你"))
+                     ? L("The commits to push are listed first, also for the Push button above the changes",
+                         "先列出要推送的提交，确认后再推送；变更列表上方的「推送」按钮也一样")
+                     : L("Pushes at once, as does the Push button above the changes; a new branch still asks",
+                         "直接推送到上游分支，变更列表上方的「推送」按钮也一样；新分支仍会先问你"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)

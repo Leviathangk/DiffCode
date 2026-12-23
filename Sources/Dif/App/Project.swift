@@ -227,6 +227,8 @@ final class Project: Identifiable {
     /// A network operation, which can be stopped; a checkout runs to its end.
     var activityCancellable = false
     @ObservationIgnored var activityTask: Task<Void, Never>?
+    /// A push without its dialog is being looked into, up to `activity`: pressed again, there is nothing to do.
+    @ObservationIgnored var pushBegins = false
     /// `.git`, or a linked worktree's own directory, where git keeps the marker of a merge in progress.
     @ObservationIgnored private(set) var gitDirectory: URL?
     /// What the left side shows for a file in conflict.

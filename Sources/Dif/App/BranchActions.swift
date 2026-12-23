@@ -409,16 +409,28 @@ extension AppStore {
         ask(request)
     }
 
+    /// The Push button over the Changes list and the Log: with the dialog, or at once, as the setting for Commit and Push
+    /// says (#163). Everywhere else a push asks, and can go to another branch.
+    func pushFromPanel(in project: Project) {
+        push(in: project, asking: settings.confirmCommitPush)
+    }
+
     /// ⇧⌘K: lists the commits a push would send, and pushes them on ↩.
-    /// - Parameter asking: false for Commit and Push with its dialog switched off (#62): the push goes at once. A branch
-    ///   with no upstream yet, or one that has to pull first, is always asked about.
+    /// - Parameter asking: false for Commit and Push, or the panel's button, with the dialog switched off (#62): the push
+    ///   goes at once. A branch with no upstream yet, or one that has to pull first, is always asked about.
     func push(in project: Project? = nil, asking: Bool = true) {
         guard let project = project ?? currentProject else { return }
         guard let branch = project.status.branch else {
             showToast(L("No branch is checked out (detached HEAD) · nothing to push", "当前不在任何分支上（游离 HEAD）· 无法推送"))
             return
         }
+        if !asking {
+            // Pressed twice: with no dialog in between, the first is on its way.
+            guard !project.pushBegins else { return }
+            project.pushBegins = true
+        }
         Task { @MainActor [weak self] in
+            defer { if !asking { project.pushBegins = false } }
             let remotes = await Git.remotes(in: project.url)
             let upstream = project.status.upstream
             // With no upstream yet: the only remote, or "origin" among several.
