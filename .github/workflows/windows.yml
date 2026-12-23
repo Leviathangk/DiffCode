@@ -68,7 +68,7 @@ jobs:
 
       - name: Test
         working-directory: windows
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Build
         working-directory: windows

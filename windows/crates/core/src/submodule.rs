@@ -681,7 +681,8 @@ mod tests {
                     git(&tool, &["rev-parse", "HEAD"])
                 })
                 .collect();
-            git(&f.library, &["submodule", "--quiet", "add", tool.to_str().unwrap(), "tool"]);
+            // Beside where the library comes from: a full path here starts with `\\?\` on Windows, a computer's name to git.
+            git(&f.library, &["submodule", "--quiet", "add", "../tool", "tool"]);
             let inside = f.library.join("tool");
             for hash in &tools {
                 git(&inside, &["checkout", "-q", "--detach", hash]);
