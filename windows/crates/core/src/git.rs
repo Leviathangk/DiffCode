@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::remote::{self, RepoOperation};
 use crate::text_codec;
@@ -1716,6 +1717,46 @@ pub fn blob(rev: &str, path: &str, dir: &Path) -> Option<Vec<u8>> {
     run(dir, ["cat-file".to_string(), "blob".to_string(), format!("{rev}:{path}")]).ok()
 }
 
+/// How long to wait before each further try at something that may be held for a moment, by what writes or scans it.
+pub(crate) const RETRY_PAUSES: [Duration; 3] = [Duration::from_millis(40), Duration::from_millis(120), Duration::from_millis(360)];
+
+/// `blob` for a diff, which must not take a version it could not read for one that is not there: the whole file would
+/// show as new (#172). None when `rev` has no file at `path`; git failing at it is an error, after a few tries, as it does
+/// at times while something else writes to the repository.
+pub fn read_blob(rev: &str, path: &str, dir: &Path) -> Result<Option<Vec<u8>>> {
+    let mut pauses = RETRY_PAUSES.iter();
+    loop {
+        let error = match run(dir, ["cat-file".to_string(), "blob".to_string(), format!("{rev}:{path}")]) {
+            Ok(data) => return Ok(Some(data)),
+            Err(error) => error,
+        };
+        // The other computer (#13) was not reached: its connection has tries of its own.
+        if ssh::is_remote(dir) && matches!(error, Error::Spawn(_)) {
+            return Err(error);
+        }
+        if let Ok(false) = has_file(rev, path, dir) {
+            return Ok(None);
+        }
+        match pauses.next() {
+            Some(pause) => std::thread::sleep(*pause),
+            None => return Err(error),
+        }
+    }
+}
+
+/// Whether `rev` lists a file at `path`: not a folder, nor a submodule.
+fn has_file(rev: &str, path: &str, dir: &Path) -> Result<bool> {
+    let listed = match rev.strip_prefix(':') {
+        // The index, or what a conflict has there: "100644 <hash> <stage>\t<path>".
+        Some(_) => run_string(dir, ["ls-files", "-s", "-z", "--", &format!(":(top,literal){path}")])?,
+        None => run_string(dir, ["ls-tree", "--full-tree", "-z", rev, "--", path])?,
+    };
+    Ok(listed.split('\0').filter_map(|entry| entry.split_once('\t')).any(|(entry, name)| {
+        let in_stage = rev.strip_prefix(':').is_none_or(|stage| entry.ends_with(&format!(" {stage}")));
+        name == path && in_stage && (entry.starts_with("100") || entry.starts_with("120"))
+    }))
+}
+
 /// Every tracked and untracked-but-not-ignored file, relative to the repository root. A file whose deletion is staged is
 /// no longer in the index but is still a change: it is listed too, as one deleted only on disk is.
 pub fn list_files(dir: &Path) -> Vec<String> {
@@ -2396,5 +2437,76 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
         let mut staged = change(ChangeKind::Modified, 'M', ' ');
         staged.stage = Some(Stage::Staged);
         assert_eq!(staged.index_share(), None);
+    }
+
+    /// A version git could not read is not one that is not there (#172). The same cases as in `UnreadFileTests.swift`.
+    #[test]
+    fn a_version_that_cannot_be_read_is_not_a_missing_one() {
+        if !is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+            run_string(&root, identity.iter().chain(args).copied()).map(|text| text.trim().to_string())
+        };
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            std::fs::write(root.join(path), text).unwrap();
+        };
+        let commit = |message: &str| {
+            git(&["add", "-A"]).unwrap();
+            git(&["commit", "-q", "-m", message]).unwrap();
+        };
+        let read = |rev: &str, path: &str| match read_blob(rev, path, &root) {
+            Ok(Some(data)) => String::from_utf8(data).unwrap().trim().to_string(),
+            Ok(None) => "none".to_string(),
+            Err(_) => "unread".to_string(),
+        };
+        git(&["init", "-q", "-b", "main"]).unwrap();
+        write("a.txt", "one\n");
+        write("docs/a[1].txt", "bracket\n");
+        commit("Start");
+        let first = git(&["rev-parse", "HEAD"]).unwrap();
+        // A submodule, which is no file, and a file only the index has.
+        git(&["update-index", "--add", "--cacheinfo", &format!("160000,{first},lib")]).unwrap();
+        git(&["commit", "-q", "-m", "A library"]).unwrap();
+        write("staged.txt", "staged\n");
+        git(&["add", "staged.txt"]).unwrap();
+
+        assert_eq!([read("HEAD", "a.txt"), read("HEAD", "docs/a[1].txt"), read(&first, "a.txt")], ["one", "bracket", "one"]);
+        assert_eq!([read(INDEX_REV, "a.txt"), read(INDEX_REV, "docs/a[1].txt"), read(INDEX_REV, "staged.txt")], ["one", "bracket", "staged"]);
+        for (rev, path) in [("HEAD", "gone.txt"), ("HEAD", "staged.txt"), ("HEAD", "docs"), ("HEAD", "lib"), (&first, "lib"), (EMPTY_TREE, "a.txt")] {
+            assert_eq!(read(rev, path), "none", "{rev}:{path}");
+        }
+        for path in ["gone.txt", "docs", "lib", "docs/a1.txt"] {
+            assert_eq!(read(INDEX_REV, path), "none", "the index: {path}");
+        }
+
+        // The branch, then the index, cannot be read.
+        let (branch, index, away) = (root.join(".git/refs/heads/main"), root.join(".git/index"), root.join(".git/away"));
+        std::fs::rename(&branch, &away).unwrap();
+        assert_eq!([read("HEAD", "a.txt"), read(&first, "a.txt")], ["unread", "one"]);
+        std::fs::rename(&away, &branch).unwrap();
+        std::fs::rename(&index, &away).unwrap();
+        std::fs::write(&index, "no index").unwrap();
+        assert_eq!([read(INDEX_REV, "a.txt"), read("HEAD", "a.txt")], ["unread", "one"]);
+        std::fs::rename(&away, &index).unwrap();
+        assert_eq!(read(INDEX_REV, "a.txt"), "one");
+
+        // A conflict: only what both sides started from has all three versions.
+        commit("A staged file");
+        git(&["checkout", "-q", "-b", "other"]).unwrap();
+        write("a.txt", "theirs\n");
+        write("both.txt", "theirs\n");
+        commit("Theirs");
+        git(&["checkout", "-q", "main"]).unwrap();
+        write("a.txt", "ours\n");
+        write("both.txt", "ours\n");
+        commit("Ours");
+        assert!(git(&["merge", "-q", "other"]).is_err(), "it stops at the conflicts");
+        assert_eq!([read(":1", "a.txt"), read(":3", "a.txt")], ["one", "theirs"]);
+        assert_eq!([read(":1", "both.txt"), read(":3", "both.txt"), read(INDEX_REV, "both.txt")], ["none", "theirs", "none"]);
     }
 }

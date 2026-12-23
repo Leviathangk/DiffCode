@@ -40,6 +40,35 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
     (reply.status == 0).then_some(reply.output)
 }
 
+/// `read` for a diff, which must not take a file it could not read for one that is not there (#172): None when it is
+/// missing or a folder, and why it cannot be read otherwise, after a few tries. On Windows a program that writes or scans a
+/// file can keep others out of it for a moment.
+pub fn read_or_explain(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let Some(at) = ssh::location(path) else {
+        let once = || match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => Ok(None),
+            Ok(_) => std::fs::read(path).map(Some),
+            Err(error) => Err(error),
+        };
+        let mut pauses = crate::git::RETRY_PAUSES.iter();
+        loop {
+            match (once(), pauses.next()) {
+                (Ok(data), _) => return Ok(data),
+                (Err(e), _) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
+                (Err(_), Some(pause)) => std::thread::sleep(*pause),
+                (Err(e), None) => return Err(e.to_string()),
+            }
+        }
+    };
+    let p = quote(&at.path);
+    let reply = ssh::run(&at.target, &format!("[ -f {p} ] || exit 3; cat -- {p}"), None).map_err(|e| e.message())?;
+    match reply.status {
+        0 => Ok(Some(reply.output)),
+        3 => Ok(None),
+        _ => Err(reply.error_text().trim().to_string()),
+    }
+}
+
 /// The bytes of a regular file only: not a link, not a folder.
 pub fn read_regular(path: &Path) -> Option<Vec<u8>> {
     let Some(at) = ssh::location(path) else {
@@ -544,6 +573,17 @@ mod tests {
         assert_eq!(read(&crate::diff::join_repo_path(&remote, "d")), None, "a folder is no file");
         assert_eq!(read_regular(&crate::diff::join_repo_path(&remote, "d/link/file.txt")).unwrap(), b"hello");
         assert_eq!(read_regular(&crate::diff::join_repo_path(&remote, "d/link")), None);
+        // For a diff (#172): what is not there is told from what cannot be read (by root, everything can).
+        let text = dir.join("text.txt");
+        let allow = |mode: u32| std::fs::set_permissions(&text, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        for place in [&dir, &remote] {
+            let ask = |path: &str| read_or_explain(&crate::diff::join_repo_path(place, path));
+            assert_eq!(ask("text.txt").unwrap().unwrap(), b"a\nb\nc");
+            assert_eq!([ask("d"), ask("nothing"), ask("text.txt/inside")], [Ok(None), Ok(None), Ok(None)]);
+            allow(0o000);
+            assert!(ask("text.txt").is_err() || read(&text).is_some());
+            allow(0o644);
+        }
 
         let mut entries = list(&crate::diff::join_repo_path(&remote, "d")).unwrap();
         entries.sort_by(|a, b| a.name.cmp(&b.name));

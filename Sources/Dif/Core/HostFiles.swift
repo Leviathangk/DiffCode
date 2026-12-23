@@ -27,6 +27,35 @@ enum HostFiles {
         return reply.output
     }
 
+    /// `read` for a diff, which must not take a file it could not read for one that is not there (#172): nil when it is
+    /// missing or a folder, and an error when it cannot be read, after a few tries.
+    static func readOrExplain(_ url: URL) async throws -> Data? {
+        guard let target = url.sshTarget else {
+            var pauses = Git.retryPauses[...]
+            while true {
+                var info = Darwin.stat()
+                if stat(url.path, &info) == 0 {
+                    if info.st_mode & S_IFMT == S_IFDIR { return nil }
+                } else if errno == ENOENT || errno == ENOTDIR {
+                    return nil
+                }
+                do {
+                    return try Data(contentsOf: url, options: .mappedIfSafe)
+                } catch {
+                    guard let pause = pauses.popFirst() else { throw error }
+                    try await Task.sleep(nanoseconds: pause)
+                }
+            }
+        }
+        let p = SSH.quote(url.remotePath)
+        let reply = try await SSH.run("[ -f \(p) ] || exit 3; cat -- \(p)", on: target)
+        switch reply.status {
+        case 0: return reply.output
+        case 3: return nil
+        default: throw Git.Failure(status: reply.status, message: reply.errorText)
+        }
+    }
+
     /// The bytes of a regular file only: not a link, not a folder.
     static func readRegular(_ url: URL) async -> Data? {
         guard let target = url.sshTarget else {

@@ -334,6 +334,11 @@ impl Viewer {
     /// `open`, scrolled back to `origin`: where a tab's file was when it was left (#120).
     pub fn open_at(&mut self, request: DiffRequest, line: Option<usize>, preserve_scroll: bool, origin: Option<Point>) {
         if Some(&request) == self.request.as_ref() {
+            // It could not be read (#172): asked for again, it is read again.
+            if self.is_unread() {
+                self.load(request, line, preserve_scroll);
+                return;
+            }
             if let Some(line) = line {
                 if self.document().is_some() && !self.is_loading {
                     self.reveal(line);
@@ -385,6 +390,11 @@ impl Viewer {
         }
     }
 
+    /// What was asked for could not be read (#172), and says so in the place of the file.
+    fn is_unread(&self) -> bool {
+        !self.is_loading && self.document().is_some_and(|d| d.is_unread)
+    }
+
     pub fn base_stamp(&self) -> Option<&str> {
         self.base_stamp.as_deref()
     }
@@ -410,6 +420,9 @@ impl Viewer {
     /// Ctrl+Z takes back.
     pub fn reload_if_stale(&mut self, base: Option<String>) {
         let Some(request) = self.request.clone() else { return };
+        if self.is_unread() {
+            return self.load(request, None, false);
+        }
         if self.is_loading || matches!(request.source, Source::Commit { .. } | Source::Revision { .. }) {
             return;
         }
@@ -459,7 +472,7 @@ impl Viewer {
                     return;
                 }
                 let Some(shown) = viewer.document().filter(|d| d.is_submodule) else { return };
-                if !fresh.is_submodule || fresh.left.lines() != shown.left.lines() || fresh.right.lines() != shown.right.lines() {
+                if !fresh.is_unread && (!fresh.is_submodule || fresh.left.lines() != shown.left.lines() || fresh.right.lines() != shown.right.lines()) {
                     viewer.reload();
                 }
             },
@@ -525,6 +538,7 @@ impl Viewer {
                 self.events.push(ViewerEvent::Left(leaving, self.canvas.scroll_origin()));
             }
         }
+        let shows_it = !self.is_loading && self.request.as_ref() == Some(&request) && self.document().is_some_and(|d| !d.is_unread);
         self.request = Some(request.clone());
         self.pending_line = line;
         self.load_generation += 1;
@@ -533,14 +547,23 @@ impl Viewer {
         let stamp = self.base_stamp.clone();
         self.jobs.spawn(
             move || {
+                // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
+                let signature = signature(&request, stamp.as_deref());
                 let doc = diff::load(&request);
-                (request, doc)
+                (request, doc, signature, stamp)
             },
-            move |viewer: &mut Viewer, (request, doc): (DiffRequest, DiffDocument)| {
+            move |viewer: &mut Viewer, (request, doc, signature, stamp): (DiffRequest, DiffDocument, String, Option<String>)| {
                 if viewer.load_generation != generation || viewer.request.as_ref() != Some(&request) {
                     return;
                 }
-                viewer.signature = Some(signature(&request, stamp.as_deref()));
+                if doc.is_unread && shows_it {
+                    // What is on screen stays there, and the next look at the file asks again (#172).
+                    viewer.signature = None;
+                    viewer.is_loading = false;
+                    viewer.pending_line = None;
+                    return;
+                }
+                viewer.signature = Some(signature);
                 viewer.loaded_stamp = stamp;
                 viewer.apply(doc, preserve_scroll);
             },
@@ -1959,6 +1982,128 @@ mod tests {
         git("app/lib", &["checkout", "-q", "--detach", &steps[1]]);
         viewer.reload_if_stale(None);
         settle(&mut viewer, 1);
+    }
+
+    /// What cannot be read is not taken for what is not there (#172): without its committed version a changed file showed
+    /// whole, as a new one, until another file had been looked at. The same cases as in the Mac app's `UnreadFileTests`.
+    #[test]
+    fn a_file_that_could_not_be_read_is_read_again() {
+        if !crate::core::git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+            let output = crate::core::git::cmd(&root, identity.iter().chain(args).copied()).run().unwrap();
+            String::from_utf8_lossy(&output).trim().to_string()
+        };
+        let notes = root.join("notes.txt");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(&notes, "one\ntwo\nthree\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "Start"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        std::fs::write(&notes, "one\ntwo, changed\nthree\n").unwrap();
+        let request = |source: Source| DiffRequest {
+            root: root.clone(),
+            path: "notes.txt".to_string(),
+            old_path: None,
+            kind: Some(ChangeKind::Modified),
+            source,
+            ignore_whitespace: false,
+            index_version: None,
+        };
+        let local = || request(Source::Worktree { base: "HEAD".to_string() });
+        let settled = |viewer: &mut Viewer| {
+            for _ in 0..2000 {
+                viewer.tick();
+                if !viewer.is_loading {
+                    let doc = viewer.document().expect("a document");
+                    return match &doc.content {
+                        Content::Text => format!("{} lines, -{} +{}", doc.right.lines().len(), doc.deletions(), doc.additions()),
+                        _ => "not read".to_string(),
+                    };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("still loading");
+        };
+
+        // The branch cannot be read for a moment, as when something writes it.
+        let (branch, away) = (root.join(".git/refs/heads/main"), root.join(".git/away"));
+        let mut viewer = Viewer::default();
+        std::fs::rename(&branch, &away).unwrap();
+        viewer.open(local(), None, false);
+        assert_eq!(settled(&mut viewer), "not read");
+        viewer.reload_if_stale(None);
+        assert_eq!(settled(&mut viewer), "not read");
+        std::fs::rename(&away, &branch).unwrap();
+        viewer.reload_if_stale(None);
+        assert_eq!(settled(&mut viewer), "3 lines, -1 +1");
+
+        // Already on screen, it stays there until it can be read again.
+        std::fs::rename(&branch, &away).unwrap();
+        std::fs::write(&notes, "one\ntwo, changed\nthree\nfour\n").unwrap();
+        viewer.reload_if_stale(None);
+        assert_eq!(settled(&mut viewer), "3 lines, -1 +1");
+        std::fs::rename(&away, &branch).unwrap();
+        viewer.reload_if_stale(None);
+        assert_eq!(settled(&mut viewer), "4 lines, -1 +2");
+
+        // A commit's change is asked for again too, though a commit never changes.
+        git(&["commit", "-q", "-a", "-m", "More"]);
+        let second = git(&["rev-parse", "HEAD"]);
+        let version = git(&["rev-parse", &format!("{first}:notes.txt")]);
+        let object = root.join(".git/objects").join(&version[..2]).join(&version[2..]);
+        let commit = || request(Source::Commit { hash: second.clone(), parent: Some(first.clone()) });
+        std::fs::rename(&object, &away).unwrap();
+        viewer.open(commit(), None, false);
+        assert_eq!(settled(&mut viewer), "not read");
+        std::fs::rename(&away, &object).unwrap();
+        viewer.open(commit(), None, false);
+        assert_eq!(settled(&mut viewer), "4 lines, -1 +2");
+
+        // What the commit really does not have is new, whatever the list said.
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        viewer.open(DiffRequest { path: "new.txt".to_string(), ..local() }, None, false);
+        assert_eq!(settled(&mut viewer), "1 lines, -0 +1");
+    }
+
+    /// A file written again while its diff was being made, by a tool that empties it first, say: what was read is old by
+    /// the time it shows, so the next look reads it again (#172).
+    #[test]
+    fn a_file_written_while_it_is_read_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        let mut viewer = Viewer::default();
+        let request = DiffRequest {
+            root: root.clone(),
+            path: "notes.txt".to_string(),
+            old_path: None,
+            kind: None,
+            source: Source::File,
+            ignore_whitespace: false,
+            index_version: None,
+        };
+        viewer.open(request, None, false);
+        // Long enough for the empty file to be read, not yet shown.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::fs::write(root.join("notes.txt"), "one\ntwo\n").unwrap();
+        let settle = |viewer: &mut Viewer| {
+            for _ in 0..2000 {
+                viewer.tick();
+                if !viewer.is_loading {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(&mut viewer);
+        viewer.reload_if_stale(None);
+        settle(&mut viewer);
+        assert_eq!(viewer.document().unwrap().right.lines(), ["one", "two"]);
     }
 
     /// Conflict markers in a file that git takes for resolved, because it was `git add`ed with them (D#156): until the

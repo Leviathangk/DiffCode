@@ -204,6 +204,8 @@ final class ViewerModel: CodeCanvasDelegate {
     /// was scrolled to when it was left (a tab coming back).
     func open(_ request: DiffRequest, line: Int? = nil, preserveScroll: Bool = false, origin: CGPoint? = nil) {
         if request == self.request {
+            // It could not be read (#172): asked for again, it is read again.
+            if isUnread { return load(request, line: line, preserveScroll: preserveScroll) }
             if let line, document != nil, !isLoading { reveal(line: line) } else if line != nil { pendingLine = line }
             return
         }
@@ -234,6 +236,9 @@ final class ViewerModel: CodeCanvasDelegate {
         isStandalone = true
     }
 
+    /// What was asked for could not be read (#172), and says so in the place of the file.
+    private var isUnread: Bool { !isLoading && document?.isUnread == true }
+
     func reload() {
         guard let request else { return }
         load(request, line: nil, preserveScroll: true)
@@ -246,6 +251,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// that ⌘Z takes back.
     func reloadIfStale(base: String?) {
         guard let request, !isLoading else { return }
+        if isUnread { return load(request, line: nil, preserveScroll: false) }
         if case .commit = request.source { return }
         if case .revision = request.source { return }
         if document?.isSubmodule == true { return reloadSubmodule(request) }
@@ -273,7 +279,7 @@ final class ViewerModel: CodeCanvasDelegate {
     private func reloadSubmodule(_ request: DiffRequest) {
         Task { @MainActor [weak self] in
             let fresh = await DiffLoader.load(request)
-            guard let self, self.request == request, !self.isLoading, let shown = self.document, shown.isSubmodule,
+            guard let self, self.request == request, !self.isLoading, let shown = self.document, shown.isSubmodule, !fresh.isUnread,
                   !fresh.isSubmodule || fresh.left.lines != shown.left.lines || fresh.right.lines != shown.right.lines else { return }
             self.reload()
         }
@@ -345,15 +351,25 @@ final class ViewerModel: CodeCanvasDelegate {
         if let leaving = self.request, leaving != request, document != nil, !isLoading, let container {
             onLeave?(leaving, container.scrollOrigin)
         }
+        let showsIt = !isLoading && self.request == request && document?.isUnread == false
         self.request = request
         pendingLine = line
         loadTask?.cancel()
         isLoading = true
         let stamp = baseStamp
+        // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
+        let signature = Self.signature(for: request, base: stamp)
         loadTask = Task { @MainActor [weak self] in
             let doc = await DiffLoader.load(request)
             guard let self, !Task.isCancelled, self.request == request else { return }
-            self.signature = Self.signature(for: request, base: stamp)
+            if doc.isUnread, showsIt {
+                // What is on screen stays there, and the next look at the file asks again (#172).
+                self.signature = nil
+                self.isLoading = false
+                self.pendingLine = nil
+                return
+            }
+            self.signature = signature
             self.loadedStamp = stamp
             self.apply(doc, preserveScroll: preserveScroll)
         }

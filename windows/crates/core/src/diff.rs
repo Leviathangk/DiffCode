@@ -288,6 +288,8 @@ pub struct DiffDocument {
     pub editing: Option<EditInfo>,
     /// No file, but the commit a submodule is at (`submodule`): nothing to edit, roll back line by line or annotate.
     pub is_submodule: bool,
+    /// Git or the disk failed at it, so there is only a message: worth asking for again (#172).
+    pub is_unread: bool,
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     pub left_file: SideFile,
     pub right_file: SideFile,
@@ -312,6 +314,7 @@ impl DiffDocument {
             load_milliseconds: 0.0,
             editing: None,
             is_submodule: false,
+            is_unread: false,
             left_file: SideFile::default(),
             right_file: SideFile::default(),
             unified_cache: std::cell::OnceCell::new(),
@@ -1097,9 +1100,31 @@ pub fn load(request: &DiffRequest) -> DiffDocument {
     doc
 }
 
-/// A file of the working tree, on this computer or another (#13).
-fn read_worktree(path: &Path) -> Option<Vec<u8>> {
-    crate::host::read(path)
+/// What a side has; None when it has no file.
+type SideData = Option<Vec<u8>>;
+/// The same, or why it could not be read.
+type ReadResult<T> = std::result::Result<T, String>;
+
+fn read_version(rev: &str, path: &str, root: &Path) -> ReadResult<SideData> {
+    git::read_blob(rev, path, root).map_err(|e| e.message())
+}
+
+/// Reads both sides at once. A side that could not be read never counts as one without a file (#172).
+fn read_sides(old: impl FnOnce() -> ReadResult<SideData> + Send, new: impl FnOnce() -> ReadResult<SideData>) -> ReadResult<(SideData, SideData)> {
+    let (old, new) = std::thread::scope(|s| {
+        let old = s.spawn(old);
+        let new = new();
+        (old.join().unwrap_or_else(|_| Err(String::new())), new)
+    });
+    Ok((old?, new?))
+}
+
+/// In place of a diff one side of which could not be read, for `why`.
+fn unread(why: &str) -> DiffDocument {
+    let detail = format!("{}\n{why}", l("DiffCode tries again by itself.", "稍后会自动重试。"));
+    let mut doc = DiffDocument::message(l("Could not read the file", "读取文件失败"), detail.trim_end());
+    doc.is_unread = true;
+    doc
 }
 
 fn is_image(path: &str) -> bool {
@@ -1110,19 +1135,23 @@ fn build(request: &DiffRequest) -> DiffDocument {
     let root = &request.root;
     let language = syntax::detect(&request.path);
 
-    let old_data: Option<Vec<u8>>;
-    let new_data: Option<Vec<u8>>;
+    let old_data: SideData;
+    let new_data: SideData;
     let left_title: String;
     let right_title: String;
 
     match &request.source {
         Source::File => {
             let full = request.full_path();
-            let Some(data) = read_worktree(&full) else {
-                if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
-                    return submodule_alone(&commit, request, String::new());
+            let data = match crate::host::read_or_explain(&full) {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
+                        return submodule_alone(&commit, request, String::new());
+                    }
+                    return DiffDocument::message(l("File not found", "文件不存在"), request.path.clone());
                 }
-                return DiffDocument::message(l("File not found", "文件不存在"), request.path.clone());
+                Err(why) => return unread(&why),
             };
             if is_image(&request.path) {
                 return DiffDocument::new(TextBuffer::default(), TextBuffer::default(), Vec::new(), &syntax::PLAIN)
@@ -1145,14 +1174,18 @@ fn build(request: &DiffRequest) -> DiffDocument {
         }
         Source::Revision { hash } => {
             let short: String = hash.chars().take(7).collect();
-            let Some(data) = git::blob(hash, &request.path, root) else {
-                if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
-                    return submodule_alone(&commit, request, short);
+            let data = match read_version(hash, &request.path, root) {
+                Ok(Some(data)) => data,
+                Ok(None) => {
+                    if let Some(commit) = submodule::sides(request).and_then(|sides| sides.1) {
+                        return submodule_alone(&commit, request, short);
+                    }
+                    return DiffDocument::message(
+                        l("Not in this commit", "这次提交里没有这个文件"),
+                        format!("{} @ {short}", request.path),
+                    );
                 }
-                return DiffDocument::message(
-                    l("Not in this commit", "这次提交里没有这个文件"),
-                    format!("{} @ {short}", request.path),
-                );
+                Err(why) => return unread(&why),
             };
             if is_image(&request.path) {
                 return DiffDocument::new(TextBuffer::default(), TextBuffer::default(), Vec::new(), &syntax::PLAIN)
@@ -1177,11 +1210,13 @@ fn build(request: &DiffRequest) -> DiffDocument {
             let has_old = !matches!(request.kind, Some(ChangeKind::Added) | Some(ChangeKind::Untracked));
             let has_new = request.kind != Some(ChangeKind::Deleted);
             let old_path = request.old_path.as_deref().unwrap_or(&request.path);
-            (old_data, new_data) = std::thread::scope(|s| {
-                let old = s.spawn(|| if has_old { git::blob(base, old_path, root) } else { None });
-                let new = if has_new { read_worktree(&request.full_path()) } else { None };
-                (old.join().unwrap_or(None), new)
-            });
+            (old_data, new_data) = match read_sides(
+                || if has_old { read_version(base, old_path, root) } else { Ok(None) },
+                || if has_new { crate::host::read_or_explain(&request.full_path()) } else { Ok(None) },
+            ) {
+                Ok(sides) => sides,
+                Err(why) => return unread(&why),
+            };
             // A commit compared with is named by its short hash, as in a commit's own diff.
             left_title = if base == EMPTY_TREE {
                 l("Empty", "空")
@@ -1206,11 +1241,13 @@ fn build(request: &DiffRequest) -> DiffDocument {
             let has_old = request.kind != Some(ChangeKind::Added) && base != EMPTY_TREE;
             let has_new = request.kind != Some(ChangeKind::Deleted);
             let old_path = request.old_path.as_deref().unwrap_or(&request.path);
-            (old_data, new_data) = std::thread::scope(|s| {
-                let old = s.spawn(|| if has_old { git::blob(base, old_path, root) } else { None });
-                let new = if has_new { git::blob(INDEX_REV, &request.path, root) } else { None };
-                (old.join().unwrap_or(None), new)
-            });
+            (old_data, new_data) = match read_sides(
+                || if has_old { read_version(base, old_path, root) } else { Ok(None) },
+                || if has_new { read_version(INDEX_REV, &request.path, root) } else { Ok(None) },
+            ) {
+                Ok(sides) => sides,
+                Err(why) => return unread(&why),
+            };
             left_title = if base == EMPTY_TREE { l("Empty", "空") } else { base.clone() };
             right_title = l("Staged", "暂存区");
         }
@@ -1218,14 +1255,16 @@ fn build(request: &DiffRequest) -> DiffDocument {
             let has_old = request.kind != Some(ChangeKind::Added) && parent.is_some();
             let has_new = request.kind != Some(ChangeKind::Deleted);
             let old_path = request.old_path.as_deref().unwrap_or(&request.path);
-            (old_data, new_data) = std::thread::scope(|s| {
-                let old = s.spawn(|| match (has_old, parent) {
-                    (true, Some(p)) => git::blob(p, old_path, root),
-                    _ => None,
-                });
-                let new = if has_new { git::blob(hash, &request.path, root) } else { None };
-                (old.join().unwrap_or(None), new)
-            });
+            (old_data, new_data) = match read_sides(
+                || match (has_old, parent) {
+                    (true, Some(p)) => read_version(p, old_path, root),
+                    _ => Ok(None),
+                },
+                || if has_new { read_version(hash, &request.path, root) } else { Ok(None) },
+            ) {
+                Ok(sides) => sides,
+                Err(why) => return unread(&why),
+            };
             left_title = parent.as_ref().map(|p| p.chars().take(7).collect()).unwrap_or_else(|| l("Empty", "空"));
             right_title = hash.chars().take(7).collect();
         }
@@ -1322,7 +1361,9 @@ fn build(request: &DiffRequest) -> DiffDocument {
     } else if let Some(computed) = raw_hunks {
         computed
     } else {
-        return finish(DiffDocument::message(l("Could not compute diff", "无法计算差异"), request.path.clone()));
+        let mut doc = DiffDocument::message(l("Could not compute diff", "无法计算差异"), request.path.clone());
+        doc.is_unread = true;
+        return finish(doc);
     };
     add_inline_highlights(&mut hunks, left.lines(), right.lines(), request.ignore_whitespace);
 

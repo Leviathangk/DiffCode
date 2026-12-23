@@ -1995,6 +1995,17 @@ pub(crate) mod tests {
         assert!(error.detail.contains("Permission denied"));
         REFUSE.store(false, Ordering::SeqCst);
         assert_eq!(run(&target, "true", None).unwrap_err().kind, Kind::Authentication);
+        // A file changed there does not show as a new one because its commit cannot be asked for (#172).
+        let doc = crate::diff::load(&crate::diff::DiffRequest {
+            root: Location { target: target.clone(), path: "/work/lantern".to_string() }.to_path(),
+            path: "notes.txt".to_string(),
+            old_path: None,
+            kind: Some(crate::git::ChangeKind::Modified),
+            source: crate::diff::Source::Worktree { base: "HEAD".to_string() },
+            ignore_whitespace: false,
+            index_version: None,
+        });
+        assert!(doc.is_unread && matches!(&doc.content, crate::diff::Content::Message { detail, .. } if detail.contains("Permission denied")));
         retry(&target);
         assert_eq!(run(&target, "echo ok", None).unwrap().output_text(), "ok\n");
     }

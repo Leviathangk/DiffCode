@@ -1070,6 +1070,40 @@ extension Git {
         try? await run(["cat-file", "blob", "\(rev):\(path)"], in: dir)
     }
 
+    /// How long to wait before each further try at something that may be held for a moment, by what writes or scans it.
+    static let retryPauses: [UInt64] = [40_000_000, 120_000_000, 360_000_000]
+
+    /// `blob` for a diff, which must not take a version it could not read for one that is not there: the whole file would
+    /// show as new (#172). Nil when `rev` has no file at `path`; git failing at it is an error, after a few tries, as it does
+    /// at times while something else writes to the repository.
+    static func readBlob(rev: String, path: String, in dir: URL) async throws -> Data? {
+        var pauses = retryPauses[...]
+        while true {
+            do {
+                return try await run(["cat-file", "blob", "\(rev):\(path)"], in: dir)
+            } catch {
+                // The other computer (#13) was not reached: its connection has tries of its own.
+                if error is CancellationError || error is SSHError { throw error }
+                if let there = try? await hasFile(rev: rev, path: path, in: dir), !there { return nil }
+                guard let pause = pauses.popFirst() else { throw error }
+                try await Task.sleep(nanoseconds: pause)
+            }
+        }
+    }
+
+    /// Whether `rev` lists a file at `path`: not a folder, nor a submodule.
+    private static func hasFile(rev: String, path: String, in dir: URL) async throws -> Bool {
+        // The index, or what a conflict has there: "100644 <hash> <stage>\t<path>".
+        let stage = rev.hasPrefix(":") ? " " + rev.dropFirst() : ""
+        let listed = try await runString(stage.isEmpty ? ["ls-tree", "--full-tree", "-z", rev, "--", path]
+                                                       : ["ls-files", "-s", "-z", "--", ":(top,literal)\(path)"], in: dir)
+        return listed.split(separator: "\0").contains { line in
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            guard parts.count == 2, parts[1] == path, parts[0].hasSuffix(stage) else { return false }
+            return parts[0].hasPrefix("100") || parts[0].hasPrefix("120")
+        }
+    }
+
     /// Every tracked and untracked-but-not-ignored file, relative to the repository root. A file whose deletion is
     /// staged is no longer in the index but is still a change: it is listed too, as one deleted only on disk is.
     static func listFiles(in dir: URL) async -> [String] {

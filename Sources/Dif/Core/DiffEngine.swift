@@ -171,6 +171,8 @@ final class DiffDocument {
     var editing: EditInfo?
     /// No file, but the commit a submodule is at (`Submodule`): nothing to edit, roll back line by line or annotate.
     var isSubmodule = false
+    /// Git or the disk failed at it, so there is only a message: worth asking for again (#172).
+    var isUnread = false
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     var leftFile = SideFile(), rightFile = SideFile()
 
@@ -738,8 +740,12 @@ enum DiffLoader {
         return doc
     }
 
-    private static func readWorktree(_ root: URL, _ path: String) async -> Data? {
-        await HostFiles.read(root.appendingPathComponent(path))
+    /// In place of a diff one side of which could not be read: never shown as if that side had no file (#172).
+    private static func unread(_ error: Error) -> DiffDocument {
+        let detail = L("DiffCode tries again by itself.", "稍后会自动重试。") + "\n" + error.localizedDescription
+        let doc = DiffDocument.message(L("Could not read the file", "读取文件失败"), detail: detail)
+        doc.isUnread = true
+        return doc
     }
 
     /// A file in a folder being compared (#146); of a link, where it leads, as git keeps one.
@@ -760,7 +766,7 @@ enum DiffLoader {
 
         switch request.source {
         case .file:
-            newData = await readWorktree(root, request.path)
+            do { newData = try await HostFiles.readOrExplain(root.appendingPathComponent(request.path)) } catch { return unread(error) }
             guard let data = newData else {
                 if let commit = await Submodule.sides(request)?.new { return await submodule(commit, request) }
                 return .message(L("File not found", "文件不存在"), detail: request.path)
@@ -781,7 +787,8 @@ enum DiffLoader {
             return doc
 
         case .revision(let hash):
-            guard let data = await Git.blob(rev: hash, path: request.path, in: root) else {
+            do { newData = try await Git.readBlob(rev: hash, path: request.path, in: root) } catch { return unread(error) }
+            guard let data = newData else {
                 if let commit = await Submodule.sides(request)?.new { return await submodule(commit, request, title: String(hash.prefix(7))) }
                 return .message(L("Not in this commit", "这次提交里没有这个文件"), detail: "\(request.path) @ \(hash.prefix(7))")
             }
@@ -802,9 +809,9 @@ enum DiffLoader {
         case .worktree(let base):
             let hasOld = request.kind != .added && request.kind != .untracked
             let hasNew = request.kind != .deleted
-            async let old: Data? = hasOld ? Git.blob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
-            if hasNew { newData = await readWorktree(root, request.path) }
-            oldData = await old
+            async let old: Data? = hasOld ? Git.readBlob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
+            async let new: Data? = hasNew ? HostFiles.readOrExplain(root.appendingPathComponent(request.path)) : nil
+            do { (oldData, newData) = try await (old, new) } catch { return unread(error) }
             // A commit compared with is named by its short hash, as in a commit's own diff.
             switch base {
             case Git.emptyTree: leftTitle = L("Empty", "空")
@@ -818,20 +825,18 @@ enum DiffLoader {
         case .staged(let base):
             let hasOld = request.kind != .added && base != Git.emptyTree
             let hasNew = request.kind != .deleted
-            async let old: Data? = hasOld ? Git.blob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
-            async let new: Data? = hasNew ? Git.blob(rev: Git.indexRev, path: request.path, in: root) : nil
-            oldData = await old
-            newData = await new
+            async let old: Data? = hasOld ? Git.readBlob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
+            async let new: Data? = hasNew ? Git.readBlob(rev: Git.indexRev, path: request.path, in: root) : nil
+            do { (oldData, newData) = try await (old, new) } catch { return unread(error) }
             leftTitle = base == Git.emptyTree ? L("Empty", "空") : base
             rightTitle = L("Staged", "暂存区")
 
         case .commit(let hash, let parent):
             let hasOld = request.kind != .added && parent != nil
             let hasNew = request.kind != .deleted
-            async let old: Data? = hasOld ? Git.blob(rev: parent ?? "", path: request.oldPath ?? request.path, in: root) : nil
-            async let new: Data? = hasNew ? Git.blob(rev: hash, path: request.path, in: root) : nil
-            oldData = await old
-            newData = await new
+            async let old: Data? = hasOld ? Git.readBlob(rev: parent ?? "", path: request.oldPath ?? request.path, in: root) : nil
+            async let new: Data? = hasNew ? Git.readBlob(rev: hash, path: request.path, in: root) : nil
+            do { (oldData, newData) = try await (old, new) } catch { return unread(error) }
             leftTitle = parent.map { String($0.prefix(7)) } ?? L("Empty", "空")
             rightTitle = String(hash.prefix(7))
 
@@ -899,7 +904,9 @@ enum DiffLoader {
         } else if let computed = await rawHunks {
             hunks = computed
         } else {
-            return finish(.message(L("Could not compute diff", "无法计算差异"), detail: request.path))
+            let doc = DiffDocument.message(L("Could not compute diff", "无法计算差异"), detail: request.path)
+            doc.isUnread = true
+            return finish(doc)
         }
         addInlineHighlights(&hunks, left: left.lines, right: right.lines, ignoreWhitespace: request.ignoreWhitespace)
 
