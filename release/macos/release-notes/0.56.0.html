@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.56.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.56.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>变更列表上方的「推送」按钮可以点一下就推。</b>在 设置 › Git 与工具 ›「提交并推送」里选「直接推送」后，点这个按钮会直接推到当前跟踪的远程分支，不再弹窗，提交历史上方的同一个按钮也一样。默认仍会先列出要推送的提交。右键项目的「推送…」始终先弹窗，可以换一个远程分支。</li>
+</ul>
+
+<h3>改进</h3>
+<ul>
+  <li><b>切换项目后，Git 树里的分支马上就能看到。</b>来回切换项目时，分支列表先显示上次的内容，同时在后台更新；以前会先清空，等全部重新读完才显示。最近打开过的 10 个项目都会记住。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>The Push button above the changes can push at once.</b> Choose <code>Push at once</code> in Settings › Git &amp; Tools › Commit and Push, and a click sends the commits to the branch you follow, with no dialog in between; the same button above the Log does so too. By default the commits are still listed first. <code>Push…</code> in a project's right-click menu always asks, and can go to another branch.</li>
+</ul>
+
+<h3>Improved</h3>
+<ul>
+  <li><b>The Git graph shows a project's branches as soon as it opens.</b> Going from project to project and back, the list is there as it was and is brought up to date in the background; before, it was empty until everything had been read again. DiffCode remembers the last 10 projects you opened it for.</li>
+</ul>
+</body>
+</html>
