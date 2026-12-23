@@ -4,6 +4,21 @@ import Observation
 /// What the list column shows. The file tree lives in the sidebar and is always there.
 enum ProjectTab: String { case changes, log }
 
+/// What changes when a linked work tree is added to a repository or goes from it.
+enum WorktreesStamp: Equatable {
+    /// When the folder git keeps them in last changed; nil without one.
+    case folder(Date?)
+    /// On another computer (#166), those the look at its status found.
+    case listed(String)
+
+    var isNone: Bool {
+        switch self {
+        case .folder(let changed): changed == nil
+        case .listed(let found): found.isEmpty
+        }
+    }
+}
+
 /// The Log narrowed to one file's commits, or to the commits that changed some of its lines.
 struct HistoryFilter: Equatable {
     /// The file's path in `rev`, or the folder's.
@@ -166,8 +181,8 @@ final class Project: Identifiable {
     var isDerived = false
     /// Folded away in the sidebar (only a derived work tree is): no watching and no status until it is in sight.
     @ObservationIgnored var isDormant = false
-    /// When the folder git keeps its work trees in last changed, as of the last look at them (nil: never looked).
-    @ObservationIgnored var worktreesStamp: Date??
+    /// What git kept of its work trees, as of the last look at them (nil: never looked).
+    @ObservationIgnored var worktreesStamp: WorktreesStamp?
 
     /// The project's own icon (its app's, its site's…), shown in the list in place of the monogram; nil while none
     /// was found. Looked for once the row first shows, and again on Refresh.
@@ -599,7 +614,7 @@ final class Project: Identifiable {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.pollTicks += 1
-                    guard NSApp.isActive || self.pollTicks % Self.remoteBackgroundPollTicks == 0 else { return }
+                    guard NSApp?.isActive ?? true || self.pollTicks % Self.remoteBackgroundPollTicks == 0 else { return }
                     self.scheduleRefresh()
                 }
             }

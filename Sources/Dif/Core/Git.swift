@@ -413,6 +413,15 @@ enum Git {
 
     /// The repository's work trees, the main one first. Empty when git could not say.
     static func worktrees(in dir: URL) async -> [Worktree] {
+        if dir.isSSH {
+            guard let (root, said) = await SSH.worktrees(in: dir) else { return [] }
+            var list = parseWorktrees(said)
+            // A git before 2.7 cannot list them: the one asked is what is known.
+            if list.isEmpty { list = [Worktree(path: root)] }
+            // By the path it was asked by: a link to its folder there names it too, which cannot be looked up from here.
+            for index in list.indices where list[index].path == root { list[index].path = dir.remotePath }
+            return list
+        }
         guard let text = try? await runString(["worktree", "list", "--porcelain"], in: dir) else { return [] }
         return parseWorktrees(text)
     }
@@ -439,10 +448,11 @@ enum Git {
 
     /// Whether two folders are one: git prints a work tree's real path, and a project may have been added by a link to
     /// it.
-    static func sameFolder(_ a: URL, _ b: URL) -> Bool {
-        if a.isSSH || b.isSSH { return a.projectKey == b.projectKey }
-        func real(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
-        return real(a) == real(b)
+    static func sameFolder(_ a: URL, _ b: URL) -> Bool { folderKey(a) == folderKey(b) }
+
+    /// What `sameFolder` compares: the real path of a folder on this Mac, the whole address of one on another computer.
+    static func folderKey(_ url: URL) -> String {
+        url.isSSH ? url.projectKey : url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     static func parseWorktrees(_ text: String) -> [Worktree] {
@@ -661,6 +671,8 @@ struct RepoStatus: Equatable {
     var isSplit = false
     /// A merge, rebase, cherry-pick or revert that stopped for the user.
     var operation: RepoOperation?
+    /// On another computer, the linked work trees git has there (#166), as `Git.state` tells them.
+    var worktrees: String?
 
     var conflictCount: Int { changes.reduce(0) { $0 + ($1.kind == .conflicted ? 1 : 0) } }
 
@@ -673,7 +685,7 @@ extension Git {
         let data = try await run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], in: dir)
         var status = parseStatus(data)
         status.isSplit = staging
-        if let gitDirectory { status.operation = await currentOperation(in: gitDirectory) }
+        if let gitDirectory { (status.operation, status.worktrees) = await state(in: gitDirectory) }
         if !status.changes.isEmpty {
             await applyNumstat(to: &status, in: dir)
             if staging {

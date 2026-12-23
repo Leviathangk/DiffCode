@@ -47,7 +47,7 @@ extension AppStore {
     /// - Parameter retry: does it again with the local changes put aside and back (`--autostash`).
     private func reportStop(of operation: RepoOperation, _ error: Error, in project: Project, retry: (() -> Void)? = nil) async {
         let message = (error as? Git.Failure)?.message ?? ""
-        if let directory = project.gitDirectory, Git.operation(in: directory) != nil {
+        if let directory = project.gitDirectory, await Git.currentOperation(in: directory) != nil {
             let clashes = (try? await Git.runString(["diff", "--name-only", "--diff-filter=U"], in: project.url)) ?? ""
             if !clashes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 // They are resolved in the window, so the Git graph it may have started from gives way (#84).

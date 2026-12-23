@@ -191,4 +191,177 @@ mod tests {
         assert!(worktree_folder_problem("relative/path").is_some());
         assert!(worktree_folder_problem("").is_some());
     }
+
+    /// Repositories "on another computer" (folders here, reached through a local shell in the place of ssh) and an app
+    /// that lists them (#166).
+    #[cfg(unix)]
+    mod there {
+        use super::super::super::settings::Settings;
+        use super::super::super::{App, ProjectId};
+        use crate::core::{git, ssh};
+        use std::path::{Path, PathBuf};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        fn git(dir: &Path, args: &[&str]) {
+            let config = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+            git::cmd(dir, config.iter().copied().chain(args.iter().copied())).run().unwrap();
+        }
+
+        fn there(path: &Path) -> PathBuf {
+            ssh::Location { target: ssh::Target::parse("test@stand-in").unwrap(), path: path.to_string_lossy().into_owned() }.to_path()
+        }
+
+        /// A repository `shop` in `dir`, whose commit has a file, and an app without projects.
+        fn start(dir: &Path) -> (PathBuf, App) {
+            ssh::set_launcher(Some(Arc::new(|target: &ssh::Target| {
+                target.host.contains("stand-in").then(|| (PathBuf::from("/bin/sh"), vec!["-c".to_string(), "exec /bin/sh".to_string()]))
+            })));
+            let shop = dir.join("shop");
+            std::fs::create_dir(&shop).unwrap();
+            git(&shop, &["init", "-q", "-b", "main"]);
+            std::fs::write(shop.join("a.txt"), "one\n").unwrap();
+            git(&shop, &["add", "-A"]);
+            git(&shop, &["commit", "-q", "-m", "Start"]);
+            (shop, App::new(Settings::load(&dir.join("settings.ini"))))
+        }
+
+        fn add(app: &mut App, path: &Path) -> ProjectId {
+            let id = app.install(there(path));
+            app.select(id);
+            id
+        }
+
+        fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+            for _ in 0..2000 {
+                app.tick();
+                app.drain_events();
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let listed: Vec<String> = app.projects.iter().map(|p| format!("{} of {:?} {:?}", p.url.display(), p.worktree_of, p.error_message)).collect();
+            panic!("timed out: {what}; {listed:?}");
+        }
+
+        /// The listed projects: their folder's path below `dir`, and whether git listed them.
+        fn listed(app: &App, dir: &Path) -> Vec<(String, bool)> {
+            let path = |p: &Path| ssh::location(p).unwrap().path.strip_prefix(&format!("{}/", dir.display())).unwrap().to_string();
+            app.projects.iter().map(|p| (path(&p.url), p.is_derived)).collect()
+        }
+
+        #[test]
+        fn work_trees_there_are_listed_as_those_here() {
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path().canonicalize().unwrap();
+            let (shop, mut app) = start(&dir);
+            git(&shop, &["worktree", "add", "-q", "-b", "fix", "../.worktrees/fix/shop"]);
+            let main = add(&mut app, &shop);
+            wait(&mut app, "the one there is", |a| a.projects.len() == 2 && a.projects[1].has_loaded);
+            let fix = app.projects[1].id;
+            assert_eq!(listed(&app, &dir), [("shop".into(), false), (".worktrees/fix/shop".into(), true)]);
+            assert_eq!((app.projects[1].worktree_of, app.projects[1].status.branch.as_deref()), (Some(main), Some("fix")));
+            assert_eq!(app.settings.projects, [there(&shop)], "not one the user added");
+
+            // Its changes count, and it can be selected, as one here.
+            std::fs::write(dir.join(".worktrees/fix/shop/a.txt"), "two\n").unwrap();
+            app.select(fix);
+            wait(&mut app, "its change", |a| a.projects[1].status.changes.len() == 1);
+            assert_eq!(app.projects[0].status.changes.len(), 0);
+
+            // One made there meanwhile comes at the next look, with no Refresh asked for; a folder deleted goes.
+            git(&shop, &["worktree", "add", "-q", "-b", "cart", "../cart"]);
+            app.project_mut(main).unwrap().refresh();
+            wait(&mut app, "the new one", |a| a.projects.len() == 3);
+            assert_eq!(listed(&app, &dir)[2], ("cart".into(), true));
+            std::fs::remove_dir_all(dir.join(".worktrees")).unwrap();
+            app.project_mut(main).unwrap().refresh();
+            wait(&mut app, "the deleted one gone", |a| a.projects.len() == 2);
+            assert_eq!(listed(&app, &dir), [("shop".into(), false), ("cart".into(), true)]);
+            assert_eq!(app.selected, Some(main), "back to its repository");
+
+            // Removed the way git does it, the last one goes too.
+            git(&shop, &["worktree", "remove", "../cart"]);
+            app.project_mut(main).unwrap().refresh();
+            wait(&mut app, "the last one gone", |a| a.projects.len() == 1);
+        }
+
+        /// One the user added stays theirs and goes under its repository, whichever of the two came first.
+        #[test]
+        fn a_work_tree_there_added_by_hand_goes_under_its_repository() {
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path().canonicalize().unwrap();
+            let (shop, mut app) = start(&dir);
+            git(&shop, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
+            let fix = add(&mut app, &dir.join("fix"));
+            wait(&mut app, "the work tree on its own", |a| a.projects[0].worktrees_stamp.is_some() && !a.jobs.busy());
+            assert_eq!((app.projects.len(), app.projects[0].worktree_of), (1, None), "its repository is not listed");
+            let main = add(&mut app, &shop);
+            wait(&mut app, "its repository", |a| a.project(fix).unwrap().worktree_of == Some(main));
+            assert_eq!(listed(&app, &dir), [("fix".into(), false), ("shop".into(), false)]);
+
+            // Made and added between two looks at the repository: asked for itself, it finds its place.
+            git(&shop, &["worktree", "add", "-q", "-b", "cart", "../cart"]);
+            app.project_mut(main).unwrap().stop_watching();
+            let cart = add(&mut app, &dir.join("cart"));
+            wait(&mut app, "the new one", |a| a.project(cart).unwrap().worktree_of == Some(main));
+            assert!(!app.project(cart).unwrap().is_derived);
+
+            // One git listed, then typed as an address: kept in the user's list from then on.
+            git(&shop, &["worktree", "add", "-q", "-b", "search", "../search"]);
+            app.project_mut(main).unwrap().refresh();
+            wait(&mut app, "the one git lists", |a| a.projects.len() == 4);
+            assert!(app.projects[3].is_derived && !app.settings.projects.contains(&there(&dir.join("search"))));
+            app.add_ssh_project(&format!("test@stand-in:{}", dir.join("search").display()));
+            wait(&mut app, "the user's own", |a| !a.projects[3].is_derived);
+            assert_eq!((app.projects.len(), app.selected), (4, Some(app.projects[3].id)));
+            assert!(app.settings.projects.contains(&there(&dir.join("search"))));
+        }
+
+        /// A branch checked out in a work tree there that is not listed (yet): added and shown, as the toast says.
+        #[test]
+        fn a_branch_checked_out_there_opens_its_work_tree() {
+            let folder = tempfile::tempdir().unwrap();
+            let dir = folder.path().canonicalize().unwrap();
+            let (shop, mut app) = start(&dir);
+            let main = add(&mut app, &shop);
+            wait(&mut app, "the repository", |a| a.projects[0].worktrees_stamp.is_some());
+            git(&shop, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
+            app.project_mut(main).unwrap().stop_watching();
+            let branch = crate::core::history::refs(&shop).unwrap().into_iter().find(|r| r.short_name == "fix").unwrap();
+            app.checkout(branch.clone(), main);
+            wait(&mut app, "its work tree", |a| a.projects.len() == 2 && a.projects[1].worktree_of == Some(main));
+            assert_eq!(app.selected, Some(app.projects[1].id));
+            assert_eq!(app.projects[1].url, there(&dir.join("fix")));
+            // Listed: the same one again.
+            app.select(main);
+            app.checkout(branch, main);
+            wait(&mut app, "the same one", |a| a.selected == Some(a.projects[1].id));
+            assert_eq!(app.projects.len(), 2);
+        }
+
+        /// The work tree selected at the last launch is selected again once it is listed, unless something was picked
+        /// in the meantime: another computer takes its time.
+        #[test]
+        fn the_one_selected_last_time_comes_back_unless_another_was_picked() {
+            for picked in [false, true] {
+                let folder = tempfile::tempdir().unwrap();
+                let dir = folder.path().canonicalize().unwrap();
+                let (shop, mut app) = start(&dir);
+                git(&shop, &["worktree", "add", "-q", "-b", "fix", "../fix"]);
+                let main = app.install(there(&shop));
+                app.selected = Some(main);
+                app.awaited_selection = Some(there(&dir.join("fix")));
+                if picked {
+                    app.select(main);
+                } else {
+                    app.project_mut(main).unwrap().refresh();
+                }
+                wait(&mut app, "the work tree", |a| a.projects.len() == 2);
+                let expected = if picked { main } else { app.projects[1].id };
+                assert_eq!(app.selected, Some(expected), "picked: {picked}");
+            }
+        }
+    }
 }

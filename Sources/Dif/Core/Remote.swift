@@ -56,17 +56,41 @@ extension Git {
     /// The markers `operation(in:)` looks for, in its order.
     private static let operationMarkers = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
 
-    /// `operation(in:)` wherever the repository is: on another computer (#13) one command looks for every marker.
-    static func currentOperation(in gitDirectory: URL) async -> RepoOperation? {
-        guard let target = gitDirectory.sshTarget else { return operation(in: gitDirectory) }
-        let script = "cd -- \(SSH.quote(gitDirectory.remotePath)) || exit 3; for n in \(operationMarkers.joined(separator: " ")); do [ -e \"$n\" ] && echo \"$n\"; done; exit 0"
-        guard let reply = try? await SSH.run(script, on: target), reply.status == 0 else { return nil }
-        let found = Set(String(decoding: reply.output, as: UTF8.self).split(separator: "\n").map(String.init))
-        return operation { found.contains($0) }
+    /// Prints the linked work trees whose folders are there, as git keeps them in its directory
+    /// (`worktrees/<name>/gitdir` names the `.git` file of one, from there when it is not a whole path).
+    private static let lookForWorktrees = #"""
+        for n in worktrees/*/gitdir; do
+          [ -f "$n" ] || continue
+          g=
+          IFS= read -r g <"$n"
+          case $g in /*|[A-Za-z]:*) at=$g;; *) at=${n%/gitdir}/$g;; esac
+          [ -e "$at" ] && printf 'worktree %s\n' "$g"
+        done
+        """#
+
+    /// `operation(in:)` wherever the repository is; and, on another computer (#13), the linked work trees git has there
+    /// (#166), as text that changes when one comes, goes or moves. A folder there cannot be watched, and one command
+    /// looks for all of it: a new work tree is noticed at the next look, without a round trip of its own. Nil for the
+    /// second on this Mac, or when it could not be asked.
+    static func state(in gitDirectory: URL) async -> (operation: RepoOperation?, worktrees: String?) {
+        guard let target = gitDirectory.sshTarget else { return (operation(in: gitDirectory), nil) }
+        let script = "cd -- \(SSH.quote(gitDirectory.remotePath)) || exit 3\n"
+            + "for n in \(operationMarkers.joined(separator: " ")); do [ -e \"$n\" ] && echo \"$n\"; done\n" + lookForWorktrees + "\nexit 0"
+        guard let reply = try? await SSH.run(script, on: target), reply.status == 0 else { return (nil, nil) }
+        let found = String(decoding: reply.output, as: UTF8.self).split(separator: "\n").map(String.init)
+        let worktrees = found.filter { $0.hasPrefix("worktree ") }.map { String($0.dropFirst("worktree ".count)) }
+        return (operation { found.contains($0) }, worktrees.joined(separator: "\n"))
     }
 
-    /// What git is in the middle of, from the marker files it keeps in its directory.
+    /// `operation(in:)` wherever the repository is.
+    static func currentOperation(in gitDirectory: URL) async -> RepoOperation? {
+        await state(in: gitDirectory).operation
+    }
+
+    /// What git is in the middle of, from the marker files it keeps in its directory, on this Mac.
     static func operation(in gitDirectory: URL) -> RepoOperation? {
+        // One on another computer is `currentOperation`'s: a path there means nothing here.
+        guard !gitDirectory.isSSH else { return nil }
         let fm = FileManager.default
         return operation { fm.fileExists(atPath: gitDirectory.appendingPathComponent($0).path) }
     }

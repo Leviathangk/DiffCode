@@ -401,6 +401,26 @@ enum SSH {
         return found.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { URL.ssh(target, path: base + "/" + $0) }
     }
 
+    /// The folder of the work tree at `folder` as git there names it, and what `git worktree list --porcelain` says of
+    /// its repository (#166). A work tree whose folder is gone is marked `prunable` here: git before 2.31 does not say
+    /// so, and the disk cannot be looked at from this Mac. Nil when it could not be asked.
+    static func worktrees(in folder: URL) async -> (root: String, list: String)? {
+        guard let target = folder.sshTarget else { return nil }
+        let script = "cd -- \(quote(folder.remotePath)) || exit 1\n" + #"""
+            git rev-parse --show-toplevel || exit 1
+            git worktree list --porcelain | while IFS= read -r l; do
+              printf '%s\n' "$l"
+              case $l in "worktree "*) [ -e "${l#worktree }/.git" ] || echo prunable;; esac
+            done
+            exit 0
+            """#
+        guard let reply = try? await run(script, on: target), reply.status == 0 else { return nil }
+        let said = String(decoding: reply.output, as: UTF8.self)
+        guard let end = said.firstIndex(of: "\n") else { return nil }
+        let root = String(said[..<end])
+        return isAbsolutePath(root) ? (root, String(said[said.index(after: end)...])) : nil
+    }
+
     /// `-F file` when `DIF_SSH_CONFIG` names an ssh configuration to use in place of `~/.ssh/config` (tests against a
     /// server of their own, leaving the user's files alone).
     static var configArguments: [String] {

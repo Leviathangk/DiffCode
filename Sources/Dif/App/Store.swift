@@ -563,8 +563,9 @@ final class AppStore {
                     landed = landed ?? project
                 }
             }
-            // A work tree just added goes under its repository now, not at that one's next look.
-            for project in self.projects where project.worktreeOf == nil { self.syncWorktrees(of: project, force: true) }
+            // A work tree just added goes under its repository now, not at that one's next look. All are on this Mac: no
+            // other computer is asked.
+            for project in self.projects where project.worktreeOf == nil && !project.isRemote { self.syncWorktrees(of: project, force: true) }
             if let file, self.openDropped(file.url, in: file.root) {
                 // The file dropped is on screen, in its repository or on its own.
             } else if let landed {
@@ -921,52 +922,70 @@ final class AppStore {
         }
     }
 
-    /// Looks at the repository's work trees again when the folder git keeps them in has changed (or `force`), and
-    /// lists them under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
+    /// Looks at the repository's work trees again when what git keeps of them has changed (or `force`), and lists them
+    /// under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
     func syncWorktrees(of main: Project, force: Bool = false) {
-        // Linked work trees of a repository on another computer (#13) are not looked for: that would cost a round trip
-        // on every refresh.
-        guard !main.needsAccess, !main.isRemote, main.worktreeOf == nil, let gitDirectory = main.gitDirectory else { return }
-        // Work trees whose folder was deleted without telling git: the folder is the truth.
-        for worktree in projects where worktree.isDerived && worktree.worktreeOf == main.id
-            && !FileManager.default.fileExists(atPath: worktree.url.path) {
-            remove(worktree)
+        guard !main.needsAccess, main.worktreeOf == nil, let gitDirectory = main.gitDirectory else { return }
+        let seen = main.worktreesStamp
+        let stamp: WorktreesStamp
+        if main.isRemote {
+            // On another computer (#166) the look at its status found them, their folders too.
+            guard let found = main.status.worktrees else { return }
+            stamp = .listed(found)
+        } else {
+            // Work trees whose folder was deleted without telling git: the folder is the truth.
+            for worktree in projects where worktree.isDerived && worktree.worktreeOf == main.id
+                && !FileManager.default.fileExists(atPath: worktree.url.path) {
+                remove(worktree)
+            }
+            let folder = gitDirectory.appendingPathComponent("worktrees")
+            stamp = .folder((try? FileManager.default.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date)
         }
-        let folder = gitDirectory.appendingPathComponent("worktrees")
-        let stamp = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.modificationDate] as? Date
-        if !force, let seen = main.worktreesStamp, seen == stamp { return }
-        // Never had any, and has none: nothing to ask git.
-        if stamp == nil, !projects.contains(where: { $0.worktreeOf == main.id }) {
-            main.worktreesStamp = .some(nil)
-            return
-        }
-        main.worktreesStamp = .some(stamp)
+        if !force, seen == stamp { return }
+        main.worktreesStamp = stamp
+        // Never had any, and has none: nothing to ask git. A linked one added there on its own (git keeps it in its
+        // repository's `worktrees`) is asked for once: that repository may be listed.
+        let linked = main.isRemote && seen == nil && gitDirectory.deletingLastPathComponent().lastPathComponent == "worktrees"
+        if stamp.isNone, !linked, !projects.contains(where: { $0.worktreeOf == main.id }) { return }
         Task { @MainActor in
             let list = await Git.worktrees(in: main.url)
-            func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
-            // Only the main work tree lists the others: opened alone, a linked one stays alone.
-            guard self.projects.contains(where: { $0.id == main.id }), let first = list.first,
-                  real(first.path) == real(main.url.path) else { return }
-            let wanted = list.dropFirst().filter { !$0.isBare && !$0.isPrunable && FileManager.default.fileExists(atPath: $0.path) }
-            let wantedPaths = Set(wanted.map { real($0.path) })
-            for worktree in self.projects where worktree.worktreeOf == main.id && !wantedPaths.contains(real(worktree.url.path)) {
+            guard self.projects.contains(where: { $0.id == main.id }) else { return }
+            guard let first = list.first else {
+                // The connection dropped: asked again after the next look.
+                if main.isRemote { main.worktreesStamp = nil }
+                return
+            }
+            func url(_ entry: Git.Worktree) -> URL { main.url.sibling(atPath: entry.path) }
+            // Only the main work tree lists the others: opened alone, a linked one stays alone, or goes under its
+            // repository when that is listed.
+            guard Git.sameFolder(url(first), main.url) else {
+                if main.isRemote, let owner = self.projects.first(where: { $0.worktreeOf == nil && Git.sameFolder($0.url, url(first)) }) {
+                    main.worktreeOf = owner.id
+                }
+                return
+            }
+            let wanted = list.dropFirst()
+                .filter { !$0.isBare && !$0.isPrunable && (main.isRemote || FileManager.default.fileExists(atPath: $0.path)) }.map(url)
+            let wantedKeys = Set(wanted.map(Git.folderKey))
+            for worktree in self.projects where worktree.worktreeOf == main.id && !wantedKeys.contains(Git.folderKey(worktree.url)) {
                 worktree.worktreeOf = nil
                 if worktree.isDerived { self.remove(worktree) }
             }
-            for entry in wanted {
-                if let existing = self.projects.first(where: { real($0.url.path) == real(entry.path) }) {
+            let listed = Dictionary(self.projects.map { (Git.folderKey($0.url), $0) }, uniquingKeysWith: { first, _ in first })
+            for folder in wanted {
+                if let existing = listed[Git.folderKey(folder)] {
                     // One the user added: shown under its repository, and still theirs.
                     if existing.id != main.id { existing.worktreeOf = main.id }
                     continue
                 }
-                guard FolderAccess.shared.covers(entry.path) else { continue }
-                let worktree = Project(url: URL(fileURLWithPath: entry.path))
+                guard main.isRemote || FolderAccess.shared.covers(folder.path) else { continue }
+                let worktree = Project(url: folder)
                 worktree.worktreeOf = main.id
                 worktree.isDerived = true
                 self.install(worktree)
                 // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
                 worktree.refresh()
-                if let awaited = self.awaitedSelection, real(awaited) == real(entry.path) {
+                if let awaited = self.awaitedSelection, Git.sameFolder(URL(projectKey: awaited), folder) {
                     self.awaitedSelection = nil
                     self.select(worktree)
                 }
@@ -1001,6 +1020,8 @@ final class AppStore {
     }
 
     func select(_ project: Project) {
+        // Picked while the work tree selected last time was still to be listed (#166): this one stays.
+        awaitedSelection = nil
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)

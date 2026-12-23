@@ -82,3 +82,31 @@ fn a_repository_there_brings_the_repositories_inside_it() {
         assert_eq!(diffcode_core::git::repository_root(repository).as_ref(), Some(repository));
     }
 }
+
+/// The linked work trees of the repositories in that folder (#166): the look at a repository's status notices as many
+/// as git lists, and each is a work tree there with the branch git says.
+#[test]
+fn linked_work_trees_there_are_noticed_and_listed() {
+    if target().is_none() {
+        return;
+    }
+    let Ok(folder) = std::env::var("DIF_SSH_TEST_WINDOWS_NESTED") else { return };
+    let Some(typed) = ssh::Typed::parse(&folder) else { panic!("not a folder: {folder}") };
+    let at = ssh::Location { target: typed.target.clone(), path: typed.path.clone() };
+    for repository in diffcode_core::git::repositories_for(&at.to_path(), 3) {
+        let directory = diffcode_core::remote::git_directory(&repository).unwrap();
+        let started = std::time::Instant::now();
+        let noticed = diffcode_core::remote::state(&directory).1.unwrap();
+        let (looked, started) = (started.elapsed(), std::time::Instant::now());
+        let list = diffcode_core::git::worktrees(&repository);
+        println!("{}: {} linked, noticed in {looked:?}, listed in {:?}", ssh::display(&repository), list.len() - 1, started.elapsed());
+        assert_eq!(list[0].path, repository);
+        assert_eq!(list.iter().skip(1).filter(|w| !w.is_prunable).count(), noticed.lines().count(), "{noticed}");
+        for worktree in list.iter().filter(|w| !w.is_prunable) {
+            assert_eq!(diffcode_core::git::repository_root(&worktree.path).as_ref(), Some(&worktree.path));
+            let status = diffcode_core::git::status(&worktree.path, None).unwrap();
+            println!("  {} on {:?}, {} changed", ssh::display(&worktree.path), status.branch, status.changes.len());
+            assert_eq!(status.branch.map(|b| format!("refs/heads/{b}")), worktree.branch);
+        }
+    }
+}

@@ -55,21 +55,38 @@ pub fn git_directory(dir: &Path) -> Option<PathBuf> {
 
 const OPERATION_MARKERS: [&str; 5] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
 
-/// What git is in the middle of, from the marker files it keeps in its directory. On another computer (#13) one
-/// command looks for every marker.
+/// What git is in the middle of, from the marker files it keeps in its directory.
 pub fn operation(git_directory: &Path) -> Option<RepoOperation> {
+    state(git_directory).0
+}
+
+/// Prints the linked work trees whose folders are there, as git keeps them in its directory (`worktrees/<name>/gitdir`
+/// names the `.git` file of one, from there when it is not a whole path).
+const LOOK_FOR_WORKTREES: &str = r#"for n in worktrees/*/gitdir; do
+  [ -f "$n" ] || continue
+  g=
+  IFS= read -r g <"$n"
+  case $g in /*|[A-Za-z]:*) at=$g;; *) at=${n%/gitdir}/$g;; esac
+  [ -e "$at" ] && printf 'worktree %s\n' "$g"
+done"#;
+
+/// `operation`; and, on another computer (#13), the linked work trees git has there (#166), as text that changes when
+/// one comes, goes or moves. A folder there cannot be watched, and one command looks for all of it: a new work tree is
+/// noticed at the next look, without a round trip of its own. None for the second here, or when it could not be asked.
+pub fn state(git_directory: &Path) -> (Option<RepoOperation>, Option<String>) {
     let Some(at) = crate::ssh::location(git_directory) else {
-        return operation_from(|name| git_directory.join(name).exists());
+        return (operation_from(|name| git_directory.join(name).exists()), None);
     };
     let script = format!(
-        "cd -- {} || exit 3; for n in {}; do [ -e \"$n\" ] && echo \"$n\"; done; exit 0",
+        "cd -- {} || exit 3\nfor n in {}; do [ -e \"$n\" ] && echo \"$n\"; done\n{LOOK_FOR_WORKTREES}\nexit 0",
         crate::ssh::quote(&at.path),
         OPERATION_MARKERS.join(" ")
     );
-    let reply = crate::ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0)?;
+    let Some(reply) = crate::ssh::run(&at.target, &script, None).ok().filter(|r| r.status == 0) else { return (None, None) };
     let text = reply.output_text();
     let found: Vec<&str> = text.lines().collect();
-    operation_from(|name| found.contains(&name))
+    let worktrees: Vec<&str> = found.iter().filter_map(|line| line.strip_prefix("worktree ")).collect();
+    (operation_from(|name| found.contains(&name)), Some(worktrees.join("\n")))
 }
 
 fn operation_from(exists: impl Fn(&str) -> bool) -> Option<RepoOperation> {

@@ -1202,6 +1202,23 @@ fn repositories_said(at: &Location, said: &str) -> Vec<PathBuf> {
     found.into_iter().map(|folder| at.sibling(&format!("{}/{folder}", at.path.trim_end_matches('/')))).collect()
 }
 
+/// The folder of the work tree at `at` as git there names it, and what `git worktree list --porcelain` says of its
+/// repository (#166). A work tree whose folder is gone is marked `prunable` here: git before 2.31 does not say so, and
+/// the disk cannot be looked at from this computer. None when it could not be asked.
+pub fn worktrees(at: &Location) -> Option<(String, String)> {
+    const LIST: &str = r#"git rev-parse --show-toplevel || exit 1
+git worktree list --porcelain | while IFS= read -r l; do
+  printf '%s\n' "$l"
+  case $l in "worktree "*) [ -e "${l#worktree }/.git" ] || echo prunable;; esac
+done
+exit 0"#;
+    let script = format!("cd -- {} || exit 1\n{LIST}", quote(&at.path));
+    let reply = run(&at.target, &script, None).ok().filter(|r| r.status == 0)?;
+    let text = reply.output_text();
+    let (root, list) = text.split_once('\n')?;
+    is_absolute_there(root).then(|| (root.to_string(), list.to_string()))
+}
+
 /// `git <args>` in `directory` there, with `env` added to git's own. Blocks.
 pub fn git(target: &Target, directory: &str, args: &[String], env: &[(String, String)], input: Option<&[u8]>) -> Result<Reply, Error> {
     let mut line = format!("cd -- {} && ", quote(directory));
@@ -1689,6 +1706,69 @@ pub(crate) mod tests {
         std::fs::write(local.join(".git/MERGE_MSG"), "Merge branch 'x'\n# Conflicts:\n").unwrap();
         assert_eq!(crate::remote::operation(&git_directory), Some(crate::remote::RepoOperation::Merge));
         assert_eq!(crate::remote::prepared_message(&git_directory).as_deref(), Some("Merge branch 'x'"));
+    }
+
+    /// The linked work trees of a repository there (#166): the look at its status says which there are, and git lists
+    /// them as it does here, one whose folder is gone marked by us as well as by git.
+    #[cfg(unix)]
+    #[test]
+    fn linked_work_trees_there_are_noticed_and_listed() {
+        use crate::git::{worktrees, Worktree};
+        stand_in();
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let shop = base.join("shop");
+        std::fs::create_dir(&shop).unwrap();
+        let git = |args: &[&str]| crate::git::cmd(&shop, args.iter().copied()).run().map(|_| ()).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Start"]);
+        let there = |path: &Path| Location { target: Target::parse("test@stand-in-worktrees").unwrap(), path: path.to_string_lossy().into_owned() }.to_path();
+        let git_directory = crate::remote::git_directory(&there(&shop)).unwrap();
+        // What the look says: the `.git` files of those whose folders are there, in the order of their names.
+        let noticed = || {
+            let found = crate::remote::state(&git_directory).1.unwrap();
+            let mut found: Vec<String> = found.lines().map(str::to_string).collect();
+            found.sort();
+            found
+        };
+        assert!(noticed().is_empty());
+        assert_eq!(crate::remote::state(&shop.join(".git")), (None, None), "a folder here is watched instead");
+        assert_eq!(worktrees(&there(&shop)), [Worktree { path: there(&shop), branch: Some("refs/heads/main".into()), ..Default::default() }]);
+
+        let (fix, odd) = (base.join(".worktrees/fix/shop"), base.join("it's (new)/x y"));
+        git(&["worktree", "add", "-q", "-b", "fix", &fix.to_string_lossy()]);
+        git(&["worktree", "add", "-q", "--detach", &odd.to_string_lossy()]);
+        let dot_git = |folder: &Path| folder.join(".git").to_string_lossy().into_owned();
+        assert_eq!(noticed(), [dot_git(&fix), dot_git(&odd)]);
+        // The same list as here, by the addresses there; from a linked one too.
+        let here: Vec<Worktree> = worktrees(&shop).into_iter().map(|w| Worktree { path: there(&w.path), ..w }).collect();
+        assert_eq!(here.iter().map(|w| w.path.clone()).collect::<Vec<_>>(), [there(&shop), there(&fix), there(&odd)]);
+        assert_eq!(worktrees(&there(&shop)), here);
+        assert_eq!(worktrees(&there(&fix)), here);
+        // Asked by a link to its folder, it is still the first; the others by what git says.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&shop, &link).unwrap();
+        assert_eq!(worktrees(&there(&link)).iter().map(|w| w.path.clone()).collect::<Vec<_>>(), [there(&link), there(&fix), there(&odd)]);
+
+        // Newer gits can keep a path from there instead (`worktree.useRelativePaths`).
+        let kept = |folder: &Path| {
+            let said = std::fs::read_to_string(folder.join(".git")).unwrap();
+            PathBuf::from(said.trim().strip_prefix("gitdir: ").unwrap()).join("gitdir")
+        };
+        let relative = "../../../../.worktrees/fix/shop/.git";
+        std::fs::write(kept(&fix), format!("{relative}\n")).unwrap();
+        assert_eq!(noticed(), [relative.to_string(), dot_git(&odd)]);
+        std::fs::write(kept(&fix), format!("{}\n", dot_git(&fix))).unwrap();
+
+        // Its folder deleted, without a word to git.
+        std::fs::remove_dir_all(&fix).unwrap();
+        assert_eq!(noticed(), [dot_git(&odd)]);
+        let gone: Vec<(PathBuf, bool)> = worktrees(&there(&shop)).into_iter().map(|w| (w.path, w.is_prunable)).collect();
+        assert_eq!(gone, [(there(&shop), false), (there(&fix), true), (there(&odd), false)]);
+        // Nowhere to ask: nothing is known, which is not the same as none.
+        assert_eq!(crate::remote::state(&there(&base.join("gone/.git"))), (None, None));
+        assert!(worktrees(&there(&base.join("gone"))).is_empty());
+        assert!(worktrees(&there(&base)).is_empty(), "no repository");
     }
 
     /// A failure there reads as git's own, as for a repository here.

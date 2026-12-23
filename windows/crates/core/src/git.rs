@@ -699,6 +699,20 @@ pub struct Worktree {
 
 /// The repository's work trees, the main one first. Empty when git could not say.
 pub fn worktrees(dir: &Path) -> Vec<Worktree> {
+    if let Some(at) = ssh::location(dir) {
+        let Some((root, said)) = ssh::worktrees(&at) else { return Vec::new() };
+        let root = path_from_git(dir, &root);
+        let mut list = parse_worktrees(&said, |p| path_from_git(dir, p));
+        // A git before 2.7 cannot list them: the one asked is what is known.
+        if list.is_empty() {
+            list.push(Worktree { path: root.clone(), ..Default::default() });
+        }
+        // By the path it was asked by: a link to its folder there names it too, which cannot be looked up from here.
+        for worktree in list.iter_mut().filter(|w| w.path == root) {
+            worktree.path = dir.to_path_buf();
+        }
+        return list;
+    }
     run_string(dir, ["worktree", "list", "--porcelain"]).map(|text| parse_worktrees(&text, |p| path_from_git(dir, p))).unwrap_or_default()
 }
 
@@ -1057,6 +1071,8 @@ pub struct RepoStatus {
     pub is_split: bool,
     /// A merge, rebase, cherry-pick or revert that stopped for the user.
     pub operation: Option<RepoOperation>,
+    /// On another computer, the linked work trees git has there (#166), as `remote::state` tells them.
+    pub worktrees: Option<String>,
 }
 
 impl RepoStatus {
@@ -1083,7 +1099,7 @@ pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> R
     let data = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
     let mut status = parse_status(&data);
     if let Some(gd) = git_directory {
-        status.operation = remote::operation(gd);
+        (status.operation, status.worktrees) = remote::state(gd);
     }
     status.is_split = staging;
     if !status.changes.is_empty() {

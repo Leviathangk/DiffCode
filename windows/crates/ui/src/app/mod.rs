@@ -63,7 +63,7 @@ use change_tree::ChangeRow;
 use dialog::DialogRequest;
 use file_tree::TreeRow;
 use jobs::Jobs;
-use project::{Project, ProjectEvent, ProjectId, ProjectTab};
+use project::{Project, ProjectEvent, ProjectId, ProjectTab, WorktreesStamp};
 use settings::{Appearance, Settings};
 use viewer::{Viewer, ViewerEvent};
 
@@ -1089,8 +1089,14 @@ impl App {
                     }
                     landed = landed.or(Some(id));
                 }
-                // A work tree just added goes under its repository now, not at that one's next look.
-                let mains: Vec<ProjectId> = app.projects.iter().filter(|p| p.worktree_of.is_none()).map(|p| p.id).collect();
+                // A work tree just added goes under its repository now, not at that one's next look. All are on this
+                // computer: no other is asked.
+                let mains: Vec<ProjectId> = app
+                    .projects
+                    .iter()
+                    .filter(|p| p.worktree_of.is_none() && !crate::core::ssh::is_remote(&p.url))
+                    .map(|p| p.id)
+                    .collect();
                 for main in mains {
                     app.sync_worktrees(main, true);
                 }
@@ -1192,6 +1198,7 @@ impl App {
             // On another computer (#13): asked for now, so a login that failed is tried again.
             crate::core::ssh::retry(&at.target);
             p.refresh();
+            self.sync_worktrees(id, true);
             self.look_inside(vec![id]);
             return;
         }
@@ -1286,44 +1293,69 @@ impl App {
         }
     }
 
-    /// Looks at the repository's work trees again when the folder git keeps them in has changed (or `force`), and
-    /// lists them under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
+    /// Looks at the repository's work trees again when what git keeps of them has changed (or `force`), and lists them
+    /// under it: new ones appear, removed ones go. Nothing is created, removed or switched in git.
     pub fn sync_worktrees(&mut self, id: ProjectId, force: bool) {
         let Some(main) = self.project(id) else { return };
-        // A repository on another computer (#13) is listed alone.
-        if main.worktree_of.is_some() || crate::core::ssh::is_remote(&main.url) {
+        if main.worktree_of.is_some() {
             return;
         }
         let Some(git_directory) = main.git_directory().map(Path::to_path_buf) else { return };
         let url = main.url.clone();
-        let seen = main.worktrees_stamp;
-        // Work trees whose folder was deleted without telling git: the folder is the truth.
-        let gone: Vec<ProjectId> =
-            self.projects.iter().filter(|p| p.is_derived && p.worktree_of == Some(id) && !p.url.is_dir()).map(|p| p.id).collect();
-        for worktree in gone {
-            self.remove_project(worktree);
-        }
-        let stamp = std::fs::metadata(git_directory.join("worktrees")).and_then(|m| m.modified()).ok();
-        if !force && seen == Some(stamp) {
+        let seen = main.worktrees_stamp.clone();
+        let remote = crate::core::ssh::is_remote(&url);
+        let stamp = if remote {
+            // On another computer (#166) the look at its status found them, their folders too.
+            let Some(found) = main.status.worktrees.clone() else { return };
+            WorktreesStamp::Listed(found)
+        } else {
+            // Work trees whose folder was deleted without telling git: the folder is the truth.
+            let gone: Vec<ProjectId> =
+                self.projects.iter().filter(|p| p.is_derived && p.worktree_of == Some(id) && !p.url.is_dir()).map(|p| p.id).collect();
+            for worktree in gone {
+                self.remove_project(worktree);
+            }
+            WorktreesStamp::Folder(std::fs::metadata(git_directory.join("worktrees")).and_then(|m| m.modified()).ok())
+        };
+        if !force && seen.as_ref() == Some(&stamp) {
             return;
         }
+        // Never had any, and has none: nothing to ask git. A linked one added there on its own (git keeps it in its
+        // repository's `worktrees`) is asked for once: that repository may be listed.
+        let alone = stamp.is_none() && !self.projects.iter().any(|p| p.worktree_of == Some(id));
+        let linked = remote && seen.is_none() && git_directory.parent().is_some_and(|p| p.ends_with("worktrees"));
         if let Some(p) = self.project_mut(id) {
             p.worktrees_stamp = Some(stamp);
         }
-        // Never had any, and has none: nothing to ask git.
-        if stamp.is_none() && !self.projects.iter().any(|p| p.worktree_of == Some(id)) {
+        if alone && !linked {
             return;
         }
         self.jobs.spawn(
             move || git::worktrees(&url),
             move |app: &mut App, list: Vec<git::Worktree>| {
-                // Only the main work tree lists the others: opened alone, a linked one stays alone.
-                let Some(main) = app.project(id) else { return };
-                if !list.first().is_some_and(|first| same_path(&first.path, &main.url)) {
+                let Some(main) = app.project_mut(id) else { return };
+                let Some(first) = list.first() else {
+                    // The connection dropped: asked again after the next look.
+                    if remote {
+                        main.worktrees_stamp = None;
+                    }
+                    return;
+                };
+                // Only the main work tree lists the others: opened alone, a linked one stays alone, or goes under its
+                // repository when that is listed.
+                if !same_path(&first.path, &main.url) {
+                    let owner = app.projects.iter().find(|p| p.worktree_of.is_none() && same_path(&p.url, &first.path)).map(|p| p.id);
+                    if let Some(p) = app.project_mut(id).filter(|_| remote && owner.is_some()) {
+                        p.worktree_of = owner;
+                    }
                     return;
                 }
-                let wanted: Vec<PathBuf> =
-                    list.iter().skip(1).filter(|w| !w.is_bare && !w.is_prunable && w.path.is_dir()).map(|w| w.path.clone()).collect();
+                let wanted: Vec<PathBuf> = list
+                    .iter()
+                    .skip(1)
+                    .filter(|w| !w.is_bare && !w.is_prunable && (remote || w.path.is_dir()))
+                    .map(|w| w.path.clone())
+                    .collect();
                 let stale: Vec<(ProjectId, bool)> = app
                     .projects
                     .iter()
@@ -1835,6 +1867,8 @@ impl App {
     }
 
     pub fn select(&mut self, id: ProjectId) {
+        // Picked while the work tree selected last time was still to be listed (#166): this one stays.
+        self.awaited_selection = None;
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let Some(index) = self.projects.iter().position(|p| p.id == id) {
             let keys = self.project_keys();

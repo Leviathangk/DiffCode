@@ -209,7 +209,14 @@ impl App {
             self.show_toast(lf!("{branch} is checked out in the work tree {name}: here it is", "{branch} 已在 worktree「{name}」里检出，已切换过去"));
         } else {
             let name = file_name(&path.to_string_lossy()).to_string();
-            self.add_projects(vec![path]);
+            if crate::core::ssh::is_remote(&path) {
+                // `add_projects` looks for folders on this computer. It goes under its repository once it is read.
+                let id = self.install(path);
+                self.select(id);
+                self.look_inside(vec![id]);
+            } else {
+                self.add_projects(vec![path]);
+            }
             self.show_toast(lf!("{branch} is checked out in the work tree {name}: added and opened", "{branch} 已在 worktree「{name}」里检出，已添加并切换过去"));
         }
     }

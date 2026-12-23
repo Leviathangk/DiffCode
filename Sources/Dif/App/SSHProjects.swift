@@ -56,7 +56,10 @@ extension AppStore {
                 }
                 let url = URL.ssh(location.target, path: top)
                 if let existing = self.projects.first(where: { $0.key == url.projectKey }) {
+                    // A work tree git listed (#166), now added by hand: it stays whatever happens to the list.
+                    existing.isDerived = false
                     self.select(existing)
+                    self.persistProjects()
                     self.showToast(L("Already in the list", "已经在列表里了"))
                     // One added before may hold repositories that are not listed yet (#125).
                     self.listAgain(inside: existing.key)
@@ -87,6 +90,7 @@ extension AppStore {
         var listed: [Project] = []
         for root in repositories {
             if let existing = projects.first(where: { $0.key == root.projectKey }) {
+                existing.isDerived = false
                 landed = landed ?? existing
                 listed.append(existing)
                 continue

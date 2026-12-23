@@ -321,7 +321,7 @@ extension AppStore {
                 } else if !autostash, message.contains("would be overwritten by merge") || message.contains("cannot pull with rebase")
                             || message.contains("commit or stash them") || message.contains("commit your changes or stash them") {
                     self.offerAutostashPull(upstream, mode: mode, in: project, error: error, from: source)
-                } else if let directory = project.gitDirectory, Git.operation(in: directory) != nil {
+                } else if let directory = project.gitDirectory, await Git.currentOperation(in: directory) != nil {
                     self.showConflictsNotice(L("The pull stopped at conflicts", "拉取在冲突处停下了"), note: nil)
                 } else {
                     self.showFailure(L("Pull failed", "拉取失败"), error, note: self.remoteNote(error))
@@ -620,7 +620,7 @@ extension AppStore {
             } catch {
                 guard let self else { return }
                 self.afterBranchesChanged(project)
-                if let directory = project.gitDirectory, Git.operation(in: directory) != nil,
+                if let directory = project.gitDirectory, await Git.currentOperation(in: directory) != nil,
                    let clashes = try? await Git.runString(["diff", "--name-only", "--diff-filter=U"], in: project.url),
                    !clashes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.showConflictsNotice(L("Stopped at more conflicts", "又在冲突处停下了"), note: nil)
