@@ -25,6 +25,7 @@ AppName=DiffCode
 AppVersion={#AppVersion}
 AppVerName=DiffCode {#AppVersion}
 AppPublisher=DiffCode
+AppCopyright=Copyright (C) DiffCode. GPL-3.0, https://github.com/ihou/DiffCode
 AppPublisherURL=https://ihou.github.io/DiffCode/
 AppSupportURL=https://github.com/ihou/DiffCode/issues
 AppUpdatesURL=https://github.com/ihou/DiffCode/releases
