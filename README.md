@@ -185,7 +185,7 @@ On a Mac keyboard, `F1`–`F12` need `Fn` unless you turn on *Use F1, F2, etc. k
 
 ## How it stays light
 
-There is no index, no background process and no language server. Git does the heavy lifting (`git diff --no-index --diff-algorithm=histogram`, `git grep`, `git ls-files`). The diff is rasterized once into small tiles that Core Animation moves around while you scroll, so a frame costs a few layer moves rather than a redraw. The terminal reads into one reused buffer and slows down a program that floods it instead of piling output up in memory. Measurements are in the [user guide](docs/GUIDE.zh-CN.md#实测) (Chinese).
+There is no index, no background process and no language server. Git does the heavy lifting (`git diff --no-index --diff-algorithm=patience`, `git grep`, `git ls-files`). The diff is rasterized once into small tiles that Core Animation moves around while you scroll, so a frame costs a few layer moves rather than a redraw. The terminal reads into one reused buffer and slows down a program that floods it instead of piling output up in memory. Measurements are in the [user guide](docs/GUIDE.zh-CN.md#实测) (Chinese).
 
 ## Not planned
 

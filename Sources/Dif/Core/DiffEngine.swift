@@ -1073,8 +1073,11 @@ enum DiffLoader {
         // DiffCode shows these files as text. The user's own gitattributes still apply to them: without `--text` a
         // rule such as `*.a binary` (in common templates) has git call them binary, and a textconv driver would compare
         // something else than what is shown.
+        // Patience goes by the lines both versions have once. Histogram takes a line for rare that is so in the old one
+        // alone, and matched added code with old code it only looks like (#173); git's default matches brackets and blank
+        // lines across paragraphs more often, and `minimal` takes seconds for some large files.
         var args = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0",
-                    "--diff-algorithm=histogram"]
+                    "--diff-algorithm=patience"]
         if ignoreWhitespace { args.append("-w") }
         args += [a.lastPathComponent, b.lastPathComponent]
         guard let output = try? await Git.run(args, in: scratch, okStatuses: [0, 1], environment: environment) else { return nil }

@@ -485,7 +485,7 @@ DiffCode 只用 SwiftTerm 的终端模拟和绘制，shell 进程和伪终端的
 
 这里的「GPU 加速」指 Core Animation 合成预先光栅化的图块，不是自己写的 Metal 字形渲染器——对一个 diff 查看器来说，前者已经让每帧开销远低于刷新间隔，同时保留了系统级的文字渲染质量。
 
-**不常驻。** 没有索引，没有后台进程，没有语言服务。diff 由 `git diff --no-index --diff-algorithm=histogram` 计算，搜索交给 `git grep`，文件列表来自 `git ls-files`。
+**不常驻。** 没有索引，没有后台进程，没有语言服务。diff 由 `git diff --no-index --diff-algorithm=patience` 计算，搜索交给 `git grep`，文件列表来自 `git ls-files`。
 
 **紧凑的堆。** 打包时在 Info.plist 里给 DiffCode 自己设置 `MallocSpaceEfficient=1`（不传给终端里启动的程序），分配稍慢一点，换来更小、更少碎片的堆：启动内存从约 38 MB 降到约 30 MB。
 

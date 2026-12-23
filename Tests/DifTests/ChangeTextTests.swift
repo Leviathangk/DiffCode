@@ -184,7 +184,7 @@ final class ChangeTextTests: XCTestCase {
                 }
             }
         }
-        let u0 = ["-U0", "--diff-algorithm=histogram", "-M"]
+        let u0 = ["-U0", "--diff-algorithm=patience", "-M"]
         try await check(.staged(base: "HEAD"), ["diff", "--cached"] + u0)
         try await check(.worktree(base: "HEAD"), ["diff", "HEAD"] + u0)
         try git("commit", "-qm", "changes")

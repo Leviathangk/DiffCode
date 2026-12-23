@@ -356,7 +356,7 @@ mod tests {
                     index_version: None,
                 };
                 let doc = load(&request);
-                let mut args = [&["-c", "core.quotePath=false"][..], diff, &["-U0", "--diff-algorithm=histogram", "-M", "--"]].concat();
+                let mut args = [&["-c", "core.quotePath=false"][..], diff, &["-U0", "--diff-algorithm=patience", "-M", "--"]].concat();
                 args.extend(old_path.iter().chain([path]));
                 let expected = git_patches(&sh(&root, &args));
                 assert!(!expected.is_empty(), "{path}");

@@ -1620,6 +1620,9 @@ fn compute_hunks_with(
     // DiffCode shows these files as text. The user's own gitattributes still apply to them: without `--text` a rule
     // such as `*.a binary` (in common templates) has git call them binary, and a textconv driver would compare
     // something else than what is shown.
+    // Patience goes by the lines both versions have once. Histogram takes a line for rare that is so in the old one
+    // alone, and matched added code with old code it only looks like (#173); git's default matches brackets and blank
+    // lines across paragraphs more often, and `minimal` takes seconds for some large files.
     let mut args: Vec<String> = [
         "diff",
         "--no-index",
@@ -1628,7 +1631,7 @@ fn compute_hunks_with(
         "--no-textconv",
         "--text",
         "-U0",
-        "--diff-algorithm=histogram",
+        "--diff-algorithm=patience",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -1857,6 +1860,81 @@ mod tests {
         // A textconv driver that turns everything into nothing would make any two files the same.
         let textconv = settings("textconv", "* diff=nothing\n", "[diff \"nothing\"]\n\ttextconv = true\n");
         assert_eq!(compute_hunks_with(Some(old), Some(new), false, Path::new("."), &[("GIT_CONFIG_GLOBAL", &textconv)]), expected);
+    }
+
+    /// Added code often repeats lines that the old version has once, as a check for an error. The old code after it was
+    /// taken for changed into the new one, and shown again below as added (#173). The same cases as in the Mac app's
+    /// `LineMatchingTests`.
+    #[test]
+    fn added_code_is_not_taken_for_the_code_after_it() {
+        if !git::is_available() {
+            return;
+        }
+        let old_loop = "int show(int argc)
+{
+	if (argc == 3)
+	{
+		for (i = 1; i <= COUNT; ++i)
+		{
+			ret = part_get(i, FALSE);
+			if (ret != 0)
+				return ret;
+			if (part.type != 0)
+				print(i, part.start);
+		}
+		return 0;
+	}
+}
+";
+        let checked = "int show(int argc)
+{
+	check = argc == 4;
+	if (check || argc == 3)
+	{
+		if (check)
+		{
+			ret = part_check();
+			if (ret != 0)
+				return ret;
+			print(\"checked\");
+		}
+		for (i = 1; i <= COUNT; ++i)
+		{
+			ret = part_get(i, check);
+			if (ret != 0)
+				return ret;
+			if (part.type == 0)
+				continue;
+			print(i, part.start);
+		}
+		return 0;
+	}
+}
+";
+        let address = "url := address(host)
+if ref != \"\" {
+	url += \"?ref=\" + ref
+}
+return url
+";
+        let parsed = "url, err := address(host)
+if err != nil {
+	return nil, err
+}
+if ref != \"\" {
+	url.Set(\"ref\", ref)
+}
+return url, nil
+";
+        for ignore_whitespace in [false, true] {
+            let changes = |old: &str, new: &str| compute_hunks(Some(old.as_bytes()), Some(new.as_bytes()), ignore_whitespace, Path::new("."));
+            // The added block is one change, before the loop. Without its indentation, the last line of the loop is the same.
+            let end = if ignore_whitespace { Hunk::lines(9, 1, 17, 2) } else { Hunk::lines(9, 2, 17, 3) };
+            let expected = vec![Hunk::lines(2, 1, 2, 2), Hunk::lines(4, 0, 5, 7), Hunk::lines(6, 1, 14, 1), end];
+            assert_eq!(changes(old_loop, checked), Some(expected), "{ignore_whitespace}");
+            let expected = vec![Hunk::lines(0, 1, 0, 4), Hunk::lines(2, 1, 5, 1), Hunk::lines(4, 1, 7, 1)];
+            assert_eq!(changes(address, parsed), Some(expected), "{ignore_whitespace}");
+        }
     }
 
     /// How lines end is not compared, whatever git is set to: a repository's own rules (`.gitattributes`, a
