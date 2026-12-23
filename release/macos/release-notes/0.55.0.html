@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.55.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.55.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>几个项目可以同时用 AI 生成提交说明。</b>在一个项目里点了生成，可以切到别的项目再点，互不影响；写好后提示里会写明是哪个项目的。以前第二个会中断第一个，而且没有提示。</li>
+  <li><b>中文界面里用英文名也能搜到操作。</b>在「查找操作」或「随处搜索」里输入 <code>push</code>、<code>fetch</code>、<code>blame</code> 就能找到对应的操作。名字以输入内容开头的排在最前面。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Commit messages written by AI in several projects at once.</b> Press the AI button in one project, go on to another and press it there too: neither stops the other, and the note that a message is ready names its project. Before, the second one stopped the first without a word.</li>
+  <li><b>Find Action puts the best match first.</b> Names that begin with what you type come before names that only contain it, so <code>push</code> and Enter is Push, no longer Commit and Push. In a Chinese interface, commands are now found by their English names too. Search Everywhere does the same.</li>
+</ul>
+</body>
+</html>
