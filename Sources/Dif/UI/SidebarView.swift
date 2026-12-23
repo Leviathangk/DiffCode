@@ -73,10 +73,10 @@ struct SidebarView: View {
                 }
 
                 if oneTab {
-                    // What is in the tab on screen, then the file tree.
+                    // What is in the tab on screen, then the file tree unless that is a tab of the list (#167).
                     if let key = store.activeTab {
                         GeometryReader { middle in
-                            let project = store.currentProject.flatMap { $0.needsAccess || store.gitMissing ? nil : $0 }
+                            let project = store.currentProject.flatMap { $0.needsAccess || store.gitMissing || store.settings.treeInList ? nil : $0 }
                             let height = Self.tabProjectsHeight(count: store.tabLines(key).count, room: middle.size.height,
                                                                 tree: project != nil)
                             VStack(spacing: 0) {
@@ -94,7 +94,7 @@ struct SidebarView: View {
                     } else {
                         Spacer(minLength: 0)
                     }
-                } else if let project = store.currentProject, !project.needsAccess, !store.gitMissing {
+                } else if let project = store.currentProject, !project.needsAccess, !store.gitMissing, !store.settings.treeInList {
                     GeometryReader { middle in
                         // The projects take the room they need, up to about a third; once the divider has been
                         // dragged, exactly that much, blank space and all. The tree keeps at least its bar.
@@ -436,11 +436,11 @@ struct SidebarView: View {
     }
 
     /// With the projects as tabs (#64): the tab's projects take the room they need, up to about a third of the column,
-    /// and scroll past that; the tree keeps at least its bar.
+    /// and scroll past that; the tree keeps at least its bar. Without the tree they may take it all.
     static func tabProjectsHeight(count: Int, room: CGFloat, tree: Bool) -> CGFloat {
         let step = rowHeight + rowSpacing
         let all = CGFloat(max(count, 1)) * step - rowSpacing + bottomPadding
-        let limit = max(step * 1.5, min(step * 6.5, room * 0.34))
+        let limit = tree ? max(step * 1.5, min(step * 6.5, room * 0.34)) : room - 7
         let height = all <= limit ? all : ((limit / step - 0.5).rounded(.down) + 0.5) * step
         return max(0, min(height, room - 7 - (tree ? treeMinimum : 0)))
     }

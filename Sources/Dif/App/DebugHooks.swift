@@ -1341,6 +1341,9 @@ enum DebugHooks {
             FileHandle.standardError.write(Data("blocks: folded=[\(blocks)] folds=[\(folds)] bars=\(bars) caret=\(canvas?.editSelection.map { "\($0.head.row + 1):\($0.head.column)" } ?? "-")\n".utf8))
         // Git graph
         case "graph": store.toggleGitGraph()
+        case "graphpin": if argument.isEmpty || store.graphVisible != (argument == "on") { store.toggleGraph() } // "graphpin:on|off" (#165)
+        case "graphfold": store.setGraphFolded(argument != "off") // "graphfold:on|off"
+        case "treetab": store.setTreeInList(argument != "off") // "treetab:on|off" (#167)
         case "graphshow": if store.popup != .gitGraph { store.toggleGitGraph() } // opens it unless it is open already
         case "graphmax":
             // "graphmax:on" / "graphmax:off", as the dropdown's Maximize / Restore button; "graphmax" toggles.

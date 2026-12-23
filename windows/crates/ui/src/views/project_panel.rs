@@ -1,10 +1,12 @@
-//! The middle column: a project's local changes (or a comparison, or a stash), or its commit log.
+//! The middle column: a project's local changes (or a comparison, or a stash), its commit log, or with the setting on,
+//! its files (#167).
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use super::commit_panel;
 use super::components::{self, ListView, ViewState};
+use super::file_tree;
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::listing::{FilesByPlace, Listing, ListingKey, ListingPart};
@@ -40,22 +42,23 @@ pub fn project_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &
     tabs(app, ui, id, tabs_rect);
     ui.hline(area.x, area.y, area.w, t.hairline);
     area.take_top(1.0);
-    let Some(p) = app.project(id) else { return };
-    match p.tab {
-        ProjectTab::Changes if p.comparison.is_some() => comparison_list(app, vs, ui, platform, id, area),
-        ProjectTab::Changes => changes_list(app, vs, ui, platform, id, area),
-        ProjectTab::Log => log_panel(app, vs, ui, platform, id, area),
+    let comparing = app.project(id).is_some_and(|p| p.comparison.is_some());
+    match app.tab_on_top(id) {
+        Some(ProjectTab::Changes) if comparing => comparison_list(app, vs, ui, platform, id, area),
+        Some(ProjectTab::Changes) => changes_list(app, vs, ui, platform, id, area),
+        Some(ProjectTab::Log) => log_panel(app, vs, ui, platform, id, area),
+        None => ui.clipped(area, |ui| file_tree::file_tree(app, vs, ui, platform, area)),
     }
 }
 
 // MARK: - Tabs
 
-/// The top row: the two tabs, then the list's own buttons. With little room it sheds the buttons that have a
-/// shortcut elsewhere, least needed first.
+/// The top row: the two tabs, and the files' when they are one (#167), then the list's own buttons. With little room it
+/// sheds the buttons that have a shortcut elsewhere, least needed first.
 fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let t = ui.theme;
+    let tab = app.tab_on_top(id);
     let Some(p) = app.project(id) else { return };
-    let tab = p.tab;
     let comparing = p.comparison.is_some();
     let count = if comparing { p.compare_changes.len() } else { p.changed_files().len() };
     let refreshing = p.is_refreshing;
@@ -70,12 +73,22 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let tabs_stop = if hosts { right - super::layout_switches::width(app, ui, true) - t.s(4.0) } else { rect.right() };
     ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
     let (changes_keys, log_keys) = (app.shortcut_label("view.changes"), app.shortcut_label("view.log"));
-    if tab_button(ui, &mut x, cy, &changes, Some(count), &changes_keys, tab == ProjectTab::Changes) {
+    // Three tabs stand closer, so that the buttons still fit beside them in a list of the usual width.
+    let three = app.settings.tree_in_list;
+    let (pad, gap) = if three { (TIGHT_TAB_PAD, 2.0) } else { (TAB_PAD, 4.0) };
+    if padded_tab_button(ui, &mut x, cy, &changes, Some(count), &changes_keys, tab == Some(ProjectTab::Changes), pad) {
         app.set_tab(ProjectTab::Changes);
     }
-    x += t.s(4.0);
-    if tab_button(ui, &mut x, cy, &log, None, &log_keys, tab == ProjectTab::Log) {
+    x += t.s(gap);
+    if padded_tab_button(ui, &mut x, cy, &log, None, &log_keys, tab == Some(ProjectTab::Log), pad) {
         app.set_tab(ProjectTab::Log);
+    }
+    if three {
+        x += t.s(gap);
+        let keys = app.shortcut_label("view.files");
+        if padded_tab_button(ui, &mut x, cy, &l("Files", "文件"), None, &keys, tab.is_none(), pad) {
+            app.focus_tree();
+        }
     }
     ui.pop_clip();
 
@@ -92,7 +105,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         *right -= t.s(4.0);
         r
     };
-    if all {
+    if all && tab.is_some() {
         let flat = app.settings.flat_list;
         let r = next(&mut right);
         let icon = if flat { Icon::List } else { Icon::TextBulletListTree };
@@ -100,7 +113,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
             app.settings.flat_list = !app.settings.flat_list;
             app.settings.save();
         }
-        if tab == ProjectTab::Changes {
+        if tab == Some(ProjectTab::Changes) {
             let r = next(&mut right);
             if icon_button(ui, Id::new("tab-stashes"), r, Icon::Archive, &l("Stashes…", "Stash 列表…"), true, false).clicked {
                 app.show_stashes();
@@ -116,7 +129,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
             app.refresh_current();
         }
     }
-    if all && tab == ProjectTab::Changes && !comparing {
+    if all && tab == Some(ProjectTab::Changes) && !comparing {
         let r = next(&mut right);
         if icon_button(ui, Id::new("tab-rollback"), r, Icon::ArrowUndo, &l("Rollback… (Ctrl+Alt+Z)", "回滚… (Ctrl+Alt+Z)"), app.can_rollback_selection(id), false).clicked {
             let targets = app.selected_changes(id).into_iter().filter(can_rollback).collect();
@@ -125,24 +138,33 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     }
 }
 
-/// How wide `tab_button` draws a tab.
-pub(super) fn tab_width(ui: &mut Ui, title: &str, count: Option<usize>, selected: bool) -> f32 {
+/// The room beside a tab's title (unscaled), and what it is with three of them.
+const TAB_PAD: f32 = 9.0;
+const TIGHT_TAB_PAD: f32 = 7.0;
+
+/// How wide `padded_tab_button` draws a tab.
+fn tab_width(ui: &mut Ui, title: &str, count: Option<usize>, selected: bool, pad: f32) -> f32 {
     let t = ui.theme;
     let font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
     let count_font = t.font_w(10.5, Weight::Semibold);
     let title_w = ui.text_width(title, font).ceil();
     let count_w = count.filter(|c| *c > 0).map(|c| ui.text_width(&c.to_string(), count_font).ceil() + t.s(5.0)).unwrap_or(0.0);
-    t.s(9.0) * 2.0 + title_w + count_w
+    t.s(pad) * 2.0 + title_w + count_w
 }
 
 pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usize>, shortcut: &str, selected: bool) -> bool {
+    padded_tab_button(ui, x, cy, title, count, shortcut, selected, TAB_PAD)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn padded_tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: Option<usize>, shortcut: &str, selected: bool, pad: f32) -> bool {
     let t = ui.theme;
     let font = t.font_w(12.0, if selected { Weight::Semibold } else { Weight::Medium });
     let count_font = t.font_w(10.5, Weight::Semibold);
     let title_w = ui.text_width(title, font).ceil();
     let count_text = count.filter(|c| *c > 0).map(|c| c.to_string());
     let count_w = count_text.as_ref().map(|c| ui.text_width(c, count_font).ceil() + t.s(5.0)).unwrap_or(0.0);
-    let w = tab_width(ui, title, count, selected);
+    let w = tab_width(ui, title, count, selected, pad);
     let h = t.s(24.0);
     let rect = Rect::new(*x, cy - h / 2.0, w, h);
     let r = ui.interact(Id::new("tab").with(title), rect);
@@ -151,7 +173,7 @@ pub(super) fn tab_button(ui: &mut Ui, x: &mut f32, cy: f32, title: &str, count: 
     } else if r.hovered {
         ui.round(rect, t.s(6.0), t.hover);
     }
-    let tx = rect.x + t.s(9.0);
+    let tx = rect.x + t.s(pad);
     ui.label_with(Rect::new(tx, rect.y, title_w + 1.0, h), title, font, if selected { t.text } else { t.text2 }, Align::Left, Overflow::Clip);
     if let Some(c) = count_text {
         ui.label_with(
@@ -517,13 +539,16 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         commit_panel::commit_panel(app, vs, ui, platform, id, bottom, column_h, None);
     }
     let Some(p) = app.project(id) else { return };
-    if let Some(operation) = p.status.operation {
-        let h = t.s(52.0);
-        let banner = area.take_top(h);
-        operation_banner(app, ui, id, operation, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
-    } else if p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0) {
-        let bar = area.take_top(t.s(42.0));
-        sync_bar(app, ui, id, bar.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
+    let operation = p.status.operation;
+    let has_banner = operation.is_some() || (p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0));
+    let banner_h = t.s(if operation.is_some() { 52.0 } else { 42.0 });
+    // Not over the commit box, in a list too low for more than that.
+    if has_banner && area.h >= banner_h {
+        let banner = area.take_top(banner_h).inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0);
+        match operation {
+            Some(operation) => operation_banner(app, ui, id, operation, banner),
+            None => sync_bar(app, ui, id, banner),
+        }
     }
     let Some(p) = app.project(id) else { return };
     if p.changes().len() > 8 || !p.filter.text.is_empty() {
@@ -1812,6 +1837,8 @@ fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, end: f32, gap: f
         // Not even the first fits whole: it is shortened, when there is room for a few letters.
         let room = end - x - more_width(ui, 1);
         if room >= t.s(30.0) {
+            // Without its remotes it may fit after all, and needs no more than its name.
+            let room = room.min(ui.text_width(&labels[0].name, t.font_w(10.0, Weight::Semibold)).ceil() + t.s(10.0));
             ref_chip(ui, cx, cy, &labels[0], room);
             chips.push((Rect::new(cx, cy - h / 2.0, room, h), vec![labels[0].clone()]));
             cx += room + gap;

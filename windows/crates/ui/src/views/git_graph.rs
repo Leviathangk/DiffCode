@@ -1,13 +1,18 @@
-//! The Git graph dropdown: the repository's branches and tags beside the commit graph of whichever is picked.
-//! It hangs under the branch that opened it, over everything else; a click outside closes it.
+//! The Git graph: the repository's branches and tags beside the commit graph of whichever is picked. It hangs under the
+//! branch that opened it, over everything else, where a click outside closes it; or it is docked over the list and the
+//! viewer, a part of the window like them (#165).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use super::caption;
 use super::components::{self, ListView, ViewState};
+use super::layout_switches;
 use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowClicks};
 use crate::app::change_tree;
 use crate::app::git_graph::{BranchRow, BranchRowKind, SEARCH_LIMIT};
+use crate::app::listing::{Listing, ListingKey, ListingPart};
+use crate::app::project::ProjectId;
 use crate::app::{ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::git::LogAuthor;
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
@@ -17,21 +22,13 @@ use crate::core::util::{branch_exact_text, branch_relative_text, date_time_text,
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
+use crate::layout::Region;
 use crate::app::settings::AuthorAvatars;
 use crate::paint::{CursorIcon, ImageSource, Overflow, Placement, TextStyle, VectorPath, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{layer, Align, Id, Response, Ui};
 use crate::widgets::{icon_button, scroll_area, splitter_clicks};
-
-fn filter_id() -> Id {
-    Id::new("graph-branch-filter")
-}
-
-/// The search box over the commits (#78).
-fn search_id() -> Id {
-    Id::new("graph-search")
-}
 
 /// The branch list's width (unscaled): the least it is dragged to, and what it has until it is.
 pub const LEAST_BRANCHES: f32 = 140.0;
@@ -43,6 +40,8 @@ pub const LEAST_DETAILS: f32 = 220.0;
 pub const USUAL_DETAILS: f32 = 300.0;
 /// What the commits keep beside the details, at the least (unscaled).
 const LEAST_COMMITS: f32 = 400.0;
+/// Without this much for the commits beside its least, the branch list goes (unscaled): a docked graph can be narrow.
+const LEAST_BESIDE_BRANCHES: f32 = 260.0;
 
 /// Where the dropdown sits in `window`: under the branch that opened it (`anchor`), at most 940 × 580 (times
 /// `scale`), and wider by the commit details when they show (`details`, #77); maximized, over the whole window below
@@ -61,24 +60,24 @@ pub fn graph_rect(window: Rect, anchor: Point, maximized: bool, top_bar: f32, sc
     Rect::new(left, top, width, height)
 }
 
-/// The most the branch list may take of a dropdown `panel` wide (both unscaled): what leaves the graph its room.
+/// The most the branch list may take of a graph `panel` wide (both unscaled): what leaves the commits their room.
 pub fn most_branches(panel: f32) -> f32 {
     (panel - 1.0 - LEAST_GRAPH).max(LEAST_BRANCHES)
 }
 
-/// How wide the branch list is in a dropdown `panel` wide (both unscaled): as dragged, or the usual width, within
-/// what the panel allows.
-pub fn branches_width(chosen: Option<f32>, panel: f32) -> f32 {
-    chosen.unwrap_or(USUAL_BRANCHES).clamp(LEAST_BRANCHES, most_branches(panel))
+/// How wide the branch list is in a graph `panel` wide (both unscaled): None when it is hidden (`shown` off) or a docked
+/// graph (#165) is too narrow for it; otherwise as dragged, or the usual width, within what the panel allows.
+pub fn branches_width(shown: bool, chosen: Option<f32>, panel: f32) -> Option<f32> {
+    (shown && panel - 1.0 - LEAST_BRANCHES >= LEAST_BESIDE_BRANCHES).then(|| chosen.unwrap_or(USUAL_BRANCHES).clamp(LEAST_BRANCHES, most_branches(panel)))
 }
 
-/// The most the details may take of a dropdown `panel` wide (both unscaled): what leaves the branches and the commits
+/// The most the details may take of a graph `panel` wide (both unscaled): what leaves the branches and the commits
 /// their least.
 pub fn most_details(panel: f32) -> f32 {
     (panel - 2.0 - LEAST_BRANCHES - LEAST_COMMITS).max(LEAST_DETAILS)
 }
 
-/// How wide the details are in a dropdown `panel` wide (both unscaled): None when they are hidden (`shown` off) or
+/// How wide the details are in a graph `panel` wide (both unscaled): None when they are hidden (`shown` off) or
 /// there is no room for them; otherwise as dragged (`chosen`), or the usual width, within what the panel allows.
 pub fn details_width(shown: bool, chosen: Option<f32>, panel: f32) -> Option<f32> {
     (shown && panel - 2.0 - LEAST_BRANCHES - LEAST_COMMITS >= LEAST_DETAILS).then(|| chosen.unwrap_or(USUAL_DETAILS).clamp(LEAST_DETAILS, most_details(panel)))
@@ -103,9 +102,7 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         ui.block(Id::new("graph-panel"), rect);
 
         // Escape closes from anywhere inside; a filter or the search clears itself first.
-        let clears = (ui.has_focus(filter_id()) && !app.git_graph.branch_filter.text.is_empty())
-            || (ui.has_focus(search_id()) && !app.git_graph.query.text.is_empty());
-        if active && ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !clears {
+        if active && ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !clears_first(app, ui) {
             ui.consume();
             app.dismiss_popup(true);
             return;
@@ -115,67 +112,109 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         let bar_h = t.s(34.0);
         let bar = Rect::new(rect.x, rect.y, rect.w, bar_h);
         let body = Rect::new(rect.x, bar.bottom() + 1.0, rect.w, rect.h - bar_h - 1.0);
-        // The branch list as dragged (widths here are unscaled), the graph beside it, the commit details on the right
-        // (#77) as dragged.
-        let panel = rect.w / t.scale.max(0.5);
-        let details = details_width(app.settings.git_graph_details, app.settings.git_graph_details_width, panel);
-        let rest = panel - details.map_or(0.0, |d| d + 1.0);
-        let chosen = branches_width(app.settings.git_graph_branches_width, rest);
-        let branches = Rect::new(body.x, body.y, t.s(chosen), body.h);
-        let details_rect = details.map(|d| Rect::new(body.right() - t.s(d), body.y, t.s(d), body.h));
-        let graph_right = details_rect.map_or(body.right(), |r| r.x - 1.0);
-        let column = Rect::new(branches.right() + 1.0, body.y, graph_right - branches.right() - 1.0, body.h);
-        branch_list(app, vs, ui, platform, branches);
-        ui.vline(branches.right(), body.y, body.h, t.hairline);
+        parts(app, vs, ui, platform, body);
         if app.popup.is_none() {
             return;
-        }
-        let search_h = t.s(38.0);
-        search_row(app, ui, platform, Rect::new(column.x, column.y, column.w, search_h));
-        commit_graph(app, vs, ui, Rect::new(column.x, column.y + search_h, column.w, column.h - search_h));
-        if app.popup.is_none() {
-            return;
-        }
-        if let (Some(d), Some(dr)) = (details, details_rect) {
-            ui.vline(dr.x - 1.0, body.y, body.h, t.hairline);
-            details_pane(app, vs, ui, dr);
-            if app.popup.is_none() {
-                return;
-            }
-            // The details are on the right, so a drag to the left widens them.
-            let mut w = d;
-            let grip = Rect::new(dr.x - 4.0, body.y, 7.0, body.h);
-            let split = Id::new("split-graph-details");
-            let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_DETAILS, most_details(panel), -1.0 / t.scale.max(0.5));
-            if reset {
-                app.settings.git_graph_details_width = None;
-                app.settings.save();
-            } else if w != d && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
-                app.settings.git_graph_details_width = Some(w);
-            }
-            if ended {
-                app.settings.save();
-            }
-        }
-        // Over both lists' edges, so a drag on the line between them resizes rather than selects. The width is kept;
-        // a double-click puts back the usual one.
-        let mut w = chosen;
-        let grip = Rect::new(branches.right() - 3.0, body.y, 7.0, body.h);
-        let split = Id::new("split-graph-branches");
-        let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_BRANCHES, most_branches(rest), 1.0 / t.scale.max(0.5));
-        if reset {
-            app.settings.git_graph_branches_width = None;
-            app.settings.save();
-        } else if w != chosen && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
-            // Only a drag that moved: a click on the line leaves the width as it was.
-            app.settings.git_graph_branches_width = Some(w);
-        }
-        if ended {
-            app.settings.save();
         }
         ui.hline(rect.x, bar.bottom(), rect.w, t.hairline);
         toolbar(app, ui, bar);
     });
+}
+
+/// The Git graph docked over the list and the viewer (#165): what the dropdown shows, as a part of the window.
+pub fn docked_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
+    let t = ui.theme;
+    ui.fill(rect, t.panel);
+    // Escape lets go of the keyboard; a filter or the search clears itself first.
+    let escape = ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none());
+    if escape && app.keyboard_region() == Some(Region::Graph) && !clears_first(app, ui) {
+        ui.consume();
+        app.leave_graph();
+    }
+    ui.clipped(rect, |ui| {
+        let mut body = rect;
+        let bar = body.take_top(caption::bar_height(ui));
+        if !app.graph_folded() {
+            body.take_top(1.0);
+            parts(app, vs, ui, platform, body);
+            ui.hline(bar.x, bar.bottom(), bar.w, t.hairline);
+        }
+        docked_toolbar(app, ui, bar);
+    });
+}
+
+/// Whether Escape empties the filter or the search the keyboard is in.
+fn clears_first(app: &App, ui: &Ui) -> bool {
+    let g = &app.git_graph;
+    (ui.has_focus(ids::graph_filter()) && !g.branch_filter.text.is_empty()) || (ui.has_focus(ids::graph_search()) && !g.query.text.is_empty())
+}
+
+/// Under the toolbar: the branches as wide as dragged, the commits beside them, and on the right the picked commit's
+/// details (#77), as wide as dragged. (Widths are unscaled.)
+fn parts(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, body: Rect) {
+    let t = ui.theme;
+    // What is picked in the dropdown can close it: the rest of it is not drawn then.
+    let popup = app.popup;
+    let scale = t.scale.max(0.5);
+    let panel = body.w / scale;
+    let details = details_width(app.settings.git_graph_details, app.settings.git_graph_details_width, panel);
+    let rest = panel - details.map_or(0.0, |d| d + 1.0);
+    let branches = branches_width(app.settings.git_graph_branches, app.settings.git_graph_branches_width, rest);
+    let branches_rect = branches.map(|w| Rect::new(body.x, body.y, t.s(w), body.h));
+    let details_rect = details.map(|d| Rect::new(body.right() - t.s(d), body.y, t.s(d), body.h));
+    let left = branches_rect.map_or(body.x, |r| r.right() + 1.0);
+    let column = Rect::new(left, body.y, (details_rect.map_or(body.right(), |r| r.x - 1.0) - left).max(0.0), body.h);
+    if let Some(r) = branches_rect {
+        branch_list(app, vs, ui, platform, r);
+        ui.vline(r.right(), body.y, body.h, t.hairline);
+        if app.popup != popup {
+            return;
+        }
+    }
+    let search_h = t.s(38.0);
+    search_row(app, ui, platform, Rect::new(column.x, column.y, column.w, search_h));
+    commit_graph(app, vs, ui, Rect::new(column.x, column.y + search_h, column.w, (column.h - search_h).max(0.0)), branches.is_some());
+    if app.popup != popup {
+        return;
+    }
+    if let (Some(d), Some(dr)) = (details, details_rect) {
+        ui.vline(dr.x - 1.0, body.y, body.h, t.hairline);
+        details_pane(app, vs, ui, dr);
+        if app.popup != popup {
+            return;
+        }
+        // The details are on the right, so a drag to the left widens them.
+        let mut w = d;
+        let grip = Rect::new(dr.x - 4.0, body.y, 7.0, body.h);
+        let split = Id::new("split-graph-details");
+        let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_DETAILS, most_details(panel), -1.0 / scale);
+        if reset {
+            app.settings.git_graph_details_width = None;
+            app.settings.save();
+        } else if w != d && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
+            app.settings.git_graph_details_width = Some(w);
+        }
+        if ended {
+            app.settings.save();
+        }
+    }
+    // Over both lists' edges, so a drag on the line between them resizes rather than selects. The width is kept; a
+    // double-click puts back the usual one.
+    let (Some(chosen), Some(r)) = (branches, branches_rect) else { return };
+    let mut w = chosen;
+    let grip = Rect::new(r.right() - 3.0, body.y, 7.0, body.h);
+    let split = Id::new("split-graph-branches");
+    let (ended, reset) = splitter_clicks(ui, split, grip, true, &mut w, LEAST_BRANCHES, most_branches(rest), 1.0 / scale);
+    if reset {
+        app.settings.git_graph_branches_width = None;
+        app.settings.save();
+    } else if w != chosen && ui.st.is_active(split) && (ui.mouse().x - ui.press_pos().x).abs() >= 1.0 {
+        // Only a drag that moved: a click on the line leaves the width as it was.
+        app.settings.git_graph_branches_width = Some(w);
+    }
+    if ended {
+        app.settings.save();
+    }
 }
 
 // MARK: - Branches
@@ -185,18 +224,18 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let filter_h = t.s(38.0);
     let field = Rect::new(rect.x + t.s(8.0), rect.y + t.s(8.0), rect.w - t.s(16.0), t.s(24.0));
     // Down from the filter goes into the list.
-    if ui.has_focus(filter_id()) && ui.take_key(Key::Down, crate::input::Modifiers::NONE) {
+    if ui.has_focus(ids::graph_filter()) && ui.take_key(Key::Down, crate::input::Modifiers::NONE) {
         ui.focus(ids::graph_branches());
     }
-    match components::filter_field(ui, platform, filter_id(), field, &mut app.git_graph.branch_filter, &l("Filter branches", "筛选分支")) {
+    match components::filter_field(ui, platform, ids::graph_filter(), field, &mut app.git_graph.branch_filter, &l("Filter branches", "筛选分支")) {
         FieldOutcome::Submit => ui.focus(ids::graph_branches()),
         FieldOutcome::Cancel => app.git_graph.branch_filter.set_text(""),
         _ => {}
     }
 
     let area = Rect::new(rect.x, rect.y + filter_h, rect.w, rect.h - filter_h);
-    let rows = app.git_graph.branch_rows();
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let listing = app.git_graph.branch_listing();
+    let rows = &listing.rows;
     let list_id = ids::graph_branches();
     let focused = ui.has_focus(list_id);
     if components::speed_search(ui, focused, &mut app.git_graph.branch_filter) {
@@ -208,14 +247,15 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let mem = vs.list(Id::new("graph-branches-memory"));
     mem.scroll = app.git_graph.branch_scroll;
     // Ctrl+click picks several branches, which the graph then shows together (#73).
-    let view = ListView::new(list_id, area, t.s(26.0), &row_ids, selected.as_deref()).selectable(&selectable).multi(&picked);
+    let view = ListView::new(list_id, area, t.s(26.0), &listing.ids, selected.as_deref()).selectable(&selectable).multi(&picked);
     // Local branches no remote has yet (#82).
-    let never: Vec<bool> = rows.iter().map(|r| app.is_never_pushed(r)).collect();
-    let favorites: Vec<bool> = rows.iter().map(|r| match &r.kind { BranchRowKind::Ref(reference) => app.git_graph.is_favorite(reference), _ => false }).collect();
-    let show_date = rect.w >= t.s(210.0);
-    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r, never[i], favorites[i], show_date));
+    let never = |i: usize| app.is_never_pushed(&rows[i]);
+    let favorite = |i: usize| matches!(&rows[i].kind, BranchRowKind::Ref(reference) if app.git_graph.is_favorite(reference));
+    // In a narrow list the names come first.
+    let (show_date, show_star) = (rect.w >= t.s(210.0), rect.w >= t.s(170.0));
+    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r, never(i), show_star && favorite(i), show_date));
+    branch_tip(ui, vs, area, rows, &never, &favorite);
     app.git_graph.branch_scroll = vs.list(Id::new("graph-branches-memory")).scroll;
-    branch_tip(ui, vs, area, &rows, &never, &favorites);
 
     if let Some(Some(id)) = &result.select {
         if let Some(row) = rows.iter().find(|r| &r.id == id) {
@@ -223,7 +263,7 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         }
     }
     if let Some(set) = result.multi.clone() {
-        app.pick_branch_rows(set, &rows);
+        app.pick_branch_rows(set, rows);
     }
     if let Some(i) = result.clicked {
         if !rows[i].is_selectable() {
@@ -352,7 +392,7 @@ fn ref_icon(ui: &Ui, r: &GitRef) -> (Icon, Color) {
     (icon, t.text3)
 }
 
-fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], never: &[bool], favorites: &[bool]) {
+fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], never: &dyn Fn(usize) -> bool, favorite: &dyn Fn(usize) -> bool) {
     let Some((i, rect)) = hovered_row(ui, vs, area, Id::new("graph-branches-memory"), rows.len(), ui.theme.s(26.0)) else { return };
     let BranchRowKind::Ref(r) = &rows[i].kind else { return };
     let mut lines = vec![r.short_name.clone()];
@@ -365,11 +405,11 @@ fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], n
             lf!("Updated {exact} ({relative})", "更新于 {exact}（{relative}）")
         });
     }
-    lines.push(if favorites[i] { l("Favorite · Space or right-click to remove", "已收藏 · 按空格或右键取消") } else { l("Space or right-click to add to favorites", "按空格或右键添加到收藏") });
+    lines.push(if favorite(i) { l("Favorite · Space or right-click to remove", "已收藏 · 按空格或右键取消") } else { l("Space or right-click to add to favorites", "按空格或右键添加到收藏") });
     if let Some(up) = &r.upstream {
         lines.push(if r.upstream_gone { lf!("Upstream {up} is gone", "上游 {up} 已不存在") } else { lf!("Tracking {up}", "跟踪 {up}") });
     }
-    if never[i] {
+    if never(i) {
         lines.push(l("Not pushed: on no remote yet", "未推送：还没有推送到任何远程"));
     }
     let id = ids::graph_branches().with(("row", &rows[i].id));
@@ -395,19 +435,33 @@ pub(super) fn hovered_row(ui: &mut Ui, vs: &mut ViewState, area: Rect, memory: I
 
 // MARK: - Search (#78)
 
-/// Over the commits: the search box, the author menu, and the button that shows or hides the commit details (#77).
+/// Over the commits: the search box, the author menu, and at either end the button that shows or hides what is beside
+/// them, the branches (#165) and the commit details (#77).
 fn search_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let t = ui.theme;
-    let b = Rect::new(rect.right() - t.s(8.0) - t.s(26.0), rect.y + t.s(8.0), t.s(26.0), t.s(24.0));
-    let who = Rect::new(b.x - t.s(2.0) - t.s(26.0), b.y, t.s(26.0), t.s(24.0));
-    let field = Rect::new(rect.x + t.s(8.0), rect.y + t.s(8.0), (who.x - t.s(4.0) - rect.x - t.s(8.0)).max(0.0), t.s(24.0));
+    let button = |x: f32| Rect::new(x, rect.y + t.s(8.0), t.s(26.0), t.s(24.0));
+    let list = button(rect.x + t.s(6.0));
+    let b = button(rect.right() - t.s(8.0) - t.s(26.0));
+    let who = button(b.x - t.s(2.0) - t.s(26.0));
+    let field_x = list.right() + t.s(4.0);
+    let field = Rect::new(field_x, rect.y + t.s(8.0), (who.x - t.s(4.0) - field_x).max(0.0), t.s(24.0));
+    let branches = app.settings.git_graph_branches;
+    let tip = if branches { l("Hide branches", "隐藏分支列表") } else { l("Show branches", "显示分支列表") };
+    if icon_button(ui, Id::new("graph-branches"), list, Icon::PanelLeft, &tip, true, branches).clicked {
+        // The keyboard was in the list that goes: over to the commits.
+        if branches && (ui.has_focus(ids::graph_branches()) || ui.has_focus(ids::graph_filter())) {
+            ui.focus(ids::graph());
+        }
+        app.settings.git_graph_branches = !branches;
+        app.settings.save();
+    }
     // Down from the search goes into the commits.
-    if ui.has_focus(search_id()) && ui.take_key(Key::Down, crate::input::Modifiers::NONE) {
+    if ui.has_focus(ids::graph_search()) && ui.take_key(Key::Down, crate::input::Modifiers::NONE) {
         ui.focus(ids::graph());
     }
     let was = app.git_graph.is_filtering();
     let before = app.git_graph.query.text.clone();
-    match components::filter_field_with(ui, platform, search_id(), field, &mut app.git_graph.query, &l("Search message, author or hash", "搜索提交信息、作者或哈希"), Icon::Search) {
+    match components::filter_field_with(ui, platform, ids::graph_search(), field, &mut app.git_graph.query, &l("Search message, author or hash", "搜索提交信息、作者或哈希"), Icon::Search) {
         FieldOutcome::Submit => ui.focus(ids::graph()),
         FieldOutcome::Cancel => app.git_graph.query.set_text(""),
         _ => {}
@@ -479,7 +533,14 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let loaded = g.details.as_ref().filter(|d| d.hash == commit.hash);
     let raw = loaded.map_or_else(|| commit.subject.clone(), |d| d.message.trim_end().to_string());
     let message = crate::commit_emoji::display(&raw);
-    let files = loaded.map(|d| d.files.clone());
+    // The files as they are listed, kept while they are this commit's.
+    let list_id = ids::graph_files();
+    let listing = loaded.zip(g.project).map(|(d, project)| {
+        let part = ListingPart { project, version: d.files.version(), staging: false, title: String::new(), collapsed: HashSet::new() };
+        let key = ListingKey { parts: vec![part], flat: true, filter: String::new(), folded: HashSet::new(), chinese: false };
+        let make = |_: &ListingKey| Listing::new(change_tree::rows(&d.files, true, &HashSet::new(), "", false), Vec::new());
+        (d.files.len(), vs.listing(list_id.with("rows"), key, make))
+    });
 
     // The message, laid out to the pane's width; then who, when, the hash, and what a merge joined.
     let pad = t.s(12.0);
@@ -508,7 +569,7 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let text_rect = Rect::new(rect.x + pad, rect.y + t.s(10.0) - offset, max_w, text_h);
 
     // The message is text to select and copy from: a read-only field, the whole of it at its scrolled place.
-    let field_id = Id::new("graph-details-text");
+    let field_id = ids::graph_message();
     let mut field = std::mem::take(&mut app.git_graph.details_view);
     (field.multiline, field.read_only) = (true, true);
     if field.text != message {
@@ -606,16 +667,14 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let tw = ui.text_width(&title, hf).ceil();
     ui.label_with(Rect::new(header.x, header.y, tw + 1.0, header.h), &title, hf, t.text3, Align::Left, Overflow::Clip);
     let area = Rect::new(rect.x, header.bottom(), rect.w, (rect.bottom() - header.bottom()).max(0.0));
-    let Some(files) = files else {
+    let Some((count, listing)) = listing else {
         components::spinner(ui, area.center(), t.s(6.0), t.text3);
         return;
     };
-    ui.label(Rect::new(header.x + tw + t.s(6.0), header.y, t.s(40.0), header.h), &files.len().to_string(), t.font(10.5), t.text3);
-    let rows = change_tree::rows(&files, true, &Default::default(), "", false);
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let list_id = Id::new("graph-details-files");
+    ui.label(Rect::new(header.x + tw + t.s(6.0), header.y, t.s(40.0), header.h), &count.to_string(), t.font(10.5), t.text3);
+    let (rows, row_ids) = (&listing.rows, &listing.ids);
     let mut clicks = RowClicks::default();
-    let view = ListView::new(list_id, area, t.s(24.0), &row_ids, None);
+    let view = ListView::new(list_id, area, t.s(24.0), row_ids, None);
     let result = components::list(ui, vs.list(list_id.with("memory")), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, true, None, &mut clicks);
     });
@@ -632,12 +691,13 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
 
 // MARK: - Commit graph
 
-fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
+/// `has_branches`: the branch list shows beside them.
+fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect, has_branches: bool) {
     let t = ui.theme;
     let g = &app.git_graph;
     if g.rows.is_empty() {
         if g.is_loading {
-            components::spinner(ui, area.center(), t.s(7.0), t.text3);
+            late_spinner(app, ui, area.center(), t.s(7.0));
         } else if g.is_filtering() && g.error.is_none() {
             let detail = if g.searched_part {
                 lf!(
@@ -669,7 +729,9 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         mem.scroll = app.git_graph.graph_scroll;
     }
     let row_h = t.s(26.0);
-    let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi);
+    // Commits that come on top of the same ones, while the graph is docked, leave those on screen where they are.
+    let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi).steady();
+    let columns = Columns::fitting(area.w / t.scale.max(0.5));
     let rows = &app.git_graph.rows;
     let mut dates = HashMap::new();
     // The labels drawn this frame, where they are and what they stand for (#36).
@@ -679,7 +741,7 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         let commit = &rows[i].commit;
         let date = dates.entry(commit.date).or_insert_with(|| relative_text(commit.date)).clone();
         let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
-        chips.extend(graph_row(ui, &rows[i], lanes, r, &date, unpushed.contains(&commit.hash), avatar));
+        chips.extend(graph_row(ui, &rows[i], lanes, r, &date, unpushed.contains(&commit.hash), avatar, columns));
     });
     let chip_at = |at: Point| chips.iter().find(|(r, _)| r.inset_xy(-2.0, -3.0).contains(at)).map(|(_, labels)| labels.clone());
     let mem = vs.list(memory);
@@ -706,7 +768,7 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
         g.selected_commit_id = sel;
     }
     if result.at_end && g.has_more && !g.is_loading {
-        app.load_git_graph(false);
+        app.load_git_graph(false, 0);
     }
     if let Some(i) = result.double_clicked {
         // On a label, the branch is checked out (or compared, #131); elsewhere the commit shows in the Log.
@@ -737,8 +799,36 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
             }
         } else if (key == Key::Tab || key == Key::Left) && mods.none() {
             ui.consume();
-            ui.focus(ids::graph_branches());
+            if has_branches {
+                ui.focus(ids::graph_branches());
+            }
         }
+    }
+}
+
+/// A spinner for what is usually done before anyone could see it: it comes only once that has taken a while.
+fn late_spinner(app: &App, ui: &mut Ui, center: Point, radius: f32) {
+    const WHILE: Duration = Duration::from_millis(300);
+    let Some(since) = app.git_graph.loading_since else { return };
+    match WHILE.checked_sub(since.elapsed()) {
+        Some(left) => ui.repaint_after(left + Duration::from_millis(1)),
+        None => components::spinner(ui, center, radius, ui.theme.text3),
+    }
+}
+
+/// What a commit's row shows beside its message. A docked graph (#165) can be narrow, and the message comes first: the
+/// hash goes, then the date, then the author. The details have them all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    author: bool,
+    date: bool,
+    hash: bool,
+}
+
+impl Columns {
+    /// In a list `width` wide (unscaled).
+    fn fitting(width: f32) -> Columns {
+        Columns { author: width >= 380.0, date: width >= 460.0, hash: width >= 560.0 }
     }
 }
 
@@ -762,29 +852,45 @@ pub fn log_lanes(needed: usize, width: f32, lane: f32) -> usize {
 
 /// Draws a commit's row. `unpushed`: on no remote yet (#82); `avatar`: the author's picture, or None for the letter,
 /// when Settings shows one. Returns where its labels are.
-fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str, unpushed: bool, avatar: Option<Option<ImageSource>>) -> Vec<(Rect, Vec<RefLabel>)> {
+#[allow(clippy::too_many_arguments)]
+fn graph_row(
+    ui: &mut Ui,
+    row: &GraphRow,
+    lanes: usize,
+    rect: Rect,
+    date: &str,
+    unpushed: bool,
+    avatar: Option<Option<ImageSource>>,
+    columns: Columns,
+) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let commit = &row.commit;
     let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes), rect.h);
     let mut right = rect.right() - t.s(14.0);
 
     // From the right: hash, date, author.
-    let hash = commit.short_hash();
-    let hw = t.s(58.0);
-    ui.label_with(Rect::new(right - hw, rect.y, hw, rect.h), &hash, t.code_font().size(11.0 * t.scale), t.text3, Align::Right, Overflow::Clip);
-    right -= hw + t.s(8.0);
-    let dw = t.s(70.0);
-    ui.label_with(Rect::new(right - dw, rect.y, dw, rect.h), date, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
-    right -= dw + t.s(8.0);
-    let aw = t.s(if avatar.is_some() { 120.0 } else { 104.0 });
-    let mut ax = right - aw;
-    if let Some(picture) = &avatar {
-        let s = t.s(14.0);
-        components::author_avatar(ui, Rect::new(ax, rect.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
-        ax += s + t.s(5.0);
+    if columns.hash {
+        let hash = commit.short_hash();
+        let hw = t.s(58.0);
+        ui.label_with(Rect::new(right - hw, rect.y, hw, rect.h), &hash, t.code_font().size(11.0 * t.scale), t.text3, Align::Right, Overflow::Clip);
+        right -= hw + t.s(8.0);
     }
-    ui.label_with(Rect::new(ax, rect.y, right - ax, rect.h), &commit.author, t.font(11.5), t.text3, Align::Left, Overflow::Ellipsis);
-    right -= aw + t.s(8.0);
+    if columns.date {
+        let dw = t.s(70.0);
+        ui.label_with(Rect::new(right - dw, rect.y, dw, rect.h), date, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+        right -= dw + t.s(8.0);
+    }
+    if columns.author {
+        let aw = t.s(if avatar.is_some() { 120.0 } else { 104.0 });
+        let mut ax = right - aw;
+        if let Some(picture) = &avatar {
+            let s = t.s(14.0);
+            components::author_avatar(ui, Rect::new(ax, rect.center().y - s / 2.0, s, s), &commit.author, picture.as_ref());
+            ax += s + t.s(5.0);
+        }
+        ui.label_with(Rect::new(ax, rect.y, right - ax, rect.h), &commit.author, t.font(11.5), t.text3, Align::Left, Overflow::Ellipsis);
+        right -= aw + t.s(8.0);
+    }
     if unpushed {
         let mark = components::unpushed_mark(ui, Point::new(right, rect.center().y));
         right = mark.x - t.s(8.0);
@@ -855,8 +961,8 @@ pub fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect, backgroun
 
 // MARK: - Footer
 
-/// Along the top (#84), as in other Git apps: Maximize, then Fetch, Pull and Push (or what is running), what the graph
-/// shows, and on the right, while there is room, the keys that work in it.
+/// Along the top (#84), as in other Git apps: Maximize and Pin, then Fetch, Pull and Push (or what is running), what the
+/// graph shows, and on the right, while there is room, the keys that work in it.
 fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     let cy = rect.center().y;
@@ -866,88 +972,30 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     if icon_button(ui, Id::new("graph-maximize"), button, icon, &tip, true, false).clicked {
         app.toggle_git_graph_maximized();
     }
-    let mut x = button.right() + t.s(4.0);
+    let pin = button.offset(s + t.s(2.0), 0.0);
+    if icon_button(ui, Id::new("graph-pin"), pin, Icon::Pin, &l("Pin above Changes and the diff", "固定在「变更」和 diff 上方"), true, false).clicked {
+        app.toggle_graph();
+        return;
+    }
+    let mut x = pin.right() + t.s(4.0);
     ui.vline(x, cy - t.s(8.0), t.s(16.0), t.hairline);
     x += t.s(8.0);
-    let current = app.selected.filter(|id| Some(*id) == app.git_graph.project);
-    if let Some(id) = current {
-        let (activity, cancellable, ahead, behind) = match app.project(id) {
-            Some(p) => (p.activity.clone(), p.activity_cancel.is_some(), p.status.ahead, p.status.behind),
-            None => (None, false, 0, 0),
-        };
-        if let Some(activity) = activity {
-            components::spinner(ui, Point::new(x + t.s(6.0), cy), t.s(5.5), t.text3);
-            x += t.s(16.0);
-            let f = t.font(11.5);
-            let w = ui.text_width(&activity, f).ceil().min(t.s(220.0));
-            ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &activity, f, t.text2, Align::Left, Overflow::Ellipsis);
-            x += w + t.s(6.0);
-            if cancellable && bar_button(ui, Id::new("graph-stop"), &mut x, cy, Icon::Dismiss, &l("Stop", "停止"), &l("Stop it", "停止")) {
-                app.cancel_activity(id);
-            }
-        } else {
-            if bar_button(ui, Id::new("graph-fetch"), &mut x, cy, Icon::ArrowClockwise, &l("Fetch", "获取"), &l("Fetch every remote’s branches", "获取所有远程的分支")) {
-                app.fetch();
-            }
-            // A local branch picked in the list is the one pulled, without a checkout (#84).
-            let target = app.graph_pull_target();
-            let (pull, pull_tip) = match &target {
-                Some(r) => {
-                    let (name, upstream) = (r.short_name.as_str(), r.upstream.as_deref().unwrap_or_default());
-                    let count = r.behind;
-                    let title = if count > 0 { lf!("Pull {name} {count}", "拉取 {name} {count}") } else { lf!("Pull {name}", "拉取 {name}") };
-                    (title, lf!("Bring {name} up to {upstream}, without checking it out", "把 {name} 更新到 {upstream}，不用检出"))
-                }
-                None => (
-                    if behind > 0 { lf!("Pull {behind}", "拉取 {behind}") } else { l("Pull", "拉取") },
-                    l("Update the branch from its upstream", "从上游更新当前分支"),
-                ),
-            };
-            if bar_button(ui, Id::new("graph-pull"), &mut x, cy, Icon::ArrowDown, &pull, &pull_tip) {
-                match target {
-                    Some(r) => app.update_branch(r, id),
-                    None => app.pull(),
-                }
-            }
-            let push = if ahead > 0 { lf!("Push {ahead}", "推送 {ahead}") } else { l("Push", "推送") };
-            if bar_button(ui, Id::new("graph-push"), &mut x, cy, Icon::ArrowUp, &push, &l("Push the branch (Ctrl+Shift+K)", "推送当前分支 (Ctrl+Shift+K)")) {
-                // The push's list of commits comes up over the graph, which stays (#84).
-                app.push();
-                return;
-            }
-        }
-        ui.vline(x, cy - t.s(8.0), t.s(16.0), t.hairline);
-        x += t.s(8.0);
+    if let Some(id) = app.selected.filter(|id| Some(*id) == app.git_graph.project) {
+        remote_buttons(app, ui, id, app.graph_pull_target(), &mut x, cy);
     }
-    let g = &app.git_graph;
-    let scope = g.scope_title();
-    let n = g.rows.len();
-    let summary = if g.is_filtering() {
-        // What the search found (#78): among how many, and whose.
-        let mut parts = vec![scope];
-        if let Some(author) = &g.author {
-            parts.push(author.label().to_string());
-        }
-        parts.push(if g.is_capped { lf!("first {n} matches", "前 {n} 个匹配") } else { lf!("{n} matches", "{n} 个匹配") });
-        if g.searched_part {
-            parts.push(lf!("in the latest {SEARCH_LIMIT} commits", "在最近 {SEARCH_LIMIT} 个提交中"));
-        }
-        parts.join(" · ")
-    } else if g.is_capped {
-        lf!("{scope} · latest {n} commits · older ones in the Log", "{scope} · 最近 {n} 个提交 · 更早的在「历史」里")
-    } else {
-        let count = if g.has_more { format!("{n}+") } else { n.to_string() };
-        lf!("{scope} · {count} commits", "{scope} · {count} 个提交")
-    };
-    let loading = g.is_loading;
+    let summary = summary(app);
+    let loading = app.git_graph.is_loading;
 
     // The keys, right-aligned, only when the summary still fits beside them.
-    let hints = [
+    let hints: Vec<(&str, String)> = [
         ("↑↓", l("Select", "选择")),
         ("Enter", l("Show in Log", "在历史中查看")),
         ("Tab", l("Branches ⇄ commits", "分支 ⇄ 提交")),
         ("Esc", l("Close", "关闭")),
-    ];
+    ]
+    .into_iter()
+    .filter(|(keys, _)| *keys != "Tab" || app.settings.git_graph_branches)
+    .collect();
     let f = t.font(11.0);
     let widths: Vec<(f32, f32)> = hints.iter().map(|(keys, text)| (components::key_caps_width(ui, keys, 10.0), ui.text_width(text, f).ceil())).collect();
     let hints_w: f32 = widths.iter().map(|(c, w)| c + t.s(4.0) + w).sum::<f32>() + t.s(14.0) * (hints.len() as f32 - 1.0);
@@ -966,8 +1014,189 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let w = summary_w.min((summary_right - x).max(0.0));
     ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &summary, f, t.text3, Align::Left, Overflow::Ellipsis);
     if loading && summary_right - (x + w) > t.s(16.0) {
-        components::spinner(ui, Point::new(x + w + t.s(12.0), cy), t.s(5.5), t.text3);
+        late_spinner(app, ui, Point::new(x + w + t.s(12.0), cy), t.s(5.5));
     }
+}
+
+/// Docked (#165), the row is a header of the window like the list's: what folds the graph to it, Fetch, Pull and Push,
+/// what the graph shows, and at the right end the pin that lets go of it. Where it is narrow, only what is about the
+/// graph's place stays.
+fn docked_toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
+    let t = ui.theme;
+    let cy = rect.center().y;
+    // The window's caption buttons, when this header reaches its top right corner; the layout button when it comes here
+    // (#43); and the pin.
+    let caption = if app.is_top_right(Region::Graph) { app.caption_width } else { 0.0 };
+    let mut right = rect.right() - t.s(8.0) - caption;
+    if app.hosts_switches(Region::Graph) {
+        right = layout_switches::button(app, ui, right, cy, true) - t.s(4.0);
+    }
+    let s = t.s(24.0);
+    let pin = Rect::new(right - s, cy - s / 2.0, s, s);
+    if icon_button(ui, Id::new("graph-pin"), pin, Icon::Pin, &l("Unpin: it drops down from a branch again", "取消固定：重新从分支处弹出"), true, true).clicked {
+        app.toggle_graph();
+        return;
+    }
+    let right = pin.x - t.s(4.0);
+
+    let mut x = rect.x + t.s(8.0);
+    if fold_button(app, ui, &mut x, cy) {
+        return;
+    }
+    let Some(id) = app.selected else { return };
+    // Folded, it knows of no branch picked: the one checked out.
+    let folded = app.graph_folded();
+    let target = if folded || app.git_graph.project != Some(id) { None } else { app.graph_pull_target() };
+    x += t.s(4.0);
+    let line = x;
+    x += t.s(8.0);
+    if x + remote_buttons_width(app, ui, id, target.as_ref()) + t.s(60.0) > right {
+        return;
+    }
+    ui.vline(line, cy - t.s(8.0), t.s(16.0), t.hairline);
+    remote_buttons(app, ui, id, target, &mut x, cy);
+    let text = if folded { app.project(id).map(|p| p.branch_label()).unwrap_or_default() } else { summary(app) };
+    let f = t.font(11.0);
+    let w = ui.text_width(&text, f).ceil().min((right - x).max(0.0));
+    ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &text, f, t.text3, Align::Left, Overflow::Ellipsis);
+    if !folded && app.git_graph.is_loading && right - (x + w) > t.s(20.0) {
+        late_spinner(app, ui, Point::new(x + w + t.s(12.0), cy), t.s(5.5));
+    }
+}
+
+/// The docked graph's name with a chevron, which folds it to its toolbar and opens it again. Returns whether it did.
+fn fold_button(app: &mut App, ui: &mut Ui, x: &mut f32, cy: f32) -> bool {
+    let t = ui.theme;
+    let (folded, can_fold) = (app.graph_folded(), app.can_fold_graph());
+    let title = l("Git Graph", "Git 树");
+    let font = t.font_w(12.0, Weight::Semibold);
+    let title_w = ui.text_width(&title, font).ceil();
+    let (pad, icon) = (t.s(7.0), t.s(10.0));
+    let chevron = if can_fold { icon + t.s(5.0) } else { 0.0 };
+    let r = Rect::new(*x, cy - t.s(12.0), pad * 2.0 + chevron + title_w, t.s(24.0));
+    *x = r.right();
+    if can_fold {
+        let hit = ui.interact(Id::new("graph-fold"), r);
+        if hit.hovered {
+            ui.round(r, t.s(6.0), t.hover);
+        }
+        let which = if folded { Icon::ChevronRight } else { Icon::ChevronDown };
+        ui.icon(which, Rect::new(r.x + pad, cy - icon / 2.0, icon, icon), t.text);
+        let tip = if folded { app.tip(l("Expand the Git Graph", "展开 Git 树"), "git.graph") } else { l("Collapse the Git Graph to This Row", "把 Git 树收起成这一行") };
+        ui.tooltip(&hit, &tip);
+        if hit.clicked {
+            app.set_graph_folded(!folded);
+            return true;
+        }
+    }
+    ui.label_with(Rect::new(r.x + pad + chevron, r.y, title_w + 1.0, r.h), &title, font, t.text, Align::Left, Overflow::Clip);
+    false
+}
+
+/// What Fetch, Pull or Push is doing, beside its spinner: the font's size, and the most room it takes (unscaled).
+const ACTIVITY_FONT: f32 = 11.5;
+const MOST_ACTIVITY: f32 = 220.0;
+
+/// How wide `remote_buttons` draws them.
+fn remote_buttons_width(app: &App, ui: &mut Ui, id: ProjectId, target: Option<&GitRef>) -> f32 {
+    let t = ui.theme;
+    if let Some((p, activity)) = app.project(id).and_then(|p| Some((p, p.activity.as_ref()?))) {
+        let w = ui.text_width(activity, t.font(ACTIVITY_FONT)).ceil().min(t.s(MOST_ACTIVITY));
+        let stop = if p.activity_cancel.is_some() { bar_button_width(ui, &l("Stop", "停止")) + t.s(4.0) } else { 0.0 };
+        return t.s(16.0) + w + t.s(6.0) + stop + t.s(8.0);
+    }
+    let titles = [l("Fetch", "获取"), pull_title(app, id, target), push_title(app, id)];
+    titles.iter().map(|title| bar_button_width(ui, title) + t.s(4.0)).sum::<f32>() + t.s(8.0)
+}
+
+fn pull_title(app: &App, id: ProjectId, target: Option<&GitRef>) -> String {
+    let behind = target.map_or_else(|| app.project(id).map_or(0, |p| p.status.behind), |r| r.behind);
+    match target.map(|r| r.short_name.as_str()) {
+        Some(name) if behind > 0 => lf!("Pull {name} {behind}", "拉取 {name} {behind}"),
+        Some(name) => lf!("Pull {name}", "拉取 {name}"),
+        None if behind > 0 => lf!("Pull {behind}", "拉取 {behind}"),
+        None => l("Pull", "拉取"),
+    }
+}
+
+fn push_title(app: &App, id: ProjectId) -> String {
+    match app.project(id).map_or(0, |p| p.status.ahead) {
+        0 => l("Push", "推送"),
+        ahead => lf!("Push {ahead}", "推送 {ahead}"),
+    }
+}
+
+/// Fetch, Pull and Push for the project whose graph this is, from `x` on; while one runs, what it is and a way to stop
+/// it. A local branch picked in the list (`target`) is the one Pull brings up to date, without a checkout (#84).
+fn remote_buttons(app: &mut App, ui: &mut Ui, id: ProjectId, target: Option<GitRef>, x: &mut f32, cy: f32) {
+    let t = ui.theme;
+    let Some(p) = app.project(id) else { return };
+    let (activity, cancellable) = (p.activity.clone(), p.activity_cancel.is_some());
+    if let Some(activity) = activity {
+        components::spinner(ui, Point::new(*x + t.s(6.0), cy), t.s(5.5), t.text3);
+        *x += t.s(16.0);
+        let f = t.font(ACTIVITY_FONT);
+        let w = ui.text_width(&activity, f).ceil().min(t.s(MOST_ACTIVITY));
+        ui.label_with(Rect::new(*x, cy - t.s(12.0), w + 1.0, t.s(24.0)), &activity, f, t.text2, Align::Left, Overflow::Ellipsis);
+        *x += w + t.s(6.0);
+        if cancellable && bar_button(ui, Id::new("graph-stop"), x, cy, Icon::Dismiss, &l("Stop", "停止"), &l("Stop it", "停止")) {
+            app.cancel_activity(id);
+        }
+    } else {
+        let (pull, push) = (pull_title(app, id, target.as_ref()), push_title(app, id));
+        if bar_button(ui, Id::new("graph-fetch"), x, cy, Icon::ArrowClockwise, &l("Fetch", "获取"), &l("Fetch every remote’s branches", "获取所有远程的分支")) {
+            app.fetch();
+        }
+        let pull_tip = match &target {
+            Some(r) => {
+                let (name, upstream) = (r.short_name.as_str(), r.upstream.as_deref().unwrap_or_default());
+                lf!("Bring {name} up to {upstream}, without checking it out", "把 {name} 更新到 {upstream}，不用检出")
+            }
+            None => l("Update the branch from its upstream", "从上游更新当前分支"),
+        };
+        if bar_button(ui, Id::new("graph-pull"), x, cy, Icon::ArrowDown, &pull, &pull_tip) {
+            match target {
+                Some(r) => app.update_branch(r, id),
+                None => app.pull(),
+            }
+        }
+        // The push's list of commits comes up over the graph, which stays (#84).
+        if bar_button(ui, Id::new("graph-push"), x, cy, Icon::ArrowUp, &push, &l("Push the branch (Ctrl+Shift+K)", "推送当前分支 (Ctrl+Shift+K)")) {
+            app.push();
+        }
+    }
+    ui.vline(*x, cy - t.s(8.0), t.s(16.0), t.hairline);
+    *x += t.s(8.0);
+}
+
+/// What the graph shows: whose commits, and how many.
+fn summary(app: &App) -> String {
+    let g = &app.git_graph;
+    let scope = g.scope_title();
+    let n = g.rows.len();
+    if g.is_filtering() {
+        // What the search found (#78): among how many, and whose.
+        let mut parts = vec![scope];
+        if let Some(author) = &g.author {
+            parts.push(author.label().to_string());
+        }
+        parts.push(if g.is_capped { lf!("first {n} matches", "前 {n} 个匹配") } else { lf!("{n} matches", "{n} 个匹配") });
+        if g.searched_part {
+            parts.push(lf!("in the latest {SEARCH_LIMIT} commits", "在最近 {SEARCH_LIMIT} 个提交中"));
+        }
+        parts.join(" · ")
+    } else if g.is_capped {
+        lf!("{scope} · latest {n} commits · older ones in the Log", "{scope} · 最近 {n} 个提交 · 更早的在「历史」里")
+    } else {
+        let count = if g.has_more { format!("{n}+") } else { n.to_string() };
+        lf!("{scope} · {count} commits", "{scope} · {count} 个提交")
+    }
+}
+
+/// How wide `bar_button` draws a button.
+fn bar_button_width(ui: &mut Ui, title: &str) -> f32 {
+    let t = ui.theme;
+    t.s(28.0) + ui.text_width(title, t.font_w(11.5, Weight::Medium)).ceil()
 }
 
 /// A small text button in the toolbar, laid out left to right. Returns whether it was clicked.
@@ -976,7 +1205,7 @@ fn bar_button(ui: &mut Ui, id: Id, x: &mut f32, cy: f32, icon: Icon, title: &str
     let f = t.font_w(11.5, Weight::Medium);
     let tw = ui.text_width(title, f).ceil();
     let is = t.s(10.0);
-    let w = t.s(7.0) + is + t.s(4.0) + tw + t.s(7.0);
+    let w = bar_button_width(ui, title);
     let r = Rect::new(*x, cy - t.s(11.0), w, t.s(22.0));
     *x += w + t.s(4.0);
     let hit = ui.interact(id, r);
@@ -1021,6 +1250,18 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_graph_keeps_the_messages_and_lets_the_columns_go() {
+        let shown = |width| {
+            let c = Columns::fitting(width);
+            (c.author, c.date, c.hash)
+        };
+        assert_eq!(shown(900.0), (true, true, true));
+        assert_eq!(shown(559.0), (true, true, false));
+        assert_eq!(shown(459.0), (true, false, false));
+        assert_eq!(shown(379.0), (false, false, false));
+    }
+
+    #[test]
     fn the_graph_column_shows_as_many_lanes_as_a_third_of_the_commits_holds() {
         // Room for 16 lanes in a third of the width.
         let width = 3.0 * (6.0 + 16.0 * 14.0) + 1.0;
@@ -1038,13 +1279,17 @@ mod tests {
 
     #[test]
     fn the_branch_list_keeps_its_width_within_what_the_graph_leaves() {
-        assert_eq!(branches_width(None, 940.0), USUAL_BRANCHES);
-        assert_eq!(branches_width(Some(320.0), 940.0), 320.0);
-        assert_eq!(branches_width(Some(20.0), 940.0), LEAST_BRANCHES);
+        assert_eq!(branches_width(true, None, 940.0), Some(USUAL_BRANCHES));
+        assert_eq!(branches_width(true, Some(320.0), 940.0), Some(320.0));
+        assert_eq!(branches_width(true, Some(20.0), 940.0), Some(LEAST_BRANCHES));
         // As wide as dragged in a maximized dropdown; back in the usual one, as much as leaves the graph its room.
-        assert_eq!(branches_width(Some(900.0), 1584.0), 900.0);
-        assert_eq!(branches_width(Some(900.0), 940.0), 419.0);
+        assert_eq!(branches_width(true, Some(900.0), 1584.0), Some(900.0));
+        assert_eq!(branches_width(true, Some(900.0), 940.0), Some(419.0));
         // A dropdown too narrow for both still shows the least of the list.
-        assert_eq!(branches_width(Some(300.0), 600.0), LEAST_BRANCHES);
+        assert_eq!(branches_width(true, Some(300.0), 600.0), Some(LEAST_BRANCHES));
+        // Put away with its button, or with no room for it in a docked graph (#165).
+        assert_eq!(branches_width(false, Some(300.0), 940.0), None);
+        assert_eq!(branches_width(true, None, 401.0), Some(LEAST_BRANCHES));
+        assert_eq!(branches_width(true, None, 400.0), None);
     }
 }

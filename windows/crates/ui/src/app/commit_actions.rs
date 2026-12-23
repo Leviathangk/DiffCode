@@ -33,9 +33,10 @@ impl App {
             }
             return;
         }
+        let files = self.shows_files_tab(id);
         let p = self.project_mut(id).expect("project");
-        if p.tab != ProjectTab::Changes {
-            p.tab = ProjectTab::Changes;
+        if p.tab != ProjectTab::Changes || files {
+            p.show_tab(ProjectTab::Changes);
             p.browsed_path = None;
             p.revision_view = None;
             p.follows_list = true;
@@ -340,6 +341,7 @@ impl App {
         let Some(p) = self.project_mut(id) else { return };
         p.invalidate_files();
         p.log_stale = true;
+        p.graph_stale = true;
         p.refresh();
         if p.tab == ProjectTab::Log {
             p.load_log(true, 0, None);

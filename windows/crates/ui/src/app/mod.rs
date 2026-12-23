@@ -158,6 +158,24 @@ pub mod ids {
     pub fn graph_branches() -> Id {
         Id::new("git-graph-branches")
     }
+    /// The files of the commit picked in the graph, and its message, which is read only.
+    pub fn graph_files() -> Id {
+        Id::new("graph-details-files")
+    }
+    pub fn graph_message() -> Id {
+        Id::new("graph-details-text")
+    }
+    /// The filter over the graph's branches, and the search box over its commits (#78).
+    pub fn graph_filter() -> Id {
+        Id::new("graph-branch-filter")
+    }
+    pub fn graph_search() -> Id {
+        Id::new("graph-search")
+    }
+    /// Whether the keyboard is in the Git graph, with it at `id`.
+    pub fn is_graph(id: Id) -> bool {
+        [graph(), graph_branches(), graph_files(), graph_message(), graph_filter(), graph_search()].contains(&id)
+    }
     pub fn dialog() -> Id {
         Id::new("dialog")
     }
@@ -332,6 +350,10 @@ pub struct App {
     pub list_visible: bool,
     /// The viewer's own switch (#43): hidden, the other parts share its room.
     pub viewer_visible: bool,
+    /// The Git graph is docked over the list and the viewer (#165).
+    pub graph_visible: bool,
+    /// The project the docked graph was read for; None while it is not open.
+    pub(crate) docked_graph: Option<ProjectId>,
     /// The floor plans dropped from the switches' last button, under that button (#43).
     pub layout_picker: Option<crate::geom::Rect>,
     pub toast: Option<Toast>,
@@ -472,6 +494,7 @@ impl App {
         viewer.canvas.set_split(settings.diff_split.unwrap_or(0.5));
         let themes = themes::Themes::load(&settings.light_scheme, &settings.dark_scheme, settings.themes_dir().as_deref());
         let (sidebar_visible, list_visible, viewer_visible) = (settings.sidebar_visible, settings.list_visible, settings.viewer_visible);
+        let graph_visible = settings.graph_visible;
         App {
             settings,
             themes,
@@ -497,6 +520,8 @@ impl App {
             sidebar_visible,
             list_visible,
             viewer_visible,
+            graph_visible,
+            docked_graph: None,
             layout_picker: None,
             toast: None,
             dialog: None,
@@ -885,7 +910,8 @@ impl App {
                 // Escape returns to wherever the file was picked: the tree, the commit's file list in Log, else the
                 // changes list.
                 let (browsing, log) = self.current_project().map_or((false, false), |p| (p.browsed_path.is_some(), p.tab == ProjectTab::Log));
-                if browsing && self.sidebar_visible {
+                let in_tree = browsing || self.selected.is_some_and(|id| self.shows_files_tab(id));
+                if in_tree && self.tree_shows() {
                     self.focus_tree();
                 } else if log && self.list_visible {
                     self.focus_request = Some(ids::log_files());
@@ -1762,7 +1788,7 @@ impl App {
             if from_list {
                 self.focus_request = Some(ids::projects());
             } else if self.list_visible {
-                self.focus_request = Some(ids::list());
+                self.focus_list();
             }
         }
     }
@@ -1929,9 +1955,13 @@ impl App {
         if Some(id) != self.selected {
             return;
         }
-        if self.sidebar_visible {
-            if let Some(p) = self.project_mut(id) {
+        let tree = self.tree_shows();
+        if let Some(p) = self.project_mut(id) {
+            if tree {
                 p.load_tree();
+            }
+            if std::mem::take(&mut p.graph_stale) && self.graph_is_open() && self.git_graph.project == Some(id) {
+                self.refresh_graph_if_moved();
             }
         }
         self.sync_viewer();
@@ -2201,7 +2231,7 @@ impl App {
 
     /// "Always Select Opened File": the tree follows whatever the viewer shows.
     pub(super) fn follow(&mut self, path: &str, id: ProjectId) {
-        if !self.settings.follow_file || !self.sidebar_visible {
+        if !self.settings.follow_file || !self.tree_shows() {
             return;
         }
         let Some(p) = self.project_mut(id) else { return };
@@ -2278,9 +2308,11 @@ impl App {
         if tab == ProjectTab::Log && self.group_in_view().is_some() {
             self.selected_group = None;
         }
+        // The viewer follows the list from one tab to another, from the file tree's too (#167).
+        let files = self.selected.is_some_and(|id| self.shows_files_tab(id));
         if let Some(p) = self.current_project_mut() {
-            if p.tab != tab {
-                p.tab = tab;
+            if p.tab != tab || files {
+                p.show_tab(tab);
                 p.browsed_path = None;
                 p.revision_view = None;
                 p.follows_list = true;
@@ -2629,9 +2661,9 @@ impl App {
             return self.refuse_hiding();
         }
         // Hidden with the keyboard in its file tree, the sidebar hands it to what shows, the diff first.
-        let in_tree = self.sidebar_visible && (self.focus == Some(ids::tree()) || self.focus == Some(ids::projects()));
+        let had_focus = self.sidebar_visible && self.keyboard_region() == Some(crate::layout::Region::Sidebar);
         self.sidebar_visible = !self.sidebar_visible;
-        if in_tree {
+        if had_focus {
             self.focus_after_hiding();
         }
     }
@@ -2644,19 +2676,19 @@ impl App {
         if self.list_visible && !self.can_hide(crate::layout::Region::List) {
             return self.refuse_hiding();
         }
-        let in_list = self.list_visible && self.focus.is_some_and(|f| f == ids::list() || f == ids::log_files());
+        let had_focus = self.list_visible && self.keyboard_region() == Some(crate::layout::Region::List);
         self.list_visible = !self.list_visible;
-        if in_list {
+        if had_focus {
             self.focus_after_hiding();
         }
     }
 
     /// Alt+0 / Alt+9: show that tool window, or hide the list if it is already showing it.
     pub fn toggle_tab(&mut self, tab: ProjectTab) {
-        let Some(p) = self.current_project() else { return };
-        if self.list_visible && p.tab == tab {
+        let Some(id) = self.current_project().map(|p| p.id) else { return };
+        if self.list_visible && self.tab_on_top(id) == Some(tab) {
             // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            let in_list = self.focus.is_some_and(|f| f == ids::list() || f == ids::log_files());
+            let in_list = self.keyboard_region() == Some(crate::layout::Region::List);
             if in_list && !self.can_hide(crate::layout::Region::List) {
                 self.refuse_hiding();
             } else if in_list {
@@ -2671,18 +2703,19 @@ impl App {
         }
     }
 
-    /// Alt+1, the IDE's Project tool window: the file tree in the sidebar. Pressed again with the tree focused, it hides
-    /// the sidebar.
+    /// Alt+1, the IDE's Project tool window: the file tree. Pressed again with the tree focused, it hides the sidebar, or
+    /// with the tree as a tab (#167) the list.
     pub fn toggle_file_tree(&mut self) {
         if self.current_project().is_none() {
             self.toggle_sidebar();
             return;
         }
-        if self.sidebar_visible && self.focus == Some(ids::tree()) {
-            if !self.can_hide(crate::layout::Region::Sidebar) {
+        let in_list = self.settings.tree_in_list;
+        if self.tree_shows() && self.focus == Some(ids::tree()) {
+            if !self.can_hide(if in_list { crate::layout::Region::List } else { crate::layout::Region::Sidebar }) {
                 return self.refuse_hiding();
             }
-            self.sidebar_visible = false;
+            *(if in_list { &mut self.list_visible } else { &mut self.sidebar_visible }) = false;
             self.focus_after_hiding();
         } else {
             self.focus_tree();
@@ -2690,7 +2723,7 @@ impl App {
     }
 
     pub fn focus_tree(&mut self) {
-        self.sidebar_visible = true;
+        self.show_tree();
         if let Some(p) = self.current_project_mut() {
             p.load_tree();
             p.tree_reveal = true;
@@ -2701,6 +2734,10 @@ impl App {
 
     pub fn focus_list(&mut self) {
         self.list_visible = true;
+        // The file tree is what the list shows (#167).
+        if self.selected.is_some_and(|id| self.shows_files_tab(id)) {
+            return self.focus_tree();
+        }
         self.focus_request = Some(ids::list());
     }
 

@@ -256,9 +256,15 @@ enum KeyboardListName {
     static let tree = "tree"
     /// The projects' list (#132).
     static let projects = "projects"
+    /// The Git graph's: its commits, its branches, and the files of the commit picked.
+    static let graph = "graph"
+    static let branches = "branches"
+    static let graphFiles = "graphfiles"
 
     /// Whether a list of that name is in the sidebar: the file tree or the projects.
     static func isSidebar(_ name: String?) -> Bool { name == tree || name == projects }
+
+    static func isGraph(_ name: String?) -> Bool { name == graph || name == branches || name == graphFiles }
 }
 
 /// A list's own rows dropped onto one of its rows (#81: the file tree moves a file into the folder it lands on).

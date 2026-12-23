@@ -1,14 +1,17 @@
-//! The Git graph dropdown: the repository's branches and tags, and the commit graph of whichever is picked.
+//! The Git graph: the repository's branches and tags, and the commit graph of whichever is picked. It drops down from a
+//! branch, or is docked over the list and the viewer (#165).
 //!
-//! Loaded when the dropdown opens and let go when it closes, so nothing is kept around for a dropdown that is closed.
+//! Read when it opens; docked, also when git's state has changed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::change_tree::ChangeRow;
+use super::listing::Versioned;
 use super::patch_actions::PatchSource;
 use super::project::{ProjectId, ProjectTab};
 use super::settings::{BranchDoubleClick, BranchFolds};
@@ -20,6 +23,7 @@ use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::Point;
 use crate::icons::Icon;
+use crate::layout::Region;
 use crate::text_field::TextField;
 use crate::widgets::Scroll;
 
@@ -48,6 +52,24 @@ pub struct BranchRow {
     pub full_name: bool,
 }
 
+/// The branch list's rows and their ids, kept from one frame to the next while what they were made from is the same: a
+/// repository can have thousands of branches, and a docked graph is drawn with everything else in the window.
+pub struct BranchListing {
+    pub rows: Vec<BranchRow>,
+    pub ids: Vec<String>,
+}
+
+#[derive(PartialEq)]
+struct BranchListingKey {
+    refs: u64,
+    recent_checkouts: Vec<String>,
+    filter: String,
+    collapsed_sections: HashSet<&'static str>,
+    expanded_paths: HashSet<String>,
+    favorite_overrides: HashMap<String, bool>,
+    chinese: bool,
+}
+
 /// Disambiguated short names may include "heads/" or "tags/"; those are not user path segments.
 fn ref_path(r: &GitRef) -> &str {
     let prefix = match r.kind {
@@ -65,7 +87,7 @@ impl BranchRow {
 }
 
 pub const PAGE_SIZE: usize = 400;
-/// The most commits the dropdown loads; the Log, with its search, is the place for older history.
+/// The most commits the graph loads; the Log, with its search, is the place for older history.
 pub const MAX_COMMITS: usize = 1200;
 /// How many of the scope's newest commits the search looks through, whole messages and all (#78).
 pub const SEARCH_LIMIT: usize = 20_000;
@@ -76,7 +98,7 @@ pub const MAX_RECENT_BRANCHES: usize = 5;
 pub struct GraphDetails {
     pub hash: String,
     pub message: String,
-    pub files: Vec<FileChange>,
+    pub files: Versioned<Vec<FileChange>>,
     /// The branches that hold it (#82), local ones first; None while they are read.
     pub branches: Option<Vec<String>>,
 }
@@ -85,7 +107,7 @@ pub struct GraphDetails {
 /// have been read anew (#162).
 #[derive(Default)]
 pub struct ReadBranches {
-    refs: Vec<GitRef>,
+    refs: Versioned<Vec<GitRef>>,
     recent_checkouts: Vec<String>,
     checked_out: HashSet<String>,
     remote_urls: HashMap<String, String>,
@@ -99,7 +121,7 @@ const KEPT_BRANCHES: usize = 10;
 pub struct GitGraph {
     pub project: Option<ProjectId>,
     pub scope: GraphScope,
-    pub refs: Vec<GitRef>,
+    pub refs: Versioned<Vec<GitRef>>,
     /// Local branch names checked out most recently (newest first), from HEAD's reflog.
     pub recent_checkouts: Vec<String>,
     /// The branches checked out in the repository's work trees ("refs/heads/x"), read with `refs`.
@@ -115,9 +137,13 @@ pub struct GitGraph {
     /// in the view).
     pub lane_count: usize,
     pub has_more: bool,
-    /// There is more history than `MAX_COMMITS`, and the dropdown stops there.
+    /// There is more history than `MAX_COMMITS`, and the graph stops there.
     pub is_capped: bool,
     pub is_loading: bool,
+    /// Since when, while it is.
+    pub loading_since: Option<Instant>,
+    /// Git's state changed while the commits were being read, maybe from before: they are read once more.
+    read_again: bool,
     pub error: Option<String>,
     pub selected_commit_id: Option<String>,
     /// Every selected commit (Ctrl+click), for comparing two. Includes `selected_commit_id`.
@@ -129,6 +155,7 @@ pub struct GitGraph {
     pub collapsed_sections: HashSet<&'static str>,
     pub favorite_overrides: HashMap<String, bool>,
     pub expanded_paths: HashSet<String>,
+    listing: Option<(BranchListingKey, Rc<BranchListing>)>,
     revealed_head: Option<String>,
     /// The folds were the user's own, kept from before (#131): the branch first seen checked out does not open its
     /// folder; only a later checkout does.
@@ -177,7 +204,7 @@ impl Default for GitGraph {
         GitGraph {
             project: None,
             scope: GraphScope::All,
-            refs: Vec::new(),
+            refs: Default::default(),
             recent_checkouts: Vec::new(),
             checked_out: HashSet::new(),
             remote_urls: HashMap::new(),
@@ -188,6 +215,8 @@ impl Default for GitGraph {
             has_more: false,
             is_capped: false,
             is_loading: false,
+            loading_since: None,
+            read_again: false,
             error: None,
             selected_commit_id: None,
             selected_commit_ids: HashSet::new(),
@@ -197,6 +226,7 @@ impl Default for GitGraph {
             collapsed_sections: ["tags"].into_iter().collect(),
             favorite_overrides: HashMap::new(),
             expanded_paths: ["remote:origin".to_string()].into_iter().collect(),
+            listing: None,
             revealed_head: None,
             keep_folds: false,
             anchor: None,
@@ -365,6 +395,35 @@ impl GitGraph {
         result
     }
 
+    /// The rows of `branch_rows`, those of the last frame while nothing they are made from has changed.
+    pub fn branch_listing(&mut self) -> Rc<BranchListing> {
+        let kept = self.listing.as_ref().filter(|(key, _)| {
+            key.refs == self.refs.version()
+                && key.filter == self.branch_filter.text
+                && key.collapsed_sections == self.collapsed_sections
+                && key.expanded_paths == self.expanded_paths
+                && key.favorite_overrides == self.favorite_overrides
+                && key.recent_checkouts == self.recent_checkouts
+                && key.chinese == crate::core::lang::is_chinese()
+        });
+        if let Some((_, listing)) = kept {
+            return listing.clone();
+        }
+        let rows = self.branch_rows();
+        let listing = Rc::new(BranchListing { ids: rows.iter().map(|r| r.id.clone()).collect(), rows });
+        let key = BranchListingKey {
+            refs: self.refs.version(),
+            recent_checkouts: self.recent_checkouts.clone(),
+            filter: self.branch_filter.text.clone(),
+            collapsed_sections: self.collapsed_sections.clone(),
+            expanded_paths: self.expanded_paths.clone(),
+            favorite_overrides: self.favorite_overrides.clone(),
+            chinese: crate::core::lang::is_chinese(),
+        };
+        self.listing = Some((key, listing.clone()));
+        listing
+    }
+
     pub fn branch_rows(&self) -> Vec<BranchRow> {
         let needle = self.branch_filter.text.trim().to_lowercase();
         let matching: Vec<&GitRef> =
@@ -432,6 +491,12 @@ impl GitGraph {
         self.linked.as_ref()?.iter().find(|c| c.hash == hash).map(|c| c.parents.as_slice())
     }
 
+    /// The commits are being read from now on, or are in.
+    fn set_loading(&mut self, loading: bool) {
+        self.is_loading = loading;
+        self.loading_since = loading.then(Instant::now);
+    }
+
     fn drop_search(&mut self) {
         if self.searching_scope.take().is_some() {
             self.generation += 1;
@@ -481,8 +546,19 @@ impl GitGraph {
                 }
             }
         }
-        let head = self.rows.iter().find(|r| r.commit.refs.iter().any(|x| x == "HEAD" || x.starts_with("HEAD -> ")));
-        head.or(self.rows.first()).map(|r| r.commit.hash.clone())
+        self.head_row().or(self.rows.first()).map(|r| r.commit.hash.clone())
+    }
+
+    /// The commit the rows show HEAD at.
+    fn head_row(&self) -> Option<&GraphRow> {
+        self.rows.iter().find(|r| r.commit.refs.iter().any(|x| x == "HEAD" || x.starts_with("HEAD -> ")))
+    }
+
+    /// HEAD is at another commit than the one the rows show it at. A checkout of a commit rather than a branch moves
+    /// nothing else.
+    fn head_moved_to(&self, head: &str) -> bool {
+        let shown = self.head_row().map(|r| r.commit.hash.as_str());
+        shown != Some(head) && (shown.is_some() || self.rows.iter().any(|r| r.commit.hash == head))
     }
 }
 
@@ -522,8 +598,9 @@ impl App {
         Some(r.clone())
     }
 
-    /// Called as the dropdown opens: reloads, since commits and branches may have moved since last time.
-    fn prepare_git_graph(&mut self, id: ProjectId) {
+    /// Called as the graph opens: reloads, since commits and branches may have moved since last time. Docked (#165), it
+    /// follows the project on screen and leaves the keyboard where it is.
+    pub(super) fn prepare_git_graph(&mut self, id: ProjectId, takes_keyboard: bool) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
         let key = url.to_string_lossy().into_owned();
         let favorites = self.settings.branch_favorites.get(&key).cloned().unwrap_or_default();
@@ -552,33 +629,48 @@ impl App {
         let g = &mut self.git_graph;
         g.favorite_overrides = favorites;
         g.drop_search();
+        g.authors_scope = None;
         g.graph_scroll = Scroll::default();
         g.reveal = true;
-        self.reload_git_graph();
-        self.focus_request = Some(super::ids::graph());
+        self.reload_graph_refs(false);
+        self.load_git_graph(true, 0);
+        if takes_keyboard {
+            self.focus_request = Some(super::ids::graph());
+        }
     }
 
     /// Reads the branches and the graph again, keeping what is picked (after a checkout, a fetch or a push).
     pub fn reload_git_graph(&mut self) {
+        self.reload_graph_refs(false);
+        self.reload_graph_commits();
+    }
+
+    /// Reads the commits again, as many as there were.
+    fn reload_graph_commits(&mut self) {
         self.git_graph.drop_search();
         self.git_graph.authors_scope = None;
-        self.reload_graph_refs();
-        self.load_git_graph(true);
+        self.load_git_graph(true, self.git_graph.commits.len());
     }
 
-    /// Lets go of the commits; the dropdown is closed. The branches stay for the next time, those still being read too.
-    pub fn release_git_graph(&mut self) {
-        let g = &mut self.git_graph;
-        g.generation += 1;
-        g.commits = Vec::new();
-        g.rows = Vec::new();
-        g.details = None;
-        g.details_for = None;
-        g.drop_search();
-        g.is_loading = false;
+    /// Git's state may have changed while the graph is docked (#165): reads the branches again, and the commits too once
+    /// a branch, a tag or HEAD is at another one. What is picked stays, and so does the place in the list.
+    pub(super) fn refresh_graph_if_moved(&mut self) {
+        if self.git_graph.is_loading {
+            self.git_graph.read_again = true;
+        } else {
+            self.reload_graph_refs(true);
+        }
     }
 
-    fn reload_graph_refs(&mut self) {
+    /// The commits are in. Git's state changed meanwhile: once more, with the branches.
+    fn read_graph_once_more(&mut self) {
+        if std::mem::take(&mut self.git_graph.read_again) {
+            self.reload_git_graph();
+        }
+    }
+
+    /// `commits_if_moved`: reads the commits again as well when a branch, a tag or HEAD is at another one than before.
+    fn reload_graph_refs(&mut self, commits_if_moved: bool) {
         let Some(root) = self.git_graph.root.clone() else { return };
         self.git_graph.refs_generation += 1;
         let generation = self.git_graph.refs_generation;
@@ -601,12 +693,16 @@ impl App {
                 app.git_graph.checked_out = checked_out;
                 app.git_graph.on_github = commit_places::is_on_github(&remote_urls);
                 app.git_graph.remote_urls = remote_urls.clone();
-                if refs != app.git_graph.refs {
-                    app.git_graph.refs = refs;
+                let moved = refs != *app.git_graph.refs;
+                if moved {
+                    app.git_graph.refs = refs.into();
                     app.git_graph.reveal_head_path();
                 }
                 if recent != app.git_graph.recent_checkouts {
                     app.git_graph.recent_checkouts = recent;
+                }
+                if commits_if_moved && (moved || app.graph_head_moved()) {
+                    app.reload_graph_commits();
                 }
                 // What is not pushed yet only marks commits: the branches do not wait for it.
                 app.jobs.spawn(
@@ -621,7 +717,13 @@ impl App {
         );
     }
 
-    pub fn load_git_graph(&mut self, reset: bool) {
+    fn graph_head_moved(&self) -> bool {
+        let head = self.git_graph.project.and_then(|id| self.project(id)).and_then(|p| p.status.head_oid.as_deref());
+        head.is_some_and(|head| self.git_graph.head_moved_to(head))
+    }
+
+    /// `at_least`: how many commits a `reset` reads when that is more than a page, those that were there.
+    pub fn load_git_graph(&mut self, reset: bool, at_least: usize) {
         let Some(root) = self.git_graph.root.clone() else { return };
         if self.git_graph.is_filtering() {
             self.graph_search();
@@ -633,14 +735,14 @@ impl App {
         }
         g.generation += 1;
         let generation = g.generation;
-        g.is_loading = true;
-        let skip = if reset { 0 } else { g.commits.len() };
+        g.set_loading(true);
+        let (skip, limit) = if reset { (0, PAGE_SIZE.max(at_least)) } else { (g.commits.len(), PAGE_SIZE) };
         let scope = g.scope.clone();
         self.jobs.spawn(
             move || match &scope {
-                GraphScope::All => git::log(&root, skip, PAGE_SIZE, "", true, None),
-                GraphScope::Head => git::log(&root, skip, PAGE_SIZE, "", false, None),
-                GraphScope::Refs(names) => git::log_scope(&root, skip, PAGE_SIZE, "", names, None),
+                GraphScope::All => git::log(&root, skip, limit, "", true, None),
+                GraphScope::Head => git::log(&root, skip, limit, "", false, None),
+                GraphScope::Refs(names) => git::log_scope(&root, skip, limit, "", names, None),
             },
             move |app: &mut App, result: git::Result<Vec<Commit>>| {
                 let g = &mut app.git_graph;
@@ -660,17 +762,18 @@ impl App {
                 g.rows = history::graph_layout(g.commits.clone());
                 g.linked = None;
                 g.lane_count = g.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
-                let full = page.len() >= PAGE_SIZE;
+                let full = page.len() >= limit;
                 g.has_more = full && g.commits.len() < MAX_COMMITS;
                 g.is_capped = full && !g.has_more;
                 g.error = failure;
-                g.is_loading = false;
+                g.set_loading(false);
                 let selected_present = g.selected_commit_id.as_ref().is_some_and(|s| g.rows.iter().any(|r| &r.commit.hash == s));
                 if !selected_present {
                     g.selected_commit_id = g.initial_selection();
                     g.selected_commit_ids = g.selected_commit_id.iter().cloned().collect();
                     g.reveal = true;
                 }
+                app.read_graph_once_more();
             },
         );
     }
@@ -685,7 +788,7 @@ impl App {
             // Back to the whole graph, paged as before.
             self.git_graph.drop_search();
             self.git_graph.graph_scroll = Scroll::default();
-            self.load_git_graph(true);
+            self.load_git_graph(true, 0);
         }
     }
 
@@ -710,7 +813,7 @@ impl App {
         }
         g.generation += 1;
         let generation = g.generation;
-        g.is_loading = true;
+        g.set_loading(true);
         g.searching_scope = Some(g.scope.clone());
         let scope = g.scope.clone();
         self.jobs.spawn(
@@ -725,7 +828,7 @@ impl App {
                     return;
                 }
                 g.searching_scope = None;
-                g.is_loading = false;
+                g.set_loading(false);
                 let all = match result {
                     Ok(all) => {
                         g.error = None;
@@ -743,6 +846,7 @@ impl App {
                 g.search_texts = texts;
                 g.searched_scope = Some(scope);
                 g.apply_search();
+                app.read_graph_once_more();
             },
         );
     }
@@ -805,7 +909,7 @@ impl App {
                 let files = git::commit_files(&commit, &root).unwrap_or_default();
                 let body = git::commit_body(&commit.hash, &root);
                 let message = if body.is_empty() { commit.subject.clone() } else { body };
-                Some(GraphDetails { hash: commit.hash.clone(), message, files, branches: None })
+                Some(GraphDetails { hash: commit.hash.clone(), message, files: files.into(), branches: None })
             },
             move |app: &mut App, details: Option<GraphDetails>| {
                 let g = &mut app.git_graph;
@@ -890,7 +994,7 @@ impl App {
         g.selected_commit_id = None;
         g.selected_commit_ids.clear();
         g.graph_scroll = Scroll::default();
-        self.load_git_graph(true);
+        self.load_git_graph(true, 0);
     }
 
     /// A row's right-click menu. Picks the row, as a right-click does in the IDE.
@@ -1077,13 +1181,22 @@ impl App {
         self.settings.save();
     }
 
-    /// Ctrl+Shift+`: opens the current project's Git graph under its branch in the sidebar, or closes it.
+    /// Ctrl+Shift+`: opens the current project's Git graph under its branch in the sidebar, or closes it. The docked one
+    /// (#165) it brings the keyboard to, unfolded, and pressed again there folds.
     pub fn toggle_git_graph(&mut self) {
         if self.popup == Some(Popup::GitGraph) {
             self.dismiss_popup(true);
             return;
         }
         let Some(id) = self.selected else { return };
+        if self.graph_docked() {
+            if self.keyboard_region() == Some(Region::Graph) && !self.graph_folded() {
+                self.set_graph_folded(true);
+            } else {
+                self.focus_docked_graph();
+            }
+            return;
+        }
         // With the sidebar hidden the dropdown takes the top left corner.
         let anchor = if self.sidebar_visible { self.branch_label_anchors.get(&id).copied() } else { None };
         self.open_git_graph(id, anchor);
@@ -1095,21 +1208,25 @@ impl App {
             self.dismiss_popup(true);
             return;
         }
-        if self.selected != Some(id) {
+        let same = self.selected == Some(id);
+        if !same {
             self.select(id);
+        }
+        if self.graph_docked() {
+            return if same { self.toggle_git_graph() } else { self.focus_docked_graph() };
         }
         self.open_git_graph(id, Some(anchor));
     }
 
     fn open_git_graph(&mut self, id: ProjectId, anchor: Option<Point>) {
         self.git_graph.anchor = anchor;
-        self.prepare_git_graph(id);
+        self.prepare_git_graph(id, true);
         self.present(Popup::GitGraph);
         self.focus_request = Some(super::ids::graph());
     }
 
     /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes
-    /// the graph.
+    /// the graph, but for a docked one.
     pub fn show_commit_in_log(&mut self, hash: String) {
         self.show_commit_file_in_log(hash, None);
     }
@@ -1144,7 +1261,7 @@ impl App {
         p.browsed_path = None;
         p.revision_view = None;
         p.follows_list = true;
-        p.tab = ProjectTab::Log;
+        p.show_tab(ProjectTab::Log);
         p.selected_commit_id = Some(hash.clone());
         p.selected_commit_ids = [hash.clone()].into_iter().collect();
         self.list_visible = true;
@@ -1287,18 +1404,18 @@ mod tests {
         let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
         app.projects = (1..=13).map(|id| Project::new(id, dir.path().join(format!("p{id}")))).collect();
         for id in 1..=13 {
-            app.prepare_git_graph(id);
+            app.prepare_git_graph(id, true);
             assert!(app.git_graph.refs.is_empty());
-            app.git_graph.refs = vec![branch(&format!("b{id}"), None)];
+            app.git_graph.refs = vec![branch(&format!("b{id}"), None)].into();
         }
         let kept = |a: &App| a.read_branches.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         assert_eq!(kept(&app), (3..=12).collect::<Vec<_>>());
-        app.prepare_git_graph(5);
+        app.prepare_git_graph(5, true);
         assert_eq!(local_branches(&app), ["b5"]);
         assert_eq!(kept(&app), [3, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
         // A project that has left the list.
         app.projects.retain(|p| p.id != 4);
-        app.prepare_git_graph(3);
+        app.prepare_git_graph(3, true);
         assert_eq!(local_branches(&app), ["b3"]);
         assert_eq!(kept(&app), [6, 7, 8, 9, 10, 11, 12, 13, 5]);
     }
@@ -1320,7 +1437,7 @@ mod tests {
 
     #[test]
     fn the_current_branch_and_favorites_come_first_then_folders_then_names_in_natural_order() {
-        let mut g = GitGraph { refs: ["test10", "release/v1", "zeta", "main", "test2", "feature/task10", "develop", "feature/task2"].iter().map(|name| branch(name, None)).collect(), ..GitGraph::default() };
+        let mut g = GitGraph { refs: ["test10", "release/v1", "zeta", "main", "test2", "feature/task10", "develop", "feature/task2"].iter().map(|name| branch(name, None)).collect::<Vec<_>>().into(), ..GitGraph::default() };
         g.refs[6].is_head = true;
         g.favorite_overrides.insert("refs/heads/zeta".into(), true);
         let ids = |g: &GitGraph| g.branch_rows().into_iter().map(|r| r.id).collect::<Vec<_>>();
@@ -1334,6 +1451,32 @@ mod tests {
         g.favorite_overrides.insert("refs/heads/main".into(), false);
         let rows = ids(&g);
         assert!(rows.iter().position(|id| id == "ref:refs/heads/main") > rows.iter().position(|id| id == "group:local:release"));
+    }
+
+    /// Drawn with every frame while the graph is docked (#165), the rows are made again only for what changes them.
+    #[test]
+    fn the_branch_rows_are_kept_until_something_they_show_changes() {
+        let mut g = GitGraph { refs: ["main", "feature/cart"].iter().map(|name| branch(name, None)).collect::<Vec<_>>().into(), ..GitGraph::default() };
+        let mut last = g.branch_listing();
+        assert_eq!(last.rows, g.branch_rows());
+        assert_eq!(last.ids, last.rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+        assert!(Rc::ptr_eq(&last, &g.branch_listing()));
+        let changes: [(&str, fn(&mut GitGraph)); 6] = [
+            ("another branch", |g| g.refs.push(branch("search", None))),
+            ("a folder opened", |g| assert!(g.expanded_paths.insert("local:feature".into()))),
+            ("the filter", |g| g.branch_filter.set_text("sea")),
+            ("the filter emptied", |g| g.branch_filter.set_text("")),
+            ("a star", |g| assert_eq!(g.favorite_overrides.insert("refs/heads/search".into(), true), None)),
+            ("a branch checked out lately", |g| g.recent_checkouts = vec!["feature/cart".into()]),
+        ];
+        for (what, change) in changes {
+            change(&mut g);
+            let now = g.branch_listing();
+            assert!(!Rc::ptr_eq(&last, &now), "{what}");
+            assert_eq!(now.rows, g.branch_rows(), "{what}");
+            assert!(Rc::ptr_eq(&now, &g.branch_listing()), "{what}");
+            last = now;
+        }
     }
 
     #[test]
@@ -1357,7 +1500,7 @@ mod tests {
         let mut g = GitGraph { refs: ["origin/main", "origin/feature/task", "upstream/main"].iter().map(|name| GitRef {
             name: format!("refs/remotes/{name}"), short_name: (*name).into(), kind: RefKind::Remote,
             ..branch(name, None)
-        }).collect(), ..GitGraph::default() };
+        }).collect::<Vec<_>>().into(), ..GitGraph::default() };
         let rows = g.branch_rows();
         for (id, depth) in [("section:remote", 0), ("group:remote:origin", 1), ("group:remote:upstream", 1), ("group:remote:origin/feature", 2), ("ref:refs/remotes/origin/main", 2)] {
             assert_eq!(rows.iter().find(|r| r.id == id).unwrap().depth, depth, "{id}");
@@ -1377,7 +1520,7 @@ mod tests {
 
     #[test]
     fn disambiguated_short_names_do_not_add_namespace_groups() {
-        let mut g = GitGraph { refs: vec![GitRef { short_name: "heads/release/2026/v1".into(), is_head: true, ..branch("release/2026/v1", None) }], ..GitGraph::default() };
+        let mut g = GitGraph { refs: vec![GitRef { short_name: "heads/release/2026/v1".into(), is_head: true, ..branch("release/2026/v1", None) }].into(), ..GitGraph::default() };
         g.reveal_head_path();
         assert!(g.expanded_paths.contains("local:release/2026"));
         assert_eq!(g.branch_rows().last().unwrap().id, "ref:refs/heads/release/2026/v1");
@@ -1385,7 +1528,7 @@ mod tests {
 
     #[test]
     fn paths_default_closed_except_head_and_refresh_respects_manual_collapse() {
-        let mut g = GitGraph { refs: vec![branch("release/2026/v1", None), branch("plain", None), GitRef { is_head: true, ..branch("feature/team/task", None) }, branch("release/2025/v2", None)], ..GitGraph::default() };
+        let mut g = GitGraph { refs: vec![branch("release/2026/v1", None), branch("plain", None), GitRef { is_head: true, ..branch("feature/team/task", None) }, branch("release/2025/v2", None)].into(), ..GitGraph::default() };
         g.reveal_head_path();
         assert_eq!(g.branch_rows().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["scope:all", "section:local", "group:local:feature", "group:local:feature/team", "ref:refs/heads/feature/team/task", "group:local:release", "ref:refs/heads/plain"]);
         let rows = g.branch_rows();
@@ -1405,7 +1548,7 @@ mod tests {
     fn search_reveals_paths_and_restores_collapse_with_namespaces_separate() {
         let mut g = GitGraph::default();
         let local = branch("origin/team/task", None);
-        g.refs = vec![local.clone(), GitRef { kind: RefKind::Remote, name: "refs/remotes/origin/team/task".into(), ..local.clone() }, GitRef { kind: RefKind::Tag, name: "refs/tags/origin/team/task".into(), ..local }];
+        g.refs = vec![local.clone(), GitRef { kind: RefKind::Remote, name: "refs/remotes/origin/team/task".into(), ..local.clone() }, GitRef { kind: RefKind::Tag, name: "refs/tags/origin/team/task".into(), ..local }].into();
         g.expanded_paths.insert("local:origin".into());
         assert!(g.branch_rows().iter().any(|r| r.id == "group:remote:origin/team"));
         assert!(!g.branch_rows().iter().any(|r| r.id == "group:tags:origin"));
@@ -1442,7 +1585,7 @@ mod tests {
     fn kept_folds_replace_the_first_look_and_a_later_checkout_still_opens_its_folder() {
         let refs = vec![GitRef { is_head: true, ..branch("feature/team/alpha", None) }, branch("release/v1", None), branch("main", None)];
         // Nothing kept: tags closed, origin open, the current branch's folders open.
-        let mut g = GitGraph { refs: refs.clone(), ..GitGraph::default() };
+        let mut g = GitGraph { refs: refs.clone().into(), ..GitGraph::default() };
         g.reveal_head_path();
         assert!(g.collapsed_sections.contains("tags"));
         assert!(g.expanded_paths.contains("remote:origin") && g.expanded_paths.contains("local:feature/team"));
@@ -1450,7 +1593,7 @@ mod tests {
         let kept = BranchFolds { closed_sections: vec!["local".into(), "nonsense".into()], open_folders: vec!["remote:origin/release".into()] };
         let mut g = GitGraph::default();
         g.restore_folds(&kept);
-        g.refs = refs;
+        g.refs = refs.into();
         g.reveal_head_path();
         assert_eq!(g.collapsed_sections, ["local"].into_iter().collect());
         assert_eq!(g.expanded_paths, ["remote:origin/release".to_string()].into_iter().collect());
@@ -1459,16 +1602,16 @@ mod tests {
         again.closed_sections.push("nonsense".into());
         assert_eq!(again, kept);
         // A checkout made afterwards opens the new branch's folders, as it always did.
-        g.refs = vec![branch("feature/team/alpha", None), GitRef { is_head: true, ..branch("release/v1", None) }];
+        g.refs = vec![branch("feature/team/alpha", None), GitRef { is_head: true, ..branch("release/v1", None) }].into();
         g.reveal_head_path();
         assert!(g.expanded_paths.contains("local:release"));
         // Kept, with nothing checked out at first (a detached HEAD): the branch checked out next still opens its folder.
         let mut g = GitGraph::default();
         g.restore_folds(&kept);
-        g.refs = vec![branch("feature/team/alpha", None), branch("release/v1", None)];
+        g.refs = vec![branch("feature/team/alpha", None), branch("release/v1", None)].into();
         g.reveal_head_path();
         assert_eq!(g.expanded_paths, ["remote:origin/release".to_string()].into_iter().collect());
-        g.refs = vec![GitRef { is_head: true, ..branch("feature/team/alpha", None) }, branch("release/v1", None)];
+        g.refs = vec![GitRef { is_head: true, ..branch("feature/team/alpha", None) }, branch("release/v1", None)].into();
         g.reveal_head_path();
         assert!(g.expanded_paths.contains("local:feature/team"));
     }
@@ -1504,7 +1647,8 @@ mod tests {
                 branch("feature/team/beta", None),
                 branch("release/v1", None),
                 branch("release/v2", None),
-            ],
+            ]
+            .into(),
             recent_checkouts: ["main", "deleted", "1a2b3c4d", "develop", "feature/team/alpha", "feature/team/beta", "release/v1", "release/v2"]
                 .into_iter()
                 .map(str::to_string)

@@ -1,4 +1,5 @@
-//! Where each part of the window goes (#43): the sidebar, the list (Changes or Log), the viewer and the terminals.
+//! Where each part of the window goes (#43): the sidebar, the list (Changes or Log), the viewer, the terminals, and the
+//! Git graph once it is docked (#165).
 //!
 //! A window is laid out by one of six plans, each a small tree of splits side by side or one above another, with a
 //! part of the window at every leaf. Any part may be hidden: it leaves the tree, and a split left with one child gives
@@ -18,10 +19,14 @@ pub enum Region {
     /// The diff or the file.
     Viewer,
     Terminal,
+    /// The Git graph, docked over the list and the viewer (#165). Until it is, it drops down from a branch.
+    Graph,
 }
 
 impl Region {
-    pub const ALL: [Region; 4] = [Region::Sidebar, Region::List, Region::Viewer, Region::Terminal];
+    pub const ALL: [Region; 5] = [Region::Sidebar, Region::List, Region::Viewer, Region::Terminal, Region::Graph];
+    /// The parts every window has. The graph is one only while it is docked, and drawings of a plan leave it out.
+    pub const USUAL: [Region; 4] = [Region::Sidebar, Region::List, Region::Viewer, Region::Terminal];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -29,20 +34,21 @@ impl Region {
             Region::List => "list",
             Region::Viewer => "viewer",
             Region::Terminal => "terminal",
+            Region::Graph => "graph",
         }
     }
 
     /// The least it is given across the split it is in: wide in a row, tall in a column. Above or below another part
     /// the viewer may be as short as its `header` (#99): a terminal dragged up over it leaves the file's name and the
-    /// buttons.
+    /// buttons. The graph folds to its own, as tall.
     fn least(self, axis: Axis, header: f32) -> f32 {
         match (self, axis) {
             (Region::Sidebar, Axis::Row) => 200.0,
             (Region::Sidebar, Axis::Column) => 140.0,
             (Region::List, Axis::Row) => 236.0,
             (Region::List, Axis::Column) => 120.0,
-            (Region::Viewer, Axis::Row) => 280.0,
-            (Region::Viewer, Axis::Column) => header,
+            (Region::Viewer | Region::Graph, Axis::Row) => 280.0,
+            (Region::Viewer | Region::Graph, Axis::Column) => header,
             (Region::Terminal, Axis::Row) => 200.0,
             (Region::Terminal, Axis::Column) => 120.0,
         }
@@ -70,10 +76,12 @@ pub enum SizeKey {
     SidebarHeight,
     /// The column of the sidebar and the list (plan `Compact`).
     ColumnWidth,
+    /// The docked Git graph (#165). Less than its header folds it to that.
+    GraphHeight,
 }
 
 impl SizeKey {
-    pub const ALL: [SizeKey; 7] = [
+    pub const ALL: [SizeKey; 8] = [
         SizeKey::SidebarWidth,
         SizeKey::ListWidth,
         SizeKey::ListHeight,
@@ -81,6 +89,7 @@ impl SizeKey {
         SizeKey::TerminalWidth,
         SizeKey::SidebarHeight,
         SizeKey::ColumnWidth,
+        SizeKey::GraphHeight,
     ];
 
     /// Its name in the settings, and in the cases.
@@ -93,6 +102,7 @@ impl SizeKey {
             SizeKey::TerminalWidth => "terminalWidth",
             SizeKey::SidebarHeight => "sidebarHeight",
             SizeKey::ColumnWidth => "columnWidth",
+            SizeKey::GraphHeight => "graphHeight",
         }
     }
 
@@ -108,6 +118,16 @@ impl SizeKey {
             SizeKey::ListHeight | SizeKey::TerminalHeight => (120.0, f32::INFINITY),
             SizeKey::TerminalWidth => (200.0, f32::INFINITY),
             SizeKey::SidebarHeight => (140.0, f32::INFINITY),
+            SizeKey::GraphHeight => (0.0, f32::INFINITY),
+        }
+    }
+
+    /// The most it may be where the parts of its split share `space`. The graph leaves what is under it room for a few
+    /// changes over the commit box, or in a low window half the height.
+    fn most(self, space: f32) -> f32 {
+        match self {
+            SizeKey::GraphHeight => (space - 240.0).max((space / 2.0).floor()),
+            _ => self.range().1,
         }
     }
 
@@ -119,6 +139,7 @@ impl SizeKey {
             SizeKey::TerminalHeight => 280.0,
             SizeKey::TerminalWidth => 460.0,
             SizeKey::SidebarHeight => 320.0,
+            SizeKey::GraphHeight => 300.0,
         }
     }
 }
@@ -133,6 +154,7 @@ pub struct Sizes {
     pub terminal_width: f32,
     pub sidebar_height: f32,
     pub column_width: f32,
+    pub graph_height: f32,
 }
 
 impl Default for Sizes {
@@ -145,6 +167,7 @@ impl Default for Sizes {
             terminal_width: SizeKey::TerminalWidth.default_value(),
             sidebar_height: SizeKey::SidebarHeight.default_value(),
             column_width: SizeKey::ColumnWidth.default_value(),
+            graph_height: SizeKey::GraphHeight.default_value(),
         }
     }
 }
@@ -159,6 +182,7 @@ impl Sizes {
             SizeKey::TerminalWidth => self.terminal_width,
             SizeKey::SidebarHeight => self.sidebar_height,
             SizeKey::ColumnWidth => self.column_width,
+            SizeKey::GraphHeight => self.graph_height,
         }
     }
 
@@ -171,6 +195,7 @@ impl Sizes {
             SizeKey::TerminalWidth => &mut self.terminal_width,
             SizeKey::SidebarHeight => &mut self.sidebar_height,
             SizeKey::ColumnWidth => &mut self.column_width,
+            SizeKey::GraphHeight => &mut self.graph_height,
         }
     }
 }
@@ -213,7 +238,6 @@ impl Preset {
         Preset::ALL.into_iter().find(|p| p.key() == key)
     }
 
-    /// The list lies across the window, wide and low: its commit box and a commit's details go to its right.
     /// Its name where it is picked.
     pub fn title(self) -> String {
         use crate::core::lang::l;
@@ -227,6 +251,7 @@ impl Preset {
         }
     }
 
+    /// The list lies across the window, wide and low: its commit box and a commit's details go to its right.
     pub fn list_across(self) -> bool {
         self == Preset::ListTop
     }
@@ -240,40 +265,24 @@ impl Preset {
         use Node::{Leaf, Split};
         use Size::{Flex, Length};
         let sidebar = || (Leaf(Region::Sidebar), Length(SizeKey::SidebarWidth));
-        let viewer_over_terminal = || {
-            Split(Axis::Column, vec![(Leaf(Region::Viewer), Flex), (Leaf(Region::Terminal), Length(SizeKey::TerminalHeight))])
-        };
+        let list = || (Leaf(Region::List), Length(SizeKey::ListWidth));
+        let viewer = || (Leaf(Region::Viewer), Flex);
+        let terminal = || (Leaf(Region::Terminal), Length(SizeKey::TerminalHeight));
+        let graph = || (Leaf(Region::Graph), Length(SizeKey::GraphHeight));
+        let viewer_over_terminal = || (Split(Axis::Column, vec![viewer(), terminal()]), Flex);
+        // Docked, the graph lies over the list and the viewer (#165).
+        let under_graph = |children| (Split(Axis::Column, vec![graph(), (Split(Axis::Row, children), Flex)]), Flex);
         match self {
-            Preset::Standard => Split(
-                Axis::Row,
-                vec![sidebar(), (Leaf(Region::List), Length(SizeKey::ListWidth)), (viewer_over_terminal(), Flex)],
-            ),
+            Preset::Standard => Split(Axis::Row, vec![sidebar(), under_graph(vec![list(), viewer_over_terminal()])]),
             Preset::TerminalBottom => Split(
                 Axis::Column,
-                vec![
-                    (
-                        Split(
-                            Axis::Row,
-                            vec![sidebar(), (Leaf(Region::List), Length(SizeKey::ListWidth)), (Leaf(Region::Viewer), Flex)],
-                        ),
-                        Flex,
-                    ),
-                    (Leaf(Region::Terminal), Length(SizeKey::TerminalHeight)),
-                ],
+                vec![(Split(Axis::Row, vec![sidebar(), under_graph(vec![list(), viewer()])]), Flex), terminal()],
             ),
             Preset::TerminalRight => Split(
                 Axis::Row,
-                vec![
-                    sidebar(),
-                    (Leaf(Region::List), Length(SizeKey::ListWidth)),
-                    (Leaf(Region::Viewer), Flex),
-                    (Leaf(Region::Terminal), Length(SizeKey::TerminalWidth)),
-                ],
+                vec![sidebar(), under_graph(vec![list(), viewer()]), (Leaf(Region::Terminal), Length(SizeKey::TerminalWidth))],
             ),
-            Preset::ListRight => Split(
-                Axis::Row,
-                vec![sidebar(), (viewer_over_terminal(), Flex), (Leaf(Region::List), Length(SizeKey::ListWidth))],
-            ),
+            Preset::ListRight => Split(Axis::Row, vec![sidebar(), under_graph(vec![viewer_over_terminal(), list()])]),
             Preset::ListTop => Split(
                 Axis::Row,
                 vec![
@@ -281,11 +290,7 @@ impl Preset {
                     (
                         Split(
                             Axis::Column,
-                            vec![
-                                (Leaf(Region::List), Length(SizeKey::ListHeight)),
-                                (Leaf(Region::Viewer), Flex),
-                                (Leaf(Region::Terminal), Length(SizeKey::TerminalHeight)),
-                            ],
+                            vec![graph(), (Leaf(Region::List), Length(SizeKey::ListHeight)), viewer(), terminal()],
                         ),
                         Flex,
                     ),
@@ -301,7 +306,7 @@ impl Preset {
                         ),
                         Length(SizeKey::ColumnWidth),
                     ),
-                    (viewer_over_terminal(), Flex),
+                    under_graph(vec![viewer_over_terminal()]),
                 ],
             ),
         }
@@ -400,6 +405,35 @@ fn visible(node: &Node, shown: &[Region]) -> bool {
     }
 }
 
+/// The children of a split along `axis` that show. One that takes what is left, and with what it hides is a split along
+/// `axis` too, stands aside for its own: without the graph, the list and the viewer share a row with the sidebar, and all
+/// give up room alike.
+fn showing<'a>(children: &'a [(Node, Size)], axis: Axis, shown: &[Region]) -> Vec<&'a (Node, Size)> {
+    let mut out = Vec::new();
+    for child in children.iter().filter(|(c, _)| visible(c, shown)) {
+        let mut inner = None;
+        if matches!(child.1, Size::Flex) {
+            let mut node = &child.0;
+            while let Node::Split(along, kids) = node {
+                if *along == axis {
+                    inner = Some(showing(kids, axis, shown));
+                    break;
+                }
+                let mut left = kids.iter().filter(|(c, _)| visible(c, shown));
+                match (left.next(), left.next()) {
+                    (Some((only, _)), None) => node = only,
+                    _ => break,
+                }
+            }
+        }
+        match inner {
+            Some(kids) => out.extend(kids),
+            None => out.push(child),
+        }
+    }
+    out
+}
+
 /// The least a node takes along `axis`.
 fn least(node: &Node, axis: Axis, shown: &[Region], header: f32) -> f32 {
     match node {
@@ -430,7 +464,7 @@ fn place(node: &Node, rect: Rect, shown: &[Region], sizes: &Sizes, header: f32, 
         }
         Node::Split(axis, children) => (*axis, children),
     };
-    let kids: Vec<&(Node, Size)> = children.iter().filter(|(c, _)| visible(c, shown)).collect();
+    let kids = showing(children, axis, shown);
     match kids.len() {
         0 => return,
         1 => return place(&kids[0].0, rect, shown, sizes, header, out),
@@ -452,9 +486,8 @@ fn place(node: &Node, rect: Rect, shown: &[Region], sizes: &Sizes, header: f32, 
         if i == flex {
             continue;
         }
-        let (lo, hi) = key.range();
-        lower[i] = lo.max(mins[i]);
-        higher[i] = hi.max(lower[i]);
+        lower[i] = key.range().0.max(mins[i]);
+        higher[i] = key.most(space).max(lower[i]);
         wanted[i] = sizes.get(*key).round().clamp(lower[i], higher[i]);
     }
     let floor: f32 = lower.iter().sum();
@@ -591,7 +624,7 @@ mod tests {
 
     #[test]
     fn dragging_keeps_to_the_room_there_is() {
-        let s = solve(Preset::Standard, &Region::ALL, Rect::new(0.0, 0.0, 1300.0, 860.0), &Sizes::default(), VIEWER_HEADER);
+        let s = solve(Preset::Standard, &Region::USUAL, Rect::new(0.0, 0.0, 1300.0, 860.0), &Sizes::default(), VIEWER_HEADER);
         let terminal = s.dividers.iter().find(|d| d.key == SizeKey::TerminalHeight).unwrap();
         // Up makes the terminals taller, as far as the viewer's least.
         assert_eq!(terminal.dragged(280.0, -100.0), 380.0);
@@ -604,13 +637,13 @@ mod tests {
     #[test]
     fn the_terminals_may_cover_the_viewer_but_for_its_header() {
         let bounds = Rect::new(0.0, 0.0, 1300.0, 860.0);
-        let s = solve(Preset::Standard, &Region::ALL, bounds, &Sizes::default(), 53.0);
+        let s = solve(Preset::Standard, &Region::USUAL, bounds, &Sizes::default(), 53.0);
         let terminal = s.dividers.iter().find(|d| d.key == SizeKey::TerminalHeight).unwrap();
         let most = terminal.dragged(280.0, -10_000.0);
         assert_eq!(most, 860.0 - 53.0 - 1.0);
         let mut sizes = Sizes::default();
         *sizes.get_mut(SizeKey::TerminalHeight) = most;
-        let covered = solve(Preset::Standard, &Region::ALL, bounds, &sizes, 53.0);
+        let covered = solve(Preset::Standard, &Region::USUAL, bounds, &sizes, 53.0);
         assert_eq!(covered.rect(Region::Viewer).map(|r| r.h), Some(53.0));
         assert_eq!(covered.rect(Region::Sidebar).map(|r| r.h), Some(860.0));
         assert_eq!(covered.rect(Region::List).map(|r| r.h), Some(860.0));

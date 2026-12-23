@@ -433,6 +433,7 @@ extension AppStore {
                 }
                 project.invalidateFiles()
                 project.logStale = true
+                project.graphStale = true
                 project.refresh()
             }
             if undone > 0, let message = commits.first?.result.message,

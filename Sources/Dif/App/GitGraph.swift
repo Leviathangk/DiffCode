@@ -2,10 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The Git graph dropdown: the repository's branches and tags, and the commit graph of whichever is picked.
+/// The Git graph: the repository's branches and tags, and the commit graph of whichever is picked. It drops down from a
+/// branch, or is docked over the list and the viewer (#165).
 ///
-/// Loaded when the dropdown opens. Closed, it keeps no commits, only the branches of the projects it was last open for,
-/// to have them at once the next time (#162).
+/// Loaded when it opens. Closed, it keeps no commits, only the branches of the projects it was last open for, to have
+/// them at once the next time (#162).
 @MainActor
 @Observable
 final class GitGraphModel {
@@ -155,9 +156,12 @@ final class GitGraphModel {
     @ObservationIgnored private var commits: [Commit] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var refsTask: Task<Void, Never>?
+    /// Git's state changed while the commits were being read, maybe from before: they are read once more.
+    @ObservationIgnored private var readAgain = false
 
-    /// Called as the dropdown opens: reloads, since commits and branches may have moved since last time.
-    func prepare(for project: Project) {
+    /// Called as the graph opens: reloads, since commits and branches may have moved since last time. Docked (#165), it
+    /// follows the project on screen and leaves the keyboard where it is.
+    func prepare(for project: Project, takesKeyboard: Bool = true) {
         if projectID != project.id {
             let known = branchesKept(for: project)
             projectID = project.id
@@ -192,7 +196,7 @@ final class GitGraphModel {
         dropSearch()
         reloadRefs()
         load(reset: true)
-        focusGraph()
+        if takesKeyboard { focusGraph() }
     }
 
     /// Puts by what was read of the branches of the project shown so far, and hands over what was put by of `project`'s.
@@ -209,14 +213,45 @@ final class GitGraphModel {
 
     /// Reads the branches and the graph again, keeping what is picked (after a checkout, a fetch or a push).
     func reload() {
-        dropSearch()
-        authorsKey = nil
         reloadRefs()
-        load(reset: true)
+        reloadCommits()
     }
 
-    /// Lets go of the commits; the dropdown is closed. The branches stay for the next time, those still being read too.
+    /// Reads the commits again, as many as there were.
+    private func reloadCommits() {
+        dropSearch()
+        authorsKey = nil
+        load(reset: true, atLeast: commits.count)
+    }
+
+    /// Git's state may have changed while the graph is docked (#165): reads the branches again, and the commits too once
+    /// a branch, a tag or HEAD is at another one. What is picked stays, and so does the place in the list.
+    func refreshIfMoved() {
+        if isLoading {
+            readAgain = true
+            return
+        }
+        reloadRefs { [weak self] moved in
+            guard let self, moved || self.headMoved else { return }
+            self.reloadCommits()
+        }
+    }
+
+    /// HEAD is at another commit than the one the rows show it at. A checkout of a commit rather than a branch moves
+    /// nothing else.
+    private var headMoved: Bool {
+        guard let head = projectID.flatMap({ store?.project($0) })?.status.headOID else { return false }
+        let shown = rows.first(where: Self.isHead)?.id
+        return shown != head && (shown != nil || rows.contains { $0.id == head })
+    }
+
+    private static func isHead(_ row: GraphRow) -> Bool {
+        row.commit.refs.contains { $0 == "HEAD" || $0.hasPrefix("HEAD -> ") }
+    }
+
+    /// Lets go of the commits; the graph is closed. The branches stay for the next time, those still being read too.
     func release() {
+        readAgain = false
         task?.cancel()
         detailsTask?.cancel()
         commits = []
@@ -289,7 +324,8 @@ final class GitGraphModel {
 
     // MARK: Loading
 
-    private func reloadRefs() {
+    /// - Parameter then: called with whether a branch or a tag is another than before.
+    private func reloadRefs(then: ((Bool) -> Void)? = nil) {
         guard let root else { return }
         refsTask?.cancel()
         refsTask = Task { @MainActor [weak self] in
@@ -301,17 +337,20 @@ final class GitGraphModel {
             guard let self, !Task.isCancelled else { return }
             self.checkedOut = busy
             self.remoteURLs = urls
-            if loaded != self.refs { self.refs = loaded }
+            let moved = loaded != self.refs
+            if moved { self.refs = loaded }
             if recentNames != self.recentCheckouts { self.recentCheckouts = recentNames }
             let github = Git.isOnGitHub(urls)
             if github != self.onGitHub { self.onGitHub = github }
+            then?(moved)
             let unpushed = await Git.unpushedCommits(in: root, remotes: urls)
             guard !Task.isCancelled else { return }
             if unpushed != self.unpushed { self.unpushed = unpushed }
         }
     }
 
-    func load(reset: Bool) {
+    /// - Parameter atLeast: how many commits a `reset` reads when that is more than a page: those that were there.
+    func load(reset: Bool, atLeast: Int = 0) {
         guard let root else { return }
         if isFiltering {
             search()
@@ -321,15 +360,16 @@ final class GitGraphModel {
         task?.cancel()
         isLoading = true
         let skip = reset ? 0 : commits.count
+        let limit = max(Self.pageSize, atLeast)
         let scope = self.scope
         task = Task { @MainActor [weak self] in
             var page: [Commit] = []
             var failure: String?
             do {
                 switch scope {
-                case .all: page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", allBranches: true)
-                case .head: page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", allBranches: false)
-                case .refs(let names): page = try await Git.log(in: root, skip: skip, limit: Self.pageSize, query: "", scope: names)
+                case .all: page = try await Git.log(in: root, skip: skip, limit: limit, query: "", allBranches: true)
+                case .head: page = try await Git.log(in: root, skip: skip, limit: limit, query: "", allBranches: false)
+                case .refs(let names): page = try await Git.log(in: root, skip: skip, limit: limit, query: "", scope: names)
                 }
             } catch {
                 failure = error.localizedDescription
@@ -344,7 +384,7 @@ final class GitGraphModel {
             self.rows = CommitGraph.layout(self.commits)
             self.linked = nil
             self.laneCount = max(1, self.rows.lazy.map(\.width).max() ?? 1)
-            let full = page.count >= Self.pageSize
+            let full = page.count >= limit
             self.hasMore = full && self.commits.count < Self.maxCommits
             self.isCapped = full && !self.hasMore
             self.errorText = failure
@@ -352,7 +392,15 @@ final class GitGraphModel {
             if self.selectedCommitID == nil || !self.rows.contains(where: { $0.id == self.selectedCommitID }) {
                 self.selectedCommitID = self.initialSelection()
             }
+            self.readOnceMore()
         }
+    }
+
+    /// The commits are in. Git's state changed meanwhile: once more, with the branches.
+    private func readOnceMore() {
+        guard readAgain else { return }
+        readAgain = false
+        reload()
     }
 
     // MARK: Search (#78)
@@ -411,6 +459,7 @@ final class GitGraphModel {
             self.searchedScope = scope
             self.searchedByHash = Dictionary(all.map { ($0.hash, $0) }, uniquingKeysWith: { first, _ in first })
             self.applySearch(all)
+            self.readOnceMore()
         }
     }
 
@@ -518,8 +567,7 @@ final class GitGraphModel {
            rows.contains(where: { $0.id == target }) {
             return target
         }
-        let head = rows.first { row in row.commit.refs.contains { $0 == "HEAD" || $0.hasPrefix("HEAD -> ") } }
-        return (head ?? rows.first)?.id
+        return (rows.first(where: Self.isHead) ?? rows.first)?.id
     }
 
     /// A row's right-click menu. Picks the row, as a right-click does in the IDE.
@@ -855,13 +903,18 @@ extension AppStore {
         settings.save()
     }
 
-    /// ⌥⌘B: opens the current project's Git graph under its branch in the sidebar, or closes it.
+    /// ⌥⌘B: opens the current project's Git graph under its branch in the sidebar, or closes it. The docked one (#165) it
+    /// brings the keyboard to, unfolded, and pressed again there folds.
     func toggleGitGraph() {
         if popup == .gitGraph {
             dismissPopup()
             return
         }
         guard let project = currentProject else { return }
+        if graphDocked {
+            if keyboardRegion == .graph, !graphFolded { setGraphFolded(true) } else { focusDockedGraph() }
+            return
+        }
         // With the sidebar hidden the dropdown takes the top left corner.
         let label = sidebarVisible ? branchLabelFrames[project.id] : nil
         openGitGraph(for: project, anchor: label.map { CGPoint(x: $0.minX, y: $0.maxY + 4) })
@@ -873,7 +926,12 @@ extension AppStore {
             dismissPopup()
             return
         }
-        if selectedProjectID != project.id { select(project) }
+        let same = selectedProjectID == project.id
+        if !same { select(project) }
+        if graphDocked {
+            if same { toggleGitGraph() } else { focusDockedGraph() }
+            return
+        }
         openGitGraph(for: project, anchor: anchor)
     }
 
@@ -894,7 +952,7 @@ extension AppStore {
     }
 
     /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes the
-    /// graph. `file`: one of its files picked in the graph's details (#77), whose diff then shows.
+    /// graph, but for a docked one. `file`: one of its files picked in the graph's details (#77), whose diff then shows.
     func showCommitInLog(_ hash: String, file: FileChange? = nil) {
         guard let project = currentProject else { return }
         let index = gitGraph.rows.firstIndex { $0.id == hash } ?? 0

@@ -263,3 +263,175 @@ terminal 301,0 999x860
 | sidebarHeight 0,320 300x1 + 320 140...739
 | columnWidth 300,0 1x860 + 300 236...620
 host terminal
+
+=== standard with the graph docked over the list and the viewer, the terminals under the viewer
+standard 1300x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x300
+list 241,301 300x559
+viewer 542,301 758x278
+terminal 542,580 758x280
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 1059x1 + 300 39...619
+| listWidth 541,301 1x559 + 300 236...620
+| terminalHeight 542,579 758x1 - 280 120...519
+host viewer
+
+=== the graph folded to its toolbar
+standard 1300x860 sidebar list viewer graph graphHeight=0
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x39
+list 241,40 300x820
+viewer 542,40 758x820
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,39 1059x1 + 39 39...619
+| listWidth 541,40 1x820 + 300 236...620
+host viewer
+
+=== the graph over the viewer alone, the list hidden
+standard 1300x860 sidebar viewer graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x300
+viewer 241,301 1059x559
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 1059x1 + 300 39...619
+host viewer
+
+=== the graph beside the sidebar with nothing under it: it has all the height and no line
+standard 1300x860 sidebar graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+host graph
+
+=== the graph over the terminals, the list and the viewer hidden
+standard 1300x860 sidebar terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x300
+terminal 241,301 1059x559
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 1059x1 + 300 39...619
+host graph
+
+=== the graph as tall as dragged, up to what leaves the parts under it their room
+standard 1300x860 sidebar list viewer graph graphHeight=5000
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x619
+list 241,620 300x240
+viewer 542,620 758x240
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,619 1059x1 + 619 39...619
+| listWidth 541,620 1x240 + 300 236...620
+host viewer
+
+=== a small window: the graph takes no more than half
+standard 700x400 sidebar list viewer terminal graph
+--->
+sidebar 0,0 200x400
+graph 201,0 499x199
+list 201,200 236x200
+viewer 438,200 262x39
+terminal 438,240 262x160
+| sidebarWidth 200,0 1x400 + 200 200...200
+| graphHeight 201,199 499x1 + 199 39...199
+| listWidth 437,200 1x200 + 236 236...236
+| terminalHeight 438,239 262x1 - 160 120...160
+host viewer
+
+=== the graph with the terminals across the bottom
+terminalBottom 1300x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 240x579
+graph 241,0 1059x300
+list 241,301 300x278
+viewer 542,301 758x278
+terminal 0,580 1300x280
+| sidebarWidth 240,0 1x579 + 240 200...480
+| graphHeight 241,300 1059x1 + 300 39...338
+| listWidth 541,301 1x278 + 300 236...620
+| terminalHeight 0,579 1300x1 - 280 120...699
+host viewer
+
+=== the graph with the terminals as a column on the right
+terminalRight 1600x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 898x300
+list 241,301 300x559
+viewer 542,301 597x559
+terminal 1140,0 460x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 898x1 + 300 39...619
+| listWidth 541,301 1x559 + 300 236...617
+| terminalWidth 1139,0 1x860 - 460 200...841
+host viewer
+
+=== the same with the list hidden
+terminalRight 1600x860 sidebar viewer terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 898x300
+viewer 241,301 898x559
+terminal 1140,0 460x860
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 898x1 + 300 39...619
+| terminalWidth 1139,0 1x860 - 460 200...1078
+host viewer
+
+=== the graph with the list on the right
+listRight 1300x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x300
+viewer 241,301 758x278
+terminal 241,580 758x280
+list 1000,301 300x559
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,300 1059x1 + 300 39...619
+| terminalHeight 241,579 758x1 - 280 120...519
+| listWidth 999,301 1x559 - 300 236...620
+host viewer
+
+=== the graph above the list across the top
+listTop 1300x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 240x860
+graph 241,0 1059x289
+list 241,290 1059x254
+viewer 241,545 1059x41
+terminal 241,587 1059x273
+| sidebarWidth 240,0 1x860 + 240 200...480
+| graphHeight 241,289 1059x1 + 289 39...291
+| listHeight 241,544 1059x1 + 254 120...256
+| terminalHeight 241,586 1059x1 - 273 120...275
+host viewer
+
+=== the graph beside the one column
+compact 1300x860 sidebar list viewer terminal graph
+--->
+sidebar 0,0 300x320
+list 0,321 300x539
+graph 301,0 999x300
+viewer 301,301 999x278
+terminal 301,580 999x280
+| sidebarHeight 0,320 300x1 + 320 140...739
+| columnWidth 300,0 1x860 + 300 236...620
+| graphHeight 301,300 999x1 + 300 39...539
+| terminalHeight 301,579 999x1 - 280 120...519
+host viewer
+
+=== the same with the viewer hidden
+compact 1300x860 sidebar list graph
+--->
+sidebar 0,0 300x320
+list 0,321 300x539
+graph 301,0 999x860
+| sidebarHeight 0,320 300x1 + 320 140...739
+| columnWidth 300,0 1x860 + 300 236...620
+host graph

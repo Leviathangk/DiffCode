@@ -182,6 +182,10 @@ final class Settings {
     var listHeight: Double
     var sidebarHeight: Double
     var columnWidth: Double
+    /// How tall the Git graph is while it is docked over the list and the viewer (#165), unfolded.
+    var graphHeight: Double
+    /// The docked graph is folded to its toolbar.
+    var graphFolded: Bool
     /// Which of the floor plans lays out the window (#43).
     var layout: WindowLayout.Preset
     /// What each window shows of the sidebar, the list and the viewer, as the last one left them: a new window
@@ -189,6 +193,10 @@ final class Settings {
     var sidebarVisible: Bool
     var listVisible: Bool
     var viewerVisible: Bool
+    /// The Git graph is docked over the list and the viewer (#165), rather than dropping down from a branch.
+    var graphVisible: Bool
+    /// The file tree is a tab beside Changes and Log (#167), rather than under the projects in the sidebar.
+    var treeInList: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
     /// Every terminal tab open when DiffCode last quit, to open again (#88); nil: saved by a version without them.
@@ -228,6 +236,8 @@ final class Settings {
     var notifyCommandEnd: Bool
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
+    /// The Git graph shows its branch list, on its left (#165).
+    var gitGraphBranches: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
     var gitGraphBranchesWidth: Double?
     /// The Git graph shows the selected commit's message and files on its right (#77).
@@ -347,12 +357,16 @@ final class Settings {
         listHeight = defaults.object(forKey: "listHeight") as? Double ?? WindowLayout.SizeKey.listHeight.defaultValue
         sidebarHeight = defaults.object(forKey: "sidebarHeight") as? Double ?? WindowLayout.SizeKey.sidebarHeight.defaultValue
         columnWidth = defaults.object(forKey: "columnWidth") as? Double ?? WindowLayout.SizeKey.columnWidth.defaultValue
+        graphHeight = defaults.object(forKey: "graphHeight") as? Double ?? WindowLayout.SizeKey.graphHeight.defaultValue
+        graphFolded = defaults.bool(forKey: "graphFolded")
         // Before the floor plans, the one choice was where the terminals ran (#38): full width is a plan of its own.
         layout = defaults.string(forKey: "layout").flatMap(WindowLayout.Preset.init(rawValue:))
             ?? (defaults.string(forKey: "terminalPlacement") == "fullWidth" ? .terminalBottom : .standard)
         sidebarVisible = defaults.object(forKey: "sidebarVisible") as? Bool ?? true
         listVisible = defaults.object(forKey: "listVisible") as? Bool ?? true
         viewerVisible = defaults.object(forKey: "viewerVisible") as? Bool ?? true
+        graphVisible = defaults.bool(forKey: "graphVisible")
+        treeInList = defaults.bool(forKey: "treeInList")
         terminalVisible = defaults.bool(forKey: "terminalVisible")
         commitBoxWidth = defaults.object(forKey: "commitBoxWidth") as? Double ?? 380
         logDetailsWidth = defaults.object(forKey: "logDetailsWidth") as? Double ?? 460
@@ -380,6 +394,7 @@ final class Settings {
         logDetails = LogDetails(rawValue: defaults.string(forKey: "logDetails") ?? "") ?? .all
         treeOpenApp = defaults.string(forKey: "treeOpenApp").flatMap { $0.isEmpty ? nil : $0 }
         gitGraphMaximized = defaults.bool(forKey: "gitGraphMaximized")
+        gitGraphBranches = defaults.object(forKey: "gitGraphBranches") as? Bool ?? true
         gitGraphBranchesWidth = (defaults.object(forKey: "gitGraphBranchesWidth") as? Double).map { max(0, $0) }
         gitGraphDetails = defaults.object(forKey: "gitGraphDetails") as? Bool ?? true
         gitGraphDetailsWidth = (defaults.object(forKey: "gitGraphDetailsWidth") as? Double).map { max(0, $0) }
@@ -435,6 +450,8 @@ final class Settings {
         defaults.set(listHeight, forKey: "listHeight")
         defaults.set(sidebarHeight, forKey: "sidebarHeight")
         defaults.set(columnWidth, forKey: "columnWidth")
+        defaults.set(graphHeight, forKey: "graphHeight")
+        defaults.set(graphFolded, forKey: "graphFolded")
         defaults.set(layout.rawValue, forKey: "layout")
         defaults.set(shortcuts, forKey: "shortcuts")
         // The keys before the floor plans, see init.
@@ -443,6 +460,8 @@ final class Settings {
         defaults.set(sidebarVisible, forKey: "sidebarVisible")
         defaults.set(listVisible, forKey: "listVisible")
         defaults.set(viewerVisible, forKey: "viewerVisible")
+        defaults.set(graphVisible, forKey: "graphVisible")
+        defaults.set(treeInList, forKey: "treeInList")
         defaults.set(terminalVisible, forKey: "terminalVisible")
         defaults.set(commitBoxHeight, forKey: "commitBoxHeight")
         defaults.set(commitBoxWidth, forKey: "commitBoxWidth")
@@ -472,6 +491,7 @@ final class Settings {
         defaults.set(branchFolds, forKey: "branchFolds")
         if let terminalTabs { defaults.set(terminalTabs.map(\.plist), forKey: "terminalTabs") }
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
+        defaults.set(gitGraphBranches, forKey: "gitGraphBranches")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
         defaults.set(gitGraphDetails, forKey: "gitGraphDetails")
         defaults.set(gitGraphDetailsWidth, forKey: "gitGraphDetailsWidth")
@@ -498,6 +518,8 @@ final class Settings {
     var layoutSizes: WindowLayout.Sizes {
         var sizes = WindowLayout.Sizes()
         for key in WindowLayout.SizeKey.allCases { sizes[key] = self[size: key] }
+        // Folded, the docked graph is as low as it goes: its toolbar.
+        if graphFolded { sizes[.graphHeight] = 0 }
         return sizes
     }
 
@@ -511,6 +533,7 @@ final class Settings {
             case .terminalWidth: terminalWidth
             case .sidebarHeight: sidebarHeight
             case .columnWidth: columnWidth
+            case .graphHeight: graphHeight
             }
         }
         set {
@@ -522,6 +545,7 @@ final class Settings {
             case .terminalWidth: terminalWidth = newValue
             case .sidebarHeight: sidebarHeight = newValue
             case .columnWidth: columnWidth = newValue
+            case .graphHeight: graphHeight = newValue
             }
         }
     }

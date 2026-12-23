@@ -74,7 +74,7 @@ final class WindowLayoutTests: XCTestCase {
     }
 
     func testDraggingKeepsToTheRoomThereIs() {
-        let s = WindowLayout.solve(.standard, shown: Set(WindowLayout.Region.allCases), in: CGRect(x: 0, y: 0, width: 1300, height: 860), sizes: .init())
+        let s = WindowLayout.solve(.standard, shown: WindowLayout.Region.usual, in: CGRect(x: 0, y: 0, width: 1300, height: 860), sizes: .init())
         let terminal = s.dividers.first { $0.key == .terminalHeight }!
         // Up makes the terminals taller, as far as the viewer's least.
         XCTAssertEqual(terminal.dragged(from: 280, by: -100), 380)
@@ -85,7 +85,7 @@ final class WindowLayoutTests: XCTestCase {
     /// Dragged up, the terminals cover the viewer but for its header, however tall the interface makes it (#99);
     /// the sidebar and the list beside them stay as they are.
     func testTheTerminalsMayCoverTheViewerButForItsHeader() {
-        let all = Set(WindowLayout.Region.allCases)
+        let all = WindowLayout.Region.usual
         let bounds = CGRect(x: 0, y: 0, width: 1300, height: 860)
         let s = WindowLayout.solve(.standard, shown: all, in: bounds, sizes: .init(), header: 53)
         let terminal = s.dividers.first { $0.key == .terminalHeight }!

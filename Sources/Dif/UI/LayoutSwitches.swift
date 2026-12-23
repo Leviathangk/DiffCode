@@ -14,7 +14,7 @@ struct LayoutSwitches: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            PlanButton(preset: store.settings.layout, solid: store.shownRegions,
+            PlanButton(preset: store.settings.layout, solid: store.shownRegions, drawn: store.drawnRegions,
                        help: L("Layout and the parts shown…", "布局与显示的区域…"), isActive: choosing) { choosing = true }
                 .popover(isPresented: $choosing, arrowEdge: .bottom) {
                     LayoutPicker { choosing = false }
@@ -68,7 +68,9 @@ private struct RegionSwitch: View {
 
     var body: some View {
         let on = store.isOn(region)
-        SwitchChip(preset: preset, solid: on ? [region] : [], focus: region, title: title, help: help(on), isOn: on) {
+        // The graph's place shows on its own switch, and on all of them once it is docked (#165).
+        let drawn = region == .graph ? WindowLayout.Region.usual.union([.graph]) : store.drawnRegions
+        SwitchChip(preset: preset, solid: on ? [region] : [], drawn: drawn, focus: region, title: title, help: help(on), isOn: on) {
             store.clickSwitch(region)
         }
         .overlay(alignment: .topTrailing) {
@@ -81,10 +83,17 @@ private struct RegionSwitch: View {
     private var title: String {
         switch region {
         case .sidebar: L("Sidebar", "侧边栏")
-        case .list: store.currentProject?.tab == .log ? L("Log", "提交历史") : L("Changes", "变更")
+        case .list: listTitle
         case .viewer: L("Diff", "diff")
         case .terminal: L("Terminal", "终端")
+        case .graph: L("Graph", "Git 树")
         }
+    }
+
+    private var listTitle: String {
+        guard let project = store.currentProject else { return L("Changes", "变更") }
+        if store.showsFilesTab(project) { return L("Files", "文件") }
+        return project.tab == .log ? L("Log", "提交历史") : L("Changes", "变更")
     }
 
     private func help(_ on: Bool) -> String {
@@ -99,6 +108,8 @@ private struct RegionSwitch: View {
         case (.viewer, false): L("Show Diff", "显示 diff")
         case (.terminal, true): store.tip(L("Hide Terminal", "隐藏终端"), "view.terminal")
         case (.terminal, false): store.tip(L("Show Terminal", "显示终端"), "view.terminal")
+        case (.graph, true): L("Unpin the Git graph: it drops down from a branch again", "取消固定 Git 树：重新从分支处弹出")
+        case (.graph, false): L("Pin the Git graph above Changes and the diff", "把 Git 树固定在「变更」和 diff 上方")
         }
         return what + alone
     }
@@ -108,7 +119,7 @@ private struct RegionSwitch: View {
 private struct SwitchChip: View {
     var preset: WindowLayout.Preset
     var solid: Set<WindowLayout.Region>
-    var drawn: Set<WindowLayout.Region> = Set(WindowLayout.Region.allCases)
+    var drawn: Set<WindowLayout.Region>
     var focus: WindowLayout.Region? = nil
     var title: String
     var help: String
@@ -146,6 +157,7 @@ private struct SwitchChip: View {
 private struct PlanButton: View {
     var preset: WindowLayout.Preset
     var solid: Set<WindowLayout.Region>
+    var drawn: Set<WindowLayout.Region>
     var help: String
     var isActive: Bool
     var action: () -> Void
@@ -153,7 +165,7 @@ private struct PlanButton: View {
 
     var body: some View {
         Button(action: action) {
-            FloorPlanIcon(preset: preset, solid: solid)
+            FloorPlanIcon(preset: preset, solid: solid, drawn: drawn)
                 .frame(width: UI.s(18), height: UI.s(13))
                 .foregroundStyle(isActive ? Color.difAccent : Color.difText2)
                 .frame(width: UI.s(26), height: UI.s(24))
@@ -174,7 +186,7 @@ private struct PlanButton: View {
 struct FloorPlanIcon: View {
     var preset: WindowLayout.Preset
     var solid: Set<WindowLayout.Region> = []
-    var drawn: Set<WindowLayout.Region> = Set(WindowLayout.Region.allCases)
+    var drawn: Set<WindowLayout.Region> = WindowLayout.Region.usual
     var focus: WindowLayout.Region? = nil
 
     var body: some View {
@@ -199,7 +211,12 @@ enum FloorPlan {
     static func rects(_ preset: WindowLayout.Preset, drawn: Set<WindowLayout.Region>, in size: CGSize, gap: CGFloat)
         -> [(WindowLayout.Region, CGRect)] {
         let big = CGRect(x: 0, y: 0, width: 1500, height: 940)
-        let solution = WindowLayout.solve(preset, shown: drawn, in: big, sizes: .init())
+        var sizes = WindowLayout.Sizes()
+        // One more part over the others (#165): each a little lower, so that the viewer is still to be seen.
+        if drawn.contains(.graph) {
+            for key in [WindowLayout.SizeKey.graphHeight, .listHeight, .terminalHeight] { sizes[key] *= 0.75 }
+        }
+        let solution = WindowLayout.solve(preset, shown: drawn, in: big, sizes: sizes)
         let sx = size.width / big.width, sy = size.height / big.height
         return solution.rects.map { region, r in
             // Each part keeps clear of the next by `gap`, and the outer ones meet the drawing's edge.
@@ -239,13 +256,21 @@ struct LayoutPicker: View {
                     RegionSwitch(region: region, preset: preset)
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(UI.s(132)), spacing: 10), count: 3), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(Self.cardWidth), spacing: 10), count: 3), spacing: 10) {
                 ForEach(WindowLayout.Preset.allCases, id: \.self) { plan in
-                    PlanCard(preset: plan, isSelected: preset == plan) {
+                    PlanCard(preset: plan, drawn: store.drawnRegions, isSelected: preset == plan) {
                         store.setLayout(plan)
                         done()
                     }
                 }
+            }
+            // Under the projects, or a tab beside Changes and Log (#167).
+            HStack(spacing: 8) {
+                Text(L("File tree", "文件树"))
+                    .font(.ui(size: 12.5))
+                    .foregroundStyle(Color.difText)
+                Spacer(minLength: 8)
+                FileTreePlacePicker()
             }
             Text(L("⌥-click a part to show it alone; ⌥-click it again to put the rest back.",
                    "⌥ 单击一块区域，只显示那一块；再 ⌥ 单击，其余的回来。"))
@@ -254,13 +279,32 @@ struct LayoutPicker: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
-        .frame(width: UI.s(132) * 3 + 20 + 28)
+        .frame(width: Self.cardWidth * 3 + 20 + 28)
+    }
+
+    /// English names five parts longer than Chinese does.
+    private static var cardWidth: CGFloat { UI.s(Localization.isChinese ? 132 : 140) }
+}
+
+/// Where the file tree shows (#167): in the sidebar, or as a tab beside Changes and Log.
+struct FileTreePlacePicker: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Picker("", selection: Binding(get: { store.settings.treeInList }, set: { store.setTreeInList($0) })) {
+            Text(L("Sidebar", "侧边栏")).tag(false)
+            Text(L("Tab beside Changes", "变更旁的标签")).tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
     }
 }
 
 /// A floor plan drawn as a picture of the window, with its name under it.
 struct PlanCard: View {
     let preset: WindowLayout.Preset
+    var drawn = WindowLayout.Region.usual
     var isSelected: Bool
     var action: () -> Void
     @State private var hovering = false
@@ -268,7 +312,7 @@ struct PlanCard: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                FloorPlanPicture(preset: preset)
+                FloorPlanPicture(preset: preset, drawn: drawn)
                     .frame(height: UI.s(76))
                 Text(preset.title)
                     .font(.ui(size: 12, weight: isSelected ? .semibold : .medium))
@@ -292,19 +336,21 @@ struct PlanCard: View {
     }
 }
 
-/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, and the
-/// terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
+/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, a docked graph,
+/// and the terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
 /// dark one.
 struct FloorPlanPicture: View {
     let preset: WindowLayout.Preset
+    var drawn = WindowLayout.Region.usual
 
     var body: some View {
         Canvas { context, size in
-            for (region, rect) in FloorPlan.rects(preset, drawn: Set(WindowLayout.Region.allCases), in: size, gap: 2) {
+            for (region, rect) in FloorPlan.rects(preset, drawn: drawn, in: size, gap: 2) {
                 let strength: Double = switch region {
                 case .viewer: 0.18
                 case .sidebar: 0.32
                 case .list: 0.48
+                case .graph: 0.61
                 case .terminal: 0.74
                 }
                 context.fill(Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 2.5), with: .color(.difText.opacity(strength)))

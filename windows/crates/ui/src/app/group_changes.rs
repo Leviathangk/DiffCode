@@ -236,7 +236,7 @@ impl App {
     /// (if a file).
     pub fn activate(&mut self, id: ProjectId, row: Option<String>) {
         let Some(p) = self.project_mut(id) else { return };
-        p.tab = ProjectTab::Changes;
+        p.show_tab(ProjectTab::Changes);
         if p.comparison.is_some() {
             p.comparison = None;
             p.compare_changes.clear();

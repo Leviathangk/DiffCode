@@ -38,7 +38,7 @@ extension AppStore {
         project.logStale = true
         project.refresh()
         if project.tab == .log { project.loadLog(reset: true) }
-        if popup == .gitGraph, gitGraph.projectID == project.id { gitGraph.reload() }
+        if popup == .gitGraph || graphIsOpen, gitGraph.projectID == project.id { gitGraph.reload() }
     }
 
     /// What to try when git could not reach or sign in to a remote.

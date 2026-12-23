@@ -258,6 +258,14 @@ extension AppStore {
                        group: .view) { [weak self] in self?.toggleViewer() },
             AppCommand(id: "view.maximize", title: L("Diff Only", "只看 diff"), symbol: "arrow.up.left.and.arrow.down.right",
                        group: .view, key: KeyLabel.function(12), modifiers: [.command, .shift]) { [weak self] in self?.toggleMaximizeViewer() },
+            // Above Changes and the diff (#165), and the file tree beside Changes and Log (#167).
+            AppCommand(id: "view.graph", title: L("Pin or Unpin the Git Graph", "固定 / 取消固定 Git 树"), symbol: "pin", group: .view,
+                       isEnabled: { [weak self] in self?.availableRegions.contains(.graph) == true }) { [weak self] in self?.toggleGraph() },
+            AppCommand(id: "view.treePlace", title: L("Move the File Tree: Sidebar / Tab Beside Changes", "切换文件树的位置：侧边栏 / 变更旁的标签"),
+                       symbol: "folder", group: .view) { [weak self] in
+                guard let self else { return }
+                self.setTreeInList(!self.settings.treeInList)
+            },
             // No key of its own: ⌘W closes the window or the terminal's tab. One can be given in Settings (#74).
             // With files open in tabs (#120), the tab on screen.
             AppCommand(id: "view.closeFile", title: L("Close File", "关闭文件"), symbol: "xmark", group: .view,

@@ -36,7 +36,7 @@ impl App {
         p.browsed_path = None;
         p.revision_view = None;
         p.follows_list = true;
-        p.tab = ProjectTab::Log;
+        p.show_tab(ProjectTab::Log);
         p.commits.clear();
         p.selected_commit_id = hash.clone();
         p.selected_commit_file_id = None;
@@ -335,7 +335,7 @@ impl App {
         p.browsed_path = None;
         p.revision_view = None;
         p.follows_list = true;
-        p.tab = ProjectTab::Changes;
+        p.show_tab(ProjectTab::Changes);
         self.list_visible = true;
         self.project_mut(id).expect("project").load_comparison();
         self.focus_list();
@@ -405,7 +405,7 @@ impl App {
         p.browsed_path = None;
         p.revision_view = None;
         p.follows_list = true;
-        p.tab = ProjectTab::Log;
+        p.show_tab(ProjectTab::Log);
         p.commits.clear();
         p.selected_commit_id = None;
         p.selected_commit_file_id = None;

@@ -84,7 +84,7 @@ extension AppStore {
     private var groupListHasFocus: Bool {
         guard groupInView != nil else { return false }
         if viewer.hasKeyboard { return false }
-        return !KeyboardListName.isSidebar(focusedListName)
+        return !KeyboardListName.isSidebar(focusedListName) && !KeyboardListName.isGraph(focusedListName)
     }
 
     /// The files a keyboard command should act on, going by where the keyboard is.
@@ -96,6 +96,7 @@ extension AppStore {
             let picked = project.treeSelectedIDs
             return project.changes.filter { picked.contains(TreeRow.fileID($0.path)) }
         }
+        if KeyboardListName.isGraph(focusedListName) { return [] }
         // While comparing with another commit, the list holds that comparison, not what rollback and delete act on.
         return project.tab == .changes && project.comparison == nil ? selectedChanges(in: project) : []
     }

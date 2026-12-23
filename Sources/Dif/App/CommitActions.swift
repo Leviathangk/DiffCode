@@ -25,7 +25,7 @@ extension AppStore {
             commitFocusToken += 1
             return
         }
-        if project.tab != .changes {
+        if project.tab != .changes || showsFilesTab(project) {
             // Not through setTab: that hands the keyboard to the list, and the message would lose the race.
             project.tab = .changes
             project.browsedPath = nil
@@ -264,6 +264,7 @@ extension AppStore {
     private func afterHistoryChanged(_ project: Project) {
         project.invalidateFiles()
         project.logStale = true
+        project.graphStale = true
         project.refresh()
         if project.tab == .log { project.loadLog(reset: true) }
     }

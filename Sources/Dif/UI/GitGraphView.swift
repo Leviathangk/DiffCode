@@ -13,7 +13,7 @@ struct GitGraphLayer: View {
                 Color.black.opacity(0.06)
                     .contentShape(Rectangle())
                     .onTapGesture { store.dismissPopup() }
-                GitGraphDropdown(width: frame.width)
+                GitGraphPanel(width: frame.width)
                     .frame(width: frame.width, height: frame.height)
                     .popupPanel(cornerRadius: 12)
                     .offset(x: frame.minX, y: frame.minY)
@@ -30,7 +30,7 @@ struct GitGraphLayer: View {
             return CGRect(x: 8, y: top, width: max(0, window.width - 16), height: max(0, window.height - top - 8))
         }
         // The usual width of the details, whatever they are dragged to: a drag moves the line, not the dropdown's edge.
-        let extra = details ? CGFloat(GitGraphDropdown.usualDetails) + 1 : 0
+        let extra = details ? CGFloat(GitGraphPanel.usualDetails) + 1 : 0
         let width = min(UI.s(940) + extra, window.width - 16)
         let top = min(anchor.y, window.height * 0.4)
         let height = min(UI.s(580), window.height - top - 12)
@@ -39,22 +39,50 @@ struct GitGraphLayer: View {
     }
 }
 
-struct GitGraphDropdown: View {
+/// The Git graph docked over the list and the viewer (#165): what the dropdown shows, as a part of the window.
+struct DockedGitGraph: View {
+    let project: Project
     @Environment(AppStore.self) private var store
-    /// How wide the dropdown is, which bounds the branch list.
+
+    var body: some View {
+        GeometryReader { proxy in
+            GitGraphPanel(width: proxy.size.width, docked: true)
+        }
+        .background(Color.difPanel)
+        .clipped()
+        .onAppear { store.syncDockedGraph() }
+        .onChange(of: project.id) { store.syncDockedGraph() }
+        .onChange(of: store.graphFolded) { store.syncDockedGraph() }
+        .onDisappear { if !store.graphDocked { store.syncDockedGraph() } }
+    }
+}
+
+/// The Git graph: its toolbar, the branches, the commits, and the picked commit's details.
+struct GitGraphPanel: View {
+    @Environment(AppStore.self) private var store
+    /// How wide the graph is, which bounds the branch list.
     var width: CGFloat
+    /// A part of the window (#165) rather than the dropdown.
+    var docked = false
 
     var body: some View {
         let model = store.gitGraph
+        VStack(spacing: 0) {
+            if docked { dockedToolbar(model) } else { toolbar(model) }
+            Rectangle().fill(Color.difHairline).frame(height: 1)
+            if !(docked && store.graphFolded) { parts(model) }
+        }
+    }
+
+    @ViewBuilder
+    private func parts(_ model: GitGraphModel) -> some View {
         let details = Self.detailsWidth(shown: store.settings.gitGraphDetails, chosen: store.settings.gitGraphDetailsWidth, panel: width)
         // What the branches and the commits share.
         let rest = width - (details.map { CGFloat($0) + 1 } ?? 0)
-        let branches = Self.branchesWidth(chosen: store.settings.gitGraphBranchesWidth, panel: rest)
-        VStack(spacing: 0) {
-            toolbar(model)
-            Rectangle().fill(Color.difHairline).frame(height: 1)
-            HStack(spacing: 0) {
-                BranchList(model: model, width: CGFloat(branches))
+        let branches = Self.branchesWidth(shown: store.settings.gitGraphBranches, chosen: store.settings.gitGraphBranchesWidth, panel: rest)
+        HStack(spacing: 0) {
+            if let branches {
+                BranchList(model: model, width: CGFloat(branches), docked: docked)
                     .frame(width: branches)
                 // Dragged, the list shows more of long branch names. The width is kept; a double-click puts back the
                 // usual one.
@@ -65,28 +93,29 @@ struct GitGraphDropdown: View {
                                  store.settings.gitGraphBranchesWidth = nil
                                  store.settings.save()
                              })
-                VStack(spacing: 0) {
-                    GraphSearchRow(model: model)
-                    CommitGraphList(model: model, width: max(0, rest - 1 - CGFloat(branches)))
-                }
-                if let details {
-                    // The details are on the right, so a drag to the left widens them.
-                    ResizeHandle(width: Binding(get: { -details }, set: { store.settings.gitGraphDetailsWidth = -$0 }),
-                                 range: -Self.mostDetails(panel: width)...(-Self.leastDetails),
-                                 onEnd: { store.settings.save() }, color: .difHairline,
-                                 onDoubleClick: {
-                                     store.settings.gitGraphDetailsWidth = nil
-                                     store.settings.save()
-                                 })
-                    CommitDetailsPane(model: model)
-                        .frame(width: details)
-                }
+            }
+            VStack(spacing: 0) {
+                GraphSearchRow(model: model)
+                CommitGraphList(model: model, width: max(0, rest - (branches.map { CGFloat($0) + 1 } ?? 0)),
+                                hasBranches: branches != nil, docked: docked)
+            }
+            if let details {
+                // The details are on the right, so a drag to the left widens them.
+                ResizeHandle(width: Binding(get: { -details }, set: { store.settings.gitGraphDetailsWidth = -$0 }),
+                             range: -Self.mostDetails(panel: width)...(-Self.leastDetails),
+                             onEnd: { store.settings.save() }, color: .difHairline,
+                             onDoubleClick: {
+                                 store.settings.gitGraphDetailsWidth = nil
+                                 store.settings.save()
+                             })
+                CommitDetailsPane(model: model, docked: docked)
+                    .frame(width: details)
             }
         }
     }
 
-    /// Along the top (#84), as in other Git apps: Maximize, then Fetch, Pull and Push (or what is running), what the
-    /// graph shows, and on the right, while there is room, the keys that work in it.
+    /// Along the top (#84), as in other Git apps: Maximize and Pin, then Fetch, Pull and Push (or what is running), what
+    /// the graph shows, and on the right, while there is room, the keys that work in it.
     private func toolbar(_ model: GitGraphModel) -> some View {
         HStack(spacing: 4) {
             let maximized = store.settings.gitGraphMaximized
@@ -94,10 +123,11 @@ struct GitGraphDropdown: View {
                        help: maximized ? L("Restore", "还原") : L("Maximize", "最大化"), size: 11) {
                 store.toggleGitGraphMaximized()
             }
+            IconButton(symbol: "pin", help: L("Pin above Changes and the diff", "固定在「变更」和 diff 上方"), size: 11) { store.toggleGraph() }
             Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
             if let project = store.currentProject, project.id == model.projectID {
                 // The buttons first: otherwise the row shares its width out evenly and cuts their titles short.
-                RemoteButtons(project: project, model: model)
+                RemoteButtons(project: project, target: model.pullTarget)
                     .layoutPriority(2)
             }
             Text(summary(model))
@@ -105,14 +135,14 @@ struct GitGraphDropdown: View {
                 .foregroundStyle(Color.difText3)
                 .lineLimit(1)
                 .layoutPriority(1)
-            if model.isLoading { ProgressView().controlSize(.small).scaleEffect(0.6) }
+            if model.isLoading { LateSpinner() }
             Spacer(minLength: 16)
             // The keys only while the summary still fits beside them.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 14) {
                     hint("↑↓", L("Select", "选择"))
                     hint("↩", L("Show in Log", "在历史中查看"))
-                    hint("⇥", L("Branches ⇄ commits", "分支 ⇄ 提交"))
+                    if store.settings.gitGraphBranches { hint("⇥", L("Branches ⇄ commits", "分支 ⇄ 提交")) }
                     hint("Esc", L("Close", "关闭"))
                 }
                 Color.clear.frame(width: 0, height: 0)
@@ -123,19 +153,70 @@ struct GitGraphDropdown: View {
         .frame(height: UI.s(34))
     }
 
+    /// Docked (#165), the row is a header of the window like the list's: what folds the graph to it, Fetch, Pull and
+    /// Push, what the graph shows, and at the right end the pin that lets go of it. Where it is narrow, only what is
+    /// about the graph's place stays.
+    private func dockedToolbar(_ model: GitGraphModel) -> some View {
+        ViewThatFits(in: .horizontal) {
+            dockedRow(model, full: true)
+            dockedRow(model, full: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // The leftmost header in the title bar is under the window's traffic lights.
+        .padding(.leading, store.isUnderTrafficLights(.graph) ? store.trafficLightsRoom : 8)
+        .padding(.trailing, 8)
+        .frame(height: store.titlebarHeight)
+        .clipped()
+        .background { if store.isAtTop(.graph) { WindowDragArea() } }
+    }
+
+    private func dockedRow(_ model: GitGraphModel, full: Bool) -> some View {
+        HStack(spacing: 4) {
+            let folded = store.graphFolded
+            FoldButton(folded: folded, canFold: store.canFoldGraph,
+                       help: folded ? store.tip(L("Expand the Git Graph", "展开 Git 树"), "git.graph") : L("Collapse the Git Graph to This Row", "把 Git 树收起成这一行")) {
+                store.setGraphFolded(!folded)
+            }
+            if full {
+                Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
+                if let project = store.currentProject {
+                    // Folded, it knows of no branch picked: the one checked out.
+                    RemoteButtons(project: project, target: folded || model.projectID != project.id ? nil : model.pullTarget)
+                        .fixedSize()
+                }
+                Text(folded ? store.currentProject?.status.branch ?? "" : summary(model))
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+                    .frame(minWidth: 0, idealWidth: UI.s(60), maxWidth: .infinity, alignment: .leading)
+                if model.isLoading { LateSpinner() }
+            } else {
+                Spacer(minLength: 0)
+            }
+            IconButton(symbol: "pin.fill", help: L("Unpin: it drops down from a branch again", "取消固定：重新从分支处弹出"), isActive: true, size: 11) {
+                store.toggleGraph()
+            }
+            // With the viewer hidden, the layout button comes here when this header is the top right one (#43).
+            if store.hostsSwitches(.graph) {
+                LayoutSwitches()
+            }
+        }
+    }
+
     /// The branch list's width: the least it is dragged to, and what it has until it is.
     static var leastBranches: Double { Double(UI.s(140)) }
     static var usualBranches: Double { Double(UI.s(270)) }
 
-    /// The most the branch list may take of a dropdown `panel` wide: what leaves the commit graph its room.
+    /// The most the branch list may take of a graph `panel` wide: what leaves the commits their room.
     static func mostBranches(panel: CGFloat) -> Double {
         max(Double(panel) - 1 - Double(UI.s(520)), leastBranches)
     }
 
-    /// How wide the branch list is in a dropdown `panel` wide: as dragged, or the usual width, within what the panel
-    /// allows.
-    static func branchesWidth(chosen: Double?, panel: CGFloat) -> Double {
-        min(max(chosen ?? usualBranches, leastBranches), mostBranches(panel: panel))
+    /// How wide the branch list is in a graph `panel` wide: nil when it is hidden (`shown` off) or a docked graph (#165)
+    /// is too narrow for it; otherwise as dragged (`chosen`), or the usual width, within what the panel allows.
+    static func branchesWidth(shown: Bool = true, chosen: Double?, panel: CGFloat) -> Double? {
+        guard shown, Double(panel) - 1 - leastBranches >= Double(UI.s(260)) else { return nil }
+        return min(max(chosen ?? usualBranches, leastBranches), mostBranches(panel: panel))
     }
 
     /// The commit details' width (#77): the least they are dragged to, and what they have until they are.
@@ -144,12 +225,12 @@ struct GitGraphDropdown: View {
     /// The least the commits keep beside the details.
     private static var leastCommits: Double { Double(UI.s(400)) }
 
-    /// The most the details may take of a dropdown `panel` wide: what leaves the branches and the commits their least.
+    /// The most the details may take of a graph `panel` wide: what leaves the branches and the commits their least.
     static func mostDetails(panel: CGFloat) -> Double {
         max(Double(panel) - 2 - leastBranches - leastCommits, leastDetails)
     }
 
-    /// How wide the details are in a dropdown `panel` wide: nil when they are hidden (`shown` off) or there is no room
+    /// How wide the details are in a graph `panel` wide: nil when they are hidden (`shown` off) or there is no room
     /// for them; otherwise as dragged (`chosen`), or the usual width, within what the panel allows.
     static func detailsWidth(shown: Bool, chosen: Double?, panel: CGFloat) -> Double? {
         guard shown, Double(panel) - 2 - leastBranches - leastCommits >= leastDetails else { return nil }
@@ -184,11 +265,59 @@ struct GitGraphDropdown: View {
     }
 }
 
+/// Folds the docked graph to its toolbar, and opens it again (#165).
+private struct FoldButton: View {
+    var folded: Bool
+    var canFold: Bool
+    var help: String
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if canFold {
+                    Image(systemName: "chevron.right")
+                        .font(.ui(size: 8.5, weight: .bold))
+                        .rotationEffect(.degrees(folded ? 0 : 90))
+                        .frame(width: UI.s(10))
+                }
+                Text(L("Git Graph", "Git 树")).font(.ui(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(Color.difText)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .frame(height: UI.s(24))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering && canFold ? Color.difHover : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canFold)
+        .onHover { hovering = $0 }
+        .help(canFold ? help : "")
+    }
+}
+
+/// A spinner for what is usually done before anyone could see it: it comes only once that has taken a while.
+private struct LateSpinner: View {
+    @State private var late = false
+
+    var body: some View {
+        ProgressView().controlSize(.small).scaleEffect(0.6)
+            .opacity(late ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .milliseconds(300))
+                late = true
+            }
+    }
+}
+
 /// Fetch, Pull and Push for the project whose graph is open; while one runs, what it is and a way to stop it. A local
-/// branch picked in the list is the one Pull brings up to date, without a checkout (#84).
+/// branch picked in the list (`target`) is the one Pull brings up to date, without a checkout (#84).
 private struct RemoteButtons: View {
     let project: Project
-    let model: GitGraphModel
+    var target: GitRef?
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -202,7 +331,7 @@ private struct RemoteButtons: View {
             } else {
                 FooterButton(symbol: "arrow.triangle.2.circlepath", title: L("Fetch", "获取"),
                              help: L("Fetch every remote’s branches", "获取所有远程的分支")) { store.fetch(in: project) }
-                if let target = model.pullTarget {
+                if let target {
                     let name = target.shortName, upstream = target.upstream ?? ""
                     FooterButton(symbol: "arrow.down",
                                  title: target.behind > 0 ? L("Pull \(name) \(target.behind)", "拉取 \(name) \(target.behind)") : L("Pull \(name)", "拉取 \(name)"),
@@ -254,10 +383,13 @@ private struct FooterButton: View {
 private struct BranchList: View {
     @Bindable var model: GitGraphModel
     var width: CGFloat
+    var docked: Bool
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         let rows = model.branchRows
-        let showDate = width >= UI.s(210)
+        // In a narrow list the names come first.
+        let showDate = width >= UI.s(210), showStar = width >= UI.s(170)
         VStack(spacing: 0) {
             FilterField(text: $model.branchFilter, placeholder: L("Filter branches", "筛选分支"))
             KeyboardList(rows: rows, selection: Binding(get: { model.selectedBranchID }, set: { id in
@@ -265,7 +397,7 @@ private struct BranchList: View {
                          }),
                          // ⌘-click picks several branches, which the graph then shows together (#73).
                          multiSelection: Binding(get: { model.selectedBranchIDs }, set: { model.pick(rows: $0, in: rows) }),
-                         focusToken: model.branchFocusToken, name: "branches", rowHeight: 26,
+                         focusToken: model.branchFocusToken, name: KeyboardListName.branches, rowHeight: 26,
                          onKey: { event, _ in
                              switch event.keyCode {
                              case 49 where event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty: // Space toggles the favorite.
@@ -276,6 +408,9 @@ private struct BranchList: View {
                              case 48, 124: // ⇥ or →: over to the commits
                                  model.focusGraph()
                                  return true
+                             case 53 where docked: // Esc closes the dropdown; a docked graph lets go of the keyboard
+                                 store.leaveGraph()
+                                 return true
                              default:
                                  return false
                              }
@@ -284,7 +419,7 @@ private struct BranchList: View {
                          onDoubleClick: { row in if case .ref(let ref) = row.kind { model.open(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
-                BranchRowView(row: row, neverPushed: model.isNeverPushed(row), favorite: model.isFavorite(row), showDate: showDate)
+                BranchRowView(row: row, neverPushed: model.isNeverPushed(row), favorite: showStar && model.isFavorite(row), showDate: showDate)
             }
         }
     }
@@ -406,15 +541,27 @@ private struct BranchRowView: View {
 
 // MARK: - Search (#78)
 
-/// Over the commits: the search box, the author menu, and the button that shows or hides the commit details (#77).
+/// Over the commits: the search box, the author menu, and at either end the button that shows or hides what is beside
+/// them, the branches (#165) and the commit details (#77).
 private struct GraphSearchRow: View {
     let model: GitGraphModel
     @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(spacing: 4) {
+            let branches = store.settings.gitGraphBranches
+            IconButton(symbol: "sidebar.left", help: branches ? L("Hide branches", "隐藏分支列表") : L("Show branches", "显示分支列表"),
+                       isActive: branches, size: 11.5) {
+                // The keyboard was in the list that goes: over to the commits.
+                if branches, store.focusedListName == KeyboardListName.branches { model.focusGraph() }
+                store.settings.gitGraphBranches.toggle()
+                store.settings.save()
+            }
+            .padding(.top, 6)
+            .padding(.leading, 6)
             FilterField(text: Binding(get: { model.query }, set: { model.search($0) }),
                         placeholder: L("Search message, author or hash", "搜索提交信息、作者或哈希"), trailingPadding: 0)
+                .padding(.leading, -6)
             IconButton(symbol: model.author == nil ? "person" : "person.fill", help: L("Filter by author", "按作者筛选"),
                        isActive: model.author != nil, size: 11.5) {
                 Task { @MainActor in
@@ -441,6 +588,7 @@ private struct GraphSearchRow: View {
 /// it changed. A click on a file shows its diff in the Log.
 private struct CommitDetailsPane: View {
     let model: GitGraphModel
+    var docked: Bool
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -533,7 +681,12 @@ private struct CommitDetailsPane: View {
                              guard let file = rows.first(where: { $0.id == id })?.file else { return }
                              store.showCommitInLog(commit.hash, file: file)
                          }),
-                         focusToken: 4_000_000, name: "graphfiles") { row, _, _ in
+                         focusToken: 4_000_000, name: KeyboardListName.graphFiles,
+                         onKey: { event, _ in
+                             guard docked, event.keyCode == 53 else { return false }
+                             store.leaveGraph()
+                             return true
+                         }) { row, _, _ in
                 ChangeRowView(row: row, showDirectory: true) {}
                     .help(L("Show the diff in the Log", "在「历史」中查看差异"))
             }
@@ -546,15 +699,27 @@ private struct CommitDetailsPane: View {
 // MARK: - Commit graph
 
 private struct CommitGraphList: View {
+    /// Whose commits the list shows: commits that come on top of the same ones (a docked graph's, #165) leave those on
+    /// screen where they are.
+    private struct Place: Hashable {
+        var project: UUID?
+        var scope: GitGraphModel.Scope
+        var query: String
+        var author: LogAuthor?
+    }
+
     let model: GitGraphModel
     /// How wide the list is, which bounds the graph column.
     let width: CGFloat
+    /// The branches show beside it.
+    var hasBranches: Bool
+    var docked: Bool
     @Environment(AppStore.self) private var store
 
     var body: some View {
         if model.rows.isEmpty {
             if model.isLoading {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                LateSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.isFiltering, model.errorText == nil {
                 EmptyListState(symbol: "magnifyingglass", title: L("No matching commits", "没有匹配的提交"),
                                detail: model.searchedPart
@@ -571,14 +736,18 @@ private struct CommitGraphList: View {
             @Bindable var model = model
             KeyboardList(rows: model.rows, selection: Binding(get: { model.selectedCommitID }, set: { model.selectedCommitID = $0 }),
                          multiSelection: $model.selectedCommitIDs,
-                         focusToken: model.graphFocusToken, name: "graph", rowHeight: 26,
+                         focusToken: model.graphFocusToken, name: KeyboardListName.graph, rowHeight: 26,
+                         holdsPlace: Place(project: model.projectID, scope: model.scope, query: model.query, author: model.author),
                          onKey: { event, row in
                              switch event.keyCode {
                              case 36, 76:
                                  if let row { store.showCommitInLog(row.id) }
                                  return true
                              case 48, 123: // ⇥ or ←: over to the branches
-                                 model.focusBranches()
+                                 if hasBranches { model.focusBranches() }
+                                 return true
+                             case 53 where docked:
+                                 store.leaveGraph()
                                  return true
                              default:
                                  return false
@@ -593,9 +762,21 @@ private struct CommitGraphList: View {
                              }
                          },
                          onLastRowAppear: { if model.hasMore { model.load(reset: false) } }) { row, _, _ in
-                GraphRowView(row: row, lanes: lanes, model: model)
+                GraphRowView(row: row, lanes: lanes, model: model, columns: .fitting(width))
             }
         }
+    }
+}
+
+/// What a commit's row shows beside its message. A docked graph (#165) can be narrow, and the message comes first: the
+/// hash goes, then the date, then the author. The details have them all.
+struct GraphColumns: Equatable {
+    var author = true
+    var date = true
+    var hash = true
+
+    @MainActor static func fitting(_ width: CGFloat) -> GraphColumns {
+        GraphColumns(author: width >= UI.s(380), date: width >= UI.s(460), hash: width >= UI.s(560))
     }
 }
 
@@ -603,6 +784,7 @@ private struct GraphRowView: View {
     let row: GraphRow
     let lanes: Int
     let model: GitGraphModel
+    var columns = GraphColumns()
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -624,26 +806,32 @@ private struct GraphRowView: View {
                 }
                 if model.unpushed.contains(commit.hash) { UnpushedMark() }
             }
-            .padding(.trailing, 16) // with the spacing, 24 points to the author
-            HStack(spacing: 5) {
-                if model.avatars != .off {
-                    AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+            .padding(.trailing, columns.author ? 16 : 0) // with the spacing, 24 points to the author
+            if columns.author {
+                HStack(spacing: 5) {
+                    if model.avatars != .off {
+                        AuthorAvatar(name: commit.author, email: commit.email, github: model.avatars == .github && model.onGitHub, size: 14)
+                    }
+                    Text(commit.author)
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
                 }
-                Text(commit.author)
+                .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
+            }
+            if columns.date {
+                Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .lineLimit(1)
+                    .frame(width: UI.s(70), alignment: .trailing)
             }
-            .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
-            Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
-                .font(.ui(size: 11.5))
-                .foregroundStyle(Color.difText3)
-                .lineLimit(1)
-                .frame(width: UI.s(70), alignment: .trailing)
-            Text(commit.shortHash)
-                .font(.code(11))
-                .foregroundStyle(Color.difText3)
-                .frame(width: UI.s(58), alignment: .trailing)
+            if columns.hash {
+                Text(commit.shortHash)
+                    .font(.code(11))
+                    .foregroundStyle(Color.difText3)
+                    .frame(width: UI.s(58), alignment: .trailing)
+            }
         }
         .padding(.leading, 8)
         .padding(.trailing, 14)

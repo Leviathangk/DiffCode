@@ -190,8 +190,14 @@ final class Project: Identifiable {
     @ObservationIgnored private var iconLooked = false
 
     var tab: ProjectTab = .changes {
-        didSet { if tab != oldValue { viewerClosed = false; revisionView = nil } }
+        didSet {
+            if showsFiles { showsFiles = false }
+            if tab != oldValue { viewerClosed = false; revisionView = nil }
+        }
     }
+    /// With the file tree as a tab of the list (#167), it is the one on top, over `tab`. Bringing either of those up
+    /// (setting `tab`, to the same one too) puts it away.
+    var showsFiles = false
     /// The file on screen was closed with the × in the viewer's header (#87): the viewer shows nothing, rather than the
     /// list's first file, until a file is picked again. Picking anything, in a list, the tree or a search, lets go of it.
     var viewerClosed = false
@@ -612,7 +618,10 @@ final class Project: Identifiable {
             DispatchQueue.main.async {
                 guard let self = project else { return }
                 self.fileIndexStale = true
-                if gitStateChanged, !self.commits.isEmpty { self.logStale = true }
+                if gitStateChanged {
+                    self.graphStale = true
+                    if !self.commits.isEmpty { self.logStale = true }
+                }
                 self.scheduleRefresh()
             }
         }
@@ -632,6 +641,8 @@ final class Project: Identifiable {
     }
 
     @ObservationIgnored var logStale = false
+    /// Git's state may have changed since the docked graph (#165) was read.
+    @ObservationIgnored var graphStale = false
 
     /// Coalesces bursts of file events (a build can produce thousands) into at most ~1 refresh/second.
     func scheduleRefresh() {
@@ -684,8 +695,9 @@ final class Project: Identifiable {
                     if self.isRemote {
                         // What file events say for a folder on this Mac: the files changed, and git's state too.
                         self.fileIndexStale = true
-                        if fresh.headOID != self.status.headOID || fresh.branch != self.status.branch, !self.commits.isEmpty {
-                            self.logStale = true
+                        if fresh.headOID != self.status.headOID || fresh.branch != self.status.branch {
+                            if self.hasLoaded { self.graphStale = true }
+                            if !self.commits.isEmpty { self.logStale = true }
                         }
                     }
                     self.status = fresh

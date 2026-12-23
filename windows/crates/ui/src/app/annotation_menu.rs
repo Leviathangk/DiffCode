@@ -68,7 +68,7 @@ impl App {
         p.browsed_path = None;
         p.revision_view = None;
         p.follows_list = true;
-        p.tab = ProjectTab::Log;
+        p.show_tab(ProjectTab::Log);
         p.commits.clear();
         p.selected_commit_id = Some(hash.clone());
         p.selected_commit_file_id = Some(file.clone());

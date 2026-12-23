@@ -75,6 +75,10 @@ struct RootView: View {
                         }
                         .placed(in: rect)
                     }
+                    // Docked over the list and the viewer (#165).
+                    if let rect = layout.rect(.graph) {
+                        DockedGitGraph(project: project).placed(in: rect)
+                    }
                     // Hidden, out of sight to the right of the window, the size it was.
                     let shown = layout.rect(.viewer) != nil
                     ViewerPanel(project: project)
@@ -181,7 +185,8 @@ private struct LayoutDivider: View {
             }
             let base = start ?? divider.length
             if start == nil { start = base }
-            settings[size: divider.key] = divider.dragged(from: base, by: Double(translation)).rounded()
+            let length = divider.dragged(from: base, by: Double(translation)).rounded()
+            if divider.key == .graphHeight { store.dragGraph(to: length, from: base) } else { settings[size: divider.key] = length }
         }
         .frame(width: upright ? 1 : divider.line.width, height: upright ? divider.line.height : 1)
         .offset(x: divider.line.minX, y: divider.line.minY)

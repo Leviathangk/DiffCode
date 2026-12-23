@@ -215,13 +215,13 @@ final class GitGraphLayoutTests: XCTestCase {
     @MainActor
     func testTheBranchListKeepsItsWidthWithinWhatTheGraphLeaves() {
         let usual = UI.s(940)
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: nil, panel: usual), GitGraphDropdown.usualBranches)
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: 320, panel: usual), 320)
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: 20, panel: usual), GitGraphDropdown.leastBranches)
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: nil, panel: usual), GitGraphPanel.usualBranches)
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: 320, panel: usual), 320)
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: 20, panel: usual), GitGraphPanel.leastBranches)
         // As wide as dragged in a maximized dropdown; back in the usual one, as much as leaves the graph its room.
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: 900, panel: 1584), 900)
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: 900, panel: usual), Double(usual - 1 - UI.s(520)))
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: 900, panel: 1584), 900)
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: 900, panel: usual), Double(usual - 1 - UI.s(520)))
         // A dropdown too narrow for both still shows the least of the list.
-        XCTAssertEqual(GitGraphDropdown.branchesWidth(chosen: 300, panel: UI.s(600)), GitGraphDropdown.leastBranches)
+        XCTAssertEqual(GitGraphPanel.branchesWidth(chosen: 300, panel: UI.s(600)), GitGraphPanel.leastBranches)
     }
 }

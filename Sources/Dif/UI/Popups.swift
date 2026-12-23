@@ -1118,6 +1118,7 @@ struct SettingsView: View {
             row(L("Layout", "布局")) {
                 LayoutChoices()
             }
+            row(L("Show the file tree in", "文件树显示在")) { FileTreePlacePicker() }
             // A list in the sidebar, tabs along the top of the window (#64), or pictures at its left edge (#148).
             row(L("Show projects as", "项目显示在")) {
                 Picker("", selection: Binding(get: { settings.projectPlace }, set: { store.setProjectPlace($0) })) {

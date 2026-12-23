@@ -27,7 +27,7 @@ pub use components::ViewState;
 
 use crate::app::App;
 use crate::geom::{Color, Rect, Size};
-use crate::layout::{self, Axis, Region};
+use crate::layout::{self, Axis, Region, SizeKey};
 use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::ui::{layer, Align, Id, Ui};
@@ -97,9 +97,10 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     }
 
     // The parts that show, where the floor plan puts them (#43).
+    app.sync_docked_graph();
     let preset = app.settings.layout;
     // The viewer's header is as tall as the interface is big (#99): `viewer_panel` takes it, and the line under it.
-    let layout = layout::solve(preset, &app.shown_regions(), content, &app.settings.sizes, ui.theme.s(38.0) + 1.0);
+    let layout = layout::solve(preset, &app.shown_regions(), content, &app.settings.layout_sizes(), ui.theme.s(38.0) + 1.0);
     let project = app.current_project().map(|p| p.id);
     // Maximized (or on its way there and back), the terminal panel is drawn over everything else, after it.
     let over = project.is_some() && (app.terminals.maximized || app.terminals.motion.is_some());
@@ -114,6 +115,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
                 Some(folder) => group_panel::group_panel(app, &mut vs, ui, platform, folder, rect),
                 None => project_panel::project_panel(app, &mut vs, ui, platform, rect),
             },
+            Region::Graph => git_graph::docked_graph(app, &mut vs, ui, platform, rect),
             Region::Viewer if app.needs_missing_git() => sidebar::git_missing(app, ui, platform, rect),
             // A file opened on its own shows in the welcome's place too.
             Region::Viewer if project.is_some() || app.viewer.loose => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
@@ -136,9 +138,16 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         let vertical = d.axis == Axis::Row;
         let rect = if vertical { Rect::new(d.line.x - 3.0, d.line.y, 7.0, d.line.h) } else { Rect::new(d.line.x, d.line.y - 3.0, d.line.w, 7.0) };
         let mut value = d.length;
-        let done = splitter(ui, Id::new("split").with(d.key.name()), rect, vertical, &mut value, d.least, d.most, d.sign);
+        let id = Id::new("split").with(d.key.name());
+        let done = splitter(ui, id, rect, vertical, &mut value, d.least, d.most, d.sign);
         if (value - d.length).abs() >= 0.5 {
-            *app.settings.sizes.get_mut(d.key) = value;
+            match d.key {
+                SizeKey::GraphHeight => {
+                    let start = ui.st.drag_value.filter(|(dragged, _)| *dragged == id).map_or(d.length, |(_, start)| start);
+                    app.drag_graph(value, start, t.s(120.0));
+                }
+                key => *app.settings.sizes.get_mut(key) = value,
+            }
         }
         if done {
             app.settings.save();

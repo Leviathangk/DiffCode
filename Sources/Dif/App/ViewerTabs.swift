@@ -386,7 +386,6 @@ extension AppStore {
 
     /// The tab's file, picked in the tree with its folders opened.
     func revealTabInTree(_ tab: ViewerTab, in project: Project) {
-        if !sidebarVisible { sidebarVisible = true }
         if project.revealInTree(tab.request.path, flash: true) {
             focusTree()
         } else {

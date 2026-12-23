@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Middle column: a project's local changes or its commit log.
+/// Middle column: a project's local changes, its commit log, or with the setting on, its files (#167).
 struct ProjectPanel: View {
     @Bindable var project: Project
     @Environment(AppStore.self) private var store
@@ -10,6 +10,8 @@ struct ProjectPanel: View {
             tabs
             Rectangle().fill(Color.difHairline).frame(height: 1)
             switch project.tab {
+            case _ where store.showsFilesTab(project):
+                FileTreePanel(project: project).id(project.id)
             case .changes:
                 if project.comparison != nil { ComparisonList(project: project) } else { ChangesList(project: project) }
             case .log: LogPanel(project: project)
@@ -41,16 +43,24 @@ struct ProjectPanel: View {
     private enum RowButtons { case all, refresh, none }
 
     private func tabRow(buttons: RowButtons) -> some View {
-        HStack(spacing: 4) {
+        // Three tabs stand closer, so that the buttons still fit beside them in a list of the usual width.
+        let three = store.settings.treeInList
+        let files = store.showsFilesTab(project)
+        return HStack(spacing: three ? 2 : 4) {
             TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changedFiles.count,
-                      shortcut: store.shortcutLabel("view.changes"), isSelected: project.tab == .changes) {
+                      shortcut: store.shortcutLabel("view.changes"), isSelected: project.tab == .changes && !files, tight: three) {
                 store.setTab(.changes)
             }
-            TabButton(title: L("Log", "历史"), count: nil, shortcut: store.shortcutLabel("view.log"), isSelected: project.tab == .log) {
+            TabButton(title: L("Log", "历史"), count: nil, shortcut: store.shortcutLabel("view.log"), isSelected: project.tab == .log && !files, tight: three) {
                 store.setTab(.log)
             }
+            if three {
+                TabButton(title: L("Files", "文件"), count: nil, shortcut: store.shortcutLabel("view.files"), isSelected: files, tight: true) {
+                    store.focusTree()
+                }
+            }
             Spacer(minLength: 0)
-            if buttons == .all, project.tab == .changes, project.comparison == nil {
+            if buttons == .all, project.tab == .changes, !files, project.comparison == nil {
                 let canRollback = store.canRollbackSelection(in: project)
                 IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                     store.rollback(store.selectedChanges(in: project).filter(AppStore.canRollback), in: project)
@@ -68,10 +78,10 @@ struct ProjectPanel: View {
                     }
                 }
             }
-            if buttons == .all, project.tab == .changes {
+            if buttons == .all, project.tab == .changes, !files {
                 IconButton(symbol: "tray.full", help: L("Stashes…", "Stash 列表…"), size: 11.5) { store.showStashes() }
             }
-            if buttons == .all {
+            if buttons == .all, !files {
                 IconButton(symbol: store.settings.flatList ? "list.bullet" : "list.bullet.indent",
                            help: L("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), size: 12) {
                     store.settings.flatList.toggle()
@@ -91,6 +101,8 @@ struct TabButton: View {
     var count: Int?
     var shortcut: String
     var isSelected: Bool
+    /// Less room beside its title.
+    var tight = false
     var action: () -> Void
     @State private var hovering = false
 
@@ -107,7 +119,7 @@ struct TabButton: View {
             .foregroundStyle(isSelected ? Color.difText : Color.difText2)
             .lineLimit(1)
             .fixedSize()
-            .padding(.horizontal, 9)
+            .padding(.horizontal, tight ? 7 : 9)
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)

@@ -5,11 +5,11 @@ import SwiftUI
 extension AppStore {
     typealias Region = WindowLayout.Region
 
-    /// The parts this window can show now: the list and the terminals need a project to show.
+    /// The parts this window can show now: the list, the terminals and the graph need a project to show.
     var availableRegions: Set<Region> {
         var regions: Set<Region> = [.sidebar, .viewer]
         if let project = currentProject, !gitMissing, !project.needsAccess {
-            regions.insert(.list)
+            regions.formUnion([.list, .graph])
             if AppEnvironment.hasTerminal { regions.insert(.terminal) }
         }
         return regions
@@ -22,6 +22,7 @@ extension AppStore {
         case .list: listVisible
         case .viewer: viewerVisible
         case .terminal: terminals.isVisible
+        case .graph: graphVisible
         }
     }
 
@@ -33,6 +34,9 @@ extension AppStore {
         if shown.isEmpty { shown.insert(.viewer) }
         return shown
     }
+
+    /// What a drawing of the plan holds: the four usual parts, shown or not, and the graph while it is docked (#165).
+    var drawnRegions: Set<Region> { graphVisible ? Region.usual.union([.graph]) : Region.usual }
 
     /// The plan with what shows, at a size where everything fits: what lies in which corner does not depend on how big
     /// the window is.
@@ -66,6 +70,7 @@ extension AppStore {
         case .terminal:
             // A switch, unlike ⌥F12: a terminal on screen hides even when the keyboard is elsewhere.
             if terminals.isVisible { hideTerminals() } else { terminals.toggle() }
+        case .graph: toggleGraph()
         }
     }
 
@@ -114,7 +119,7 @@ extension AppStore {
         guard availableRegions.contains(region) else { return }
         let shown = shownRegions
         if shown == [region] {
-            apply(panelsBeforeMaximize ?? availableRegions)
+            apply(panelsBeforeMaximize ?? availableRegions.subtracting([.graph]))
             panelsBeforeMaximize = nil
         } else {
             panelsBeforeMaximize = shown
@@ -131,6 +136,7 @@ extension AppStore {
             sidebarVisible = regions.contains(.sidebar)
             listVisible = regions.contains(.list)
             viewerVisible = regions.contains(.viewer)
+            graphVisible = regions.contains(.graph)
             terminals.isVisible = regions.contains(.terminal)
         }
         // Brought back without taking the keyboard, with a shell if the project has none yet.
@@ -147,6 +153,119 @@ extension AppStore {
         settings.save()
     }
 
+    // MARK: The Git graph as a part of the window (#165)
+
+    /// The graph is on screen over the list and the viewer, maybe folded.
+    var graphDocked: Bool { shownRegions.contains(.graph) }
+
+    /// The docked graph shows its toolbar alone. It folds only over something the room goes to.
+    var graphFolded: Bool { settings.graphFolded && canFoldGraph }
+    var canFoldGraph: Bool { layoutShape.dividers.contains { $0.key == .graphHeight } }
+
+    /// The graph is docked with its commits on screen.
+    var graphIsOpen: Bool { graphDocked && !graphFolded }
+
+    /// Docks the graph over the list and the viewer, or lets go of it: it drops down from a branch again.
+    func toggleGraph() {
+        guard availableRegions.contains(.graph) else { return }
+        panelsBeforeMaximize = nil
+        if graphVisible {
+            guard canHide(.graph) else { return refuseHiding() }
+            let hadFocus = keyboardRegion == .graph
+            withAnimation(.snappy(duration: 0.2)) { graphVisible = false }
+            syncDockedGraph()
+            if hadFocus { focusAfterHiding() }
+            return
+        }
+        settings.graphFolded = false
+        // From the dropdown, with what it shows and the keyboard.
+        let fromDropdown = popup == .gitGraph
+        withAnimation(.snappy(duration: 0.2)) { graphVisible = true }
+        if fromDropdown { dismissPopup(restoreFocus: false) }
+        syncDockedGraph()
+        if fromDropdown { gitGraph.focusGraph() }
+    }
+
+    /// The docked graph shows the project on screen. Folded or not docked, it lets go of its commits.
+    func syncDockedGraph() {
+        guard popup != .gitGraph, !graphUnderDialog else { return }
+        guard graphIsOpen, let project = currentProject else { return gitGraph.release() }
+        if gitGraph.projectID != project.id || (gitGraph.rows.isEmpty && !gitGraph.isLoading) {
+            gitGraph.prepare(for: project, takesKeyboard: false)
+        }
+    }
+
+    /// Folds the docked graph to its toolbar, or opens it as tall as it was.
+    func setGraphFolded(_ folded: Bool) {
+        guard settings.graphFolded != folded else { return }
+        let hadFocus = keyboardRegion == .graph
+        withAnimation(.snappy(duration: 0.2)) { settings.graphFolded = folded }
+        settings.save()
+        syncDockedGraph()
+        if folded, hadFocus { leaveGraph() }
+    }
+
+    /// The line under the docked graph was dragged, from where it made the graph `start` tall. To little more than the
+    /// toolbar, the graph folds, and opens again as tall as before the drag.
+    func dragGraph(to height: Double, from start: Double) {
+        let least = Double(UI.s(120))
+        let folds = height < least
+        if !folds || start >= least { settings.graphHeight = (folds ? start : height).rounded() }
+        if folds != settings.graphFolded {
+            settings.graphFolded = folds
+            syncDockedGraph()
+        }
+    }
+
+    /// The keyboard to the docked graph, opened if it was folded.
+    func focusDockedGraph() {
+        setGraphFolded(false)
+        syncDockedGraph()
+        gitGraph.focusGraph()
+    }
+
+    /// Out of the docked graph, back to the list or what shows.
+    func leaveGraph() {
+        if listVisible { focusList() } else { focusAfterHiding() }
+    }
+
+    // MARK: The file tree as a tab (#167)
+
+    /// The file tree is the tab on top in the list. A group's changes have no such tab.
+    func showsFilesTab(_ project: Project) -> Bool {
+        settings.treeInList && project.showsFiles && groupInView == nil
+    }
+
+    /// The file tree is on screen: in the sidebar, or as the tab on top in the list.
+    var treeShows: Bool {
+        settings.treeInList ? listVisible && currentProject.map(showsFilesTab) == true : sidebarVisible
+    }
+
+    /// How wide the file tree is, about: as wide as the sidebar, or as the list.
+    var treeWidth: Double {
+        guard settings.treeInList else { return settings.sidebarWidth }
+        return layoutShape.rect(.list).map { Double($0.width) } ?? settings.listWidth
+    }
+
+    /// Brings the file tree up, wherever it is.
+    func showTree() {
+        if settings.treeInList {
+            if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
+            if groupInView != nil { selectedGroup = nil }
+            currentProject?.showsFiles = true
+        } else if !sidebarVisible {
+            withAnimation(.snappy(duration: 0.2)) { sidebarVisible = true }
+        }
+    }
+
+    /// Puts the file tree beside Changes and Log, where it shows at once, or back under the projects.
+    func setTreeInList(_ inList: Bool) {
+        guard settings.treeInList != inList else { return }
+        settings.treeInList = inList
+        settings.save()
+        showTree()
+    }
+
     // MARK: Focus
 
     /// The part the keyboard is in, as far as it can tell.
@@ -154,6 +273,8 @@ extension AppStore {
         if viewerHasFocus { return .viewer }
         if terminals.focusedID != nil { return .terminal }
         guard let name = focusedListName else { return nil }
+        if KeyboardListName.isGraph(name) { return popup == .gitGraph ? nil : .graph }
+        if name == KeyboardListName.tree, settings.treeInList { return .list }
         return KeyboardListName.isSidebar(name) ? .sidebar : .list
     }
 
@@ -171,10 +292,12 @@ extension AppStore {
             viewer.focusCanvas()
         } else if shown.contains(.list) {
             focusList()
-        } else if shown.contains(.sidebar), currentProject != nil {
+        } else if shown.contains(.sidebar), !settings.treeInList, currentProject != nil {
             focusTree()
         } else if shown.contains(.terminal), let project = currentProject, let session = terminals.active(for: project) {
             terminals.focus(session)
+        } else if shown.contains(.graph) {
+            focusDockedGraph()
         } else {
             window?.makeFirstResponder(nil)
         }

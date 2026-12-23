@@ -491,6 +491,12 @@ pub struct Settings {
     pub sidebar_visible: bool,
     pub list_visible: bool,
     pub viewer_visible: bool,
+    /// The Git graph is docked over the list and the viewer (#165), rather than dropping down from a branch; and folded
+    /// there to its toolbar.
+    pub graph_visible: bool,
+    pub graph_folded: bool,
+    /// The file tree is a tab beside Changes and Log (#167), rather than under the projects in the sidebar.
+    pub tree_in_list: bool,
     pub commit_box_height: f32,
     /// With the list across the top of the viewer (#43), the commit box stands at its right, this wide; and so do the
     /// selected commit's details in the Log (unscaled).
@@ -517,6 +523,8 @@ pub struct Settings {
     pub project_names: BTreeMap<String, String>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
+    /// The Git graph shows its branch list, on its left (#165).
+    pub git_graph_branches: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
     pub git_graph_branches_width: Option<f32>,
     /// The Git graph shows the selected commit's message and files on its right (#77).
@@ -734,6 +742,9 @@ impl Default for Settings {
             sidebar_visible: true,
             list_visible: true,
             viewer_visible: true,
+            graph_visible: false,
+            graph_folded: false,
+            tree_in_list: false,
             commit_box_height: 140.0,
             commit_box_width: 380.0,
             log_details_width: 460.0,
@@ -746,6 +757,7 @@ impl Default for Settings {
             global_scripts: Vec::new(),
             project_names: BTreeMap::new(),
             git_graph_maximized: false,
+            git_graph_branches: true,
             git_graph_branches_width: None,
             git_graph_details: true,
             git_graph_details_width: None,
@@ -950,6 +962,9 @@ impl Settings {
         s.sidebar_visible = b("sidebarVisible").unwrap_or(true);
         s.list_visible = b("listVisible").unwrap_or(true);
         s.viewer_visible = b("viewerVisible").unwrap_or(true);
+        s.graph_visible = b("graphVisible").unwrap_or(false);
+        s.graph_folded = b("graphFolded").unwrap_or(false);
+        s.tree_in_list = b("treeInList").unwrap_or(false);
         if let Some(v) = f("commitBoxHeight") {
             s.commit_box_height = clamp(v, COMMIT_BOX_RANGE);
         }
@@ -964,6 +979,7 @@ impl Settings {
         s.log_message_height = f("logMessageHeight").map(|v| v.max(0.0));
         s.log_details = map.get("logDetails").and_then(|v| LogDetails::from_key(v)).unwrap_or(LogDetails::All);
         s.git_graph_maximized = b("gitGraphMaximized").unwrap_or(false);
+        s.git_graph_branches = b("gitGraphBranches").unwrap_or(true);
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
         s.git_graph_details = b("gitGraphDetails").unwrap_or(true);
         s.git_graph_details_width = f("gitGraphDetailsWidth").map(|v| v.max(0.0));
@@ -1096,6 +1112,9 @@ impl Settings {
         put("sidebarVisible", self.sidebar_visible.to_string());
         put("listVisible", self.list_visible.to_string());
         put("viewerVisible", self.viewer_visible.to_string());
+        put("graphVisible", self.graph_visible.to_string());
+        put("graphFolded", self.graph_folded.to_string());
+        put("treeInList", self.tree_in_list.to_string());
         put("commitBoxHeight", self.commit_box_height.to_string());
         put("commitBoxWidth", self.commit_box_width.to_string());
         put("logDetailsWidth", self.log_details_width.to_string());
@@ -1129,6 +1148,7 @@ impl Settings {
             put(&format!("projectName.{}", encode_favorite_key(project)), name.clone());
         }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
+        put("gitGraphBranches", self.git_graph_branches.to_string());
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
         }
@@ -1243,6 +1263,11 @@ impl Settings {
         let mut written = self.written.0.borrow_mut();
         written.retain(|(k, _)| k != "globalScript");
         written.extend(read.into_iter().filter(|(k, _)| k == "globalScript"));
+    }
+
+    /// The lengths the window is laid out by. Folded, the docked graph is as low as it goes: its toolbar.
+    pub fn layout_sizes(&self) -> Sizes {
+        Sizes { graph_height: if self.graph_folded { 0.0 } else { self.sizes.graph_height }, ..self.sizes }
     }
 
     /// Writes what changed since this program last read or wrote the file, over what the file holds now: several
@@ -1430,6 +1455,7 @@ mod tests {
         assert_eq!(s.log_details, LogDetails::All);
         s.log_details = LogDetails::Files;
         s.git_graph_maximized = true;
+        s.git_graph_branches = false;
         s.git_graph_branches_width = Some(312.0);
         s.git_graph_details = false;
         s.git_graph_details_width = Some(280.0);
@@ -1580,12 +1606,20 @@ mod tests {
         let file = dir.path().join("settings.ini");
         let mut s = Settings::load(&file);
         assert!(s.sidebar_visible && s.list_visible && s.viewer_visible);
+        // Until they are asked for (#165, #167).
+        assert!(!s.graph_visible && !s.graph_folded && !s.tree_in_list);
         s.viewer_visible = false;
+        (s.graph_visible, s.tree_in_list) = (true, true);
+        s.sizes.graph_height = 420.0;
         s.sizes.terminal_width = 520.0;
         s.sizes.sidebar_width = 9000.0;
         s.save();
-        let back = Settings::load(&file);
+        let mut back = Settings::load(&file);
         assert!(!back.viewer_visible);
+        assert!(back.graph_visible && !back.graph_folded && back.tree_in_list);
+        assert_eq!(back.layout_sizes().graph_height, 420.0);
+        back.graph_folded = true;
+        assert_eq!((back.layout_sizes().graph_height, back.sizes.graph_height), (0.0, 420.0));
         assert_eq!(back.sizes.terminal_width, 520.0);
         assert_eq!(back.sizes.sidebar_width, SizeKey::SidebarWidth.range().1);
         assert_eq!(back.sizes.list_width, SizeKey::ListWidth.default_value());

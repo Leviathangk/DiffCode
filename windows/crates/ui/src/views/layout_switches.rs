@@ -5,12 +5,14 @@
 //! The button draws the floor plan in use with the parts that show solid. Laying out the window is rare, so the header
 //! keeps only this one button (the user's ruling): a click opens the switches and the plans.
 
+use super::popups::segmented;
+use crate::app::project::ProjectTab;
 use crate::app::App;
-use crate::core::lang::l;
+use crate::core::lang::{is_chinese, l};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
-use crate::layout::{self, Preset, Region};
+use crate::layout::{self, Preset, Region, SizeKey};
 use crate::paint::Overflow;
 use crate::ui::{layer, Align, Id, Ui};
 use crate::widgets::icon_button;
@@ -63,7 +65,7 @@ pub fn button(app: &mut App, ui: &mut Ui, right: f32, cy: f32, terminal: bool) -
     let open = app.layout_picker.is_some();
     let shown = app.shown_regions();
     let tip = l("Layout and the parts shown…", "布局与显示的区域…");
-    if plan_button(ui, Id::new("layout-plans"), rect, app.settings.layout, &shown, &Region::ALL, None, &tip, open).clicked {
+    if plan_button(ui, Id::new("layout-plans"), rect, app.settings.layout, &shown, app.drawn_regions(), None, &tip, open).clicked {
         app.layout_picker = if open { None } else { Some(rect) };
     }
     rect.x
@@ -79,18 +81,21 @@ fn attention_dot(ui: &mut Ui, rect: Rect) {
 
 /// What a part's switch is called in the picker.
 fn region_title(app: &App, region: Region) -> String {
-    let log = app.current_project().is_some_and(|p| p.tab == crate::app::project::ProjectTab::Log);
     match region {
         Region::Sidebar => l("Sidebar", "侧边栏"),
-        Region::List if log => l("Log", "提交历史"),
-        Region::List => l("Changes", "变更"),
+        Region::List => match app.selected.map(|id| app.tab_on_top(id)) {
+            Some(None) if app.settings.tree_in_list => l("Files", "文件"),
+            Some(Some(ProjectTab::Log)) => l("Log", "提交历史"),
+            _ => l("Changes", "变更"),
+        },
         Region::Viewer => l("Diff", "diff"),
         Region::Terminal => l("Terminal", "终端"),
+        Region::Graph => l("Graph", "Git 树"),
     }
 }
 
 fn region_tip(app: &App, region: Region, on: bool) -> String {
-    let log = app.current_project().is_some_and(|p| p.tab == crate::app::project::ProjectTab::Log);
+    let log = app.current_project().is_some_and(|p| p.tab == ProjectTab::Log);
     let what = match (region, on) {
         (Region::Sidebar, true) => l("Hide Sidebar", "隐藏侧边栏"),
         (Region::Sidebar, false) => l("Show Sidebar", "显示侧边栏"),
@@ -102,6 +107,8 @@ fn region_tip(app: &App, region: Region, on: bool) -> String {
         (Region::Viewer, false) => l("Show Diff", "显示 diff"),
         (Region::Terminal, true) => app.tip(l("Hide Terminal", "隐藏终端"), "view.terminal"),
         (Region::Terminal, false) => app.tip(l("Show Terminal", "显示终端"), "view.terminal"),
+        (Region::Graph, true) => l("Unpin the Git graph: it drops down from a branch again", "取消固定 Git 树：重新从分支处弹出"),
+        (Region::Graph, false) => l("Pin the Git graph above Changes and the diff", "把 Git 树固定在「变更」和 diff 上方"),
     };
     let key = alone_key();
     what + &l(&format!(" · {key}-click: this alone"), &format!(" · {key}+单击：只显示这一块"))
@@ -169,7 +176,14 @@ fn draw_icon(ui: &mut Ui, preset: Preset, solid: &[Region], drawn: &[Region], fo
 /// so the drawing has the plan's proportions rather than the parts' least sizes.
 pub fn plan_rects(preset: Preset, drawn: &[Region], area: Rect, gap: f32) -> Vec<(Region, Rect)> {
     let big = Rect::new(0.0, 0.0, 1500.0, 940.0);
-    let solution = layout::solve(preset, drawn, big, &layout::Sizes::default(), layout::VIEWER_HEADER);
+    let mut sizes = layout::Sizes::default();
+    // One more part over the others (#165): each a little lower, so that the viewer is still to be seen.
+    if drawn.contains(&Region::Graph) {
+        for key in [SizeKey::GraphHeight, SizeKey::ListHeight, SizeKey::TerminalHeight] {
+            *sizes.get_mut(key) *= 0.75;
+        }
+    }
+    let solution = layout::solve(preset, drawn, big, &sizes, layout::VIEWER_HEADER);
     let (sx, sy) = (area.w / big.w, area.h / big.h);
     solution
         .rects
@@ -186,16 +200,17 @@ pub fn plan_rects(preset: Preset, drawn: &[Region], area: Rect, gap: f32) -> Vec
         .collect()
 }
 
-/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, and the
-/// terminals strongest. Shades of the text read on any background; the window's own colours all but vanished on a
-/// dark one.
-pub fn draw_picture(ui: &mut Ui, preset: Preset, area: Rect) {
+/// A floor plan in shades of the text colour, outlined: the viewer faintest, then the sidebar, the list, a docked graph,
+/// and the terminals strongest. Shades of the text read on any background; the window's own colours all but vanished
+/// on a dark one.
+pub fn draw_picture(ui: &mut Ui, preset: Preset, drawn: &[Region], area: Rect) {
     let t = ui.theme;
-    for (region, rect) in plan_rects(preset, &Region::ALL, area, 2.0) {
+    for (region, rect) in plan_rects(preset, drawn, area, 2.0) {
         let strength = match region {
             Region::Viewer => 0.18,
             Region::Sidebar => 0.32,
             Region::List => 0.48,
+            Region::Graph => 0.61,
             Region::Terminal => 0.74,
         };
         ui.round(rect.inset(1.0), t.s(2.0), t.text.alpha(strength));
@@ -216,7 +231,7 @@ pub fn settings_choices(app: &mut App, ui: &mut Ui, right: f32, cy: f32) {
         if r.hovered && !selected {
             ui.round(rect, t.s(6.0), t.hover);
         }
-        draw_picture(ui, preset, rect.inset(t.s(3.0)));
+        draw_picture(ui, preset, &Region::USUAL, rect.inset(t.s(3.0)));
         if selected {
             ui.painter.stroke_round_rect(rect.inset(0.75), t.s(6.0), 1.5, t.accent);
         }
@@ -228,19 +243,29 @@ pub fn settings_choices(app: &mut App, ui: &mut Ui, right: f32, cy: f32) {
     }
 }
 
-/// Dropped from the layout button: a switch for each part there is, "the diff alone", and the six floor plans, to pick
-/// one by clicking it.
+/// Where the file tree shows (#167), picked in `rect`: in the sidebar, or as a tab beside Changes and Log.
+pub fn file_tree_place(app: &mut App, ui: &mut Ui, id: Id, rect: Rect) {
+    let titles = [l("Sidebar", "侧边栏"), l("Tab beside Changes", "变更旁的标签")];
+    if let Some(i) = segmented(ui, id, rect, &titles, usize::from(app.settings.tree_in_list)) {
+        app.set_tree_in_list(i == 1);
+    }
+}
+
+/// Dropped from the layout button: a switch for each part there is, "the diff alone", the six floor plans, to pick one
+/// by clicking it, and where the file tree shows.
 pub fn picker(app: &mut App, ui: &mut Ui) {
     let Some(anchor) = app.layout_picker else { return };
     let t = ui.theme;
-    let card = Size::new(t.s(132.0), t.s(76.0));
+    // English names five parts longer than Chinese does.
+    let card = Size::new(t.s(if is_chinese() { 132.0 } else { 140.0 }), t.s(76.0));
     let gap = t.s(10.0);
     let pad = t.s(14.0);
     let title_h = t.s(26.0);
     let chip_h = t.s(26.0);
     let name_h = t.s(22.0);
+    let tree_h = t.s(26.0);
     let w = card.w * 3.0 + gap * 2.0 + pad * 2.0;
-    let h = pad + title_h + gap + chip_h + gap + (card.h + name_h + t.s(14.0)) * 2.0 + gap + t.s(32.0) + pad;
+    let h = pad + title_h + gap + chip_h + gap + (card.h + name_h + t.s(14.0)) * 2.0 + tree_h + gap + t.s(32.0) + pad;
     let bounds = ui.bounds().inset(6.0);
     let rect = Rect::new(anchor.right() - w, anchor.bottom() + t.s(6.0), w, h).clamped_into(&bounds).snapped(ui.painter.scale());
     let mut close = false;
@@ -274,7 +299,7 @@ pub fn picker(app: &mut App, ui: &mut Ui) {
         // A switch for each part, under the title.
         let mut x = title.x;
         let cy = title.bottom() + gap + chip_h / 2.0;
-        let all = Region::ALL.to_vec();
+        let docked = app.drawn_regions();
         for region in app.available_regions() {
             let on = app.is_on(region);
             let name = region_title(app, region);
@@ -282,7 +307,9 @@ pub fn picker(app: &mut App, ui: &mut Ui) {
             let r = Rect::new(x, cy - chip_h / 2.0, cw, chip_h);
             let solid: &[Region] = if on { std::slice::from_ref(&region) } else { &[] };
             let tip = region_tip(app, region, on);
-            let response = chip(ui, Id::new("picker-switch").with(region.key()), r, preset, solid, &all, Some(region), &name, &tip, on);
+            // The graph's place shows on its own switch, and on all of them once it is docked (#165).
+            let drawn: &[Region] = if region == Region::Graph { &Region::ALL } else { docked };
+            let response = chip(ui, Id::new("picker-switch").with(region.key()), r, preset, solid, drawn, Some(region), &name, &tip, on);
             if region == Region::Terminal && !on && app.selected.is_some_and(|p| app.terminals.needs_attention(p)) {
                 attention_dot(ui, r);
             }
@@ -304,7 +331,7 @@ pub fn picker(app: &mut App, ui: &mut Ui) {
             } else if r.hovered {
                 ui.round(cell, t.s(9.0), t.hover);
             }
-            draw_picture(ui, p, Rect::new(cell.x + t.s(7.0), cell.y + t.s(7.0), cell.w - t.s(14.0), card.h - t.s(7.0)));
+            draw_picture(ui, p, docked, Rect::new(cell.x + t.s(7.0), cell.y + t.s(7.0), cell.w - t.s(14.0), card.h - t.s(7.0)));
             let weight = if selected { crate::paint::Weight::Semibold } else { crate::paint::Weight::Medium };
             let name = Rect::new(cell.x + t.s(7.0), cell.y + card.h + t.s(2.0), cell.w - t.s(14.0), name_h);
             ui.label_with(name, &p.title(), t.font_w(12.0, weight), if selected { t.text } else { t.text2 }, Align::Left, Overflow::Ellipsis);
@@ -312,7 +339,12 @@ pub fn picker(app: &mut App, ui: &mut Ui) {
                 picked = Some(p);
             }
         }
-        let note_y = top + (card.h + name_h + t.s(14.0)) * 2.0 + t.s(2.0);
+        // Under the projects, or a tab beside Changes and Log (#167).
+        let tree = Rect::new(title.x, top + (card.h + name_h + t.s(14.0)) * 2.0, title.w, tree_h);
+        ui.label(tree, &l("File tree", "文件树"), t.font(12.5), t.text);
+        let choice = t.s(240.0);
+        file_tree_place(app, ui, Id::new("picker-tree-place"), Rect::new(tree.right() - choice, tree.y, choice, tree.h));
+        let note_y = tree.bottom() + gap;
         let key = alone_key();
         let note = l(
             &format!("{key}-click a part to show it alone; {key}-click it again to put the rest back."),

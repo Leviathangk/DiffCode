@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Where each part of the window goes (#43): the sidebar, the list (Changes or Log), the viewer and the terminals.
+/// Where each part of the window goes (#43): the sidebar, the list (Changes or Log), the viewer, the terminals, and the
+/// Git graph once it is docked (#165).
 ///
 /// A window is laid out by one of six plans, each a small tree of splits side by side or one above another, with a
 /// part of the window at every leaf. Any part may be hidden: it leaves the tree, and a split left with one child gives
@@ -18,18 +19,23 @@ enum WindowLayout {
         /// The diff or the file.
         case viewer
         case terminal
+        /// The Git graph, docked over the list and the viewer (#165). Until it is, it drops down from a branch.
+        case graph
+
+        /// The parts every window has. The graph is one only while it is docked, and drawings of a plan leave it out.
+        static let usual: Set<Region> = [.sidebar, .list, .viewer, .terminal]
 
         /// The least it is given across the split it is in: wide in a row, tall in a column. Above or below
         /// another part the viewer may be as short as its `header` (#99): a terminal dragged up over it leaves
-        /// the file's name and the buttons.
+        /// the file's name and the buttons. The graph folds to its own, as tall.
         func least(_ axis: Axis, header: Double) -> Double {
             switch (self, axis) {
             case (.sidebar, .row): 200
             case (.sidebar, .column): 140
             case (.list, .row): 236
             case (.list, .column): 120
-            case (.viewer, .row): 280
-            case (.viewer, .column): header
+            case (.viewer, .row), (.graph, .row): 280
+            case (.viewer, .column), (.graph, .column): header
             case (.terminal, .row): 200
             case (.terminal, .column): 120
             }
@@ -54,6 +60,8 @@ enum WindowLayout {
         case sidebarHeight
         /// The column of the sidebar and the list (plan `compact`).
         case columnWidth
+        /// The docked Git graph (#165). Less than its header folds it to that.
+        case graphHeight
 
         /// The least and the most it may be, whatever room the window has.
         var range: (lower: Double, upper: Double) {
@@ -63,7 +71,14 @@ enum WindowLayout {
             case .listHeight, .terminalHeight: (120, .infinity)
             case .terminalWidth: (200, .infinity)
             case .sidebarHeight: (140, .infinity)
+            case .graphHeight: (0, .infinity)
             }
+        }
+
+        /// The most it may be where the parts of its split share `space`. The graph leaves what is under it room for a
+        /// few changes over the commit box, or in a low window half the height.
+        func most(in space: Double) -> Double {
+            self == .graphHeight ? max(space - 240, (space / 2).rounded(.down)) : range.upper
         }
 
         var defaultValue: Double {
@@ -74,6 +89,7 @@ enum WindowLayout {
             case .terminalHeight: 280
             case .terminalWidth: 460
             case .sidebarHeight: 320
+            case .graphHeight: 300
             }
         }
     }
@@ -115,26 +131,29 @@ enum WindowLayout {
         fileprivate var plan: Node {
             let sidebar = Child(.leaf(.sidebar), .length(.sidebarWidth))
             let list = Child(.leaf(.list), .length(.listWidth))
-            let viewerOverTerminal = Node.split(.column, [Child(.leaf(.viewer), .flex),
-                                                         Child(.leaf(.terminal), .length(.terminalHeight))])
+            let viewer = Child(.leaf(.viewer), .flex)
+            let terminal = Child(.leaf(.terminal), .length(.terminalHeight))
+            let viewerOverTerminal = Child(.split(.column, [viewer, terminal]), .flex)
+            // Docked, the graph lies over the list and the viewer (#165).
+            func underGraph(_ children: [Child]) -> Child {
+                Child(.split(.column, [Child(.leaf(.graph), .length(.graphHeight)), Child(.split(.row, children), .flex)]), .flex)
+            }
             switch self {
             case .standard:
-                return .split(.row, [sidebar, list, Child(viewerOverTerminal, .flex)])
+                return .split(.row, [sidebar, underGraph([list, viewerOverTerminal])])
             case .terminalBottom:
-                return .split(.column, [Child(.split(.row, [sidebar, list, Child(.leaf(.viewer), .flex)]), .flex),
-                                        Child(.leaf(.terminal), .length(.terminalHeight))])
+                return .split(.column, [Child(.split(.row, [sidebar, underGraph([list, viewer])]), .flex), terminal])
             case .terminalRight:
-                return .split(.row, [sidebar, list, Child(.leaf(.viewer), .flex), Child(.leaf(.terminal), .length(.terminalWidth))])
+                return .split(.row, [sidebar, underGraph([list, viewer]), Child(.leaf(.terminal), .length(.terminalWidth))])
             case .listRight:
-                return .split(.row, [sidebar, Child(viewerOverTerminal, .flex), list])
+                return .split(.row, [sidebar, underGraph([viewerOverTerminal, list])])
             case .listTop:
-                return .split(.row, [sidebar, Child(.split(.column, [Child(.leaf(.list), .length(.listHeight)),
-                                                                     Child(.leaf(.viewer), .flex),
-                                                                     Child(.leaf(.terminal), .length(.terminalHeight))]), .flex)])
+                return .split(.row, [sidebar, Child(.split(.column, [Child(.leaf(.graph), .length(.graphHeight)),
+                                                                     Child(.leaf(.list), .length(.listHeight)), viewer, terminal]), .flex)])
             case .compact:
                 return .split(.row, [Child(.split(.column, [Child(.leaf(.sidebar), .length(.sidebarHeight)),
                                                             Child(.leaf(.list), .flex)]), .length(.columnWidth)),
-                                     Child(viewerOverTerminal, .flex)])
+                                     underGraph([viewerOverTerminal])])
             }
         }
     }
@@ -232,6 +251,23 @@ enum WindowLayout {
         }
     }
 
+    /// The children of a split along `axis` that show. One that takes what is left, and with what it hides is a split
+    /// along `axis` too, stands aside for its own: without the graph, the list and the viewer share a row with the
+    /// sidebar, and all give up room alike.
+    private static func showing(_ children: [Child], along axis: Axis, _ shown: Set<Region>) -> [Child] {
+        children.filter { visible($0.node, shown) }.flatMap { child -> [Child] in
+            guard case .flex = child.size else { return [child] }
+            var node = child.node
+            while case .split(let inner, let kids) = node {
+                if inner == axis { return showing(kids, along: axis, shown) }
+                let left = kids.filter { visible($0.node, shown) }
+                guard left.count == 1 else { break }
+                node = left[0].node
+            }
+            return [child]
+        }
+    }
+
     /// The least a node takes along `axis`.
     private static func least(_ node: Node, _ axis: Axis, _ shown: Set<Region>, _ header: Double) -> Double {
         switch node {
@@ -249,7 +285,7 @@ enum WindowLayout {
             if case .leaf(let region) = node, shown.contains(region) { out.rects.append((region, rect)) }
             return
         }
-        let kids = children.filter { visible($0.node, shown) }
+        let kids = showing(children, along: axis, shown)
         if kids.isEmpty { return }
         if kids.count == 1 { return place(kids[0].node, in: rect, shown: shown, sizes: sizes, header: header, into: &out) }
         let flex = kids.firstIndex { if case .flex = $0.size { true } else { false } } ?? kids.count - 1
@@ -266,7 +302,7 @@ enum WindowLayout {
         for (i, kid) in kids.enumerated() where i != flex {
             guard case .length(let key) = kid.size else { continue }
             lower[i] = max(key.range.lower, mins[i])
-            higher[i] = max(key.range.upper, lower[i])
+            higher[i] = max(key.most(in: space), lower[i])
             wanted[i] = min(higher[i], max(lower[i], sizes[key].rounded()))
         }
         let floor = lower.reduce(0, +)

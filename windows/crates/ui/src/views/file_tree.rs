@@ -1,6 +1,6 @@
-//! The project's files as a tree, in the sidebar under the project list. Built to stay readable in a narrow column:
-//! single-child directory chains share a row, indentation tightens as the tree gets deeper, folders are a chevron
-//! and a name with no second icon, and a path bar says where the top row lives.
+//! The project's files as a tree, in the sidebar under the project list, or as a tab of the list (#167). Built to stay
+//! readable in a narrow column: single-child directory chains share a row, indentation tightens as the tree gets
+//! deeper, folders are a chevron and a name with no second icon, and a path bar says where the top row lives.
 
 use super::components::{self, ListView, ViewState, LIST_PAD};
 use crate::app::edits::can_rollback;
@@ -115,7 +115,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
 
     let Some(p) = app.project(id) else { return };
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0).max(1) as f32;
-    let indent = t.s(12.0).min((app.settings.sizes.sidebar_width * 0.3 / deepest).floor().max(5.0));
+    let indent = t.s(12.0).min((area.w * 0.3 / deepest).floor().max(5.0));
     let selected = p.tree_selected_id.clone();
     let guide = if filtering { None } else { active_guide(rows, selected.as_deref()) };
     let on_screen = app.viewer.request.as_ref().filter(|r| r.root == p.url).map(|r| TreeRow::file_id(&r.path));

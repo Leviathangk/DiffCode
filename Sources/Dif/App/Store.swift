@@ -99,6 +99,8 @@ final class AppStore {
             if let folder = selectedGroup, let project = currentProject, !isInGroup(project, folder) { selectedGroup = nil }
             // The one on screen is looked at more often. Not before what changed the selection has refreshed it itself.
             if currentProject?.isRemote == true { DispatchQueue.main.async { [weak self] in self?.pollRepositories() } }
+            // The docked graph (#165) is the project's on screen.
+            if graphVisible { syncDockedGraph() }
         }
     }
     /// The group whose repositories' changes the list column shows together (#32); the current project is then the
@@ -122,6 +124,8 @@ final class AppStore {
     var listVisible = Settings.shared.listVisible { didSet { rememberParts() } }
     /// The viewer may be hidden too, leaving its room to the others.
     var viewerVisible = Settings.shared.viewerVisible { didSet { rememberParts() } }
+    /// The Git graph docked over the list and the viewer (#165).
+    var graphVisible = Settings.shared.graphVisible { didSet { rememberParts() } }
     var toast: String?
     /// A button shown with the toast ("Undo"); the toast stays up longer while it has one.
     var toastAction: ToastAction?
@@ -181,7 +185,8 @@ final class AppStore {
         viewer.onExit = { [weak self] in
             guard let self else { return }
             // Escape returns to wherever the file was picked: the tree, the commit's file list in Log, else the changes list.
-            if self.currentProject?.browsedPath != nil, self.sidebarVisible {
+            let inTree = self.currentProject.map { $0.browsedPath != nil || self.showsFilesTab($0) } == true
+            if inTree, self.treeShows {
                 self.focusTree()
             } else if self.currentProject?.tab == .log, self.listVisible {
                 self.logFilesFocusToken += 1
@@ -1084,7 +1089,11 @@ final class AppStore {
         syncWorktrees(of: project)
         if project.isRemote { pollRepositories() }
         guard project.id == selectedProjectID else { return }
-        if sidebarVisible { project.loadTree() }
+        if treeShows { project.loadTree() }
+        if project.graphStale {
+            project.graphStale = false
+            if graphIsOpen, gitGraph.projectID == project.id { gitGraph.refreshIfMoved() }
+        }
         syncViewer()
         moveOnInGroup(from: project)
         // A merge starting or ending, or a file's tick changing with its status, changes what can be picked.
@@ -1282,7 +1291,7 @@ final class AppStore {
 
     /// "Always Select Opened File": the tree follows whatever the viewer shows.
     func follow(_ path: String, in project: Project) {
-        guard settings.followFile, sidebarVisible, project.treeSelectedID != TreeRow.fileID(path) else { return }
+        guard settings.followFile, treeShows, project.treeSelectedID != TreeRow.fileID(path) else { return }
         project.revealInTree(path, flash: false)
     }
 
@@ -1355,7 +1364,8 @@ final class AppStore {
         if !listVisible { listVisible = true }
         // A group's list has no Log: the repository on screen's own is shown.
         if groupInView != nil, tab == .log { selectedGroup = nil }
-        if project.tab != tab {
+        // The viewer follows the list from one tab to another, from the file tree's too (#167).
+        if project.tab != tab || showsFilesTab(project) {
             project.tab = tab
             project.browsedPath = nil
             syncViewer()
@@ -1566,30 +1576,31 @@ final class AppStore {
 
     private func rememberParts() {
         guard settings.sidebarVisible != sidebarVisible || settings.listVisible != listVisible
-            || settings.viewerVisible != viewerVisible else { return }
+            || settings.viewerVisible != viewerVisible || settings.graphVisible != graphVisible else { return }
         settings.sidebarVisible = sidebarVisible
         settings.listVisible = listVisible
         settings.viewerVisible = viewerVisible
+        settings.graphVisible = graphVisible
         settings.save()
     }
 
     func toggleSidebar() {
         if sidebarVisible, !canHide(.sidebar) { return NSSound.beep() }
         // Hidden with the keyboard in its file tree, the sidebar hands it on.
-        let treeFocused = sidebarVisible && KeyboardListName.isSidebar(focusedListName)
+        let hadFocus = sidebarVisible && keyboardRegion == .sidebar
         panelsBeforeMaximize = nil
         withAnimation(.snappy(duration: 0.2)) { sidebarVisible.toggle() }
-        if treeFocused { focusAfterHiding() }
+        if hadFocus { focusAfterHiding() }
     }
 
     /// The list's switch: shows or hides the list, on whichever tab it is.
     func toggleList() {
         guard currentProject != nil else { return }
         if listVisible, !canHide(.list) { return NSSound.beep() }
-        let listFocused = listVisible && focusedListName.map { !KeyboardListName.isSidebar($0) } == true
+        let hadFocus = listVisible && keyboardRegion == .list
         panelsBeforeMaximize = nil
         withAnimation(.snappy(duration: 0.2)) { listVisible.toggle() }
-        if listFocused { focusAfterHiding() }
+        if hadFocus { focusAfterHiding() }
     }
 
     /// The custom list that has the keyboard, by the name it was given ("tree", "list", …).
@@ -1600,9 +1611,9 @@ final class AppStore {
     /// ⌘0 / ⌘9: show that tool window, or hide the list if it is already showing it.
     func toggleTab(_ tab: ProjectTab) {
         guard let project = currentProject else { return }
-        if listVisible, project.tab == tab {
+        if listVisible, project.tab == tab, !showsFilesTab(project) {
             // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            if let name = focusedListName, !KeyboardListName.isSidebar(name), canHide(.list) {
+            if keyboardRegion == .list, canHide(.list) {
                 withAnimation(.snappy(duration: 0.2)) { listVisible = false }
                 focusAfterHiding()
             } else {
@@ -1614,14 +1625,17 @@ final class AppStore {
         }
     }
 
-    /// ⌘1, the IDE's Project tool window: the file tree in the sidebar. Pressed again with the tree focused, it hides the sidebar.
+    /// ⌘1, the IDE's Project tool window: the file tree. Pressed again with the tree focused, it hides the sidebar, or with
+    /// the tree as a tab (#167) the list.
     func toggleFileTree() {
         guard currentProject != nil else {
             toggleSidebar()
             return
         }
-        if sidebarVisible, focusedListName == KeyboardListName.tree, canHide(.sidebar) {
-            withAnimation(.snappy(duration: 0.2)) { sidebarVisible = false }
+        if treeShows, focusedListName == KeyboardListName.tree, canHide(settings.treeInList ? .list : .sidebar) {
+            withAnimation(.snappy(duration: 0.2)) {
+                if settings.treeInList { listVisible = false } else { sidebarVisible = false }
+            }
             focusAfterHiding()
         } else {
             focusTree()
@@ -1629,7 +1643,7 @@ final class AppStore {
     }
 
     func focusTree() {
-        if !sidebarVisible { withAnimation(.snappy(duration: 0.2)) { sidebarVisible = true } }
+        showTree()
         currentProject?.loadTree()
         treeFocusToken += 1
         KeyCatcher.pending = (treeFocusToken, CACurrentMediaTime())
@@ -1637,6 +1651,8 @@ final class AppStore {
 
     func focusList() {
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
+        // The file tree is what the list shows (#167).
+        if currentProject.map(showsFilesTab) == true { return focusTree() }
         listFocusToken += 1
         KeyCatcher.pending = (listFocusToken, CACurrentMediaTime())
     }
@@ -1657,7 +1673,7 @@ final class AppStore {
             request.onCancel()
         }
         // A question over the Git graph leaves it open beneath (#84); anything else takes its place.
-        if popup == .gitGraph || graphUnderDialog, kind != .gitGraph, kind != .dialog { gitGraph.release() }
+        if popup == .gitGraph || graphUnderDialog, kind != .gitGraph, kind != .dialog, !graphDocked { gitGraph.release() }
         if kind == .dialog {
             if popup == .gitGraph { graphUnderDialog = true }
         } else {
@@ -1671,7 +1687,7 @@ final class AppStore {
         let unanswered = popup == .dialog ? dialog : nil
         let backToGraph = popup == .dialog && graphUnderDialog
         graphUnderDialog = false
-        if popup == .gitGraph { gitGraph.release() }
+        if popup == .gitGraph, !graphDocked { gitGraph.release() }
         dialog = nil
         popup = backToGraph ? .gitGraph : nil
         if backToGraph {

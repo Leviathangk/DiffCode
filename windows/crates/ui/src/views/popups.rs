@@ -1287,6 +1287,10 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 let r = row(ui, &mut y, &l("Layout", "布局"));
                 super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
 
+                // Under the projects, or a tab beside Changes and Log (#167).
+                let r = row(ui, &mut y, &l("Show the file tree in", "文件树显示在"));
+                super::layout_switches::file_tree_place(app, ui, Id::new("set-tree-place"), Rect::new(r.right() - control_w, r.y, control_w, r.h));
+
                 // A list in the sidebar, tabs along the top of the window (#64), or pictures at its left edge (#148).
                 let r = row(ui, &mut y, &l("Show projects as", "项目显示在"));
                 let titles: Vec<String> = ProjectPlace::ALL.iter().map(|p| p.title()).collect();
@@ -1756,7 +1760,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
     let (rows, notes, extra) = match section {
         // Restart Now under the language, the note under how deep added folders are searched (D#101), and the
         // version with Check Now under the updates.
-        SettingsSection::General => (6 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::General => (7 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
         SettingsSection::Fonts => (if app.has_terminal() { 7 } else { 4 }, 0, 0.0),
         // The web pictures' line.
@@ -1951,7 +1955,7 @@ fn font_menu(choices: Option<&FontChoices>, picked: Option<&str>, choose: fn(&mu
 }
 
 /// A segmented control. Returns the segment clicked.
-fn segmented(ui: &mut Ui, id: Id, rect: Rect, titles: &[String], current: usize) -> Option<usize> {
+pub(super) fn segmented(ui: &mut Ui, id: Id, rect: Rect, titles: &[String], current: usize) -> Option<usize> {
     let t = ui.theme;
     let rect = Rect::new(rect.x, rect.center().y - t.s(12.0), rect.w, t.s(24.0));
     ui.round(rect, t.s(6.0), t.text.alpha(0.08));

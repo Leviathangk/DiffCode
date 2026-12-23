@@ -109,7 +109,7 @@ impl App {
         if p.tab == ProjectTab::Log {
             p.load_log(true, 0, None);
         }
-        if self.popup == Some(Popup::GitGraph) && self.git_graph.project == Some(id) {
+        if (self.popup == Some(Popup::GitGraph) || self.graph_is_open()) && self.git_graph.project == Some(id) {
             self.reload_git_graph();
         }
     }

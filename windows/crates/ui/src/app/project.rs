@@ -228,7 +228,10 @@ pub struct Project {
     pub is_refreshing: bool,
     pub error_message: Option<String>,
 
+    /// The tab of the list on top, unless that is the file tree (`shows_files`). Changed through `show_tab`.
     pub tab: ProjectTab,
+    /// With the file tree as a tab of the list (#167), it is the one on top, over `tab`.
+    pub shows_files: bool,
 
     // Local changes.
     pub selected_change_id: Option<String>,
@@ -348,6 +351,8 @@ pub struct Project {
     pub selected_commit_file_id: Option<String>,
     pub commit_collapsed: HashSet<String>,
     pub log_stale: bool,
+    /// Git's state may have changed since the docked graph (#165) was read.
+    pub graph_stale: bool,
 
     // History.
     /// The Log lists this file's (or these lines') commits instead of a branch's.
@@ -435,6 +440,7 @@ impl Project {
             is_refreshing: false,
             error_message: None,
             tab: ProjectTab::Changes,
+            shows_files: false,
             selected_change_id: None,
             selected_change_ids: HashSet::new(),
             collapsed: HashSet::new(),
@@ -504,6 +510,7 @@ impl Project {
             selected_commit_file_id: None,
             commit_collapsed: HashSet::new(),
             log_stale: false,
+            graph_stale: false,
             history: None,
             history_paths: HashMap::new(),
             comparison: None,
@@ -548,6 +555,12 @@ impl Project {
         } else {
             &self.status.changes
         }
+    }
+
+    /// Brings a tab of the list up, over the file tree as well when that is one of them (#167).
+    pub fn show_tab(&mut self, tab: ProjectTab) {
+        self.tab = tab;
+        self.shows_files = false;
     }
 
     /// Each changed file once, staged or not: for counting files and marking them, not for the list.
@@ -768,8 +781,9 @@ impl Project {
                 let watcher = FileWatcher::new(&url, move |_, git_state_changed| {
                     poster.post(move |p: &mut Project| {
                         p.file_index_stale = true;
-                        if git_state_changed && !p.commits.is_empty() {
-                            p.log_stale = true;
+                        if git_state_changed {
+                            p.graph_stale = true;
+                            p.log_stale |= !p.commits.is_empty();
                         }
                         p.schedule_refresh();
                     });
@@ -792,6 +806,12 @@ impl Project {
                 }
             },
         );
+    }
+
+    /// The system tells of what changes in the folder.
+    #[cfg(test)]
+    pub fn is_watched(&self) -> bool {
+        self.watcher.is_some()
     }
 
     pub fn stop_watching(&mut self) {
@@ -878,9 +898,8 @@ impl Project {
                             if p.polls {
                                 p.file_index_stale = true;
                                 let moved = fresh.head_oid != p.status.head_oid || fresh.branch != p.status.branch;
-                                if moved && !p.commits.is_empty() {
-                                    p.log_stale = true;
-                                }
+                                p.graph_stale |= moved && p.has_loaded;
+                                p.log_stale |= moved && !p.commits.is_empty();
                             }
                             p.status = fresh.into();
                         }

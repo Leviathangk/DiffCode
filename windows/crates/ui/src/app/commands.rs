@@ -284,6 +284,11 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         Command::new("view.viewer", l("Diff (Show/Hide)", "diff（显示 / 隐藏）"), Icon::DocumentText, View, |a| a.toggle_viewer()),
         Command::new("view.maximize", l("Diff Only", "只看 diff"), Icon::ArrowMaximize, View, |a| a.toggle_maximize_viewer())
             .key(F(12), CTRL_SHIFT),
+        // Above Changes and the diff (#165), and the file tree beside Changes and Log (#167).
+        Command::new("view.graph", l("Pin or Unpin the Git Graph", "固定 / 取消固定 Git 树"), Icon::Pin, View, |a| a.toggle_graph()),
+        Command::new("view.treePlace", l("Move the File Tree: Sidebar / Tab Beside Changes", "切换文件树的位置：侧边栏 / 变更旁的标签"), Icon::Folder, View, |a| {
+            a.set_tree_in_list(!a.settings.tree_in_list)
+        }),
         // No key of its own, as on the Mac (where Cmd+W closes the window); in a terminal Ctrl+W takes back a word. One
         // can be given in Settings (#74).
         Command::new("view.closeFile", l("Close File", "关闭文件"), Icon::Dismiss, View, |a| a.close_viewer_file()),
@@ -601,6 +606,7 @@ fn ready(app: &App, id: &str) -> bool {
         "nav.searchProjects" => !app.projects.is_empty(),
         "nav.nextFileTab" | "nav.prevFileTab" => app.can_step_viewer_tabs(),
         "view.closeFile" => app.viewer.request.is_some(),
+        "view.graph" => app.available_regions().contains(&crate::layout::Region::Graph),
         "projects.expandAll" => app.can_expand_all_projects(),
         "projects.collapseAll" => app.can_collapse_all_projects(),
         "term.paneLeft" | "term.paneRight" | "term.paneUp" | "term.paneDown" | "term.nextPane" | "term.prevPane" => app.can_move_between_panes(),

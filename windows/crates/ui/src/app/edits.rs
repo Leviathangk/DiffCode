@@ -163,6 +163,9 @@ impl App {
             let picked = p.picked_in_tree();
             return p.changes().iter().filter(|c| picked.contains(&TreeRow::file_id(&c.path))).cloned().collect();
         }
+        if self.focus.is_some_and(ids::is_graph) {
+            return Vec::new();
+        }
         // While comparing with another commit, the list holds that comparison, not what rollback and delete act on.
         if p.tab == ProjectTab::Changes && p.comparison.is_none() {
             self.selected_changes(id)
@@ -171,10 +174,11 @@ impl App {
         }
     }
 
-    /// Whether a keyboard command acts on the group's list: it is on screen and neither the diff nor the tree has the
-    /// keyboard.
+    /// Whether a keyboard command acts on the group's list: it is on screen and none of the diff, the tree and the graph
+    /// has the keyboard.
     fn group_list_has_focus(&self) -> bool {
-        self.group_in_view().is_some() && !self.viewer_has_focus() && self.focus != Some(ids::tree()) && self.focus != Some(ids::projects())
+        let elsewhere = |f| f == ids::tree() || f == ids::projects() || ids::is_graph(f);
+        self.group_in_view().is_some() && !self.viewer_has_focus() && !self.focus.is_some_and(elsewhere)
     }
 
     // MARK: Commands

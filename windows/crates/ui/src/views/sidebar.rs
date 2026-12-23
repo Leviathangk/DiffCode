@@ -40,7 +40,8 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         super::layout_switches::button(app, ui, right, bar.center().y, true);
     }
 
-    // With the projects as tabs (#64) or pictures (#148) of their own, the sidebar holds what is in the tab on screen and the file tree.
+    // With the projects as tabs (#64) or pictures (#148) of their own, the sidebar holds what is in the tab on screen and
+    // the file tree, unless that is a tab of the list (#167).
     let tabs = app.has_project_tabs();
     if !tabs {
         // The header: a caption, the search button and the add button.
@@ -85,16 +86,16 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     ui.hline(footer.x, footer.y, footer.w, t.hairline.alpha(0.5));
     sidebar_footer(app, ui, footer);
 
-    let shows_tree = app.current_project().is_some() && !app.needs_missing_git();
+    let shows_tree = app.current_project().is_some() && !app.needs_missing_git() && !app.settings.tree_in_list;
     if tabs {
-        // The tab's projects take the room they need, up to about a third, and scroll past that.
+        // The tab's projects take the room they need, over the file tree up to about a third, and scroll past that.
         let Some(key) = app.active_tab() else { return };
         area.take_top(t.s(6.0));
         let row = t.s(40.0);
         let step = row + ROW_SPACING;
         let count = app.tab_lines(&key).len().max(1) as f32;
         let all = count * step - ROW_SPACING + BOTTOM_PADDING;
-        let limit = (step * 1.5).max((step * 6.5).min(area.h * 0.34));
+        let limit = if shows_tree { (step * 1.5).max((step * 6.5).min(area.h * 0.34)) } else { area.h };
         let h = if all <= limit { all } else { ((limit / step - 0.5).floor() + 0.5) * step };
         let tree_min = if shows_tree { t.s(TREE_MINIMUM) } else { 0.0 };
         let list = area.take_top(h.min((area.h - 1.0 - tree_min).max(0.0)));
@@ -440,7 +441,7 @@ fn list_keys(app: &mut App, ui: &mut Ui, rect: Rect) {
         Some((Key::Enter, mods)) if mods.none() => {
             ui.consume();
             if app.list_visible {
-                app.focus_request = Some(ids::list());
+                app.focus_list();
             }
         }
         Some((Key::Escape, mods)) if mods.none() && !app.project_picks.is_empty() => {
