@@ -126,6 +126,24 @@ class SubmoduleTests: XCTestCase {
         await check(.worktree(base: ConflictBase.head.rev), .conflicted, "4", "4")
         await check(.worktree(base: ConflictBase.base.rev), .conflicted, "1", "4")
         await check(.worktree(base: ConflictBase.incoming.rev), .conflicted, "2", "4")
+
+        // Taking a side whole (D#156) checks out its commit, and can be changed until the merge is done.
+        try await Git.takeSide(.theirs, path: "libs/core", in: repo)
+        XCTAssertEqual(try places(), "2 HEAD, index 2, HEAD 4")
+        try await Git.takeSide(.ours, path: "libs/core", in: repo)
+        XCTAssertEqual(try places(), "4 HEAD, index 4, HEAD 4")
+        // What is changed inside and not committed stays, and so does the commit.
+        try "mine\n".write(to: library.appendingPathComponent("core.txt"), atomically: true, encoding: .utf8)
+        do {
+            try await Git.takeSide(.theirs, path: "libs/core", in: repo)
+            XCTFail("something would be lost")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, Submodule.Obstacle.changesInside.message("core"))
+        }
+        XCTAssertEqual(try places(), "4 HEAD, index 4, HEAD 4")
+        // It is there already.
+        try await Git.takeSide(.ours, path: "libs/core", in: repo)
+        XCTAssertEqual(try String(contentsOf: library.appendingPathComponent("core.txt"), encoding: .utf8), "mine\n")
     }
 
     /// Only what git gives a submodule's mode counts, and what is nowhere still says so.

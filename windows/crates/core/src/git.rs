@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::remote::{self, RepoOperation};
+use crate::remote::{self, ConflictSides, RepoOperation};
 use crate::text_codec;
 use crate::util::{natural_cmp, split_max, split_nul, split_nul_keep_empty};
 use crate::wsl;
@@ -988,6 +988,9 @@ pub struct FileChange {
     pub worktree_state: char,
     /// The blob the index has for the file: it changes when only the index does.
     pub index_hash: Option<String>,
+    /// For a file in conflict, the sides that have it; also for one that was added since, which git takes for resolved,
+    /// until the merge is done (discussion 156).
+    pub conflict: Option<ConflictSides>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1018,6 +1021,7 @@ impl FileChange {
             index_state: ' ',
             worktree_state: ' ',
             index_hash: None,
+            conflict: None,
         }
     }
 
@@ -1101,6 +1105,9 @@ pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> R
     let mut status = parse_status(&data);
     if let Some(gd) = git_directory {
         (status.operation, status.worktrees) = remote::state(gd);
+    }
+    if status.operation.is_some() {
+        remote::note_added_conflicts(&mut status.changes, dir);
     }
     status.is_split = staging;
     if !status.changes.is_empty() {
@@ -1262,6 +1269,8 @@ pub fn parse_status(data: &[u8]) -> RepoStatus {
                 let mut c = FileChange::new(f[10].clone(), None, ChangeKind::Conflicted);
                 c.is_submodule = f[2].starts_with('S');
                 (c.index_state, c.worktree_state) = ('U', 'U');
+                // A side that deleted the file has no mode for it.
+                c.conflict = Some(ConflictSides { ours: f[4] != "000000", theirs: f[5] != "000000" });
                 status.changes.push(c);
             }
             '?' => {

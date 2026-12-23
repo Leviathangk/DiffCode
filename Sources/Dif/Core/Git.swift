@@ -629,6 +629,9 @@ struct FileChange: Identifiable, Hashable {
     var worktreeState: Character = " "
     /// The blob the index has for the file: it changes when only the index does.
     var indexHash: String?
+    /// For a file in conflict, the sides that have it; also for one that was added since, which git takes for resolved,
+    /// until the merge is done (discussion 156).
+    var conflict: ConflictSides?
 
     enum Stage: Hashable {
         case staged, unstaged
@@ -686,6 +689,7 @@ extension Git {
         var status = parseStatus(data)
         status.isSplit = staging
         if let gitDirectory { (status.operation, status.worktrees) = await state(in: gitDirectory) }
+        if status.operation != nil { await noteAddedConflicts(in: &status.changes, of: dir) }
         if !status.changes.isEmpty {
             await applyNumstat(to: &status, in: dir)
             if staging {
@@ -805,8 +809,10 @@ extension Git {
                 // u XY sub m1 m2 m3 mW h1 h2 h3 path
                 let f = token.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false).map(String.init)
                 guard f.count == 11 else { continue }
+                // A side that deleted the file has no mode for it.
                 status.changes.append(FileChange(path: f[10], oldPath: nil, kind: .conflicted, isSubmodule: f[2].hasPrefix("S"),
-                                                 indexState: "U", worktreeState: "U"))
+                                                 indexState: "U", worktreeState: "U",
+                                                 conflict: ConflictSides(ours: f[4] != "000000", theirs: f[5] != "000000")))
             case "?":
                 status.changes.append(FileChange(path: String(token.dropFirst(2)), oldPath: nil, kind: .untracked,
                                                  indexState: "?", worktreeState: "?"))

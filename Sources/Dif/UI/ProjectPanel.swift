@@ -290,6 +290,18 @@ struct ChangesList: View {
         menu.addItem(.separator())
     }
 
+    /// Taking one side of a conflict whole. Where a side has no such file, its item says what comes of it.
+    private func addSideItems(_ file: FileChange, to menu: NSMenu) {
+        for (side, title) in [(ConflictSide.ours, L("Keep HEAD’s Version", "保留 HEAD 的版本")),
+                              (ConflictSide.theirs, L("Take Incoming Version", "采用传入的版本"))] {
+            let deletes = file.conflict.map { !$0.has(side) } ?? false
+            menu.addItem(ClosureMenuItem(deletes ? title + L(" (Deletes the File)", "（会删除文件）") : title) {
+                store.takeSide(side, path: file.path, in: project)
+            })
+        }
+        menu.addItem(.separator())
+    }
+
     /// Built on the right-click (see `KeyboardList.menu`), rather than a SwiftUI menu kept on every row.
     private func rowMenu(_ row: ChangeRow) -> NSMenu {
         let menu = NSMenu()
@@ -300,9 +312,7 @@ struct ChangesList: View {
             })
             menu.addItem(ClosureMenuItem(L("Mark as Resolved", "标记为已解决")) { store.markResolved(file.path, in: project) })
             menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(L("Keep HEAD’s Version", "保留 HEAD 的版本")) { store.takeSide(.ours, path: file.path, in: project) })
-            menu.addItem(ClosureMenuItem(L("Take Incoming Version", "采用传入的版本")) { store.takeSide(.theirs, path: file.path, in: project) })
-            menu.addItem(.separator())
+            addSideItems(file, to: menu)
             store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
             if !project.isRemote {
                 menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) {
@@ -321,6 +331,8 @@ struct ChangesList: View {
                 menu.addItem(ClosureMenuItem(L("Show History", "查看历史")) { store.showHistory(path: file.path, in: project) })
             }
             menu.addItem(.separator())
+            // Added since it was in conflict, which git takes for resolved: until the merge is done, that can be changed.
+            if file.conflict != nil { addSideItems(file, to: menu) }
             addEditItems(row, to: menu)
             addIgnoreItems(row, to: menu)
             addPatchItems(row, to: menu)

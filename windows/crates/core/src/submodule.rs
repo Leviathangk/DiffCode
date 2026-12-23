@@ -263,6 +263,7 @@ fn has(commit: &str, inside: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::diff::{self, Content};
+    use crate::remote::ConflictSide;
     use std::path::PathBuf;
 
     fn git(at: &Path, args: &[&str]) -> String {
@@ -441,6 +442,18 @@ mod tests {
             let source = Source::Worktree { base: base.rev().to_string() };
             f.check(f.request(source, Some(ChangeKind::Conflicted), "libs/core"), Some(old), Some("4"));
         }
+        // Taking a side whole (discussion 156) checks out its commit, and can be changed until the merge is done.
+        let take = |side| crate::remote::take_side(side, "libs/core", &f.repo);
+        assert_eq!(take(ConflictSide::Theirs), Ok(()));
+        assert_eq!(f.places(), "2 HEAD, index 2, HEAD 4");
+        assert_eq!(take(ConflictSide::Ours), Ok(()));
+        assert_eq!(f.places(), "4 HEAD, index 4, HEAD 4");
+        // What is changed inside and not committed stays, and so does the commit.
+        std::fs::write(f.library.join("core.txt"), "mine\n").unwrap();
+        assert_eq!(take(ConflictSide::Theirs), Err(Failure::new(Obstacle::ChangesInside.message("core"))));
+        assert_eq!(f.places(), "4 HEAD, index 4, HEAD 4");
+        assert_eq!(take(ConflictSide::Ours), Ok(()), "it is there already");
+        assert_eq!(std::fs::read_to_string(f.library.join("core.txt")).unwrap(), "mine\n");
     }
 
     /// Only what git gives a submodule's mode counts, and what is nowhere still says so.

@@ -692,14 +692,32 @@ extension AppStore {
         }
     }
 
+    /// The sides of a conflict that have the file at `path`; nil when it did not clash.
+    private func conflictSides(of path: String, in project: Project) -> ConflictSides? {
+        project.status.changes.first { $0.path == path }?.conflict
+    }
+
+    /// The sides that have the file on screen, when it is in conflict and git could write no markers into it: a side has no
+    /// such file, or it is no text. Only taking a side whole, or marking it as resolved, gets it out of there.
+    func wholeConflict(_ request: DiffRequest, in project: Project) -> ConflictSides? {
+        guard request.kind == .conflicted, viewer.conflictCount == 0, let sides = conflictSides(of: request.path, in: project) else { return nil }
+        if !sides.ours || !sides.theirs { return sides }
+        guard !viewer.isLoading, let document = viewer.document else { return nil }
+        if case .text = document.content, !document.isSubmodule { return nil }
+        return sides
+    }
+
     /// Resolves a file by taking HEAD's version, or the incoming one, whole.
     func takeSide(_ side: ConflictSide, path: String, in project: Project) {
         let name = (path as NSString).lastPathComponent
+        let deletes = conflictSides(of: path, in: project).map { !$0.has(side) } ?? false
         var request = DialogRequest(style: .caution, symbol: "arrow.triangle.merge",
                                     title: side == .ours ? L("Keep HEAD’s version of \(name)?", "保留 HEAD 版本的 \(name)？")
                                                          : L("Take the incoming version of \(name)?", "采用传入版本的 \(name)？"),
-                                    message: L("The other side’s changes to this file are dropped, and so are edits made to it during the merge.",
-                                               "另一边对这个文件的改动会被丢弃，合并过程中对它的编辑也会丢弃。"),
+                                    message: (deletes ? L("This side has no such file, so it goes from the working tree. ",
+                                                          "这一边没有这个文件，所以它会从工作区删除。") : "")
+                                        + L("The other side’s changes to this file are dropped, and so are edits made to it during the merge.",
+                                            "另一边对这个文件的改动会被丢弃，合并过程中对它的编辑也会丢弃。"),
                                     confirmTitle: side == .ours ? L("Keep HEAD’s", "保留 HEAD 的") : L("Take Incoming", "采用传入的"))
         request.onConfirm = { [weak self] in
             Task { @MainActor [weak self] in

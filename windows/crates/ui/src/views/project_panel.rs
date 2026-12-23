@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::commit_panel;
 use super::components::{self, ListView, ViewState};
 use super::file_tree;
+use crate::app::branch_actions::side_items;
 use crate::app::change_tree::{self, ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::listing::{FilesByPlace, Listing, ListingKey, ListingPart};
@@ -807,10 +808,7 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
         let path = file.path.clone();
         items.push(MenuItem::new(l("Mark as Resolved", "标记为已解决"), move |app| app.mark_resolved(path, id)));
         items.push(MenuItem::separator());
-        let path = file.path.clone();
-        items.push(MenuItem::new(l("Keep HEAD’s Version", "保留 HEAD 的版本"), move |app| app.take_side(crate::core::remote::ConflictSide::Ours, path, id)));
-        let path = file.path.clone();
-        items.push(MenuItem::new(l("Take Incoming Version", "采用传入的版本"), move |app| app.take_side(crate::core::remote::ConflictSide::Theirs, path, id)));
+        items.extend(side_items(file, id));
         items.push(MenuItem::separator());
         reveal_items(app, id, &file.path, &mut items);
         return items;
@@ -832,6 +830,11 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
         items.push(MenuItem::separator());
+        // Added since it was in conflict, which git takes for resolved: until the merge is done, that can be changed.
+        if file.conflict.is_some() {
+            items.extend(side_items(file, id));
+            items.push(MenuItem::separator());
+        }
         let mut edits = Vec::new();
         add_edit_items(app, id, row, &mut edits);
         items.extend(edits);

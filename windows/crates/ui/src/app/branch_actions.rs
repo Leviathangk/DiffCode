@@ -8,13 +8,14 @@ use std::path::PathBuf;
 use super::dialog::{DialogItem, DialogRequest, DialogStyle};
 use super::project::{ProjectId, ProjectTab};
 use super::push_targets::RemoteBranchUse;
-use super::{App, Popup};
+use super::{App, MenuItem, Popup};
+use crate::core::diff::{Content, DiffRequest};
 use crate::core::git::{self, CancelToken, ChangeKind, Commit, FileChange};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, PROTECTED_BRANCHES};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::remote::{self, ConflictSide, PullMode, RemoteBranch};
+use crate::core::remote::{self, ConflictSide, ConflictSides, PullMode, RemoteBranch};
 use crate::core::util::file_name;
 use crate::icons::Icon;
 
@@ -1023,21 +1024,41 @@ impl App {
         }
     }
 
+    /// The sides of a conflict that have the file at `path`; None when it did not clash.
+    fn conflict_sides(&self, path: &str, id: ProjectId) -> Option<ConflictSides> {
+        self.project(id)?.status.changes.iter().find(|c| c.path == path)?.conflict
+    }
+
+    /// The sides that have the file on screen, when it is in conflict and git could write no markers into it: a side has no
+    /// such file, or it is no text. Only taking a side whole, or marking it as resolved, gets it out of there.
+    pub fn whole_conflict(&self, request: &DiffRequest, id: ProjectId) -> Option<ConflictSides> {
+        if request.kind != Some(ChangeKind::Conflicted) || self.viewer.conflict_count > 0 {
+            return None;
+        }
+        let has_no_text = || !self.viewer.is_loading && self.viewer.document().is_some_and(|d| d.is_submodule || !matches!(d.content, Content::Text));
+        self.conflict_sides(&request.path, id).filter(|sides| !sides.ours || !sides.theirs || has_no_text())
+    }
+
     /// Resolves a file by taking HEAD's version, or the incoming one, whole.
     pub fn take_side(&mut self, side: ConflictSide, path: String, id: ProjectId) {
         let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
+        let deletes = self.conflict_sides(&path, id).is_some_and(|sides| !sides.has(side));
         let name = file_name(&path).to_string();
         let ours = side == ConflictSide::Ours;
+        let mut message = l(
+            "The other side’s changes to this file are dropped, and so are edits made to it during the merge.",
+            "另一边对这个文件的改动会被丢弃，合并过程中对它的编辑也会丢弃。",
+        );
+        if deletes {
+            message = l("This side has no such file, so it goes from the working tree. ", "这一边没有这个文件，所以它会从工作区删除。") + &message;
+        }
         let request = DialogRequest::new(
             DialogStyle::Caution,
             Icon::Merge,
             if ours { lf!("Keep HEAD’s version of {name}?", "保留 HEAD 版本的 {name}？") } else { lf!("Take the incoming version of {name}?", "采用传入版本的 {name}？") },
             if ours { l("Keep HEAD’s", "保留 HEAD 的") } else { l("Take Incoming", "采用传入的") },
         )
-        .message(l(
-            "The other side’s changes to this file are dropped, and so are edits made to it during the merge.",
-            "另一边对这个文件的改动会被丢弃，合并过程中对它的编辑也会丢弃。",
-        ))
+        .message(message)
         .confirm(move |app| {
             app.jobs.spawn(
                 move || remote::take_side(side, &path, &url),
@@ -1057,9 +1078,25 @@ impl App {
     }
 }
 
+/// The menu items that take one side of a conflict whole. Where a side has no such file, its item says what comes of it.
+pub fn side_items(file: &FileChange, id: ProjectId) -> Vec<MenuItem> {
+    let sides = [
+        (ConflictSide::Ours, l("Keep HEAD’s Version", "保留 HEAD 的版本")),
+        (ConflictSide::Theirs, l("Take Incoming Version", "采用传入的版本")),
+    ];
+    let item = |(side, title): (ConflictSide, String)| {
+        let deletes = file.conflict.is_some_and(|sides| !sides.has(side));
+        let title = if deletes { title + &l(" (Deletes the File)", "（会删除文件）") } else { title };
+        let path = file.path.clone();
+        MenuItem::new(title, move |app| app.take_side(side, path, id))
+    };
+    sides.into_iter().map(item).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::change_tree::ChangeRow;
     use crate::app::project::Project;
     use crate::app::settings::Settings;
     use std::path::Path;
@@ -1160,5 +1197,94 @@ mod tests {
         app.project_mut(1).unwrap().comparison = None;
         app.graph_open(branch_ref(&fix, "fix-errors"));
         assert!(app.project(1).unwrap().comparison.is_none());
+    }
+
+    /// A file that clashed can be taken whole from either side, also once it was added, until the merge is done; the side
+    /// that deleted it says what comes of it (discussion 156).
+    #[test]
+    fn either_side_of_a_conflict_is_offered_until_the_merge_is_done() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        let commit = |message: &str| {
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", message]);
+        };
+        git(&root, &["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+            git(&root, &["config", key, value]);
+        }
+        write("both.txt", "start\n");
+        write("gone.txt", "of gone.txt\n");
+        write("lamp.bin", "\0start");
+        commit("Start");
+        git(&root, &["checkout", "-q", "-b", "other"]);
+        write("both.txt", "theirs\n");
+        write("lamp.bin", "\0theirs");
+        std::fs::remove_file(root.join("gone.txt")).unwrap();
+        commit("Theirs");
+        git(&root, &["checkout", "-q", "main"]);
+        write("both.txt", "ours\n");
+        write("gone.txt", "ours\n");
+        write("lamp.bin", "\0ours");
+        commit("Ours");
+        assert!(git::run(&root, ["merge", "-q", "other"]).is_err(), "it stops at the conflicts");
+
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        app.projects = vec![Project::new(1, root.clone())];
+        app.next_project_id = 2;
+        app.selected = Some(1);
+        let change = |app: &App, path: &str| app.projects[0].changes().iter().find(|c| c.path == path).cloned();
+        let is = |path: &'static str, kind: ChangeKind| move |app: &App| !app.projects[0].is_refreshing && change(app, path).map(|c| c.kind) == Some(kind);
+        let text = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_default();
+        let (ours, theirs) = (l("Keep HEAD’s Version", "保留 HEAD 的版本"), l("Take Incoming Version", "采用传入的版本"));
+        let titles = |app: &App, path: &str| side_items(&change(app, path).unwrap(), 1).into_iter().map(|item| item.title).collect::<Vec<_>>();
+        // Picks a side's item and says yes. Returns what was asked.
+        let pick = |app: &mut App, path: &str, index: usize| {
+            let item = side_items(&change(app, path).unwrap(), 1).swap_remove(index);
+            (item.action.unwrap())(app);
+            let message = app.dialog.as_ref().unwrap().message.clone();
+            app.answer_dialog(true);
+            message
+        };
+
+        app.projects[0].refresh();
+        settle(&mut app, is("gone.txt", ChangeKind::Conflicted));
+        // The bar over a file without markers says how the sides differ, never that nothing is left to do.
+        for (path, conflicts, whole) in [("both.txt", 1, None), ("gone.txt", 0, Some((true, false))), ("lamp.bin", 0, Some((true, true)))] {
+            app.projects[0].selected_change_id = Some(ChangeRow::file_id(path));
+            app.sync_viewer();
+            settle(&mut app, |app| app.viewer.request.as_ref().is_some_and(|r| r.path == path) && !app.viewer.is_loading);
+            let request = app.viewer.request.clone().unwrap();
+            assert_eq!((app.viewer.conflict_count, app.whole_conflict(&request, 1).map(|sides| (sides.ours, sides.theirs))), (conflicts, whole), "{path}");
+        }
+        assert_eq!(titles(&app, "both.txt"), [ours.clone(), theirs.clone()]);
+        assert_eq!(titles(&app, "gone.txt"), [ours.clone(), theirs.clone() + &l(" (Deletes the File)", "（会删除文件）")]);
+        let message = pick(&mut app, "gone.txt", 1);
+        assert!(message.starts_with(&l("This side has no such file", "这一边没有这个文件")), "{message}");
+        settle(&mut app, is("gone.txt", ChangeKind::Deleted));
+        assert!(!root.join("gone.txt").exists());
+
+        // Added with its markers, and taken from there; then the other side of the first one after all.
+        git(&root, &["add", "both.txt"]);
+        app.projects[0].refresh();
+        settle(&mut app, is("both.txt", ChangeKind::Modified));
+        assert_eq!(titles(&app, "both.txt"), [ours, theirs]);
+        let message = pick(&mut app, "both.txt", 1);
+        assert!(message.starts_with(&l("The other side’s changes", "另一边对这个文件的改动")), "{message}");
+        settle(&mut app, |_| text("both.txt") == "theirs\n");
+        pick(&mut app, "gone.txt", 0);
+        settle(&mut app, |app| text("gone.txt") == "ours\n" && change(app, "gone.txt").is_none());
+
+        // The merge is done: only a change now.
+        commit("Merged");
+        write("both.txt", "later\n");
+        app.projects[0].refresh();
+        settle(&mut app, |app| app.projects[0].status.operation.is_none() && !app.projects[0].is_refreshing);
+        assert_eq!(change(&app, "both.txt").map(|c| (c.kind, c.conflict)), Some((ChangeKind::Modified, None)));
     }
 }

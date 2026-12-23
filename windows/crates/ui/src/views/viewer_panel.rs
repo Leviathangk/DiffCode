@@ -11,7 +11,7 @@ use crate::core::diff::{Content, DiffRequest, Source};
 use crate::core::git::ChangeKind;
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::remote::ConflictBase;
+use crate::core::remote::{ConflictBase, ConflictSide};
 use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
@@ -871,46 +871,68 @@ fn difference_text(app: &App) -> Option<String> {
 
 // MARK: - Bars
 
-/// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved.
-/// Over one that git takes for resolved while its conflict markers are still in it (D#156): that they are.
+/// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved; one
+/// that git could write no markers into says how the sides differ instead, and has a button for each. Over one that git
+/// takes for resolved while its conflict markers are still in it (D#156): that they are.
 fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, request: &DiffRequest, rect: Rect) {
     let t = ui.theme;
     let count = app.viewer.conflict_count;
-    let tint = if count > 0 { Color::hex(0xF0A030) } else { t.added };
+    let whole = app.whole_conflict(request, id);
+    let is_open = count > 0 || whole.is_some();
+    let tint = if is_open { Color::hex(0xF0A030) } else { t.added };
     ui.fill(rect, tint.alpha(0.1));
     ui.hline(rect.x, rect.bottom() - 1.0, rect.w, t.hairline);
     let cy = rect.center().y;
+    let is_conflicted = request.kind == Some(ChangeKind::Conflicted);
+    let is_staged = request.is_staged();
+
+    // The buttons, from the right: each leaves `end` where the rest has to stop. Returns whether it was clicked.
+    let mut end = rect.right() - t.s(12.0);
+    let mut button = |ui: &mut Ui, id: &str, label: String, prominent: bool| {
+        let font = t.font_w(11.5, Weight::Semibold);
+        let w = ui.text_width(&label, font).ceil() + t.s(20.0);
+        let b = Rect::new(end - w, cy - t.s(12.0), w, t.s(24.0));
+        let r = ui.interact(Id::new(id), b);
+        let (fill, color) = if prominent { (t.accent, t.on_accent) } else { (t.text.alpha(0.1), t.text) };
+        ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
+        ui.label_with(b, &label, font, color, Align::Center, Overflow::Clip);
+        end = b.x - t.s(8.0);
+        r.clicked
+    };
+    if whole.is_some() {
+        if button(ui, "take-incoming", l("Take Incoming", "采用传入的"), false) {
+            app.take_side(ConflictSide::Theirs, request.path.clone(), id);
+        }
+        if button(ui, "keep-head", l("Keep HEAD’s", "保留 HEAD 的"), false) {
+            app.take_side(ConflictSide::Ours, request.path.clone(), id);
+        }
+    } else if is_conflicted {
+        if button(ui, "mark-resolved", l("Mark as Resolved", "标记为已解决"), count == 0) {
+            app.mark_resolved(request.path.clone(), id);
+        }
+    } else if is_staged && button(ui, "unstage-to-resolve", l("Unstage", "取消暂存"), false) {
+        app.unstage_to_resolve(&request.path, id);
+    }
+
     let mut x = rect.x + t.s(12.0);
     let icon = t.s(13.0);
-    ui.icon(if count > 0 { Icon::Warning } else { Icon::CheckmarkCircle }, Rect::new(x, cy - icon / 2.0, icon, icon), tint);
+    ui.icon(if is_open { Icon::Warning } else { Icon::CheckmarkCircle }, Rect::new(x, cy - icon / 2.0, icon, icon), tint);
     x += icon + t.s(10.0);
-    let title = match count {
-        0 => l("No conflicts left", "冲突已全部处理"),
-        1 => l("1 conflict", "1 处冲突"),
-        n => lf!("{n} conflicts", "{n} 处冲突"),
+    let title = match (whole.map(|sides| (sides.ours, sides.theirs)), count) {
+        (Some((true, true)), _) => l("Changed on both sides", "两边都改了这个文件"),
+        (Some((true, false)), _) => l("Not on the incoming side", "传入的一边没有这个文件"),
+        (Some((false, true)), _) => l("Not in HEAD", "HEAD 没有这个文件"),
+        (Some((false, false)), _) => l("Not on either side", "两边都没有这个文件"),
+        (None, 0) => l("No conflicts left", "冲突已全部处理"),
+        (None, 1) => l("1 conflict", "1 处冲突"),
+        (None, n) => lf!("{n} conflicts", "{n} 处冲突"),
     };
     let font = t.font_w(12.0, Weight::Semibold);
-    let w = ui.text_width(&title, font).ceil();
-    ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &title, font, t.text, Align::Left, Overflow::Clip);
+    let w = (ui.text_width(&title, font).ceil() + 1.0).min((end - x).max(0.0));
+    ui.label_with(Rect::new(x, rect.y, w, rect.h), &title, font, t.text, Align::Left, Overflow::Ellipsis);
     x += w + t.s(10.0);
-    if request.kind != Some(ChangeKind::Conflicted) {
-        let staged = request.is_staged();
-        let mut end = rect.right() - t.s(12.0);
-        if staged {
-            let label = l("Unstage", "取消暂存");
-            let font = t.font_w(11.5, Weight::Semibold);
-            let w = ui.text_width(&label, font).ceil() + t.s(20.0);
-            let b = Rect::new(end - w, cy - t.s(12.0), w, t.s(24.0));
-            let r = ui.interact(Id::new("unstage-to-resolve"), b);
-            let fill = t.text.alpha(0.1);
-            ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
-            ui.label_with(b, &label, font, t.text, Align::Center, Overflow::Clip);
-            if r.clicked {
-                app.unstage_to_resolve(&request.path, id);
-            }
-            end = b.x - t.s(8.0);
-        }
-        let text = if staged {
+    if !is_conflicted {
+        let text = if is_staged {
             l("Staged with the conflict markers still in it. Unstage it to resolve them here.", "暂存时冲突标记还在文件里，取消暂存后可以在这里解决")
         } else {
             l("git takes this file for resolved, but the conflict markers are still in it", "git 已把这个文件当作解决了，但冲突标记还在里面")
@@ -918,17 +940,22 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, request: &DiffRequest
         ui.label_with(Rect::new(x, rect.y, (end - x).max(0.0), rect.h), &text, t.font(11.5), t.text2, Align::Left, Overflow::Ellipsis);
         return;
     }
-    let left = l("Left:", "左侧：");
-    let w = ui.text_width(&left, t.font(11.5)).ceil();
-    ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &left, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
-    x += w + t.s(6.0);
 
-    // A segmented control: which version the left side shows.
+    // A segmented control, where there is room for it: which version the left side shows.
     let current = app.project(id).map(|p| p.conflict_base).unwrap_or(ConflictBase::Head);
     let seg_font = t.font_w(11.0, Weight::Medium);
     let widths: Vec<f32> = ConflictBase::ALL.iter().map(|b| ui.text_width(&b.title(), seg_font).ceil() + t.s(16.0)).collect();
-    let total: f32 = widths.iter().sum();
-    let seg = Rect::new(x, cy - t.s(11.0), total + t.s(4.0), t.s(22.0));
+    let total = widths.iter().sum::<f32>() + t.s(4.0);
+    if x + total > end {
+        return;
+    }
+    let left = l("Left:", "左侧：");
+    let w = ui.text_width(&left, t.font(11.5)).ceil();
+    if x + w + t.s(6.0) + total <= end {
+        ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &left, t.font(11.5), t.text3, Align::Left, Overflow::Clip);
+        x += w + t.s(6.0);
+    }
+    let seg = Rect::new(x, cy - t.s(11.0), total, t.s(22.0));
     ui.round(seg, t.s(6.0), t.text.alpha(0.08));
     let mut sx = seg.x + t.s(2.0);
     let mut picked = None;
@@ -952,18 +979,6 @@ fn conflict_bar(app: &mut App, ui: &mut Ui, id: ProjectId, request: &DiffRequest
             p.conflict_base = base;
         }
         app.sync_viewer();
-    }
-
-    let label = l("Mark as Resolved", "标记为已解决");
-    let font = t.font_w(11.5, Weight::Semibold);
-    let w = ui.text_width(&label, font).ceil() + t.s(20.0);
-    let b = Rect::new(rect.right() - t.s(12.0) - w, cy - t.s(12.0), w, t.s(24.0));
-    let r = ui.interact(Id::new("mark-resolved"), b);
-    let (fill, color) = if count == 0 { (t.accent, t.on_accent) } else { (t.text.alpha(0.1), t.text) };
-    ui.round(b, t.s(6.0), if r.hovered { t.hover.over(fill) } else { fill });
-    ui.label_with(b, &label, font, color, Align::Center, Overflow::Clip);
-    if r.clicked {
-        app.mark_resolved(request.path.clone(), id);
     }
 }
 

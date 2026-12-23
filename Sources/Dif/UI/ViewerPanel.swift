@@ -115,38 +115,64 @@ struct DocumentNote: View {
     }
 }
 
-/// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved.
-/// Over one that git takes for resolved while its conflict markers are still in it (D#156): that they are.
+/// Over a file git is merging: how many conflicts are left, which version the left side shows, and Mark as Resolved; one
+/// that git could write no markers into says how the sides differ instead, and has a button for each. Over one that git
+/// takes for resolved while its conflict markers are still in it (D#156): that they are.
 private struct ConflictBar: View {
     @Bindable var project: Project
     let request: DiffRequest
     @Environment(AppStore.self) private var store
 
     var body: some View {
+        let isOpen = store.viewer.conflictCount > 0 || store.wholeConflict(request, in: project) != nil
+        // In a narrow window the least needed goes first: what the left side shows.
+        ViewThatFits(in: .horizontal) {
+            row(hasLabel: true, hasPicker: true)
+            row(hasLabel: false, hasPicker: true)
+            row(hasLabel: false, hasPicker: false)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: UI.s(36))
+        .background((isOpen ? Color.orange : Color.difAdded).opacity(0.1))
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+    }
+
+    private func row(hasLabel: Bool, hasPicker: Bool) -> some View {
         let count = store.viewer.conflictCount
-        HStack(spacing: 10) {
-            Image(systemName: count > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+        let whole = store.wholeConflict(request, in: project)
+        let isOpen = count > 0 || whole != nil
+        return HStack(spacing: 10) {
+            Image(systemName: isOpen ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.ui(size: 12, weight: .semibold))
-                .foregroundStyle(count > 0 ? Color.orange : Color.difAdded)
-            Text(count == 0 ? L("No conflicts left", "冲突已全部处理") : (count == 1 ? L("1 conflict", "1 处冲突") : L("\(count) conflicts", "\(count) 处冲突")))
+                .foregroundStyle(isOpen ? Color.orange : Color.difAdded)
+            Text(whole.map(title) ?? (count == 0 ? L("No conflicts left", "冲突已全部处理")
+                                                 : count == 1 ? L("1 conflict", "1 处冲突") : L("\(count) conflicts", "\(count) 处冲突")))
                 .font(.ui(size: 12, weight: .semibold))
                 .foregroundStyle(Color.difText)
-                .fixedSize()
+                .lineLimit(1)
+                .layoutPriority(1)
             if request.kind == .conflicted {
-                Text(L("Left:", "左侧：")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3).fixedSize()
-                Picker("", selection: Binding(get: { project.conflictBase }, set: { base in
-                    project.conflictBase = base
-                    store.syncViewer()
-                })) {
-                    ForEach(ConflictBase.allCases, id: \.self) { Text($0.title).tag($0) }
+                if hasLabel { Text(L("Left:", "左侧：")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3).fixedSize() }
+                if hasPicker {
+                    Picker("", selection: Binding(get: { project.conflictBase }, set: { base in
+                        project.conflictBase = base
+                        store.syncViewer()
+                    })) {
+                        ForEach(ConflictBase.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(L("What the left side shows: HEAD’s version, the common ancestor, or the incoming one", "左侧显示的版本：HEAD 的、共同祖先的，或传入的"))
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
-                .help(L("What the left side shows: HEAD’s version, the common ancestor, or the incoming one", "左侧显示的版本：HEAD 的、共同祖先的，或传入的"))
                 Spacer(minLength: 8)
-                button(L("Mark as Resolved", "标记为已解决"), prominent: count == 0) { store.markResolved(request.path, in: project) }
+                if whole != nil {
+                    button(L("Keep HEAD’s", "保留 HEAD 的"), prominent: false) { store.takeSide(.ours, path: request.path, in: project) }
+                    button(L("Take Incoming", "采用传入的"), prominent: false) { store.takeSide(.theirs, path: request.path, in: project) }
+                } else {
+                    button(L("Mark as Resolved", "标记为已解决"), prominent: count == 0) { store.markResolved(request.path, in: project) }
+                }
             } else {
                 Text(request.isStaged
                      ? L("Staged with the conflict markers still in it. Unstage it to resolve them here.", "暂存时冲突标记还在文件里，取消暂存后可以在这里解决")
@@ -160,10 +186,16 @@ private struct ConflictBar: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: UI.s(36))
-        .background((count > 0 ? Color.orange : Color.difAdded).opacity(0.1))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+    }
+
+    /// What clashed, for a file without conflict markers.
+    private func title(_ sides: ConflictSides) -> String {
+        switch (sides.ours, sides.theirs) {
+        case (true, true): return L("Changed on both sides", "两边都改了这个文件")
+        case (true, false): return L("Not on the incoming side", "传入的一边没有这个文件")
+        case (false, true): return L("Not in HEAD", "HEAD 没有这个文件")
+        case (false, false): return L("Not on either side", "两边都没有这个文件")
+        }
     }
 
     private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
