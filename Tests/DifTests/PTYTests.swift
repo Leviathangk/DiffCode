@@ -58,19 +58,21 @@ final class PTYTests: XCTestCase {
     func testAFloodOfOutputArrivesWholeAndInOrder() throws {
         let last = 200_000
         let pty = try spawn("seq 1 \(last)")
-        var count = 0
+        var output = [UInt8]()
         var largest = 0
-        var tail = [UInt8]()
         pty.onData = { bytes in
-            count += bytes.count
+            output.append(contentsOf: bytes)
             largest = max(largest, bytes.count)
-            tail = Array((tail + bytes).suffix(32))
         }
         // Each number is followed by CR LF, as the terminal's line discipline writes a newline.
-        let expected = (1...last).reduce(0) { $0 + String($1).count + 2 }
-        spin(timeout: 30) { count >= expected }
-        XCTAssertEqual(count, expected)
-        XCTAssertTrue(String(decoding: tail, as: UTF8.self).hasSuffix("\r\n199999\r\n200000\r\n"))
+        let expected = Array((1...last).map { "\($0)\r\n" }.joined().utf8)
+        spin(timeout: 30) { output.count >= expected.count && output.suffix(8).elementsEqual(expected.suffix(8)) }
+        // When its buffer fills up between the two, macOS writes the CR once more: whoever reads slowly gets some doubled.
+        var whole = [UInt8]()
+        whole.reserveCapacity(output.count)
+        for byte in output where !(byte == 13 && whole.last == 13) { whole.append(byte) }
+        XCTAssertEqual(whole.count, expected.count)
+        XCTAssertTrue(whole == expected, "every number once, in order")
         // Reading pauses while the main thread is behind, so no batch grows past the bound.
         XCTAssertLessThanOrEqual(largest, PTYProcess.highWater + PTYProcess.readSize)
         XCTAssertEqual(exitStatus(of: pty.pid), 0)
