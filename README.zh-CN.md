@@ -81,8 +81,8 @@ AI 写的代码越来越多，同事也在不停地推提交，每天花在看 d
 |---|---|
 | ![README 渲染成页面，光标所在的粗体词显示出两边的星号](docs/images/markdown.png) | ![Markdown 文件左边是源码，右边是渲染好的页面](docs/images/markdown-split.png) |
 | **Markdown**——直接在渲染好的页面上写，标记只在光标处显示 | **页面和源码并排**——两边一起滚动 |
-| ![Git 树下拉框：分支、标签和提交图](docs/images/git-graph.png) | ![合并冲突：保留 HEAD、采用传入、两者都要](docs/images/merge-conflict.png) |
-| **Git 树**——分支、标签和提交图在下拉框里，不额外占一栏 | **合并冲突**——每处冲突选一边，然后提交合并 |
+| ![Git 树下拉框：分支、标签和提交图](docs/images/git-graph.png) | ![三栏解决合并冲突：左边 HEAD，中间可编辑的结果，右边传入的分支](docs/images/merge-conflict.png) |
+| **Git 树**——分支、标签和提交图在下拉框里，不额外占一栏 | **合并冲突**——三栏对照，中间的结果可以直接编辑 |
 | ![内置终端运行脚本，上方的 diff 随之更新](docs/images/terminal.png) | ![在文件中查找：结果列表和预览](docs/images/find-in-files.png) |
 | **内置终端**——脚本或 agent 一改文件，diff 立刻更新 | **在文件中查找**——`git grep`，可以跨所有项目 |
 | ![浅色主题、单栏 diff](docs/images/light-unified.png) | ![英文界面的并排 diff](docs/images/hero.png) |

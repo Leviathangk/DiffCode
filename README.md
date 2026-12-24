@@ -82,8 +82,8 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 |---|---|
 | ![A README rendered as a page, with the caret in a bold word showing its asterisks](docs/images/markdown.png) | ![A Markdown file with its source on the left and the rendered page on the right](docs/images/markdown-split.png) |
 | **Markdown** — write in the page itself; the marks show only where the caret is | **Page and source side by side** — the two scroll together |
-| ![The Git graph dropdown with branches, tags and a commit graph](docs/images/git-graph.png) | ![A merge conflict with Keep HEAD, Take Incoming and Both buttons](docs/images/merge-conflict.png) |
-| **Git graph** — branches, tags and lanes in a dropdown that does not take a column | **Merge conflicts** — pick a side per conflict, then *Commit Merge* |
+| ![The Git graph dropdown with branches, tags and a commit graph](docs/images/git-graph.png) | ![A merge conflict in three panes: HEAD, the editable result, and the incoming branch](docs/images/merge-conflict.png) |
+| **Git graph** — branches, tags and lanes in a dropdown that does not take a column | **Merge conflicts** — three panes, with the result in the middle to edit |
 | ![The built-in terminal running a script while the diff above updates](docs/images/terminal.png) | ![Find in Files with results and a preview](docs/images/find-in-files.png) |
 | **Built-in terminal** — the diff updates as soon as a script or an agent touches a file | **Find in Files** — `git grep` across one project or all of them |
 | ![The light theme with a unified diff](docs/images/light-unified.png) | ![The interface in Simplified Chinese](docs/images/chinese.png) |
