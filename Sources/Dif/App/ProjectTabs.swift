@@ -168,9 +168,11 @@ extension AppStore {
                     neighbour = tabs.indices.contains(at + 1) ? tabs[at + 1].key : (at > 0 ? tabs[at - 1].key : nil)
                 }
             }
-            // Their names in DiffCode (#127) go with them, and where the user put them (#180); both come back with the Undo.
+            // Their names in DiffCode (#127) go with them, where the user put them (#180) and icons of their own (#183);
+            // all come back with the Undo.
             let names = settings.projectNames.filter { name in tab.projects.contains { $0.key == name.key } }
             let choices = projectChoices.filter { choice in tab.projects.contains { $0.key == choice.key } }
+            let icons = ownIcons(of: tab.projects)
             for (_, project) in gone { remove(project) }
             tabPicks[key] = nil
             if let neighbour { pickTab(neighbour) }
@@ -181,13 +183,17 @@ extension AppStore {
                 ? L("Removed \(root.name) from \(appName)", "已从 \(appName) 中移除 \(root.name)")
                 : L("Removed \(root.name) and the \(inside) \(inside == 1 ? "repository" : "repositories") in it from \(appName)",
                     "已从 \(appName) 中移除 \(root.name) 和里面的 \(inside) 个仓库")
-            showToast(message, action: ToastAction(title: L("Undo", "撤销")) { [weak self] in self?.restoreProjects(places, root: rootURL, names: names, choices: choices) })
+            showToast(message, action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
+                self?.restoreProjects(places, root: rootURL, names: names, choices: choices, icons: icons)
+            })
         }
     }
 
-    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names they had and in the
-    /// groups they were in.
-    func restoreProjects(_ places: [(url: URL, index: Int)], root: URL, names: [String: String] = [:], choices: [String: String] = [:]) {
+    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names and icons they had
+    /// and in the groups they were in.
+    func restoreProjects(_ places: [(url: URL, index: Int)], root: URL, names: [String: String] = [:], choices: [String: String] = [:],
+                         icons: [URL: Data] = [:]) {
+        restoreOwnIcons(icons)
         settings.projectNames.merge(names) { now, _ in now }
         projectChoices.merge(choices) { now, _ in now }
         if !names.isEmpty { settings.save() }

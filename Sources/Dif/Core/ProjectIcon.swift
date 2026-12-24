@@ -60,6 +60,9 @@ enum ProjectIcon {
         "__pycache__", "third_party", "thirdparty", "external", "carthage", "deps", "_build", "coverage", "tmp", "temp", "logs",
     ]
 
+    /// The most pixels an icon is kept at: a 24-point mark at twice the scale, with room for a larger interface.
+    static let pixels = 96
+
     /// Files larger than this are not icons (or not worth reading for one).
     static let largest = 5 << 20
 
@@ -379,7 +382,7 @@ enum ProjectIcon {
     // MARK: The picture
 
     /// The repository's icon, drawn at most `pixels` on a side (so a 1024-pixel app icon costs what a small one does).
-    static func thumbnail(in root: URL, pixels: Int = 96) -> CGImage? {
+    static func thumbnail(in root: URL, pixels: Int = ProjectIcon.pixels) -> CGImage? {
         for candidate in candidates(in: root) {
             if let image = thumbnail(of: root.appendingPathComponent(candidate.path), kind: candidate.kind, pixels: pixels) {
                 return image

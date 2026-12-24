@@ -366,6 +366,7 @@ struct ProjectTabMenu: View {
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
             Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+            ProjectIconItems(project: project)
             Divider()
             ProjectRemoteItems(project: project)
             if AppEnvironment.hasTerminal && !project.needsAccess {
@@ -508,7 +509,7 @@ struct AllProjectsList: View {
             } count: { changes }
         case .project(let project, let depth, let title):
             line(entry, selected: store.selectedProjectID == project.id && store.groupInView == nil, depth: depth) {
-                if project.worktreeOf != nil {
+                if project.showsWorktreeMark {
                     RoundedRectangle(cornerRadius: UI.s(20) * 0.28, style: .continuous)
                         .fill(Color.difChip)
                         .frame(width: UI.s(20), height: UI.s(20))

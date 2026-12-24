@@ -859,6 +859,19 @@ struct ProjectRemoteItems: View {
     }
 }
 
+/// A project's menu items for its icon in DiffCode (#183).
+struct ProjectIconItems: View {
+    @Environment(AppStore.self) private var store
+    let project: Project
+
+    var body: some View {
+        Button(L("Change Icon…", "更换图标…")) { store.askProjectIcon(project) }
+        if project.hasOwnIcon {
+            Button(L("Restore Default Icon", "恢复默认图标")) { store.restoreIcon(of: project) }
+        }
+    }
+}
+
 /// A project's name with what the search found in it marked (#132), as the file tree marks its matches.
 @MainActor
 enum ProjectSearchHighlight {
@@ -953,12 +966,13 @@ private struct ProjectRow: View {
                 .padding(.leading, CGFloat(depth) * UI.s(14) - 3)
                 .padding(.trailing, -5)
             }
-            if project.worktreeOf != nil {
+            if project.showsWorktreeMark {
                 // A work tree of the repository above, not a repository of its own: a quiet mark, no monogram.
                 RoundedRectangle(cornerRadius: UI.s(24) * 0.28, style: .continuous)
                     .fill(Color.difChip)
                     .frame(width: UI.s(24), height: UI.s(24))
                     .overlay(Image(systemName: "square.on.square").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
+                    .onAppear { project.lookForIcon() }
             } else {
                 ProjectAvatar(name: project.name, icon: project.icon)
                     .onAppear { project.lookForIcon() }
@@ -1040,6 +1054,7 @@ private struct ProjectRow: View {
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
         // Its name in DiffCode only (#127): the folder keeps its own.
         Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+        ProjectIconItems(project: project)
         Divider()
         ProjectRemoteItems(project: project)
         if AppEnvironment.hasTerminal && !project.needsAccess {

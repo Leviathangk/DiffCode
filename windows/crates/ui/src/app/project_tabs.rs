@@ -37,6 +37,14 @@ pub struct Tab {
     pub aside: bool,
 }
 
+/// What the user gave the projects of a closed tab, for its Undo: their names (#127) and the groups they were put in
+/// (#180), by the projects' keys, and their icons (#183), by the files those are in.
+pub struct Kept {
+    names: Vec<(String, String)>,
+    groups: Vec<(String, String)>,
+    icons: Vec<(PathBuf, Vec<u8>)>,
+}
+
 /// The two letters that stand for a project where its name does not show (#148): the first of its first two words
 /// ("web-shop", "webShop" → WS), or of one word its first two (BI for "billing").
 pub fn initials(name: &str) -> String {
@@ -264,12 +272,17 @@ impl App {
                 } else {
                     None
                 };
-                // Their names in DiffCode (#127) go with them, and where the user put them (#180); both come back with the Undo.
+                // Their names in DiffCode (#127) go with them, where the user put them (#180) and icons of their own (#183);
+                // all come back with the Undo.
                 let keys: Vec<String> = tab.projects.iter().filter_map(|id| self.project(*id)).map(|p| project_tree::key(&p.url)).collect();
                 let kept = |all: &BTreeMap<String, String>| -> Vec<(String, String)> {
                     keys.iter().filter_map(|k| all.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 };
-                let (names, groups) = (kept(&self.settings.project_names), kept(&self.settings.project_groups));
+                let kept = Kept {
+                    names: kept(&self.settings.project_names),
+                    groups: kept(&self.settings.project_groups),
+                    icons: self.own_icons(&tab.projects),
+                };
                 for (_, _, id) in &gone {
                     self.remove_project(*id);
                 }
@@ -285,20 +298,20 @@ impl App {
                     lf!("Removed {name} and the {inside} {repositories} in it from DiffCode", "已从 DiffCode 中移除 {name} 和里面的 {inside} {repositories}")
                 };
                 let places: Vec<(PathBuf, usize)> = gone.into_iter().map(|(i, url, _)| (url, i)).collect();
-                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url, names, groups));
+                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url, kept));
             }
         }
     }
 
-    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names they had and in the
-    /// groups they were in.
-    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, names: Vec<(String, String)>, groups: Vec<(String, String)>) {
-        for (key, name) in names {
+    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with what the user gave them.
+    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, kept: Kept) {
+        for (key, name) in kept.names {
             self.settings.project_names.entry(key).or_insert(name);
         }
-        for (key, group) in groups {
+        for (key, group) in kept.groups {
             self.settings.project_groups.entry(key).or_insert(group);
         }
+        self.restore_own_icons(kept.icons);
         places.sort_by_key(|(_, index)| *index);
         let mut back = Vec::new();
         for (url, index) in places {

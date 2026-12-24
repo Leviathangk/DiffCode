@@ -80,7 +80,7 @@ pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
             if changes > 0 {
                 tip.push_str(&lf!(" · {changes} changes", " · {changes} 处改动"));
             }
-            Look { name: p.name.clone(), icon: p.icon.clone(), group: false, changes, extras: extras.join(" "), error: p.error_message.clone(), waiting, tip }
+            Look { name: p.name.clone(), icon: p.shown_icon().cloned(), group: false, changes, extras: extras.join(" "), error: p.error_message.clone(), waiting, tip }
         }
     }
 }

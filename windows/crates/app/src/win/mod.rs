@@ -1751,7 +1751,7 @@ unsafe fn item_path(item: &IShellItem) -> Option<PathBuf> {
 
 /// A file dialog's filters, as (name, pattern): files of `kind` and, with `any`, every file.
 fn file_types(kind: &FileKind, any: bool) -> Vec<(HSTRING, HSTRING)> {
-    let pattern = format!("*.{}", kind.extension);
+    let pattern = kind.patterns().join(";");
     let mut types = vec![(HSTRING::from(format!("{} ({pattern})", kind.name)), HSTRING::from(pattern))];
     if any {
         types.push((HSTRING::from(diffcode_ui::core::lang::l("All Files (*.*)", "所有文件 (*.*)")), HSTRING::from("*.*")));
@@ -1769,6 +1769,16 @@ fn filter_specs(types: &[(HSTRING, HSTRING)]) -> Vec<COMDLG_FILTERSPEC> {
 unsafe fn start_in_documents(dialog: &IFileDialog) {
     if let Ok(documents) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
         let _ = dialog.SetDefaultFolder(&documents);
+    }
+}
+
+/// Opens a file dialog in `folder`, or without one where `start_in_documents` does.
+unsafe fn start_in(dialog: &IFileDialog, folder: Option<&Path>) {
+    match folder.and_then(|f| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(f), None).ok()) {
+        Some(item) => {
+            let _ = dialog.SetFolder(&item);
+        }
+        None => start_in_documents(dialog),
     }
 }
 
@@ -1881,7 +1891,7 @@ impl Platform for WinPlatform {
         wsl_distros()
     }
 
-    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
+    fn pick_file(&mut self, title: &str, folder: Option<&Path>, kind: &FileKind) -> Option<PathBuf> {
         let types = file_types(kind, true);
         unsafe {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1889,7 +1899,7 @@ impl Platform for WinPlatform {
             dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST).ok()?;
             let _ = dialog.SetTitle(&HSTRING::from(title));
             let _ = dialog.SetFileTypes(&filter_specs(&types));
-            start_in_documents(&dialog);
+            start_in(&dialog, folder);
             dialog.Show(Some(self.hwnd)).ok()?;
             item_path(&dialog.GetResult().ok()?)
         }
@@ -1902,12 +1912,7 @@ impl Platform for WinPlatform {
             let several = if several { FOS_ALLOWMULTISELECT } else { Default::default() };
             dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | several).ok()?;
             let _ = dialog.SetTitle(&HSTRING::from(title));
-            match folder.and_then(|f| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(f), None).ok()) {
-                Some(item) => {
-                    let _ = dialog.SetFolder(&item);
-                }
-                None => start_in_documents(&dialog),
-            }
+            start_in(&dialog, folder);
             dialog.Show(Some(self.hwnd)).ok()?;
             let items = dialog.GetResults().ok()?;
             let count = items.GetCount().ok()?;

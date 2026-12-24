@@ -243,6 +243,9 @@ pub struct Project {
     pub icon_pictures: Vec<Vec<u8>>,
     /// Whether the icon was looked for (once its row first shows, and again on Refresh).
     pub icon_looked: bool,
+    /// Where an icon the user gave it in DiffCode is kept (#183), there or not, and whether `icon` is that one.
+    pub own_icon_file: Option<PathBuf>,
+    pub has_own_icon: bool,
     pub jobs: Jobs<Project>,
     pub events: Vec<ProjectEvent>,
 
@@ -492,6 +495,8 @@ impl Project {
             worktrees_stamp: None,
             icon: None,
             icon_pictures: Vec::new(),
+            own_icon_file: None,
+            has_own_icon: false,
             icon_looked: false,
             conflict_base: ConflictBase::Head,
             prefilled_message: None,
@@ -1054,23 +1059,34 @@ impl Project {
 
     // MARK: Log
 
-    /// Looks for the project's icon (`project_icon`) in the background, once unless `again`; the interface then
-    /// takes the first of `icon_pictures` it can draw.
+    /// Looks for the project's icon in the background, once unless `again`: the one the user gave it (#183), else the
+    /// one recognised in it (`project_icon`), which a work tree of another project and one on another computer do not
+    /// have. The interface then takes the first of `icon_pictures` it can draw.
     pub fn look_for_icon(&mut self, thumbnail: Option<crate::platform::Thumbnailer>, again: bool) {
-        if (self.icon_looked && !again) || crate::core::ssh::is_remote(&self.url) {
+        if self.icon_looked && !again {
             return;
         }
         self.icon_looked = true;
-        let url = self.url.clone();
+        let own = self.own_icon_file.clone();
+        let root = (self.worktree_of.is_none() && !crate::core::ssh::is_remote(&self.url)).then(|| self.url.clone());
         self.jobs.spawn(
-            move || crate::project_icon::picture(&url, ICON_PIXELS, thumbnail.as_ref()),
-            |p: &mut Project, pictures: Vec<Vec<u8>>| {
+            move || match own.and_then(|file| super::project_icons::read(&file, thumbnail.as_ref())) {
+                Some(picture) => (true, vec![picture]),
+                None => (false, root.map(|root| crate::project_icon::picture(&root, ICON_PIXELS, thumbnail.as_ref())).unwrap_or_default()),
+            },
+            |p: &mut Project, (own, pictures): (bool, Vec<Vec<u8>>)| {
+                p.has_own_icon = own;
                 if pictures.is_empty() {
                     p.icon = None;
                 }
                 p.icon_pictures = pictures;
             },
         );
+    }
+
+    /// The icon to show: a work tree listed under its repository has one only if the user gave it one (#183).
+    pub fn shown_icon(&self) -> Option<&(crate::paint::ImageSource, crate::geom::Size)> {
+        self.icon.as_ref().filter(|_| self.worktree_of.is_none() || self.has_own_icon)
     }
 
     /// The icon from the first of `icon_pictures` the interface can draw.

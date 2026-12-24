@@ -903,6 +903,13 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "projecticon":
+            // "projecticon:/a/picture.png" gives the current project an icon (#183), "projecticon:-" takes it away again;
+            // "projecticon:/a/picture.png|name" does it to the listed project of that name.
+            let parts = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let picture = parts.first,
+                  let project = parts.count > 1 ? store.projects.first(where: { $0.name == parts[1] }) : store.currentProject else { break }
+            if picture == "-" { store.restoreIcon(of: project) } else { store.setIcon(from: URL(fileURLWithPath: picture), of: project) }
         case "renameproject":
             // "renameproject" asks for the current project's name in DiffCode (#127); "renameproject:Name" gives it one,
             // "renameproject:" with nothing after the colon is not told apart: use "renameproject:-" to clear it.

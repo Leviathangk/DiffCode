@@ -92,8 +92,15 @@ impl WindowPlace {
 pub struct FileKind {
     /// What they are: "DiffCode theme".
     pub name: String,
-    /// Their extension, without the dot: "json".
+    /// Their extension, without the dot: "json". Several have spaces between them, the usual one first: "png svg ico".
     pub extension: String,
+}
+
+impl FileKind {
+    /// What a file picker lists of them: "*.png", "*.svg". None for files of any kind.
+    pub fn patterns(&self) -> Vec<String> {
+        self.extension.split_whitespace().map(|e| format!("*.{e}")).collect()
+    }
 }
 
 /// A system notification: a command finished in a terminal while DiffCode was in the background (#134).
@@ -119,9 +126,9 @@ pub trait Platform {
     fn wsl_distros(&mut self) -> Vec<String> {
         Vec::new()
     }
-    /// The system's file picker, offering files of one kind; `None` when cancelled.
-    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
-        let _ = (title, kind);
+    /// The system's file picker, offering files of one kind, opening in `folder`; `None` when cancelled.
+    fn pick_file(&mut self, title: &str, folder: Option<&Path>, kind: &FileKind) -> Option<PathBuf> {
+        let _ = (title, folder, kind);
         None
     }
     /// The system's file picker for files of any kind, opening in `folder`: one, or `several` at once; none when

@@ -693,7 +693,7 @@ fn project_row(
     let parent_key = parent.and_then(|p| app.project(p)).map(|p| project_tree::key(&p.url)).or(group.map(|g| project_tree::key(&g)));
     // Its own icon, looked for once the row first shows.
     let thumbnailer = app.icon_thumbnailer.clone().flatten();
-    if let Some(p) = app.project_mut(id).filter(|p| p.worktree_of.is_none()) {
+    if let Some(p) = app.project_mut(id) {
         p.look_for_icon(thumbnailer, false);
         if !p.icon_pictures.is_empty() {
             p.take_icon(ui.backend);
@@ -701,7 +701,7 @@ fn project_row(
     }
     let Some(p) = app.project(id) else { return ui.interact(Id::new("project-row").with(id), Rect::default()) };
     let avatar_name = p.name.clone();
-    let icon = p.icon.clone();
+    let icon = p.shown_icon().cloned();
     let url = p.url.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);
     // Under its parent a repository goes by its path from there ("services/core"); a work tree by its folder's
@@ -756,12 +756,12 @@ fn project_row(
     }
     let avatar = t.s(24.0);
     let mark = Rect::new(left, row.center().y - avatar / 2.0, avatar, avatar);
-    if worktree {
+    if let Some((image, size)) = &icon {
+        components::project_icon(ui, mark, image, *size);
+    } else if worktree {
         // A work tree of the repository above, not a repository of its own: a quiet mark, no monogram.
         ui.round(mark, avatar * 0.28, t.chip);
         ui.icon(Icon::Copy, mark.inset(t.s(6.0)), t.text2);
-    } else if let Some((image, size)) = &icon {
-        components::project_icon(ui, mark, image, *size);
     } else {
         components::avatar(ui, mark, &avatar_name);
     }
@@ -925,6 +925,7 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     let status = &p.status;
     let can_pull = status.branch.is_some() && status.operation.is_none();
     let can_push = status.branch.is_some();
+    let own_icon = p.has_own_icon;
     let mut items = Vec::new();
     // On another computer (#13): no editor or file manager here can open it.
     if !remote {
@@ -935,6 +936,11 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
     // Its name in DiffCode only (#127): the folder keeps its own.
     items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.ask_project_name(id)));
+    // And its icon (#183).
+    items.push(MenuItem::new(l("Change Icon…", "更换图标…"), move |app| app.ask_project_icon(id)));
+    if own_icon {
+        items.push(MenuItem::new(l("Restore Default Icon", "恢复默认图标"), move |app| app.restore_project_icon(id)));
+    }
     // That project's current branch, shown or not (#130).
     items.extend([
         MenuItem::separator(),

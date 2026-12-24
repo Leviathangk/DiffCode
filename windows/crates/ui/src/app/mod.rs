@@ -33,6 +33,7 @@ pub mod polling;
 pub mod project;
 pub mod project_drop;
 pub mod project_groups;
+pub mod project_icons;
 pub mod project_names;
 pub mod project_order;
 pub mod project_folding;
@@ -271,7 +272,8 @@ pub enum PlatformRequest {
     PickFolder { title: String, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     /// The folder picker, opening in a folder (#112).
     PickFolderIn { title: String, folder: PathBuf, then: Box<dyn FnOnce(&mut App, PathBuf)> },
-    PickFile { title: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    /// A file of one kind; the picker opens in `folder`.
+    PickFile { title: String, folder: Option<PathBuf>, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     /// Files of any kind, one or `several` at once (#174); the picker opens in `folder`.
     PickFiles { title: String, folder: Option<PathBuf>, several: bool, then: Box<dyn FnOnce(&mut App, Vec<PathBuf>)> },
     SaveFile { title: String, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
@@ -808,6 +810,7 @@ impl App {
         project.uses_staging_area = self.settings.use_staging_area;
         project.tracks_last_change = !self.orders_projects_by_hand();
         self.apply_display_name(&mut project);
+        self.apply_own_icon(&mut project);
         project.start_watching();
         self.projects.push(project);
         id
@@ -1267,10 +1270,14 @@ impl App {
         }
         self.remove_terminals_for(id);
         self.stop_generating_message(&ai_actions::MessageTarget::Project(id));
-        // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
-        if let Some(url) = self.project(id).map(|p| p.url.clone()).filter(|_| self.single.is_none()) {
+        // Its name in DiffCode goes with it (#127), and an icon of its own (#183); a window of one folder's repositories
+        // leaves what the user gave them alone.
+        if let Some((url, icon)) = self.project(id).map(|p| (p.url.clone(), p.own_icon_file.clone())).filter(|_| self.single.is_none()) {
             self.settings.project_names.remove(&project_tree::key(&url));
             self.settings.project_groups.remove(&project_tree::key(&url));
+            if let Some(icon) = icon {
+                let _ = std::fs::remove_file(icon);
+            }
         }
         if let Some(p) = self.project(id).filter(|p| !p.is_derived) {
             let url = p.url.clone();
@@ -1424,6 +1431,7 @@ impl App {
         project.worktree_of = Some(owner);
         project.is_derived = true;
         self.apply_display_name(&mut project);
+        self.apply_own_icon(&mut project);
         // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
         project.start_watching();
         project.refresh();
@@ -3440,8 +3448,8 @@ impl Program for App {
                         then(self, path);
                     }
                 }
-                PlatformRequest::PickFile { title, kind, then } => {
-                    if let Some(path) = platform.pick_file(&title, &kind) {
+                PlatformRequest::PickFile { title, folder, kind, then } => {
+                    if let Some(path) = platform.pick_file(&title, folder.as_deref(), &kind) {
                         then(self, path);
                     }
                 }

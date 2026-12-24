@@ -209,6 +209,9 @@ extension AppStore {
             // The name the project on screen goes by in DiffCode (#127); its folder keeps its own.
             AppCommand(id: "project.rename", title: L("Rename Project…", "重命名项目…"), symbol: "pencil", group: .file,
                        isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.renameCurrentProject() },
+            // And its icon (#183).
+            AppCommand(id: "project.icon", title: L("Change Project Icon…", "更换项目图标…"), symbol: "photo", group: .file,
+                       isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.changeCurrentProjectIcon() },
             // Edits are written on their own a moment after typing stops; this writes them now.
             AppCommand(id: "file.save", title: L("Save", "保存"), symbol: "square.and.arrow.down", group: .file,
                        key: "s", modifiers: .command) { viewer.saveNow() },

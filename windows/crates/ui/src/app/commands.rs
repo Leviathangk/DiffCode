@@ -256,6 +256,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
             .also(F(5), NONE),
         // The name the project on screen goes by in DiffCode (#127); its folder keeps its own.
         Command::new("project.rename", l("Rename Project…", "重命名项目…"), Icon::Edit, File, |a| a.rename_current_project()),
+        // And its icon (#183).
+        Command::new("project.icon", l("Change Project Icon…", "更换项目图标…"), Icon::Image, File, |a| a.change_current_project_icon()),
         // Edits are written on their own a moment after typing stops; this writes them now.
         Command::new("file.save", l("Save", "保存"), Icon::ArrowDownload, File, |a| a.viewer.save_now()).key(Char('s'), CTRL),
         Command::new("file.exportHTML", l("Export as HTML…", "导出为 HTML…"), Icon::Globe, File, |a| a.present_markdown_export(false)).sep(),

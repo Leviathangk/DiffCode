@@ -724,8 +724,8 @@ fn render_app(args: &[String], out: &str, dark: bool) {
         fn pick_folder(&mut self, _: &str) -> Option<PathBuf> {
             None
         }
-        fn pick_file(&mut self, title: &str, kind: &diffcode_ui::platform::FileKind) -> Option<PathBuf> {
-            eprintln!("pick file: {title} ({} *.{})", kind.name, kind.extension);
+        fn pick_file(&mut self, title: &str, folder: Option<&Path>, kind: &diffcode_ui::platform::FileKind) -> Option<PathBuf> {
+            eprintln!("pick file: {title} ({} {}, in {folder:?})", kind.name, kind.patterns().join(" "));
             self.2.clone()
         }
         fn pick_files(&mut self, title: &str, folder: Option<&Path>, several: bool) -> Vec<PathBuf> {

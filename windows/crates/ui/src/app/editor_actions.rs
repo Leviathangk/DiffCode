@@ -211,6 +211,7 @@ impl App {
         let kind = crate::platform::FileKind { name: l("Programs", "程序"), extension: if cfg!(windows) { "exe".into() } else { String::new() } };
         self.requests.push(super::PlatformRequest::PickFile {
             title: l("Choose the program a double-click in the file tree opens files in", "选择双击文件树里的文件时用来打开它的程序"),
+            folder: None,
             kind,
             then: Box::new(|app, program| {
                 app.settings.tree_open_app = Some(program);

@@ -206,6 +206,11 @@ final class Project: Identifiable {
     /// was found. Looked for once the row first shows, and again on Refresh.
     var icon: NSImage?
     @ObservationIgnored private var iconLooked = false
+    /// Where an icon the user gave it in DiffCode is kept (#183), there or not, and whether `icon` is that one.
+    let ownIconFile: URL
+    var hasOwnIcon = false
+    /// A work tree listed under its repository has a quiet mark, unless the user gave it an icon.
+    var showsWorktreeMark: Bool { worktreeOf != nil && !hasOwnIcon }
 
     var tab: ProjectTab = .changes {
         didSet {
@@ -453,6 +458,7 @@ final class Project: Identifiable {
         self.url = standardizedURL
         self.key = standardizedURL.projectKey
         self.folderName = url.lastPathComponent
+        self.ownIconFile = OwnIcon.file(for: key)
     }
 
     /// On another computer, reached with ssh (#13).
@@ -910,16 +916,26 @@ final class Project: Identifiable {
         }
     }
 
-    /// Looks for the project's icon (`ProjectIcon`), off the main thread; `again` looks even if it already did.
+    /// Looks for the project's icon, off the main thread: the one the user gave it (#183), else the one recognised in it
+    /// (`ProjectIcon`), which a work tree of another project and one on another computer do not have. `again` looks even
+    /// if it already did.
     func lookForIcon(again: Bool = false) {
-        guard !isRemote, !needsAccess, again || !iconLooked else { return }
-        iconLooked = true
-        let root = url
+        guard again || !iconLooked else { return }
+        // A folder the sandbox does not open yet is looked in once it does.
+        iconLooked = !needsAccess
+        let own = ownIconFile
+        let root = worktreeOf == nil && !isRemote && !needsAccess ? url : nil
         Task.detached(priority: .utility) { [weak self] in
-            let image = ProjectIcon.thumbnail(in: root).map { NSImage(cgImage: $0, size: NSSize(width: 24, height: 24)) }
+            let given = OwnIcon.read(own, pixels: ProjectIcon.pixels)
+            let image = (given ?? root.flatMap { ProjectIcon.thumbnail(in: $0) }).map { image in
+                // As wide as it is high at most: a picture of another shape keeps it.
+                let side = CGFloat(max(image.width, image.height, 1))
+                return NSImage(cgImage: image, size: NSSize(width: 24 * CGFloat(image.width) / side, height: 24 * CGFloat(image.height) / side))
+            }
             await MainActor.run { [weak self] in
-                guard let self, self.icon !== image else { return }
-                self.icon = image
+                guard let self else { return }
+                if self.hasOwnIcon != (given != nil) { self.hasOwnIcon = given != nil }
+                if self.icon !== image { self.icon = image }
             }
         }
     }

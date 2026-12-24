@@ -728,10 +728,12 @@ final class AppStore {
         project.stopWatching()
         if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
-        // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
+        // Its name in DiffCode goes with it (#127), and an icon of its own (#183); a window of one folder's repositories
+        // leaves what the user gave them alone.
         if isMainWindow {
             forgetDisplayName(of: project)
             projectChoices[project.key] = nil
+            try? FileManager.default.removeItem(at: project.ownIconFile)
         }
         // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
         if isMainWindow, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }

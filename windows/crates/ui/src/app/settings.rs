@@ -1103,6 +1103,11 @@ impl Settings {
         Some(self.file.as_ref()?.parent()?.join("themes"))
     }
 
+    /// Where the icons the user gave projects are kept (#183): `icons` beside settings.ini.
+    pub fn icons_dir(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.parent()?.join("icons"))
+    }
+
     /// The file's lines for these settings, key and value.
     fn lines(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();

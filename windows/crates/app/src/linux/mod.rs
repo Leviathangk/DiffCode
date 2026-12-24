@@ -919,13 +919,17 @@ impl LinuxPlatform {
 /// Files of `kind` and, with `any`, every file.
 fn add_file_filters(dialog: &gtk::FileChooserDialog, kind: &FileKind, any: bool) {
     // No extension (programs, #104): any file.
-    if kind.extension.is_empty() {
+    let patterns = kind.patterns();
+    if patterns.is_empty() {
         return;
     }
-    let pattern = format!("*.{}", kind.extension);
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some(&format!("{} ({pattern})", kind.name)));
-    filter.add_pattern(&pattern);
+    filter.set_name(Some(&format!("{} ({})", kind.name, patterns.join(", "))));
+    for pattern in &patterns {
+        // GTK minds the case: "*.[pP][nN][gG]" finds LOGO.PNG too.
+        let any_case = pattern.chars().map(|c| if c.is_ascii_lowercase() { format!("[{c}{}]", c.to_ascii_uppercase()) } else { c.to_string() });
+        filter.add_pattern(&any_case.collect::<String>());
+    }
     dialog.add_filter(filter);
     if any {
         let all = gtk::FileFilter::new();
@@ -960,9 +964,12 @@ impl Platform for LinuxPlatform {
         })
     }
 
-    fn pick_file(&mut self, title: &str, kind: &FileKind) -> Option<PathBuf> {
+    fn pick_file(&mut self, title: &str, folder: Option<&Path>, kind: &FileKind) -> Option<PathBuf> {
         let dialog = self.file_dialog(title, gtk::FileChooserAction::Open, &diffcode_core::lang::l("Open", "打开"));
         add_file_filters(&dialog, kind, true);
+        if let Some(folder) = folder {
+            dialog.set_current_folder(folder);
+        }
         let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
         dialog.close();
         path

@@ -156,6 +156,7 @@ impl App {
     pub fn present_import_shortcuts(&mut self) {
         self.requests.push(PlatformRequest::PickFile {
             title: l("Import Keymap", "导入快捷键"),
+            folder: None,
             kind: keymap_kind(),
             then: Box::new(|app, path| app.import_shortcuts(&path)),
         });

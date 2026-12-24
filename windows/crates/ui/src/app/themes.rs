@@ -131,6 +131,7 @@ impl App {
     pub fn present_import_theme(&mut self) {
         self.requests.push(PlatformRequest::PickFile {
             title: l("Import Theme", "导入主题"),
+            folder: None,
             kind: theme_kind(),
             then: Box::new(|app, path| app.import_theme(&path)),
         });
