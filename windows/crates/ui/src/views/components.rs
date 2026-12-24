@@ -542,6 +542,21 @@ pub fn key_caps(ui: &mut Ui, x: f32, center_y: f32, text: &str, size: f32) -> Re
     rect
 }
 
+/// Esc at the end of a panel's title row, ending at `right`: a click on it closes the panel, as the key does (D#175).
+/// Returns its rect and whether it was clicked.
+pub fn esc_button(ui: &mut Ui, id: Id, right: f32, center_y: f32) -> (Rect, bool) {
+    let t = ui.theme;
+    let x = right - key_caps_width(ui, "Esc", 11.0);
+    let rect = key_caps(ui, x, center_y, "Esc", 11.0);
+    let hit = ui.interact(id, rect.inset(-t.s(5.0)));
+    if hit.hovered {
+        ui.round(rect, t.s(4.0), t.hover);
+        ui.label_with(rect, "Esc", t.font_w(11.0, Weight::Medium), t.text, Align::Center, Overflow::Clip);
+    }
+    ui.tooltip(&hit, &l("Close", "关闭"));
+    (rect, hit.clicked)
+}
+
 /// "+12 −3" right-aligned at `right`; returns where it starts (or `right` when there is nothing).
 pub fn stat_badge(ui: &mut Ui, right: f32, center_y: f32, additions: Option<usize>, deletions: Option<usize>, size: f32) -> f32 {
     let t = ui.theme;

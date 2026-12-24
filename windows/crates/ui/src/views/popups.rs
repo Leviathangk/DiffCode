@@ -979,11 +979,14 @@ fn keymap(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Pla
     let tw = ui.text_width(&title, tf).ceil();
     ui.label_with(Rect::new(header.x + t.s(20.0), header.y, tw + 1.0, header.h), &title, tf, t.text, Align::Left, Overflow::Clip);
     let sub = l("Click a line to change its keys", "点一行修改它的快捷键");
-    let esc_w = components::key_caps_width(ui, "Esc", 11.0);
-    components::key_caps(ui, header.right() - t.s(20.0) - esc_w, cy, "Esc", 11.0);
+    let (esc, closed) = components::esc_button(ui, Id::new("keymap-esc"), header.right() - t.s(20.0), cy);
+    if closed {
+        app.dismiss_popup(true);
+        return;
+    }
     // A filter, for finding a key quickly.
     let fw = t.s(180.0);
-    let field = Rect::new(header.right() - t.s(20.0) - esc_w - t.s(12.0) - fw, cy - t.s(13.0), fw, t.s(26.0));
+    let field = Rect::new(esc.x - t.s(12.0) - fw, cy - t.s(13.0), fw, t.s(26.0));
     let sx = header.x + t.s(20.0) + tw + t.s(10.0);
     ui.label(Rect::new(sx, header.y, (field.x - t.s(10.0) - sx).max(0.0), header.h), &sub, t.font(11.5), t.text3);
     let id = ids::popup_field();
@@ -1188,8 +1191,10 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     }
     let header = Rect::new(rect.x, rect.y, rect.w, t.s(48.0));
     ui.label(header.inset_xy(t.s(20.0), 0.0), &l("Settings", "设置"), t.font_w(15.0, Weight::Semibold), t.text);
-    let esc_w = components::key_caps_width(ui, "Esc", 11.0);
-    components::key_caps(ui, header.right() - t.s(20.0) - esc_w, header.center().y, "Esc", 11.0);
+    if components::esc_button(ui, Id::new("settings-esc"), header.right() - t.s(20.0), header.center().y).1 {
+        app.dismiss_popup(true);
+        return;
+    }
     ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
 
     // The groups, down the left. Its colour runs into the panel's rounded corner: a larger rounded box, cut to the side.

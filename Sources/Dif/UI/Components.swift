@@ -888,6 +888,26 @@ struct KeyCaps: View {
     }
 }
 
+/// Esc at the end of a panel's title row: a click on it closes the panel, as the key does (D#175).
+struct EscButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            KeyCaps(shortcut: "Esc")
+                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+                .padding(5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(L("Close", "关闭"))
+        .accessibilityLabel(L("Close", "关闭"))
+        .padding(-5)
+    }
+}
+
 struct StatBadge: View {
     var additions: Int?
     var deletions: Int?

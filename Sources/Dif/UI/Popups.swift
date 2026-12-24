@@ -809,7 +809,7 @@ struct KeymapView: View {
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                 Spacer()
-                KeyCaps(shortcut: "Esc")
+                EscButton { store.dismissPopup() }
             }
             .padding(.horizontal, 20)
             .frame(height: UI.s(48))
@@ -996,7 +996,7 @@ struct SettingsView: View {
             HStack {
                 Text(L("Settings", "设置")).font(.ui(size: 15, weight: .semibold)).foregroundStyle(Color.difText)
                 Spacer()
-                KeyCaps(shortcut: "Esc")
+                EscButton { store.dismissPopup() }
             }
             .padding(.horizontal, 20)
             .frame(height: UI.s(48))
