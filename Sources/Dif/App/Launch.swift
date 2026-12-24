@@ -33,6 +33,9 @@ public enum Edition: Sendable {
         AppEnvironment.delegate = delegate
         application.delegate = delegate
         application.setActivationPolicy(.regular)
+        #if DEBUG || DIF_HOOKS
+        if DebugHooks.staysBehind { application.setActivationPolicy(.accessory) }
+        #endif
         application.run()
         exit(0)
     }

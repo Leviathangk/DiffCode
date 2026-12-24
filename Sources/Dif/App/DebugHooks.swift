@@ -10,6 +10,8 @@ import AppKit
 ///     DIF_BENCH=1                                     print scroll timings and quit
 ///     DIF_SIZE=1400x860  DIF_DELAY=1.2                window size / seconds before the first action
 ///     DIF_THEMES_DIR=/path/themes                     the themes folder, instead of the real one
+///     DIF_BEHIND=1                                    the window stays behind all others and takes no key: a test run
+///                                                     does not get in the way of whoever is at the computer
 /// Where in its window a synthesized event happened; a CoreGraphics call with no public header, for test runs only.
 @_silgen_name("CGEventSetWindowLocation")
 private func CGEventSetWindowLocation(_ event: CGEvent, _ location: CGPoint)
@@ -78,6 +80,8 @@ private final class MenuObserver: @unchecked Sendable {
 enum DebugHooks {
     /// The window later actions act on, once `inwindow:` picked one of a folder's; nil is the main window.
     private static var target: AppStore?
+    /// `DIF_BEHIND`.
+    static let staysBehind = ProcessInfo.processInfo.environment["DIF_BEHIND"] != nil
 
     static func run(store: AppStore, window: NSWindow) {
         let env = ProcessInfo.processInfo.environment

@@ -133,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// Brings the main window forward: Window ▸ Main Window, `diffcode` in the home folder, the Dock icon while no
     /// window is up.
     func showMainWindow() {
+        #if DEBUG || DIF_HOOKS
+        if DebugHooks.staysBehind { return window.orderBack(nil) }
+        #endif
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
