@@ -183,6 +183,9 @@ struct FileTreePanel: View {
             guard !project.treeFilter.isEmpty else { return false }
             project.treeFilter = ""
             return true
+        case 8 where event.modifierFlags.contains(.command): // ⌘C copies the picked files themselves, as Finder does
+            if let row { store.copyFiles(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows).map(\.path), in: project) }
+            return true
         case 51 where event.modifierFlags.contains(.command), 117: // ⌘⌫ or ⌦ deletes, as in Finder (#81)
             if let row { store.deleteFromTree(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows), in: project) }
             return true
@@ -277,6 +280,7 @@ struct FileTreePanel: View {
     private func menu(of rows: [TreeRow]) -> NSMenu {
         let menu = NSMenu()
         let paths = rows.map(\.path)
+        store.addCopyFilesItem(to: menu, rows: rows, in: project)
         if let compare = store.compareItem(for: rows, in: project) {
             menu.addItem(compare)
             menu.addItem(.separator())
@@ -316,6 +320,7 @@ struct FileTreePanel: View {
             addFileItems(row, to: menu)
         } else {
             add(L("Open", "打开")) { open(row) }
+            store.addCopyFilesItem(to: menu, rows: [row], in: project)
             store.addOpenInEditorItem(to: menu, root: project.url, path: row.path)
             if !row.isIgnored, row.change?.kind != .untracked, row.change?.kind != .added {
                 add(L("Show History", "查看历史")) { store.showHistory(path: row.path, in: project) }

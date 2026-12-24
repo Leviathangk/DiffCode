@@ -540,6 +540,14 @@ enum DebugHooks {
             let text = board.string(forType: .string) ?? "-"
             board.releaseGlobally()
             FileHandle.standardError.write(Data("copychange: copied=\(copied) toast=\(store.toast ?? "-")\n\(text)<<end\n".utf8))
+        case "treecopy":
+            // "treecopy:path": ⌘C on that row, onto a pasteboard of the test's own; prints what a pasting app would get.
+            guard let project = store.currentProject, let row = project.treeRows().first(where: { $0.path == argument }) else { break }
+            let board = NSPasteboard(name: NSPasteboard.Name("app.dif.tests.treecopy"))
+            store.copyFiles(FileTree.targets(row, picked: project.treeSelectedIDs, in: project.treeRows()).map(\.path), in: project, to: board)
+            let urls = (board.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
+            FileHandle.standardError.write(Data("treecopy: files=\(urls.map(\.lastPathComponent)) toast=\(store.toast ?? "-")\n".utf8))
+            board.releaseGlobally()
         case "undo":
             store.undoEdit()
         case "find":

@@ -32,6 +32,31 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("Copy Relative Path", "复制相对路径")) { [weak self] in self?.copyPaths(paths) })
     }
 
+    /// "Copy" for file rows: the files themselves onto the pasteboard, so they can be pasted into Finder, a mail or
+    /// another app — what ⌘C does in Finder. A repository on another computer has no files of this Mac to copy, so its
+    /// rows offer Copy Path instead.
+    func addCopyFilesItem(to menu: NSMenu, rows: [TreeRow], in project: Project) {
+        guard !project.isRemote, !rows.isEmpty else { return }
+        let paths = rows.map(\.path)
+        menu.addItem(ClosureMenuItem(L("Copy", "复制"), key: "c", modifiers: .command) { [weak self] in
+            self?.copyFiles(paths, in: project)
+        })
+    }
+
+    /// Copies the files at `paths` as file URLs; a path that is no longer on disk (a deleted file) is left out.
+    func copyFiles(_ paths: [String], in project: Project, to pasteboard: NSPasteboard = .general) {
+        guard !paths.isEmpty, !project.isRemote else { return }
+        let urls = paths.map { project.url.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !urls.isEmpty else {
+            showToast(L("Nothing to copy: these files are gone", "没有可复制的：这些文件已经不在了"))
+            return
+        }
+        pasteboard.clearContents()
+        pasteboard.writeObjects(urls as [NSURL])
+        showToast(urls.count == 1 ? L("Copied \(paths[0])", "已复制 \(paths[0])") : L("Copied \(urls.count) files", "已复制 \(urls.count) 个文件"))
+    }
+
     /// Copies paths, one on each line: the whole ones with `root` (`me@server:/srv/app/a.txt` for a file on another
     /// computer, as Copy Path on a project has it), else those from the repository's folder.
     func copyPaths(_ paths: [String], in root: URL? = nil, to pasteboard: NSPasteboard = .general) {
