@@ -27,7 +27,7 @@ final class UnreadFileTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertEqual(process.terminationStatus == 0, succeeds, "git \(arguments.joined(separator: " "))")
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }

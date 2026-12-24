@@ -52,7 +52,7 @@ final class ProjectScriptsTests: XCTestCase {
         process.standardInput = FileHandle.nullDevice
         try process.run()
         let said = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         return String(decoding: said, as: UTF8.self).replacingOccurrences(of: "\u{1B}]2;\(ScriptCommand.overTitle)\u{7}", with: "<over>")
     }
 

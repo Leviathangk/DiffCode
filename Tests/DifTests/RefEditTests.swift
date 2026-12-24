@@ -127,7 +127,7 @@ final class RefEditTests: GitFixture {
         process.standardOutput = pipe
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         return String(decoding: data, as: UTF8.self)
     }
 

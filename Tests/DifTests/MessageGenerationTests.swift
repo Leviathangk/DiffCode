@@ -96,6 +96,8 @@ final class MessageGenerationTests: XCTestCase {
         XCTAssertTrue(isGenerating(blog))
         // Each says what it does, and for how long (#169).
         for (project, line) in [(shop, "Reading shop"), (blog, "Reading blog")] {
+            // The line may come a moment after the command has said that it runs.
+            try await waitUntil { store.messageGenerations[.project(project.id)]?.progress.line != nil }
             let running = try XCTUnwrap(store.messageGenerations[.project(project.id)])
             XCTAssertEqual(running.progress.line, line)
             let since = try XCTUnwrap(running.writingSince)

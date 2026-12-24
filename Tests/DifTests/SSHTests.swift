@@ -43,7 +43,7 @@ final class SSHTests: XCTestCase {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
@@ -203,7 +203,7 @@ final class SSHTests: XCTestCase {
             process.executableURL = URL(fileURLWithPath: Git.executable)
             process.arguments = ["init", "-q", workspace.appendingPathComponent(folder).path]
             try process.run()
-            process.waitUntilExit()
+            process.waitToEnd()
         }
         let found = await Git.repositories(for: .ssh(target, path: workspace.path))
         XCTAssertEqual(found.map(\.lastPathComponent), ["one", "two"])
@@ -226,7 +226,7 @@ final class SSHTests: XCTestCase {
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()
-            process.waitUntilExit()
+            process.waitToEnd()
             XCTAssertEqual(process.terminationStatus, 0, "\(folder): git \(arguments.joined(separator: " "))")
         }
         // Ignored ones, one below an untracked folder, one in another, and a submodule; not those below an ignored folder
@@ -508,7 +508,7 @@ final class SSHTests: XCTestCase {
         input.fileHandleForWriting.write(Data((SSH.prelude + "\nprintf 'P=%s\\n' \"$PATH\"\nexit 0\n").utf8))
         try input.fileHandleForWriting.close()
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        process.waitToEnd()
         let path = text.split(separator: "\n").first { $0.hasPrefix("P=") }.map { String($0.dropFirst(2)) } ?? ""
         XCTAssertTrue(path.contains(home.path + "/.local/bin") && path.contains(home.path + "/nvm/bin"), text)
     }

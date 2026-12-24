@@ -113,7 +113,7 @@ final class ChangeTextTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertTrue([0, 1].contains(process.terminationStatus), "git \(arguments.joined(separator: " "))")
         return String(decoding: output, as: UTF8.self)
     }

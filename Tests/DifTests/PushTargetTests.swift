@@ -43,7 +43,7 @@ final class PushTargetTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let out = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
         return String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }

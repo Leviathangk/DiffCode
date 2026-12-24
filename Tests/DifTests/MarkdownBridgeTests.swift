@@ -54,7 +54,7 @@ final class MarkdownBridgeTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -66,7 +66,7 @@ final class MarkdownBridgeTests: XCTestCase {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
@@ -328,7 +328,7 @@ final class MarkdownBridgeTests: XCTestCase {
         let pipe = Pipe()
         process.standardOutput = pipe
         try process.run()
-        process.waitUntilExit()
+        process.waitToEnd()
         let hashes = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map(String.init)
         try await h.open(DiffRequest(root: root, path: "notes.md", kind: .modified, source: .commit(hash: hashes[0], parent: hashes[1])))
         h.viewer.setMarkdownMode(.rendered)

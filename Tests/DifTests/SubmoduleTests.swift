@@ -49,7 +49,7 @@ class SubmoduleTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         // A merge that stops at a conflict says so with its status.
         if arguments.first != "merge" { XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))") }
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -50,7 +50,7 @@ class PatchFileTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines)
     }
