@@ -19,7 +19,7 @@ extension AppStore {
         project.browsedPath = nil
         project.tab = .log
         project.commits = []
-        project.selectedCommitID = hash
+        project.pickCommit(hash)
         project.selectedCommitFileID = nil
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         // A commit asked for by name may be far down a long history: load enough of it in one go.
@@ -34,7 +34,7 @@ extension AppStore {
                 guard let self, let project, project.history == filter else { return }
                 if let commit = await Git.commit(hash, in: project.url) {
                     project.commits.insert(commit, at: 0)
-                    project.selectedCommitID = hash
+                    project.pickCommit(hash)
                 }
                 self.commitSelectionChanged(project)
             }
@@ -280,7 +280,7 @@ extension AppStore {
         project.browsedPath = nil
         project.tab = .log
         project.commits = []
-        project.selectedCommitID = nil
+        project.pickCommit(nil)
         project.selectedCommitFileID = nil
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         project.loadLog(reset: true) { [weak self, weak project] in
@@ -295,7 +295,7 @@ extension AppStore {
         guard project.logRange != nil else { return }
         project.logRange = nil
         project.commits = []
-        project.selectedCommitID = nil
+        project.pickCommit(nil)
         project.loadLog(reset: true) { [weak self, weak project] in
             guard let self, let project, project.tab == .log else { return }
             self.commitSelectionChanged(project)

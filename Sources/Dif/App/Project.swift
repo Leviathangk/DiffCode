@@ -303,6 +303,8 @@ final class Project: Identifiable {
 
     // Log
     var commits: [Commit] = []
+    /// The commits picked in the docked graph (#179), as it lists them: the Log shows them, and need not have them.
+    var graphPicks: [Commit] = []
     /// Every selected commit (⌘-click), for comparing two. Includes `selectedCommitID`.
     var selectedCommitIDs: Set<String> = []
     var logQuery = ""
@@ -770,15 +772,23 @@ final class Project: Identifiable {
                            source: .commit(hash: hash, parent: parent), ignoreWhitespace: ignoreWhitespace)
     }
 
+    /// Picks this commit alone, or none.
+    func pickCommit(_ hash: String?) {
+        selectedCommitIDs = hash.map { [$0] } ?? []
+        selectedCommitID = hash
+    }
+
     var selectedCommit: Commit? {
         guard let id = selectedCommitID else { return nil }
-        return commits.first { $0.id == id }
+        return commits.first { $0.id == id } ?? graphPicks.first { $0.id == id }
     }
 
     /// The commits picked together in the Log (#72), newest first as it lists them; empty unless there are two or more.
     var pickedCommits: [Commit] {
         guard selectedCommitIDs.count > 1 else { return [] }
-        let picked = commits.filter { selectedCommitIDs.contains($0.hash) }
+        let listed = commits.filter { selectedCommitIDs.contains($0.hash) }
+        let inGraph = graphPicks.filter { selectedCommitIDs.contains($0.hash) }
+        let picked = inGraph.count > listed.count ? inGraph : listed
         return picked.count > 1 ? picked : []
     }
 
@@ -824,7 +834,10 @@ final class Project: Identifiable {
             if Task.isCancelled { return }
             if reset { self.historyPaths = paths } else { self.historyPaths.merge(paths) { old, _ in old } }
             if reset {
+                let wasListed = self.commits.contains { $0.id == self.selectedCommitID }
                 self.commits = page
+                // Listed here until now, the commit picked is gone, also when it was picked in the graph (#179).
+                if wasListed, !page.contains(where: { $0.id == self.selectedCommitID }) { self.graphPicks = [] }
             } else {
                 let known = Set(self.commits.map(\.hash))
                 self.commits += page.filter { !known.contains($0.hash) }
@@ -833,7 +846,7 @@ final class Project: Identifiable {
             self.isLoadingLog = false
             if reset { self.loadUnpushed() }
             if reset, self.selectedCommit == nil {
-                self.selectedCommitID = self.commits.first?.id
+                self.pickCommit(self.commits.first?.id)
             }
             completion?()
         }

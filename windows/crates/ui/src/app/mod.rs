@@ -917,7 +917,7 @@ impl App {
                 if in_tree && self.tree_shows() {
                     self.focus_tree();
                 } else if log && self.list_visible {
-                    self.focus_request = Some(ids::log_files());
+                    self.focus_log_files();
                 } else {
                     self.focus_list();
                 }
@@ -1187,7 +1187,7 @@ impl App {
     }
 
     /// The file opened on its own gives way to what is picked next.
-    fn leave_loose_file(&mut self) {
+    pub(super) fn leave_loose_file(&mut self) {
         if self.viewer.loose {
             self.viewer.clear();
         }
@@ -2700,8 +2700,10 @@ impl App {
     pub fn toggle_tab(&mut self, tab: ProjectTab) {
         let Some(id) = self.current_project().map(|p| p.id) else { return };
         if self.list_visible && self.tab_on_top(id) == Some(tab) {
-            // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            let in_list = self.keyboard_region() == Some(crate::layout::Region::List);
+            // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it. Over a commit's
+            // message alone, the docked graph has the keyboard (#179).
+            let region = self.keyboard_region();
+            let in_list = region == Some(crate::layout::Region::List) || self.list_is_message() && region == Some(crate::layout::Region::Graph);
             if in_list && !self.can_hide(crate::layout::Region::List) {
                 self.refuse_hiding();
             } else if in_list {
@@ -2744,14 +2746,34 @@ impl App {
         self.focus_request = Some(ids::tree());
     }
 
-
     pub fn focus_list(&mut self) {
         self.list_visible = true;
         // The file tree is what the list shows (#167).
         if self.selected.is_some_and(|id| self.shows_files_tab(id)) {
             return self.focus_tree();
         }
-        self.focus_request = Some(ids::list());
+        // The docked graph lists the commits (#179): the Log has the files of the one picked.
+        let one_commit = self.selected.is_some_and(|id| self.tab_on_top(id) == Some(ProjectTab::Log) && self.graph_lists_log(id));
+        let at = if self.list_is_message() { ids::graph() } else if one_commit { ids::log_files() } else { ids::list() };
+        self.focus_request = Some(at);
+    }
+
+    /// The keyboard goes to the files of the commit the Log shows, or where its message shows alone, to the commits.
+    pub fn focus_log_files(&mut self) {
+        if self.settings.log_details == settings::LogDetails::Message {
+            self.focus_list();
+        } else {
+            self.focus_request = Some(ids::log_files());
+        }
+    }
+
+    /// From a commit's files up to the commits: the Log's, or the docked graph's that stand in for them (#179).
+    pub fn focus_commits(&mut self) {
+        if self.selected.is_some_and(|id| self.graph_lists_log(id)) {
+            self.focus_docked_graph();
+        } else {
+            self.focus_list();
+        }
     }
 
     /// The keyboard goes to the file on screen: to what its Markdown reads as when that is all that shows.

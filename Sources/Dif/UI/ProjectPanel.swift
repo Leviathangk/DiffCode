@@ -78,6 +78,14 @@ struct ProjectPanel: View {
                     }
                 }
             }
+            // Below a docked graph the Log leaves the list of commits to it (#179), and has it here for the older ones.
+            if buttons != .none, project.tab == .log, !files, store.graphHasLog(project) {
+                let listed = store.settings.logListWithGraph
+                IconButton(symbol: "list.bullet.rectangle",
+                           help: listed ? L("Hide the list of commits: pick them in the Git graph", "收起提交列表：在 Git 树里选提交")
+                                        : L("List the commits here too, older ones included", "在这里也列出提交，包括更早的"),
+                           isActive: listed, size: 12) { store.toggleLogListWithGraph() }
+            }
             if buttons == .all, project.tab == .changes, !files {
                 IconButton(symbol: "tray.full", help: L("Stashes…", "Stash 列表…"), size: 11.5) { store.showStashes() }
             }
@@ -1104,6 +1112,27 @@ struct LogPanel: View {
     @State private var detailsWidthStart: Double?
 
     var body: some View {
+        Group {
+            if store.graphListsLog(project) { pickedInGraph } else { log }
+        }
+        .onChange(of: project.selectedCommitFileID) { _, _ in store.commitFileSelectionChanged(project) }
+    }
+
+    /// The docked graph lists the commits (#179): here is what is picked in it.
+    @ViewBuilder
+    private var pickedInGraph: some View {
+        if project.selectedCommit != nil {
+            GeometryReader { proxy in
+                CommitDetail(project: project, focusToken: 0, height: proxy.size.height)
+            }
+        } else if store.gitGraph.isLoading || project.isLoadingLog {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            EmptyListState(symbol: "clock", title: L("No commit selected", "未选中提交"), detail: L("Pick one in the Git graph.", "在 Git 树里选一个提交。"))
+        }
+    }
+
+    private var log: some View {
         VStack(spacing: 0) {
             // Commits to pull can be pulled from here, without going to the Changes list and back (#61).
             if project.status.operation == nil, project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
@@ -1223,7 +1252,6 @@ struct LogPanel: View {
         .onChange(of: project.selectedCommitIDs) { old, new in
             if old.count > 1 || new.count > 1 { store.commitSelectionChanged(project) }
         }
-        .onChange(of: project.selectedCommitFileID) { _, _ in store.commitFileSelectionChanged(project) }
         .onAppear {
             // A load already running (one asked for by the Git graph) is not replaced by a plain one.
             if project.commits.isEmpty {
@@ -1628,7 +1656,7 @@ private struct CommitDetail: View {
                          onKey: { event, row in
                              switch event.keyCode {
                              case 123:
-                                 if let row, row.file == nil, row.isExpanded { project.commitCollapsed.insert(row.id) } else { store.focusList() }
+                                 if let row, row.file == nil, row.isExpanded { project.commitCollapsed.insert(row.id) } else { store.focusCommits() }
                                  return true
                              case 124:
                                  if let row, row.file == nil { project.commitCollapsed.remove(row.id) }
@@ -1637,7 +1665,7 @@ private struct CommitDetail: View {
                                  if let row, row.file == nil { toggle(row) } else { store.focusViewer() }
                                  return true
                              case 53:
-                                 store.focusList()
+                                 store.focusCommits()
                                  return true
                              default:
                                  return false

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import DifKit
 
@@ -25,6 +26,7 @@ final class DockedGraphTests: XCTestCase {
     @MainActor private func reset() {
         store.settings.treeInList = false
         store.settings.graphFolded = false
+        store.settings.logListWithGraph = false
         store.settings.gitGraphBranches = true
         store.settings.layout = .standard
         store.settings.graphHeight = WindowLayout.SizeKey.graphHeight.defaultValue
@@ -180,6 +182,394 @@ final class DockedGraphTests: XCTestCase {
         graph.refreshIfMoved()
         _ = try await Git.run(["commit", "-q", "--allow-empty", "-m", "shop 4"], in: shop.url)
         try await waitUntil("the new commit") { subjects.first == "shop 4" }
+    }
+
+    // MARK: In place of the Log's commits (#179)
+
+    /// Commits `files`, each with a line of its own for this commit, and returns the commit.
+    @MainActor private func commit(_ subject: String, _ files: [String], in root: URL) async throws -> String {
+        for file in files { try "\(subject)\n".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8) }
+        _ = try await Git.run(["add"] + files, in: root)
+        _ = try await Git.run(["commit", "-q", "-m", subject], in: root)
+        return String(decoding: try await Git.run(["rev-parse", "HEAD"], in: root), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// "shop" with a commit of cart.txt, one of menu.txt and price.txt, and one of cart.txt again, the graph docked.
+    @MainActor private func docked() async throws -> (shop: Project, cart: String, menu: String, empty: String) {
+        let shop = try await project("shop", commits: 1)
+        let cart = try await commit("Add a cart", ["cart.txt"], in: shop.url)
+        let menu = try await commit("Add a menu", ["menu.txt", "price.txt"], in: shop.url)
+        let empty = try await commit("Empty the cart", ["cart.txt"], in: shop.url)
+        store.select(shop)
+        shop.refresh()
+        store.toggleGraph()
+        try await waitUntil("shop's commits") { subjects.count == 4 && !store.gitGraph.isLoading && shop.status.headOID == empty && shop.changes.count == 1 }
+        return (shop, cart, menu, empty)
+    }
+
+    /// As `waitUntil`, with the Log following the graph meanwhile, as it does with the graph on screen.
+    @MainActor private func look(for what: String, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await waitUntil(what, { store.followDockedGraph(); return condition() }, file: file, line: line)
+    }
+
+    /// The commit and the file whose diff is on screen.
+    @MainActor private var onScreen: [String]? {
+        guard let request = store.viewer.request, case .commit(let hash, _) = request.source else { return nil }
+        return [hash, request.path]
+    }
+
+    /// A click on commits in the graph, the last of them with the others kept.
+    @MainActor private func pick(_ hashes: String...) {
+        store.gitGraph.pick(hashes.last, with: Set(hashes))
+        store.graphCommitPicked()
+    }
+
+    private enum Keyboard { case commits, files, graph, elsewhere }
+    /// Where the keyboard was asked to go last.
+    @MainActor private var keyboard: Keyboard {
+        switch KeyCatcher.pending.token {
+        case store.listFocusToken: .commits
+        case store.logFilesFocusToken: .files
+        case store.gitGraph.graphFocusToken: .graph
+        default: .elsewhere
+        }
+    }
+
+    @MainActor func testACommitPickedInADockedGraphShowsBelowIt() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        XCTAssertEqual(shop.tab, .changes, "nothing was picked yet")
+        XCTAssertFalse(store.showsGraphDetails, "the list below has them")
+
+        let before = KeyCatcher.pending.token
+        pick(menu)
+        XCTAssertEqual(KeyCatcher.pending.token, before, "the arrow keys go on through the commits")
+        try await look(for: "the commit's first file") { onScreen == [menu, "menu.txt"] }
+        XCTAssertEqual(shop.tab, .log)
+        XCTAssertTrue(store.graphListsLog(shop))
+        XCTAssertEqual(shop.commitFiles.count, 2)
+        // Read once: nothing else is to be shown.
+        let read = shop.commitPart
+        for _ in 0..<10 {
+            store.followDockedGraph()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(shop.commitPart, read)
+
+        // Changes shows the local ones again, and the same commit is a click away.
+        store.setTab(.changes)
+        try await look(for: "the local change") { onScreen == nil && store.viewer.request?.path == "notes.md" }
+        XCTAssertEqual(store.gitGraph.selectedCommitID, menu)
+        pick(menu)
+        XCTAssertEqual(onScreen, [menu, "menu.txt"])
+
+        // Closed with its ×, the diff comes back with another click too.
+        store.closeViewerFile()
+        XCTAssertNil(onScreen)
+        pick(menu)
+        try await look(for: "the closed file") { onScreen == [menu, "menu.txt"] }
+
+        // Enter goes down to its files, and Left or Escape back up.
+        store.showCommitInLog(menu)
+        XCTAssertEqual(keyboard, .files)
+        store.focusCommits()
+        XCTAssertEqual(keyboard, .graph)
+
+        // Two of them: what they changed together.
+        pick(cart, menu)
+        try await look(for: "the files of both") { shop.commitFiles.count == 3 }
+
+        // Without the list, the graph has the details beside its commits, and a file picked there comes on screen.
+        store.listVisible = false
+        XCTAssertTrue(store.showsGraphDetails)
+        pick(empty)
+        try await look(for: "its file") { onScreen == [empty, "cart.txt"] }
+        pick(menu)
+        try await look(for: "its first file") { onScreen == [menu, "menu.txt"] }
+        store.showCommitInLog(menu, file: shop.commitFiles.first { $0.path == "price.txt" })
+        // (Its × had nothing to close: the file picked is the one that comes.)
+        try await look(for: "the file picked") { onScreen == [menu, "price.txt"] }
+        XCTAssertFalse(store.listVisible, "the list stays hidden")
+    }
+
+    /// What the Log shows and what is picked in the graph are the same commit, whichever moves.
+    @MainActor func testTheLogAndADockedGraphKeepToTheSameCommit() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let blog = try await project("blog", commits: 2)
+        let graph = store.gitGraph
+
+        // Its tab brings up the commit picked in the graph.
+        store.setTab(.log)
+        XCTAssertEqual(keyboard, .files)
+        try await look(for: "the newest commit") { onScreen == [empty, "cart.txt"] }
+
+        // Amended, it makes way for the new one.
+        _ = try await Git.run(["commit", "-q", "--amend", "-m", "Empty the cart for good"], in: shop.url)
+        try await look(for: "the amended commit") { subjects.first == "Empty the cart for good" }
+        let amended = graph.rows[0].id
+        try await look(for: "its file") { onScreen == [amended, "cart.txt"] }
+
+        // Another project and back: the commit is still the one on screen.
+        pick(cart)
+        try await look(for: "an older commit") { onScreen == [cart, "cart.txt"] }
+        store.select(blog)
+        try await look(for: "blog's commits") { subjects == ["blog 2", "blog 1"] }
+        store.select(shop)
+        try await look(for: "shop's commits") { subjects.count == 4 && !graph.isLoading }
+        XCTAssertEqual(graph.selectedCommitID, cart)
+        XCTAssertEqual(shop.selectedCommitID, cart)
+
+        // Folded, the Log lists the commits itself, and what is picked there is picked in the graph once it opens.
+        store.setGraphFolded(true)
+        XCTAssertFalse(store.graphListsLog(shop))
+        XCTAssertEqual(onScreen, [cart, "cart.txt"], "what was being read stays")
+        shop.pickCommit(menu)
+        shop.loadLog(reset: true)
+        try await look(for: "the Log's own commits") { shop.commits.count == 4 }
+        store.setGraphFolded(false)
+        try await look(for: "the graph's again") { subjects.count == 4 && !graph.isLoading }
+        XCTAssertEqual(graph.selectedCommitID, menu)
+        XCTAssertEqual(shop.selectedCommitID, menu)
+
+        // One the graph does not list shows all the same, with nothing picked in the graph.
+        shop.pickCommit(cart)
+        graph.rows.removeAll { $0.id == cart }
+        store.markInDockedGraph(cart)
+        store.followDockedGraph()
+        XCTAssertNil(graph.selectedCommitID)
+        XCTAssertEqual(shop.selectedCommitID, cart)
+    }
+
+    /// A commit that is not listed any more is gone only when it would be: it may be further down than was read.
+    @MainActor func testACommitNotListedMayBeFurtherDown() {
+        let graph = store.gitGraph
+        func rows(_ hashes: String...) -> [GraphRow] {
+            CommitGraph.layout(hashes.map { Commit(hash: $0, parents: [], author: "Test Author", email: "test@example.com", date: Date(), refs: [], subject: $0) })
+        }
+        let before = rows("a", "b", "c", "d")
+        graph.rows = rows("new", "a", "b")
+        graph.hasMore = true
+        XCTAssertFalse(graph.isGone("c", before: before), "the list ends above it")
+        XCTAssertFalse(graph.isGone("a", before: before), "it is there")
+        XCTAssertFalse(graph.isGone("old", before: before), "it was not there")
+        graph.rows = rows("new", "a", "b", "d")
+        XCTAssertTrue(graph.isGone("c", before: before), "one from below it is there")
+        graph.rows = rows("new", "a", "b")
+        graph.hasMore = false
+        XCTAssertTrue(graph.isGone("c", before: before), "that is all of them")
+        graph.isCapped = true
+        XCTAssertFalse(graph.isGone("c", before: before), "all it reads, not all there are")
+        graph.release()
+    }
+
+    /// The graph on screen: an arrow key in it shows the next commit below, and what else picks one is followed.
+    @MainActor func testAKeyInTheDockedGraphShowsTheNextCommitBelow() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let parts = VStack(spacing: 0) {
+            DockedGitGraph(project: shop).frame(height: 320)
+            ProjectPanel(project: shop)
+        }
+        window.contentView = NSHostingView(rootView: parts.environment(store))
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        func list(_ name: String, in view: NSView? = nil) -> KeyCatcher.CatcherView? {
+            guard let view = view ?? window.contentView else { return nil }
+            if let found = view as? KeyCatcher.CatcherView, found.identifier?.rawValue == name { return found }
+            return view.subviews.lazy.compactMap { list(name, in: $0) }.first
+        }
+        func press(_ code: UInt16, in name: String) throws {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)
+            try XCTUnwrap(list(name)).keyDown(with: try XCTUnwrap(event))
+        }
+        try await waitUntil("the graph's list") { list(KeyboardListName.graph) != nil && store.gitGraph.selectedCommitID == empty }
+        XCTAssertEqual(shop.tab, .changes)
+        try press(125, in: KeyboardListName.graph) // ↓
+        try await waitUntil("the commit below") { onScreen == [menu, "menu.txt"] }
+        XCTAssertEqual(shop.tab, .log)
+
+        // Picked by its right-click, say: the Log goes with the graph.
+        store.gitGraph.pick(cart)
+        try await waitUntil("the one picked") { onScreen == [cart, "cart.txt"] }
+
+        // Its files are the list below, and Left leads back up to the commits.
+        try await waitUntil("the files' list") { list(KeyboardListName.list) != nil }
+        try press(123, in: KeyboardListName.list)
+        XCTAssertEqual(keyboard, .graph)
+
+        // The commits listed there too, the Log reads its own, the one picked among them.
+        store.toggleLogListWithGraph()
+        try await waitUntil("the Log's commits") { shop.commits.count == 4 }
+        XCTAssertEqual(shop.selectedCommitID, cart)
+        XCTAssertEqual(onScreen, [cart, "cart.txt"])
+    }
+
+    /// A commit clicked shows below: its card, about to come up under the pointer, would lie over that.
+    @MainActor func testAClickPutsACommitsCardAwayUntilThePointerIsElsewhere() {
+        let card = CommitHoverCard.shared
+        defer { card.hide() }
+        let commits = ["a", "b"].map { Commit(hash: $0, parents: [], author: "Test Author", email: "test@example.com", date: Date(), refs: [], subject: $0) }
+        card.hover(commits[0], in: nil, inside: true)
+        card.input(.scrollWheel)
+        XCTAssertEqual(card.current, "a", "the list scrolled to a stop: the card of the commit under the pointer comes")
+        card.input(.leftMouseDown)
+        XCTAssertNil(card.current)
+        card.hover(commits[0], in: nil, inside: true)
+        XCTAssertNil(card.current, "the pointer is still there")
+        card.hover(commits[0], in: nil, inside: false)
+        card.hover(commits[0], in: nil, inside: true)
+        XCTAssertEqual(card.current, "a", "back from elsewhere")
+        card.input(.keyDown)
+        card.hover(commits[1], in: nil, inside: true)
+        XCTAssertEqual(card.current, "b", "another one's comes")
+        card.input(.leftMouseDown)
+        card.hover(commits[0], in: nil, inside: true)
+        XCTAssertEqual(card.current, "a")
+    }
+
+    /// Other branches, a search, more commits than are read at once: the Log goes with what was asked for, and otherwise
+    /// keeps what it shows.
+    @MainActor func testTheLogGoesWithABranchOrASearchInADockedGraph() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let graph = store.gitGraph
+        _ = try await Git.run(["branch", "old", cart], in: shop.url)
+        graph.reload()
+        try await look(for: "the new branch") { graph.refs.contains { $0.shortName == "old" } && !graph.isLoading }
+        store.setTab(.log)
+        pick(menu)
+        try await look(for: "the commit's file") { onScreen == [menu, "menu.txt"] }
+
+        // A branch that does not have it: its newest commit.
+        graph.pick(try XCTUnwrap(graph.branchRows.first { $0.id.hasSuffix("refs/heads/old") }))
+        try await look(for: "the branch's tip") { onScreen == [cart, "cart.txt"] }
+        graph.pick(try XCTUnwrap(graph.branchRows.first { $0.id == "scope:all" }))
+        try await look(for: "every branch") { subjects.count == 4 && !graph.isLoading && onScreen == [empty, "cart.txt"] }
+
+        // What a search finds, the first of it unless the commit is one of them.
+        graph.search("cart")
+        try await look(for: "the two of the cart") { subjects.count == 2 && onScreen == [empty, "cart.txt"] }
+        graph.search("add a menu")
+        try await look(for: "the one of the menu") { subjects.count == 1 && onScreen == [menu, "menu.txt"] }
+        graph.search("")
+        try await look(for: "all of them again") { subjects.count == 4 && !graph.isLoading }
+        XCTAssertEqual(onScreen, [menu, "menu.txt"], "the one picked is listed there too")
+
+        // Read only as far as above it, the graph lets go of it, and the Log shows it all the same.
+        graph.rows.removeAll { $0.id != empty }
+        store.markInDockedGraph(menu)
+        XCTAssertNil(graph.selectedCommitID)
+        store.followDockedGraph()
+        XCTAssertEqual(onScreen, [menu, "menu.txt"])
+        graph.reload()
+        try await look(for: "the commits again") { subjects.count == 4 && !graph.isLoading }
+        XCTAssertNil(graph.selectedCommitID, "nor does the list move")
+        XCTAssertEqual(onScreen, [menu, "menu.txt"])
+        XCTAssertEqual(shop.selectedCommitID, menu)
+        XCTAssertTrue(store.graphListsLog(shop))
+    }
+
+    /// Pinned from the dropdown, the graph takes over from the Log only with a commit picked in it.
+    @MainActor func testPinningTheDropdownKeepsTheCommitTheLogShows() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let graph = store.gitGraph
+        store.toggleGraph()
+        store.setTab(.log)
+        XCTAssertEqual(keyboard, .commits)
+        shop.loadLog(reset: true)
+        try await look(for: "the Log's commits") { shop.commits.count == 4 }
+        shop.pickCommit(cart)
+        store.commitSelectionChanged(shop)
+        try await look(for: "the commit's file") { onScreen == [cart, "cart.txt"] }
+
+        store.toggleGitGraph()
+        try await look(for: "the dropdown") { subjects.count == 4 && !graph.isLoading && graph.selectedCommitID == empty }
+        XCTAssertEqual(onScreen, [cart, "cart.txt"], "the dropdown leaves the Log alone")
+        store.toggleGraph()
+        store.followDockedGraph()
+        XCTAssertTrue(store.graphListsLog(shop))
+        XCTAssertEqual([graph.selectedCommitID, shop.selectedCommitID], [cart, cart])
+
+        store.toggleGraph()
+        store.toggleGitGraph()
+        try await look(for: "the dropdown again") { subjects.count == 4 && !graph.isLoading }
+        pick(menu)
+        XCTAssertEqual(shop.selectedCommitID, cart, "nor does a click in it")
+        store.toggleGraph()
+        try await look(for: "what was picked in it") { onScreen == [menu, "menu.txt"] }
+
+        // With the message alone below it, there is nothing to go down to.
+        let details = store.settings.logDetails
+        defer { store.settings.logDetails = details }
+        store.settings.logDetails = .message
+        XCTAssertTrue(store.listIsMessage)
+        store.showCommitInLog(menu)
+        XCTAssertEqual(keyboard, .graph)
+        let asked = KeyCatcher.pending.token
+        store.leaveGraph()
+        XCTAssertEqual(KeyCatcher.pending.token, asked, "to the diff, not back to the graph")
+    }
+
+    /// The first push of a repository sends every commit there is: the graph lists them, all of them picked.
+    @MainActor func testCommitsToPushArePickedInADockedGraph() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let graph = store.gitGraph
+        let first = graph.rows[3].id
+        store.showPushedCommits([empty, menu, cart, first], include: "HEAD", exclude: nil, includeTitle: "main", excludeTitle: "origin/main", in: shop)
+        XCTAssertTrue(store.graphListsLog(shop))
+        try await look(for: "all of them") { graph.selectedCommitIDs.count == 4 && shop.commitFiles.count >= 3 }
+        store.followDockedGraph()
+        XCTAssertEqual([shop.selectedCommitIDs.count, shop.pickedCommits.count], [4, 4])
+
+        // Fewer of them, and the Log lists those alone. Pushed, they are picked among all the others.
+        store.showPushedCommits([empty, menu], include: "HEAD", exclude: cart, includeTitle: "main", excludeTitle: "origin/main", in: shop)
+        XCTAssertFalse(store.graphListsLog(shop))
+        try await look(for: "the two to push") { shop.commits.count == 2 && shop.selectedCommitIDs.count == 2 }
+        store.endPushedCommits(in: shop)
+        store.followDockedGraph()
+        XCTAssertTrue(store.graphListsLog(shop))
+        XCTAssertEqual(graph.selectedCommitIDs, [empty, menu])
+        XCTAssertEqual(shop.pickedCommits.count, 2)
+    }
+
+    /// The commits the graph does not tell apart stay the Log's, and all of them can.
+    @MainActor func testAFilesHistoryIsListedBelowADockedGraph() async throws {
+        let (shop, cart, menu, empty) = try await docked()
+        let graph = store.gitGraph
+        store.showHistory(path: "cart.txt", in: shop)
+        XCTAssertFalse(store.graphListsLog(shop) || store.graphHasLog(shop))
+        XCTAssertEqual(keyboard, .commits)
+        try await look(for: "the file's commits") { shop.commits.map(\.hash) == [empty, cart] }
+        // Its × leads back to the commit picked in the graph.
+        store.endHistory()
+        try await look(for: "the graph's commit") { store.graphListsLog(shop) && onScreen == [empty, "cart.txt"] }
+
+        // So does a pick in the graph, while the file's commits are still being read too.
+        store.showHistory(path: "cart.txt", in: shop)
+        pick(menu)
+        try await look(for: "the commit's file") { onScreen == [menu, "menu.txt"] }
+        XCTAssertNil(shop.history)
+        try await look(for: "the branch's commits") { shop.commits.count == 4 }
+
+        // Asked for, the list is there too, with the commit it showed.
+        store.toggleLogListWithGraph()
+        XCTAssertTrue(store.graphHasLog(shop) && !store.graphListsLog(shop))
+        XCTAssertEqual(keyboard, .commits)
+        XCTAssertEqual(shop.selectedCommitID, menu)
+        shop.pickCommit(cart)
+        store.toggleLogListWithGraph()
+        store.followDockedGraph()
+        XCTAssertEqual(graph.selectedCommitID, cart, "what the list had picked")
+        XCTAssertEqual(shop.selectedCommitID, cart)
+
+        // One of them asked for shows alone, though it was picked together with another before.
+        pick(cart, empty)
+        XCTAssertEqual(shop.pickedCommits.count, 2)
+        store.showHistory(HistoryFilter(path: "cart.txt"), in: shop, select: cart)
+        try await look(for: "that commit's file") { shop.commits.count == 2 && onScreen == [cart, "cart.txt"] }
+        XCTAssertEqual(shop.pickedCommits, [])
     }
 
     @MainActor func testTheBranchesHideOrGiveWayInANarrowGraph() {

@@ -60,9 +60,10 @@ extension AppStore {
         project.browsedPath = nil
         project.tab = .log
         project.commits = []
-        project.selectedCommitID = nil
-        project.selectedCommitIDs = []
+        project.pickCommit(nil)
         project.selectedCommitFileID = nil
+        // The docked graph lists them itself when the push sends all there is, and picks them with the Log (#179).
+        clearDockedPick(project)
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         project.loadLog(reset: true, atLeast: hashes.count + 1) { [weak self, weak project] in
             guard let self, let project else { return }
@@ -70,6 +71,7 @@ extension AppStore {
             let listed = project.commits.map(\.hash).filter(wanted.contains)
             project.selectedCommitIDs = Set(listed)
             project.selectedCommitID = listed.first
+            self.showLogPickInGraph(project)
             self.commitSelectionChanged(project)
         }
         focusList()
@@ -79,5 +81,6 @@ extension AppStore {
     func endPushedCommits(in project: Project) {
         guard project.logRange?.heading != nil else { return }
         project.logRange = nil
+        showLogPickInGraph(project)
     }
 }

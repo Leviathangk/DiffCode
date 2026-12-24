@@ -246,6 +246,10 @@ impl App {
         if self.popup == Some(Popup::GitGraph) {
             self.dismiss_popup(false);
             self.docked_graph = self.git_graph.project.filter(|_| self.graph_is_open());
+            // Only a commit picked in it takes the place of the one the Log shows (#179).
+            if let Some(id) = self.docked_graph.filter(|_| !self.git_graph.picked_by_hand) {
+                self.show_log_pick_in_graph(id);
+            }
             self.focus_request = Some(ids::graph());
         }
     }
@@ -258,13 +262,15 @@ impl App {
             return;
         }
         let wanted = self.selected.filter(|_| self.graph_is_open());
-        if wanted == self.docked_graph {
-            return;
+        if wanted != self.docked_graph {
+            self.docked_graph = wanted;
+            if let Some(id) = wanted {
+                self.prepare_git_graph(id, false);
+                // What the Log shows already is what is picked in it.
+                self.show_log_pick_in_graph(id);
+            }
         }
-        self.docked_graph = wanted;
-        if let Some(id) = wanted {
-            self.prepare_git_graph(id, false);
-        }
+        self.follow_docked_graph();
     }
 
     /// Folds the docked graph to its toolbar, or opens it as tall as it was.
@@ -298,7 +304,7 @@ impl App {
 
     /// Out of the docked graph, back to the list or what shows.
     pub fn leave_graph(&mut self) {
-        if self.list_visible {
+        if self.list_visible && !self.list_is_message() {
             self.focus_list();
         } else {
             self.focus_after_hiding();
@@ -620,6 +626,328 @@ mod tests {
         app.refresh_graph_if_moved();
         git(&dir.path().join("shop"), &["commit", "-q", "--allow-empty", "-m", "shop 4"]);
         wait(&mut app, "the new commit", |a| subjects(a).first().is_some_and(|s| s == "shop 4"));
+    }
+
+    // The docked graph in place of the Log's commits (#179).
+
+    /// Commits `files`, each with a line of its own for this commit, and returns the commit.
+    fn commit(root: &Path, subject: &str, files: &[&str]) -> String {
+        for file in files {
+            std::fs::write(root.join(file), format!("{subject}\n")).unwrap();
+            git(root, &["add", file]);
+        }
+        git(root, &["commit", "-q", "-m", subject]);
+        git::cmd(root, ["rev-parse", "HEAD"]).run_string().unwrap().trim().to_string()
+    }
+
+    /// The commit and the file whose diff is on screen.
+    fn on_screen(app: &App) -> Option<(String, String)> {
+        let request = app.viewer.request.as_ref()?;
+        match &request.source {
+            crate::core::diff::Source::Commit { hash, .. } => Some((hash.clone(), request.path.clone())),
+            _ => None,
+        }
+    }
+
+    /// A click on commits in the graph, the last of them with the others kept.
+    fn pick(app: &mut App, hashes: &[&String]) {
+        app.git_graph.selected_commit_id = hashes.last().map(|h| h.to_string());
+        app.git_graph.selected_commit_ids = hashes.iter().map(|h| h.to_string()).collect();
+        app.graph_commit_picked();
+    }
+
+    /// "shop" with a commit of cart.txt, one of menu.txt and price.txt, and one of cart.txt again, the graph docked.
+    fn docked(dir: &Path) -> (App, [String; 3]) {
+        let mut app = app_with(dir, &[("shop", 1), ("blog", 2)]);
+        let root = dir.join("shop");
+        let commits = [commit(&root, "Add a cart", &["cart.txt"]), commit(&root, "Add a menu", &["menu.txt", "price.txt"]), commit(&root, "Empty the cart", &["cart.txt"])];
+        app.projects.iter_mut().for_each(Project::refresh);
+        app.toggle_graph();
+        let newest = commits[2].clone();
+        wait(&mut app, "shop's commits", |a| subjects(a).len() == 4 && !a.git_graph.is_loading && a.projects[0].status.head_oid.as_ref() == Some(&newest));
+        (app, commits)
+    }
+
+    #[test]
+    fn a_commit_picked_in_a_docked_graph_shows_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let shop = app.projects[0].id;
+        assert_eq!(app.tab_on_top(shop), Some(ProjectTab::Changes), "nothing was picked yet");
+        assert!(!app.shows_graph_details(), "the list below has them");
+
+        pick(&mut app, &[&menu]);
+        assert_eq!(app.focus_request, None, "the arrow keys go on through the commits");
+        wait(&mut app, "the commit's first file", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+        assert_eq!(app.tab_on_top(shop), Some(ProjectTab::Log));
+        assert!(app.graph_lists_log(shop));
+        assert_eq!(app.projects[0].commit_files.len(), 2);
+        // Read once, not again with each frame.
+        let read = app.projects[0].commit_files.version();
+        for _ in 0..20 {
+            frame(&mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.projects[0].commit_files.version(), read);
+
+        // Changes shows the local ones again, and the same commit is a click away.
+        app.set_tab(ProjectTab::Changes);
+        wait(&mut app, "the local change", |a| on_screen(a).is_none() && a.viewer.request.as_ref().is_some_and(|r| r.path == "notes.md"));
+        assert_eq!(app.git_graph.selected_commit_id.as_ref(), Some(&menu));
+        pick(&mut app, &[&menu]);
+        assert_eq!(on_screen(&app), Some((menu.clone(), "menu.txt".into())));
+
+        // Closed with its ×, the diff comes back with another click too.
+        app.close_viewer_file();
+        frame(&mut app);
+        assert_eq!(on_screen(&app), None);
+        pick(&mut app, &[&menu]);
+        wait(&mut app, "the closed file", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+
+        // Enter goes down to its files, and Left or Escape back up.
+        app.show_commit_in_log(menu.clone());
+        assert_eq!(focused(&mut app), Some(ids::log_files()));
+        app.focus_commits();
+        assert_eq!(focused(&mut app), Some(ids::graph()));
+
+        // Two of them: what they changed together.
+        pick(&mut app, &[&cart, &menu]);
+        wait(&mut app, "the files of both", |a| a.projects[0].commit_files.len() == 3);
+
+        // Without the list, the graph has the details beside its commits, and a file picked there comes on screen.
+        app.list_visible = false;
+        assert!(app.shows_graph_details());
+        pick(&mut app, &[&empty]);
+        wait(&mut app, "its file", |a| on_screen(a) == Some((empty.clone(), "cart.txt".into())));
+        pick(&mut app, &[&menu]);
+        wait(&mut app, "its first file", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+        let price = app.projects[0].commit_files.iter().find(|f| f.path == "price.txt").cloned();
+        app.show_commit_file_in_log(menu.clone(), price);
+        assert_eq!(on_screen(&app), Some((menu.clone(), "price.txt".into())));
+        assert!(!app.list_visible, "the list stays hidden");
+    }
+
+    /// What the Log shows and what is picked in the graph are the same commit, whichever moves.
+    #[test]
+    fn the_log_and_a_docked_graph_keep_to_the_same_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let (root, shop, blog) = (dir.path().join("shop"), app.projects[0].id, app.projects[1].id);
+        app.projects[0].start_watching();
+        wait(&mut app, "the watcher", |a| a.projects[0].is_watched());
+
+        // Its tab brings up the commit picked in the graph.
+        app.set_tab(ProjectTab::Log);
+        assert_eq!(focused(&mut app), Some(ids::log_files()));
+        wait(&mut app, "the newest commit", |a| on_screen(a) == Some((empty.clone(), "cart.txt".into())));
+
+        // Amended, it makes way for the new one.
+        git(&root, &["commit", "-q", "--amend", "-m", "Empty the cart for good"]);
+        wait(&mut app, "the amended commit", |a| subjects(a).first().is_some_and(|s| s == "Empty the cart for good"));
+        let amended = app.git_graph.rows[0].commit.hash.clone();
+        wait(&mut app, "its file", |a| on_screen(a) == Some((amended.clone(), "cart.txt".into())));
+
+        // Another project and back: the commit is still the one on screen.
+        pick(&mut app, &[&cart]);
+        wait(&mut app, "an older commit", |a| on_screen(a) == Some((cart.clone(), "cart.txt".into())));
+        app.select(blog);
+        wait(&mut app, "blog's commits", |a| subjects(a) == ["blog 2", "blog 1"]);
+        app.select(shop);
+        wait(&mut app, "shop's commits", |a| subjects(a).len() == 4 && !a.git_graph.is_loading);
+        assert_eq!(app.git_graph.selected_commit_id.as_ref(), Some(&cart));
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&cart));
+
+        // Folded, the Log lists the commits itself, and what is picked there is picked in the graph once it opens.
+        app.set_graph_folded(true);
+        frame(&mut app);
+        assert!(!app.graph_lists_log(shop));
+        assert_eq!(on_screen(&app), Some((cart.clone(), "cart.txt".into())), "what was being read stays");
+        app.projects[0].selected_commit_id = Some(menu.clone());
+        app.projects[0].selected_commit_ids = [menu.clone()].into_iter().collect();
+        app.projects[0].load_log(true, 0, None);
+        wait(&mut app, "the Log's own commits", |a| a.projects[0].commits.len() == 4);
+        app.set_graph_folded(false);
+        frame(&mut app);
+        assert_eq!(app.git_graph.selected_commit_id.as_ref(), Some(&menu));
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&menu));
+
+        // One the graph does not list shows all the same, with nothing picked in the graph.
+        app.projects[0].selected_commit_id = Some(cart.clone());
+        app.git_graph.rows.retain(|r| r.commit.hash != cart);
+        app.mark_in_docked_graph(&cart);
+        frame(&mut app);
+        assert_eq!((app.git_graph.selected_commit_id.as_ref(), app.projects[0].selected_commit_id.as_ref()), (None, Some(&cart)));
+    }
+
+    /// Other branches, a search, more commits than are read at once: the Log goes with what was asked for, and otherwise
+    /// keeps what it shows.
+    #[test]
+    fn the_log_goes_with_a_branch_or_a_search_in_a_docked_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let (root, shop) = (dir.path().join("shop"), app.projects[0].id);
+        git(&root, &["branch", "old", &cart]);
+        app.reload_git_graph();
+        wait(&mut app, "the new branch", |a| a.git_graph.refs.iter().any(|r| r.short_name == "old") && !a.git_graph.is_loading);
+        app.set_tab(ProjectTab::Log);
+        pick(&mut app, &[&menu]);
+        wait(&mut app, "the commit's file", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+
+        // A branch that does not have it: its newest commit.
+        let branch = |app: &App, name: &str| app.git_graph.branch_rows().into_iter().find(|r| r.id.ends_with(name)).unwrap();
+        let old = branch(&app, "refs/heads/old");
+        app.pick_branch_row(&old);
+        wait(&mut app, "the branch's tip", |a| on_screen(a) == Some((cart.clone(), "cart.txt".into())));
+        let all = app.git_graph.branch_rows().into_iter().find(|r| r.id == "scope:all").unwrap();
+        app.pick_branch_row(&all);
+        wait(&mut app, "every branch", |a| subjects(a).len() == 4 && !a.git_graph.is_loading && on_screen(a) == Some((empty.clone(), "cart.txt".into())));
+
+        // What a search finds, the first of it unless the commit is one of them.
+        app.git_graph.query.set_text("cart");
+        app.graph_filter_changed(false);
+        wait(&mut app, "the two of the cart", |a| subjects(a).len() == 2 && on_screen(a) == Some((empty.clone(), "cart.txt".into())));
+        app.git_graph.query.set_text("add a menu");
+        app.graph_filter_changed(true);
+        wait(&mut app, "the one of the menu", |a| subjects(a).len() == 1 && on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+        app.git_graph.query.set_text("");
+        app.graph_filter_changed(true);
+        wait(&mut app, "all of them again", |a| subjects(a).len() == 4 && !a.git_graph.is_loading);
+        assert_eq!(on_screen(&app), Some((menu.clone(), "menu.txt".into())), "the one picked is listed there too");
+
+        // Read only as far as above it, the graph lets go of it, and the Log shows it all the same.
+        app.git_graph.rows.retain(|r| r.commit.hash == empty);
+        app.mark_in_docked_graph(&menu);
+        assert_eq!(app.git_graph.selected_commit_id, None);
+        for _ in 0..5 {
+            frame(&mut app);
+        }
+        assert_eq!(on_screen(&app), Some((menu.clone(), "menu.txt".into())));
+        app.reload_git_graph();
+        wait(&mut app, "the commits again", |a| subjects(a).len() == 4 && !a.git_graph.is_loading);
+        assert_eq!((app.git_graph.selected_commit_id.clone(), on_screen(&app)), (None, Some((menu.clone(), "menu.txt".into()))), "nor does the list move");
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&menu));
+        assert!(app.graph_lists_log(shop));
+    }
+
+    /// Pinned from the dropdown, the graph takes over from the Log only with a commit picked in it.
+    #[test]
+    fn pinning_the_dropdown_keeps_the_commit_the_log_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let shop = app.projects[0].id;
+        app.toggle_graph();
+        app.set_tab(ProjectTab::Log);
+        wait(&mut app, "the Log's commits", |a| a.projects[0].commits.len() == 4);
+        app.projects[0].selected_commit_id = Some(cart.clone());
+        app.projects[0].selected_commit_ids = [cart.clone()].into_iter().collect();
+        app.commit_selection_changed(shop);
+        wait(&mut app, "the commit's file", |a| on_screen(a) == Some((cart.clone(), "cart.txt".into())));
+
+        app.toggle_git_graph();
+        wait(&mut app, "the dropdown", |a| subjects(a).len() == 4 && !a.git_graph.is_loading && a.git_graph.selected_commit_id.as_ref() == Some(&empty));
+        assert_eq!(on_screen(&app), Some((cart.clone(), "cart.txt".into())), "the dropdown leaves the Log alone");
+        app.toggle_graph();
+        frame(&mut app);
+        assert!(app.graph_lists_log(shop));
+        assert_eq!((app.git_graph.selected_commit_id.as_ref(), app.projects[0].selected_commit_id.as_ref()), (Some(&cart), Some(&cart)));
+
+        app.toggle_graph();
+        app.toggle_git_graph();
+        wait(&mut app, "the dropdown again", |a| subjects(a).len() == 4 && !a.git_graph.is_loading);
+        app.git_graph.selected_commit_id = Some(menu.clone());
+        app.git_graph.selected_commit_ids = [menu.clone()].into_iter().collect();
+        app.graph_commit_picked();
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&cart), "nor does a click in it");
+        app.toggle_graph();
+        wait(&mut app, "what was picked in it", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+
+        // With the message alone below it, there is nothing to go down to.
+        app.settings.log_details = super::super::settings::LogDetails::Message;
+        app.show_commit_in_log(menu.clone());
+        assert_eq!(focused(&mut app), Some(ids::graph()));
+        // Escape goes on to the diff, and the Log's shortcut hides the list.
+        app.leave_graph();
+        assert_eq!(focused(&mut app), Some(ids::canvas()));
+        app.toggle_tab(ProjectTab::Log);
+        assert_eq!(focused(&mut app), Some(ids::graph()));
+        app.focus = Some(ids::graph());
+        app.toggle_tab(ProjectTab::Log);
+        assert!(!app.list_visible);
+    }
+
+    /// The first push of a repository sends every commit there is: the graph lists them, all of them picked.
+    #[test]
+    fn commits_to_push_are_picked_in_a_docked_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let shop = app.projects[0].id;
+        let review = |hashes: &[&String], exclude: Option<&String>| super::super::push_review::PushedCommits {
+            hashes: hashes.iter().map(|h| h.to_string()).collect(),
+            include: "HEAD".into(),
+            exclude: exclude.cloned(),
+            include_title: "main".into(),
+            target: "origin/main".into(),
+            push: None,
+        };
+        let first = app.git_graph.rows[3].commit.hash.clone();
+        app.show_pushed_commits(review(&[&empty, &menu, &cart, &first], None), shop);
+        assert!(app.graph_lists_log(shop));
+        wait(&mut app, "all of them", |a| a.git_graph.selected_commit_ids.len() == 4 && a.projects[0].commit_files.len() >= 3);
+        for _ in 0..5 {
+            frame(&mut app);
+        }
+        assert_eq!((app.projects[0].selected_commit_ids.len(), app.projects[0].picked_commits().len()), (4, 4));
+
+        // Fewer of them, and the Log lists those alone. Pushed, they are picked among all the others.
+        app.show_pushed_commits(review(&[&empty, &menu], Some(&cart)), shop);
+        assert!(!app.graph_lists_log(shop));
+        wait(&mut app, "the two to push", |a| a.projects[0].commits.len() == 2 && a.projects[0].selected_commit_ids.len() == 2);
+        app.end_pushed_commits(shop);
+        frame(&mut app);
+        assert!(app.graph_lists_log(shop));
+        assert_eq!(app.git_graph.selected_commit_ids, [empty.clone(), menu.clone()].into_iter().collect());
+        assert_eq!(app.projects[0].picked_commits().len(), 2);
+    }
+
+    /// The commits the graph does not tell apart stay the Log's, and all of them can.
+    #[test]
+    fn a_files_history_is_listed_below_a_docked_graph() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, [cart, menu, empty]) = docked(dir.path());
+        let shop = app.projects[0].id;
+        app.show_history_of_path("cart.txt", shop);
+        assert!(!app.graph_lists_log(shop) && !app.graph_has_log(shop));
+        assert_eq!(focused(&mut app), Some(ids::list()));
+        wait(&mut app, "the file's commits", |a| a.projects[0].commits.iter().map(|c| &c.hash).eq([&empty, &cart]));
+        // Its × leads back to the commit picked in the graph.
+        app.end_history();
+        wait(&mut app, "the graph's commit", |a| a.graph_lists_log(shop) && on_screen(a) == Some((empty.clone(), "cart.txt".into())));
+
+        // So does a pick in the graph, while the file's commits are still being read too.
+        app.show_history_of_path("cart.txt", shop);
+        pick(&mut app, &[&menu]);
+        wait(&mut app, "the commit's file", |a| on_screen(a) == Some((menu.clone(), "menu.txt".into())));
+        assert!(app.projects[0].history.is_none());
+        wait(&mut app, "the branch's commits", |a| a.projects[0].commits.len() == 4);
+
+        // Asked for, the list is there too, with the commit it showed.
+        app.toggle_log_list_with_graph();
+        assert!(app.graph_has_log(shop) && !app.graph_lists_log(shop));
+        assert_eq!(focused(&mut app), Some(ids::list()));
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&menu));
+        app.projects[0].selected_commit_id = Some(cart.clone());
+        app.toggle_log_list_with_graph();
+        frame(&mut app);
+        assert_eq!(app.git_graph.selected_commit_id.as_ref(), Some(&cart), "what the list had picked");
+        assert_eq!(app.projects[0].selected_commit_id.as_ref(), Some(&cart));
+
+        // One of them asked for shows alone, though it was picked together with another before.
+        pick(&mut app, &[&cart, &empty]);
+        assert_eq!(app.projects[0].picked_commits().len(), 2);
+        let history = super::super::project::HistoryFilter { path: "cart.txt".into(), lines: None, rev: "HEAD".into(), folder: false };
+        app.show_history(history, shop, Some(cart.clone()));
+        wait(&mut app, "that commit's file", |a| a.projects[0].commits.len() == 2 && on_screen(a) == Some((cart.clone(), "cart.txt".into())));
+        assert!(app.projects[0].picked_commits().is_empty());
     }
 
     // The file tree as a tab (#167).

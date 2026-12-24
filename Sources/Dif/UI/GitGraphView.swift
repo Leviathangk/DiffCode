@@ -53,6 +53,8 @@ struct DockedGitGraph: View {
         .onAppear { store.syncDockedGraph() }
         .onChange(of: project.id) { store.syncDockedGraph() }
         .onChange(of: store.graphFolded) { store.syncDockedGraph() }
+        // With the Log on top, what is picked here is what shows below (#179).
+        .onChange(of: store.dockedPick, initial: true) { store.followDockedGraph() }
         .onDisappear { if !store.graphDocked { store.syncDockedGraph() } }
     }
 }
@@ -76,7 +78,7 @@ struct GitGraphPanel: View {
 
     @ViewBuilder
     private func parts(_ model: GitGraphModel) -> some View {
-        let details = Self.detailsWidth(shown: store.settings.gitGraphDetails, chosen: store.settings.gitGraphDetailsWidth, panel: width)
+        let details = Self.detailsWidth(shown: store.showsGraphDetails, chosen: store.settings.gitGraphDetailsWidth, panel: width)
         // What the branches and the commits share.
         let rest = width - (details.map { CGFloat($0) + 1 } ?? 0)
         let branches = Self.branchesWidth(shown: store.settings.gitGraphBranches, chosen: store.settings.gitGraphBranchesWidth, panel: rest)
@@ -257,8 +259,11 @@ struct GitGraphPanel: View {
             return parts.joined(separator: " · ")
         }
         if model.isCapped {
-            return L("\(model.scopeTitle) · latest \(model.rows.count) commits · older ones in the Log",
-                     "\(model.scopeTitle) · 最近 \(model.rows.count) 个提交 · 更早的在「历史」里")
+            // Docked, the Log leaves the commits to the graph until its list of them is on (#179).
+            return docked ? L("\(model.scopeTitle) · latest \(model.rows.count) commits · the Log can list older ones",
+                              "\(model.scopeTitle) · 最近 \(model.rows.count) 个提交 · 更早的可在「历史」里列出")
+                          : L("\(model.scopeTitle) · latest \(model.rows.count) commits · older ones in the Log",
+                              "\(model.scopeTitle) · 最近 \(model.rows.count) 个提交 · 更早的在「历史」里")
         }
         let count = model.hasMore ? "\(model.rows.count)+" : "\(model.rows.count)"
         return L("\(model.scopeTitle) · \(count) commits", "\(model.scopeTitle) · \(count) 个提交")
@@ -570,15 +575,18 @@ private struct GraphSearchRow: View {
                 }
             }
             .padding(.top, 6)
-            let shown = store.settings.gitGraphDetails
-            IconButton(symbol: "sidebar.right", help: shown ? L("Hide commit details", "隐藏提交详情") : L("Show commit details", "显示提交详情"),
-                       isActive: shown, size: 11.5) {
-                store.settings.gitGraphDetails.toggle()
-                store.settings.save()
+            // Unless the list below shows them (#179).
+            if !store.graphDetailsAreBelow {
+                let shown = store.settings.gitGraphDetails
+                IconButton(symbol: "sidebar.right", help: shown ? L("Hide commit details", "隐藏提交详情") : L("Show commit details", "显示提交详情"),
+                           isActive: shown, size: 11.5) {
+                    store.settings.gitGraphDetails.toggle()
+                    store.settings.save()
+                }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
-            .padding(.trailing, 8)
         }
+        .padding(.trailing, 8)
     }
 }
 
@@ -676,8 +684,10 @@ private struct CommitDetailsPane: View {
         .frame(height: UI.s(26))
         if let details {
             let rows = ChangeTree.rows(changes: details.files, flat: true, collapsed: [], filter: "", splitUnversioned: false)
+            // Docked, the file whose diff is on screen beside them (#179).
+            let onScreen = docked ? store.currentProject.flatMap { store.fileOnScreen(of: commit, in: $0) } : nil
             KeyboardList(rows: rows,
-                         selection: Binding(get: { nil }, set: { id in
+                         selection: Binding(get: { onScreen }, set: { id in
                              guard let file = rows.first(where: { $0.id == id })?.file else { return }
                              store.showCommitInLog(commit.hash, file: file)
                          }),
@@ -688,7 +698,7 @@ private struct CommitDetailsPane: View {
                              return true
                          }) { row, _, _ in
                 ChangeRowView(row: row, showDirectory: true) {}
-                    .help(L("Show the diff in the Log", "在「历史」中查看差异"))
+                    .help(docked ? L("Show the diff", "查看差异") : L("Show the diff in the Log", "在「历史」中查看差异"))
             }
         } else {
             ProgressView().controlSize(.small).scaleEffect(0.6).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -722,10 +732,11 @@ private struct CommitGraphList: View {
                 LateSpinner().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.isFiltering, model.errorText == nil {
                 EmptyListState(symbol: "magnifyingglass", title: L("No matching commits", "没有匹配的提交"),
-                               detail: model.searchedPart
-                                   ? L("Only the latest \(GitGraphModel.searchLimit) commits were searched; search older ones in the Log.",
-                                       "只搜索了最近 \(GitGraphModel.searchLimit) 个提交，更早的请在「历史」里搜索。")
-                                   : "")
+                               detail: !model.searchedPart ? ""
+                                   : docked ? L("Only the latest \(GitGraphModel.searchLimit) commits were searched; list the commits in the Log to search older ones.",
+                                                "只搜索了最近 \(GitGraphModel.searchLimit) 个提交，更早的请在「历史」里列出提交后搜索。")
+                                   : L("Only the latest \(GitGraphModel.searchLimit) commits were searched; search older ones in the Log.",
+                                       "只搜索了最近 \(GitGraphModel.searchLimit) 个提交，更早的请在「历史」里搜索。"))
             } else {
                 EmptyListState(symbol: "point.3.connected.trianglepath.dotted",
                                title: model.errorText == nil ? L("No commits yet", "还没有提交") : L("Could not read the history", "无法读取提交历史"),
@@ -734,7 +745,10 @@ private struct CommitGraphList: View {
         } else {
             let lanes = GraphLanes.shownLanes(needed: model.laneCount, width: width)
             @Bindable var model = model
-            KeyboardList(rows: model.rows, selection: Binding(get: { model.selectedCommitID }, set: { model.selectedCommitID = $0 }),
+            KeyboardList(rows: model.rows, selection: Binding(get: { model.selectedCommitID }, set: { id in
+                             model.selectedCommitID = id
+                             store.graphCommitPicked()
+                         }),
                          multiSelection: $model.selectedCommitIDs,
                          focusToken: model.graphFocusToken, name: KeyboardListName.graph, rowHeight: 26,
                          holdsPlace: Place(project: model.projectID, scope: model.scope, query: model.query, author: model.author),

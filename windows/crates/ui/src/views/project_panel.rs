@@ -121,6 +121,15 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
             }
         }
     }
+    // Below a docked graph the Log leaves the list of commits to it (#179), and has it here for the older ones.
+    if tab == Some(ProjectTab::Log) && app.graph_has_log(id) && (all || room >= size.w * 2.0 + t.s(12.0)) {
+        let r = next(&mut right);
+        let listed = app.settings.log_list_with_graph;
+        let tip = if listed { l("Hide the list of commits: pick them in the Git graph", "收起提交列表：在 Git 树里选提交") } else { l("List the commits here too, older ones included", "在这里也列出提交，包括更早的") };
+        if icon_button(ui, Id::new("tab-log-list"), r, Icon::TextBulletListSquare, &tip, true, listed).clicked {
+            app.toggle_log_list_with_graph();
+        }
+    }
     if some {
         // The spinner takes the button's place, so nothing shifts while a refresh runs.
         let r = next(&mut right);
@@ -1359,6 +1368,17 @@ fn compare_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> 
 fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, id: ProjectId, rect: Rect) {
     let t = ui.theme;
     let mut area = rect;
+    // The docked graph lists the commits (#179): here is what is picked in it.
+    if app.graph_lists_log(id) {
+        if app.project(id).is_some_and(|p| p.selected_commit().is_some()) {
+            commit_detail(app, vs, ui, id, area);
+        } else if app.git_graph.is_loading || app.project(id).is_some_and(|p| p.is_loading_log) {
+            components::spinner(ui, area.center(), t.s(8.0), t.text3);
+        } else {
+            components::empty_state(ui, area, Icon::History, &l("No commit selected", "未选中提交"), &l("Pick one in the Git graph.", "在 Git 树里选一个提交。"));
+        }
+        return;
+    }
     if vs.appeared(Id::new("log").with(id)) {
         // A load already running (one asked for by the Git graph) is not replaced by a plain one.
         let empty_files = app.project(id).is_some_and(|p| !p.commits.is_empty() && p.commit_files.is_empty());
@@ -1606,7 +1626,7 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         app.picked_in_list(id);
     }
     if result.double_clicked.is_some() {
-        app.focus_request = Some(ids::log_files());
+        app.focus_log_files();
     }
     if let Some((i, at)) = result.menu {
         let items = app.log_commit_menu(&commits[i], id);
@@ -1615,7 +1635,7 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     if let Some((key, mods, _)) = result.key {
         if mods.none() && matches!(key, Key::Right | Key::Enter) {
             ui.consume();
-            app.focus_request = Some(ids::log_files());
+            app.focus_log_files();
         }
     }
 
@@ -1970,7 +1990,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
             match ui.event.clone() {
                 Some(Event::Key { key: Key::Escape, .. }) => {
                     ui.consume();
-                    app.focus_request = Some(ids::list());
+                    app.focus_commits();
                 }
                 Some(Event::Key { key, mods, .. }) => {
                     if let Some(command) = EditCommand::from_key(key, mods) {
@@ -2135,7 +2155,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
                             p.commit_collapsed.insert(r.id.clone());
                         }
                     }
-                    _ => app.focus_list(),
+                    _ => app.focus_commits(),
                 }
                 true
             }
@@ -2159,7 +2179,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
                 true
             }
             Key::Escape => {
-                app.focus_list();
+                app.focus_commits();
                 true
             }
             _ => false,

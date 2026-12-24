@@ -70,12 +70,13 @@ impl App {
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
         p.commits.clear();
-        p.selected_commit_id = Some(hash.clone());
+        p.pick_commit(Some(hash.clone()));
         p.selected_commit_file_id = Some(file.clone());
         self.list_visible = true;
+        self.mark_in_docked_graph(&hash);
         fn pick(app: &mut App, id: ProjectId, hash: String, file: String) {
             let Some(p) = app.project_mut(id) else { return };
-            p.selected_commit_id = Some(hash);
+            p.pick_commit(Some(hash));
             // Kept by the files' loading, as the commit has it.
             p.selected_commit_file_id = Some(file);
             app.commit_selection_changed(id);

@@ -87,6 +87,11 @@ final class GitGraphModel {
     private var revealedHead: String?
     /// The folds came from what was kept for the repository (#131): the branch first seen checked out leaves them be.
     @ObservationIgnored private var keepFolds = false
+    /// Other commits were asked for, by a branch or a search: the first of them is picked, unless the one picked is
+    /// among them.
+    @ObservationIgnored private var askedAnew = false
+    /// The commit picked was clicked, or reached with the arrow keys, since the graph opened.
+    @ObservationIgnored var pickedByHand = false
     var graphFocusToken = 2_000_000
     var branchFocusToken = 3_000_000
 
@@ -168,7 +173,8 @@ final class GitGraphModel {
             root = project.url
             scope = .all
             selectedBranchID = "scope:all"
-            selectedCommitID = nil
+            pick(nil)
+            askedAnew = false
             branchFilter = ""
             collapsedSections = ["tags"]
             expandedPaths = ["remote:origin"]
@@ -193,6 +199,7 @@ final class GitGraphModel {
             if let known { refs = known.refs }
         }
         favoriteOverrides = (store?.settings ?? Settings.shared).branchFavorites[project.key] ?? [:]
+        pickedByHand = false
         dropSearch()
         reloadRefs()
         load(reset: true)
@@ -304,7 +311,8 @@ final class GitGraphModel {
         selectedBranchID = branchID
         guard scope != self.scope else { return }
         self.scope = scope
-        selectedCommitID = nil
+        pick(nil)
+        askedAnew = true
         load(reset: true)
     }
 
@@ -381,6 +389,7 @@ final class GitGraphModel {
                 let known = Set(self.commits.map(\.hash))
                 self.commits += page.filter { !known.contains($0.hash) }
             }
+            let before = self.rows
             self.rows = CommitGraph.layout(self.commits)
             self.linked = nil
             self.laneCount = max(1, self.rows.lazy.map(\.width).max() ?? 1)
@@ -389,11 +398,40 @@ final class GitGraphModel {
             self.isCapped = full && !self.hasMore
             self.errorText = failure
             self.isLoading = false
-            if self.selectedCommitID == nil || !self.rows.contains(where: { $0.id == self.selectedCommitID }) {
-                self.selectedCommitID = self.initialSelection()
-            }
+            self.settlePick(before)
             self.readOnceMore()
         }
+    }
+
+    func lists(_ hash: String) -> Bool { rows.contains { $0.id == hash } }
+
+    /// Whether `hash`, one of the rows `before`, is gone from the commits, as one amended is, rather than further down
+    /// than they were read this time: all of them were, or one from below it is still there.
+    func isGone(_ hash: String, before: [GraphRow]) -> Bool {
+        guard let at = before.firstIndex(where: { $0.id == hash }) else { return false }
+        let listed = Set(rows.map(\.id))
+        return !listed.contains(hash) && (!hasMore && !isCapped || before[(at + 1)...].contains { listed.contains($0.id) })
+    }
+
+    /// Picks these commits, `main` the one shown, or none.
+    func pick(_ main: String?, with others: Set<String> = []) {
+        selectedCommitIDs = main.map { others.union([$0]) } ?? []
+        selectedCommitID = main
+    }
+
+    /// Other rows took the place of those `before`: the commit picked stays picked where they list it, and otherwise
+    /// makes way for the first of a search, for the tip of the branch, or for HEAD.
+    private func settlePick(_ before: [GraphRow]) {
+        let asked = askedAnew
+        askedAnew = false
+        if let selectedCommitID, lists(selectedCommitID) { return }
+        // The docked graph picks what the Log shows below it (#179), and leaves that be when it does not list it. Only a
+        // commit that is gone makes way for another.
+        if !asked, let store, let project = projectID.flatMap({ store.project($0) }), let shown = store.commitInLog(project) {
+            if before.isEmpty { return store.markInDockedGraph(shown) }
+            guard let selectedCommitID, isGone(selectedCommitID, before: before) else { return pick(nil) }
+        }
+        pick(isFiltering ? rows.first?.id : initialSelection())
     }
 
     /// The commits are in. Git's state changed meanwhile: once more, with the branches.
@@ -420,9 +458,11 @@ final class GitGraphModel {
     }
 
     private func filterChanged(was: Bool) {
+        guard was || isFiltering else { return }
+        askedAnew = true
         if isFiltering {
             search()
-        } else if was {
+        } else {
             // Back to the whole graph, paged as before.
             dropSearch()
             load(reset: true)
@@ -467,6 +507,7 @@ final class GitGraphModel {
         let needle = query.trimmingCharacters(in: .whitespaces)
         let author = self.author
         let found = CommitGraph.filtered(all, limit: Self.maxCommits) { Self.matches($0, needle: needle, author: author) }
+        let before = rows
         // Laid out with the parents joined up, shown with their own.
         rows = CommitGraph.layout(found.commits).map { row in
             GraphRow(commit: searchedByHash[row.id] ?? row.commit, column: row.column, color: row.color, segments: row.segments, width: row.width)
@@ -476,9 +517,7 @@ final class GitGraphModel {
         hasMore = false
         isCapped = found.truncated
         searchedPart = all.count >= Self.searchLimit
-        if selectedCommitID == nil || !rows.contains(where: { $0.id == selectedCommitID }) {
-            selectedCommitID = rows.first?.id
-        }
+        settlePick(before)
     }
 
     private func dropSearch() {
@@ -579,8 +618,10 @@ final class GitGraphModel {
                 self?.store?.compareCommits(pair.older, pair.newer)
             })
             menu.addItem(.separator())
-        } else {
+        } else if selectedCommitIDs.contains(row.id) {
             selectedCommitID = row.id
+        } else {
+            pick(row.id)
         }
         menu.addItem(ClosureMenuItem(L("Show in Log", "在历史中查看")) { [weak self] in self?.store?.showCommitInLog(row.id) })
         menu.addItem(ClosureMenuItem(L("Compare with Working Tree", "与工作区比较")) { [weak self] in
@@ -951,10 +992,142 @@ extension AppStore {
         present(.gitGraph)
     }
 
+    // MARK: Docked, in place of the Log's commits (#179)
+
+    /// The docked graph has the commits the Log of `project` would list: not those of a file, of a comparison or of a
+    /// push.
+    func graphHasLog(_ project: Project) -> Bool {
+        project.id == selectedProjectID && graphIsOpen && project.history == nil && project.logRange == nil
+    }
+
+    /// The Log leaves the commits to the docked graph, and shows only what is picked in it: its message and files.
+    func graphListsLog(_ project: Project) -> Bool { !settings.logListWithGraph && graphHasLog(project) }
+
+    /// The list is a commit's message alone below the docked graph: nothing in it takes the keyboard.
+    var listIsMessage: Bool {
+        guard settings.logDetails == .message, let project = currentProject else { return false }
+        return project.tab == .log && !showsFilesTab(project) && graphListsLog(project)
+    }
+
+    /// Lists the commits in the Log below a docked graph too, as for those older than the graph goes; or no more.
+    func toggleLogListWithGraph() {
+        settings.logListWithGraph.toggle()
+        settings.save()
+        // The commit on screen stays, wherever it was picked.
+        if let project = currentProject { showLogPickInGraph(project) }
+        focusList()
+    }
+
+    /// The commit the Log shows on its own while the docked graph lists them.
+    func commitInLog(_ project: Project) -> String? {
+        guard project.tab == .log, !showsFilesTab(project), graphListsLog(project) else { return nil }
+        return project.selectedCommit?.hash
+    }
+
+    /// The graph's details beside its commits: not over a list that shows the picked commit itself.
+    var showsGraphDetails: Bool { settings.gitGraphDetails && !graphDetailsAreBelow }
+    var graphDetailsAreBelow: Bool { graphDocked && listVisible }
+
+    /// A commit was picked in the graph. Docked, its message and files show below it, and the first file's diff.
+    func graphCommitPicked() {
+        gitGraph.pickedByHand = true
+        guard let project = currentProject, gitGraph.projectID == project.id, graphIsOpen, gitGraph.selectedCommitID != nil else { return }
+        if groupInView != nil { selectedGroup = nil }
+        if viewer.isStandalone, viewer.saveEdits() { viewer.clear() }
+        // It listed a file's commits, or a comparison's: back to the branch's.
+        if project.history != nil || project.logRange != nil {
+            project.history = nil
+            project.logRange = nil
+            project.historyPaths = [:]
+            project.commits = []
+            project.loadLog(reset: true)
+        }
+        project.tab = .log
+        // The viewer follows the Log again.
+        project.browsedPath = nil
+        // Closed with its ×, the diff comes back with a pick of the same commit too.
+        let closed = project.selectedCommitFileID == nil
+        if !takeGraphPick(project) {
+            if closed { commitSelectionChanged(project) } else { syncViewer() }
+        }
+    }
+
+    /// What is picked in the graph is what the Log shows. Returns whether that was something else until now.
+    @discardableResult
+    private func takeGraphPick(_ project: Project) -> Bool {
+        guard let hash = gitGraph.selectedCommitID else { return false }
+        // Picked before a search that leaves them out, the others wait until they are listed again.
+        let together = gitGraph.selectedCommitIDs
+        let several = together.contains(hash)
+        let picks = gitGraph.rows.lazy.map(\.commit).filter { $0.hash == hash || several && together.contains($0.hash) }
+        let ids = Set(picks.map(\.hash))
+        guard ids.contains(hash), project.selectedCommit?.hash != hash || project.selectedCommitIDs != ids else { return false }
+        project.graphPicks = Array(picks)
+        project.selectedCommitIDs = ids
+        project.selectedCommitID = hash
+        commitSelectionChanged(project)
+        return true
+    }
+
+    /// What the docked graph has picked and what the Log shows, for the one to follow the other.
+    struct DockedPick: Equatable {
+        var picked: String?
+        var together: Set<String>
+        var rows: Int
+        var shown: String?
+    }
+
+    /// Nil while the Log does not go with a docked graph.
+    var dockedPick: DockedPick? {
+        guard let project = currentProject, gitGraph.projectID == project.id, project.tab == .log, !showsFilesTab(project),
+              graphListsLog(project) else { return nil }
+        return DockedPick(picked: gitGraph.selectedCommitID, together: gitGraph.selectedCommitIDs, rows: gitGraph.rows.count,
+                          shown: project.selectedCommit?.hash)
+    }
+
+    /// With the Log on top, the commit it shows is the one picked in the graph, however it came to be picked: a branch
+    /// picked goes to its tip, and a commit that is gone makes way for another.
+    func followDockedGraph() {
+        if dockedPick != nil, let project = currentProject { takeGraphPick(project) }
+    }
+
+    /// The Log shows a commit that was picked elsewhere (in the Annotate column, say): the docked graph picks it too, with
+    /// those picked together with it. When it does not list them all, it picks nothing, and the Log goes on showing them.
+    func markInDockedGraph(_ hash: String) {
+        guard let project = currentProject, gitGraph.projectID == project.id, graphIsOpen else { return }
+        let together = project.selectedCommitIDs.contains(hash) ? project.selectedCommitIDs : [hash]
+        let all = gitGraph.rows.lazy.filter { together.contains($0.id) }.count == together.count
+        gitGraph.pick(all ? hash : nil, with: together)
+    }
+
+    /// The file of `commit` whose diff the Log has on screen, or had last, for the graph's list of the commit's files.
+    func fileOnScreen(of commit: Commit, in project: Project) -> String? {
+        project.tab == .log && !showsFilesTab(project) && project.selectedCommitID == commit.hash ? project.selectedCommitFileID : nil
+    }
+
+    /// The docked graph picks what the Log of `project` shows, if it lists the commits in its place.
+    func showLogPickInGraph(_ project: Project) {
+        if let hash = commitInLog(project) { markInDockedGraph(hash) }
+    }
+
+    /// Nothing is picked in the docked graph for now: the Log is about to show other commits of `project`.
+    func clearDockedPick(_ project: Project) {
+        if gitGraph.projectID == project.id, graphIsOpen { gitGraph.pick(nil) }
+    }
+
     /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes the
     /// graph, but for a docked one. `file`: one of its files picked in the graph's details (#77), whose diff then shows.
     func showCommitInLog(_ hash: String, file: FileChange? = nil) {
         guard let project = currentProject else { return }
+        // Docked, the graph goes on listing the commits: the keyboard goes to the files below, or the file picked beside
+        // the commits comes on screen.
+        if gitGraph.projectID == project.id, graphIsOpen, file != nil || !settings.logListWithGraph {
+            if gitGraph.selectedCommitID != hash { markInDockedGraph(hash) }
+            if let file { project.selectedCommitFileID = ChangeRow.fileID(file) }
+            graphCommitPicked()
+            if file == nil { focusList() }
+            return
+        }
         let index = gitGraph.rows.firstIndex { $0.id == hash } ?? 0
         project.logRange = nil
         switch gitGraph.scope {
@@ -974,11 +1147,11 @@ extension AppStore {
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         project.browsedPath = nil
         project.tab = .log
-        project.selectedCommitID = hash
+        project.pickCommit(hash)
         // Enough of the history in one go that the commit is in the list, however far down the graph it was.
         project.loadLog(reset: true, atLeast: index + 50) { [weak self, weak project] in
             guard let self, let project else { return }
-            if project.commits.contains(where: { $0.hash == hash }) { project.selectedCommitID = hash }
+            if project.commits.contains(where: { $0.hash == hash }) { project.pickCommit(hash) }
             // Kept by the files' loading when the commit has it.
             if let file { project.selectedCommitFileID = ChangeRow.fileID(file) }
             self.commitSelectionChanged(project)

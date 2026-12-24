@@ -1428,7 +1428,12 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data("graphfile: no file \(argument)\n".utf8))
             }
         case "graphpick":
-            if let index = Int(argument), store.gitGraph.rows.indices.contains(index) { store.gitGraph.selectedCommitID = store.gitGraph.rows[index].id }
+            // "graphpick:3": a click on that row of the graph. Docked, the commit shows below it (#179).
+            if let index = Int(argument), store.gitGraph.rows.indices.contains(index) {
+                store.gitGraph.pick(store.gitGraph.rows[index].id)
+                store.graphCommitPicked()
+            }
+        case "loglist": store.toggleLogListWithGraph() // the commits in the Log too, below a docked graph (#179), or no more
         case "graphopen":
             if let id = store.gitGraph.selectedCommitID { store.showCommitInLog(id) }
         case "graphmenuitem":

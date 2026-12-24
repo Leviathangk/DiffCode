@@ -53,9 +53,10 @@ extension AppStore {
         project.browsedPath = nil
         project.tab = .log
         project.commits = []
-        project.selectedCommitID = hash
+        project.pickCommit(hash)
         project.selectedCommitFileID = file
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
+        markInDockedGraph(hash)
         // A commit far down a long history: enough of it in one go.
         project.loadLog(reset: true, atLeast: 2000) { [weak self, weak project] in
             guard let self, let project, project.history == nil else { return }
@@ -74,7 +75,7 @@ extension AppStore {
     }
 
     private func pickAnnotationCommit(_ hash: String, file: String, in project: Project) {
-        project.selectedCommitID = hash
+        project.pickCommit(hash)
         // Kept by the files' loading, as the commit has it.
         project.selectedCommitFileID = file
         commitSelectionChanged(project)

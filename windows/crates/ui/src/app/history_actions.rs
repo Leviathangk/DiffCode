@@ -38,7 +38,7 @@ impl App {
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
         p.commits.clear();
-        p.selected_commit_id = hash.clone();
+        p.pick_commit(hash.clone());
         p.selected_commit_file_id = None;
         self.list_visible = true;
         // A commit asked for by name may be far down a long history: load enough of it in one go.
@@ -66,7 +66,7 @@ impl App {
                     }
                     if let Some(commit) = commit {
                         p.commits.insert(0, commit);
-                        p.selected_commit_id = Some(hash);
+                        p.pick_commit(Some(hash));
                     }
                     app.commit_selection_changed(id);
                 },
@@ -407,7 +407,7 @@ impl App {
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
         p.commits.clear();
-        p.selected_commit_id = None;
+        p.pick_commit(None);
         p.selected_commit_file_id = None;
         p.load_log(true, 0, Some(Box::new(move |app: &mut App| app.commit_selection_changed(id))));
         self.list_visible = true;
@@ -422,7 +422,7 @@ impl App {
             return;
         }
         p.commits.clear();
-        p.selected_commit_id = None;
+        p.pick_commit(None);
         p.load_log(
             true,
             0,

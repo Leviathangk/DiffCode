@@ -186,6 +186,8 @@ final class Settings {
     var graphHeight: Double
     /// The docked graph is folded to its toolbar.
     var graphFolded: Bool
+    /// The Log lists the commits below a docked graph too (#179), rather than only what is picked in the graph.
+    var logListWithGraph: Bool
     /// Which of the floor plans lays out the window (#43).
     var layout: WindowLayout.Preset
     /// What each window shows of the sidebar, the list and the viewer, as the last one left them: a new window
@@ -359,6 +361,7 @@ final class Settings {
         columnWidth = defaults.object(forKey: "columnWidth") as? Double ?? WindowLayout.SizeKey.columnWidth.defaultValue
         graphHeight = defaults.object(forKey: "graphHeight") as? Double ?? WindowLayout.SizeKey.graphHeight.defaultValue
         graphFolded = defaults.bool(forKey: "graphFolded")
+        logListWithGraph = defaults.bool(forKey: "logListWithGraph")
         // Before the floor plans, the one choice was where the terminals ran (#38): full width is a plan of its own.
         layout = defaults.string(forKey: "layout").flatMap(WindowLayout.Preset.init(rawValue:))
             ?? (defaults.string(forKey: "terminalPlacement") == "fullWidth" ? .terminalBottom : .standard)
@@ -452,6 +455,7 @@ final class Settings {
         defaults.set(columnWidth, forKey: "columnWidth")
         defaults.set(graphHeight, forKey: "graphHeight")
         defaults.set(graphFolded, forKey: "graphFolded")
+        defaults.set(logListWithGraph, forKey: "logListWithGraph")
         defaults.set(layout.rawValue, forKey: "layout")
         defaults.set(shortcuts, forKey: "shortcuts")
         // The keys before the floor plans, see init.

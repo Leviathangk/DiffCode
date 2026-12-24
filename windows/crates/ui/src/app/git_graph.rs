@@ -166,6 +166,11 @@ pub struct GitGraph {
     pub branch_scroll: Scroll,
     /// Scroll the selected commit into view at the next draw.
     pub reveal: bool,
+    /// Other commits were asked for, by a branch or a search: the first of them is picked, unless the one picked is
+    /// among them.
+    asked_anew: bool,
+    /// The commit picked was clicked, or reached with the arrow keys, since the graph opened.
+    pub picked_by_hand: bool,
     /// The search box over the commits (#78): words of a message, an author, or the start of a hash.
     pub query: TextField,
     /// Whose commits alone the graph shows, picked in the author menu (#78).
@@ -233,6 +238,8 @@ impl Default for GitGraph {
             graph_scroll: Scroll::default(),
             branch_scroll: Scroll::default(),
             reveal: false,
+            asked_anew: false,
+            picked_by_hand: false,
             query: TextField::new(),
             author: None,
             authors: Vec::new(),
@@ -508,9 +515,9 @@ impl GitGraph {
         self.searched_part = false;
     }
 
-    /// Shows what the search finds among the commits read for it.
-    fn apply_search(&mut self) {
-        let Some(all) = &self.searched else { return };
+    /// Shows what the search finds among the commits read for it. Returns the rows it showed until now.
+    fn apply_search(&mut self) -> Vec<GraphRow> {
+        let Some(all) = &self.searched else { return Vec::new() };
         let needle = self.query.text.trim().to_lowercase();
         let texts: HashMap<&str, &str> = all.iter().zip(&self.search_texts).map(|(c, t)| (c.hash.as_str(), t.as_str())).collect();
         let author = self.author.as_ref();
@@ -525,16 +532,25 @@ impl GitGraph {
             }
         }
         self.searched_part = all.len() >= SEARCH_LIMIT;
-        self.rows = rows;
+        let before = std::mem::replace(&mut self.rows, rows);
         self.linked = Some(found);
         self.lane_count = self.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
         self.has_more = false;
         self.is_capped = truncated;
-        if !self.selected_commit_id.as_ref().is_some_and(|s| self.rows.iter().any(|r| &r.commit.hash == s)) {
-            self.selected_commit_id = self.rows.first().map(|r| r.commit.hash.clone());
-            self.selected_commit_ids = self.selected_commit_id.iter().cloned().collect();
-            self.reveal = true;
-        }
+        before
+    }
+
+    fn lists(&self, hash: &str) -> bool {
+        self.rows.iter().any(|r| r.commit.hash == hash)
+    }
+
+    /// Whether `hash`, one of the rows `before`, is gone from the commits, as one amended is, rather than further down
+    /// than they were read this time: all of them were, or one from below it is still there.
+    fn is_gone(&self, hash: &str, before: &[GraphRow]) -> bool {
+        let Some(at) = before.iter().position(|r| r.commit.hash == hash) else { return false };
+        let listed: HashSet<&str> = self.rows.iter().map(|r| r.commit.hash.as_str()).collect();
+        let whole = !self.has_more && !self.is_capped;
+        !listed.contains(hash) && (whole || before[at + 1..].iter().any(|r| listed.contains(r.commit.hash.as_str())))
     }
 
     /// The picked branch's tip, or the commit HEAD is on.
@@ -632,6 +648,7 @@ impl App {
         g.authors_scope = None;
         g.graph_scroll = Scroll::default();
         g.reveal = true;
+        g.picked_by_hand = false;
         self.reload_graph_refs(false);
         self.load_git_graph(true, 0);
         if takes_keyboard {
@@ -759,7 +776,7 @@ impl App {
                     let known: HashSet<String> = g.commits.iter().map(|c| c.hash.clone()).collect();
                     g.commits.extend(page.iter().filter(|c| !known.contains(&c.hash)).cloned());
                 }
-                g.rows = history::graph_layout(g.commits.clone());
+                let before = std::mem::replace(&mut g.rows, history::graph_layout(g.commits.clone()));
                 g.linked = None;
                 g.lane_count = g.rows.iter().map(|r| r.width as usize).max().unwrap_or(1).max(1);
                 let full = page.len() >= limit;
@@ -767,24 +784,52 @@ impl App {
                 g.is_capped = full && !g.has_more;
                 g.error = failure;
                 g.set_loading(false);
-                let selected_present = g.selected_commit_id.as_ref().is_some_and(|s| g.rows.iter().any(|r| &r.commit.hash == s));
-                if !selected_present {
-                    g.selected_commit_id = g.initial_selection();
-                    g.selected_commit_ids = g.selected_commit_id.iter().cloned().collect();
-                    g.reveal = true;
-                }
+                app.settle_graph_pick(&before);
                 app.read_graph_once_more();
             },
         );
+    }
+
+    /// Other rows took the place of those `before`: the commit picked stays picked where they list it, and otherwise
+    /// makes way for the first of a search, for the tip of the branch, or for HEAD.
+    fn settle_graph_pick(&mut self, before: &[GraphRow]) {
+        let asked = std::mem::take(&mut self.git_graph.asked_anew);
+        let g = &self.git_graph;
+        let picked = g.selected_commit_id.clone();
+        if picked.as_ref().is_some_and(|hash| g.lists(hash)) {
+            return;
+        }
+        // The docked graph picks what the Log shows below it (#179), and leaves that be when it does not list it. Only
+        // a commit that is gone makes way for another.
+        if let Some(shown) = g.project.filter(|_| !asked).and_then(|id| self.commit_in_log(id)) {
+            if before.is_empty() {
+                self.mark_in_docked_graph(&shown);
+                self.git_graph.reveal = true;
+                return;
+            }
+            if picked.is_none_or(|hash| !self.git_graph.is_gone(&hash, before)) {
+                self.git_graph.selected_commit_id = None;
+                self.git_graph.selected_commit_ids.clear();
+                return;
+            }
+        }
+        let g = &mut self.git_graph;
+        g.selected_commit_id = if g.is_filtering() { g.rows.first().map(|r| r.commit.hash.clone()) } else { g.initial_selection() };
+        g.selected_commit_ids = g.selected_commit_id.iter().cloned().collect();
+        g.reveal = true;
     }
 
     // MARK: Search (#78)
 
     /// The search box's text or the author picked changed; `was`: whether a filter was on before.
     pub fn graph_filter_changed(&mut self, was: bool) {
+        if !was && !self.git_graph.is_filtering() {
+            return;
+        }
+        self.git_graph.asked_anew = true;
         if self.git_graph.is_filtering() {
             self.graph_search();
-        } else if was {
+        } else {
             // Back to the whole graph, paged as before.
             self.git_graph.drop_search();
             self.git_graph.graph_scroll = Scroll::default();
@@ -804,7 +849,8 @@ impl App {
         let Some(root) = self.git_graph.root.clone() else { return };
         let g = &mut self.git_graph;
         if g.searched.is_some() && g.searched_scope.as_ref() == Some(&g.scope) {
-            g.apply_search();
+            let before = g.apply_search();
+            self.settle_graph_pick(&before);
             return;
         }
         // Typing on while they are read: the search runs on what the box holds once they are in.
@@ -845,7 +891,8 @@ impl App {
                 g.searched = Some(all);
                 g.search_texts = texts;
                 g.searched_scope = Some(scope);
-                g.apply_search();
+                let before = g.apply_search();
+                app.settle_graph_pick(&before);
                 app.read_graph_once_more();
             },
         );
@@ -993,6 +1040,7 @@ impl App {
         g.scope = scope;
         g.selected_commit_id = None;
         g.selected_commit_ids.clear();
+        g.asked_anew = true;
         g.graph_scroll = Scroll::default();
         self.load_git_graph(true, 0);
     }
@@ -1225,6 +1273,141 @@ impl App {
         self.focus_request = Some(super::ids::graph());
     }
 
+    // MARK: Docked, in place of the Log's commits (#179)
+
+    /// The docked graph has the commits the Log of project `id` would list: not those of a file, of a comparison or of
+    /// a push.
+    pub fn graph_has_log(&self, id: ProjectId) -> bool {
+        self.selected == Some(id) && self.graph_is_open() && self.project(id).is_some_and(|p| p.history.is_none() && p.log_range.is_none())
+    }
+
+    /// The Log leaves the commits to the docked graph, and shows only what is picked in it: its message and files.
+    pub fn graph_lists_log(&self, id: ProjectId) -> bool {
+        !self.settings.log_list_with_graph && self.graph_has_log(id)
+    }
+
+    /// The list is a commit's message alone below the docked graph: nothing in it takes the keyboard.
+    pub fn list_is_message(&self) -> bool {
+        self.settings.log_details == super::settings::LogDetails::Message
+            && self.selected.is_some_and(|id| self.tab_on_top(id) == Some(ProjectTab::Log) && self.graph_lists_log(id))
+    }
+
+    /// Lists the commits in the Log below a docked graph too, as for those older than the graph goes; or no more.
+    pub fn toggle_log_list_with_graph(&mut self) {
+        self.settings.log_list_with_graph = !self.settings.log_list_with_graph;
+        self.settings.save();
+        // The commit on screen stays, wherever it was picked.
+        if let Some(id) = self.selected {
+            self.show_log_pick_in_graph(id);
+        }
+        self.focus_list();
+    }
+
+    /// The commit the Log shows on its own while the docked graph lists them.
+    pub(super) fn commit_in_log(&self, id: ProjectId) -> Option<String> {
+        if self.tab_on_top(id) != Some(ProjectTab::Log) || !self.graph_lists_log(id) {
+            return None;
+        }
+        self.project(id).and_then(|p| p.selected_commit()).map(|c| c.hash.clone())
+    }
+
+    /// The graph's details beside its commits: not over a list that shows the picked commit itself.
+    pub fn shows_graph_details(&self) -> bool {
+        self.settings.git_graph_details && !self.graph_details_are_below()
+    }
+
+    pub fn graph_details_are_below(&self) -> bool {
+        self.graph_docked() && self.list_visible
+    }
+
+    /// A commit was picked in the graph. Docked, its message and files show below it, and the first file's diff.
+    pub fn graph_commit_picked(&mut self) {
+        self.git_graph.picked_by_hand = true;
+        let Some(id) = self.selected.filter(|id| self.git_graph.project == Some(*id) && self.graph_is_open()) else { return };
+        if self.git_graph.selected_commit_id.is_none() {
+            return;
+        }
+        self.selected_group = None;
+        self.leave_loose_file();
+        let Some(p) = self.project_mut(id) else { return };
+        // It listed a file's commits, or a comparison's: back to the branch's.
+        if p.history.take().is_some() | p.log_range.take().is_some() {
+            p.history_paths.clear();
+            p.commits.clear();
+            p.load_log(true, 0, None);
+        }
+        p.show_tab(ProjectTab::Log);
+        p.browsed_path = None;
+        p.revision_view = None;
+        p.follows_list = true;
+        // Closed with its ×, the diff comes back with a pick of the same commit too.
+        let closed = p.selected_commit_file_id.is_none();
+        if !self.take_graph_pick(id) {
+            if closed {
+                self.commit_selection_changed(id);
+            } else {
+                self.sync_viewer();
+            }
+        }
+    }
+
+    /// What is picked in the graph is what the Log shows. Returns whether that was something else until now.
+    fn take_graph_pick(&mut self, id: ProjectId) -> bool {
+        let g = &self.git_graph;
+        let Some(hash) = &g.selected_commit_id else { return false };
+        // Picked before a search that leaves them out, the others wait until they are listed again.
+        let several = g.selected_commit_ids.contains(hash);
+        let picks: Vec<&Commit> = g.rows.iter().map(|r| &r.commit).filter(|c| c.hash == *hash || several && g.selected_commit_ids.contains(&c.hash)).collect();
+        let Some(p) = self.project(id).filter(|_| picks.iter().any(|c| c.hash == *hash)) else { return false };
+        let same = p.selected_commit_ids.len() == picks.len() && picks.iter().all(|c| p.selected_commit_ids.contains(&c.hash));
+        if same && p.selected_commit().is_some_and(|c| c.hash == *hash) {
+            return false;
+        }
+        let (hash, picks) = (hash.clone(), picks.into_iter().cloned().collect::<Vec<_>>());
+        let p = self.project_mut(id).expect("project");
+        p.selected_commit_id = Some(hash);
+        p.selected_commit_ids = picks.iter().map(|c| c.hash.clone()).collect();
+        p.graph_picks = picks;
+        self.commit_selection_changed(id);
+        true
+    }
+
+    /// With the Log on top, the commit it shows is the one picked in the graph, however it came to be picked: a branch
+    /// picked goes to its tip, and a commit that is gone makes way for another. Called before each frame.
+    pub(super) fn follow_docked_graph(&mut self) {
+        let Some(id) = self.selected.filter(|id| self.git_graph.project == Some(*id)) else { return };
+        if self.tab_on_top(id) == Some(ProjectTab::Log) && self.graph_lists_log(id) {
+            self.take_graph_pick(id);
+        }
+    }
+
+    /// The Log shows a commit that was picked elsewhere (in the Annotate column, say): the docked graph picks it too, with
+    /// those picked together with it. When it does not list them all, it picks nothing, and the Log goes on showing them.
+    pub(super) fn mark_in_docked_graph(&mut self, hash: &str) {
+        let Some(id) = self.selected.filter(|id| self.git_graph.project == Some(*id) && self.graph_is_open()) else { return };
+        let mut together = self.project(id).map(|p| p.selected_commit_ids.clone()).filter(|ids| ids.contains(hash)).unwrap_or_default();
+        together.insert(hash.to_string());
+        let g = &mut self.git_graph;
+        let all = g.rows.iter().filter(|r| together.contains(&r.commit.hash)).count() == together.len();
+        g.selected_commit_id = all.then(|| hash.to_string());
+        g.selected_commit_ids = if all { together } else { HashSet::new() };
+    }
+
+    /// The docked graph picks what the Log of project `id` shows, if it lists the commits in its place.
+    pub(super) fn show_log_pick_in_graph(&mut self, id: ProjectId) {
+        if let Some(hash) = self.commit_in_log(id) {
+            self.mark_in_docked_graph(&hash);
+        }
+    }
+
+    /// Nothing is picked in the docked graph for now: the Log is about to show other commits of project `id`.
+    pub(super) fn clear_docked_pick(&mut self, id: ProjectId) {
+        if self.git_graph.project == Some(id) && self.graph_is_open() {
+            self.git_graph.selected_commit_id = None;
+            self.git_graph.selected_commit_ids.clear();
+        }
+    }
+
     /// Shows a commit picked in the graph in the Log, with the same branches listed and the same search, and closes
     /// the graph, but for a docked one.
     pub fn show_commit_in_log(&mut self, hash: String) {
@@ -1234,6 +1417,21 @@ impl App {
     /// The same, with one of its files picked in the graph's details (#77), whose diff then shows.
     pub fn show_commit_file_in_log(&mut self, hash: String, file: Option<FileChange>) {
         let Some(id) = self.selected else { return };
+        // Docked, the graph goes on listing the commits: the keyboard goes to the files below, or the file picked beside
+        // the commits comes on screen.
+        if self.git_graph.project == Some(id) && self.graph_is_open() && (file.is_some() || !self.settings.log_list_with_graph) {
+            if self.git_graph.selected_commit_id.as_ref() != Some(&hash) {
+                self.mark_in_docked_graph(&hash);
+            }
+            if let (Some(file), Some(p)) = (&file, self.project_mut(id)) {
+                p.selected_commit_file_id = Some(ChangeRow::change_id(file));
+            }
+            self.graph_commit_picked();
+            if file.is_none() {
+                self.focus_list();
+            }
+            return;
+        }
         let query = self.git_graph.query.text.trim().to_string();
         let author = self.git_graph.author.clone();
         let index = self.git_graph.rows.iter().position(|r| r.commit.hash == hash).unwrap_or(0);
@@ -1262,8 +1460,7 @@ impl App {
         p.revision_view = None;
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
-        p.selected_commit_id = Some(hash.clone());
-        p.selected_commit_ids = [hash.clone()].into_iter().collect();
+        p.pick_commit(Some(hash.clone()));
         self.list_visible = true;
         // Enough of the history in one go that the commit is in the list, however far down the graph it was.
         self.project_mut(id).expect("project").load_log(
@@ -1272,7 +1469,7 @@ impl App {
             Some(Box::new(move |app: &mut App| {
                 if let Some(p) = app.project_mut(id) {
                     if p.commits.iter().any(|c| c.hash == hash) {
-                        p.selected_commit_id = Some(hash);
+                        p.pick_commit(Some(hash));
                     }
                     // Kept by the files' loading when the commit has it.
                     if let Some(file) = &file {
@@ -1318,6 +1515,36 @@ mod tests {
         git(&root, &["checkout", "-q", "-b", checked_out]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "Not pushed"]);
         root
+    }
+
+    /// A commit that is not listed any more is gone only when it would be: it may be further down than was read (#179).
+    #[test]
+    fn a_commit_not_listed_may_be_further_down() {
+        let rows = |hashes: &[&str]| {
+            let commit = |hash: &&str| Commit {
+                hash: hash.to_string(),
+                parents: Vec::new(),
+                author: "Test Author".into(),
+                email: "test@example.com".into(),
+                date: 0,
+                refs: Vec::new(),
+                subject: hash.to_string(),
+                body: String::new(),
+            };
+            history::graph_layout(hashes.iter().map(commit).collect())
+        };
+        let before = rows(&["a", "b", "c", "d"]);
+        let mut g = GitGraph { rows: rows(&["new", "a", "b"]), has_more: true, ..GitGraph::default() };
+        assert!(!g.is_gone("c", &before), "the list ends above it");
+        assert!(!g.is_gone("a", &before), "it is there");
+        assert!(!g.is_gone("old", &before), "it was not there");
+        g.rows = rows(&["new", "a", "b", "d"]);
+        assert!(g.is_gone("c", &before), "one from below it is there");
+        g.rows = rows(&["new", "a", "b"]);
+        g.has_more = false;
+        assert!(g.is_gone("c", &before), "that is all of them");
+        g.is_capped = true;
+        assert!(!g.is_gone("c", &before), "all it reads, not all there are");
     }
 
     /// "shop" (1) with feature/cart checked out, "blog" (2) with drafts.

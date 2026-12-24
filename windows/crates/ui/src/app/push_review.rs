@@ -139,9 +139,11 @@ impl App {
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
         p.commits.clear();
-        p.selected_commit_id = None;
-        p.selected_commit_ids.clear();
+        p.pick_commit(None);
         p.selected_commit_file_id = None;
+        // The docked graph lists them itself when the push sends all there is, and picks them with the Log (#179).
+        self.clear_docked_pick(id);
+        let Some(p) = self.project_mut(id) else { return };
         let hashes = pushed.hashes;
         p.load_log(
             true,
@@ -152,6 +154,7 @@ impl App {
                     p.selected_commit_id = listed.first().cloned();
                     p.selected_commit_ids = listed.into_iter().collect();
                 }
+                app.show_log_pick_in_graph(id);
                 app.commit_selection_changed(id);
             })),
         );
@@ -162,10 +165,10 @@ impl App {
 
     /// Once they are pushed, the Log lists the whole history again, the pushed commits still picked in it.
     pub fn end_pushed_commits(&mut self, id: ProjectId) {
-        if let Some(p) = self.project_mut(id) {
-            if p.log_range.as_ref().is_some_and(|r| r.heading.is_some()) {
-                p.log_range = None;
-            }
+        let Some(p) = self.project_mut(id) else { return };
+        if p.log_range.as_ref().is_some_and(|r| r.heading.is_some()) {
+            p.log_range = None;
+            self.show_log_pick_in_graph(id);
         }
     }
 }

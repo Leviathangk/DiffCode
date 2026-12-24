@@ -183,7 +183,10 @@ extension AppStore {
         withAnimation(.snappy(duration: 0.2)) { graphVisible = true }
         if fromDropdown { dismissPopup(restoreFocus: false) }
         syncDockedGraph()
-        if fromDropdown { gitGraph.focusGraph() }
+        guard fromDropdown else { return }
+        // Only a commit picked in it takes the place of the one the Log shows (#179).
+        if !gitGraph.pickedByHand, let project = currentProject { showLogPickInGraph(project) }
+        gitGraph.focusGraph()
     }
 
     /// The docked graph shows the project on screen. Folded or not docked, it lets go of its commits.
@@ -192,6 +195,8 @@ extension AppStore {
         guard graphIsOpen, let project = currentProject else { return gitGraph.release() }
         if gitGraph.projectID != project.id || (gitGraph.rows.isEmpty && !gitGraph.isLoading) {
             gitGraph.prepare(for: project, takesKeyboard: false)
+            // What the Log shows already is what is picked in it (#179).
+            showLogPickInGraph(project)
         }
     }
 
@@ -226,7 +231,7 @@ extension AppStore {
 
     /// Out of the docked graph, back to the list or what shows.
     func leaveGraph() {
-        if listVisible { focusList() } else { focusAfterHiding() }
+        if listVisible, !listIsMessage { focusList() } else { focusAfterHiding() }
     }
 
     // MARK: The file tree as a tab (#167)

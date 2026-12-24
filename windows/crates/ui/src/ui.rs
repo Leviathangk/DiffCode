@@ -109,6 +109,8 @@ pub struct UiState {
     tooltip: Option<(String, Rect)>,
     /// A commit's card (#55), and the row it is for.
     card: Option<(crate::widgets::CommitCard, Rect)>,
+    /// A click, a key or the wheel put the card away: it comes again once the mouse has been on something else.
+    card_away: bool,
     // Output for the shell.
     pub cursor: CursorIcon,
     pub ime_area: Option<Rect>,
@@ -150,6 +152,7 @@ impl Default for UiState {
             layer: layer::BASE,
             tooltip: None,
             card: None,
+            card_away: false,
             cursor: CursorIcon::Arrow,
             ime_area: None,
             ime_reset: false,
@@ -251,7 +254,9 @@ impl<'a> Ui<'a> {
         st.hovered = if st.mouse_inside { topmost(&st.hits_prev, st.mouse) } else { None };
         if st.hover_start.0 != st.hovered {
             st.hover_start = (st.hovered, Instant::now());
+            st.card_away = false;
         }
+        st.card_away |= matches!(event, Some(Event::MouseDown { .. } | Event::Wheel { .. } | Event::Key { .. }));
         st.cursor = CursorIcon::Arrow;
         st.ime_area = None;
         st.ime_reset = false;
@@ -507,7 +512,7 @@ impl<'a> Ui<'a> {
     /// it (None while what it says is read). True once it is asked for.
     pub fn commit_card(&mut self, response: &Response, card: impl FnOnce() -> Option<crate::widgets::CommitCard>) -> bool {
         const DELAY: Duration = Duration::from_millis(500);
-        if !response.hovered || self.st.buttons[0] {
+        if !response.hovered || self.st.buttons[0] || self.st.card_away {
             return false;
         }
         match self.hover_time(response.id) {

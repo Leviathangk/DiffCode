@@ -495,6 +495,8 @@ pub struct Settings {
     /// there to its toolbar.
     pub graph_visible: bool,
     pub graph_folded: bool,
+    /// The Log lists the commits below a docked graph too (#179), rather than only what is picked in the graph.
+    pub log_list_with_graph: bool,
     /// The file tree is a tab beside Changes and Log (#167), rather than under the projects in the sidebar.
     pub tree_in_list: bool,
     pub commit_box_height: f32,
@@ -747,6 +749,7 @@ impl Default for Settings {
             viewer_visible: true,
             graph_visible: false,
             graph_folded: false,
+            log_list_with_graph: false,
             tree_in_list: false,
             commit_box_height: 140.0,
             commit_box_width: 380.0,
@@ -968,6 +971,7 @@ impl Settings {
         s.viewer_visible = b("viewerVisible").unwrap_or(true);
         s.graph_visible = b("graphVisible").unwrap_or(false);
         s.graph_folded = b("graphFolded").unwrap_or(false);
+        s.log_list_with_graph = b("logListWithGraph").unwrap_or(false);
         s.tree_in_list = b("treeInList").unwrap_or(false);
         if let Some(v) = f("commitBoxHeight") {
             s.commit_box_height = clamp(v, COMMIT_BOX_RANGE);
@@ -1119,6 +1123,7 @@ impl Settings {
         put("viewerVisible", self.viewer_visible.to_string());
         put("graphVisible", self.graph_visible.to_string());
         put("graphFolded", self.graph_folded.to_string());
+        put("logListWithGraph", self.log_list_with_graph.to_string());
         put("treeInList", self.tree_in_list.to_string());
         put("commitBoxHeight", self.commit_box_height.to_string());
         put("commitBoxWidth", self.commit_box_width.to_string());

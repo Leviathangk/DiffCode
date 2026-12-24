@@ -313,6 +313,8 @@ pub struct Project {
 
     // Log.
     pub commits: Vec<Commit>,
+    /// The commits picked in the docked graph (#179), as it lists them: the Log shows them, and need not have them.
+    pub graph_picks: Vec<Commit>,
     /// Every selected commit (Ctrl+click), for comparing two. Includes `selected_commit_id`.
     pub selected_commit_ids: HashSet<String>,
     pub log_query: crate::text_field::TextField,
@@ -486,6 +488,7 @@ impl Project {
             tree_reveal: false,
             tree_flash: None,
             commits: Vec::new(),
+            graph_picks: Vec::new(),
             selected_commit_ids: HashSet::new(),
             log_query: Default::default(),
             log_all_branches: false,
@@ -1004,9 +1007,15 @@ impl Project {
         DiffRequest { root: self.url.clone(), path: path.to_string(), old_path: None, kind: None, source: Source::File, ignore_whitespace: false, index_version: None }
     }
 
+    /// Picks this commit alone, or none.
+    pub fn pick_commit(&mut self, hash: Option<String>) {
+        self.selected_commit_ids = hash.iter().cloned().collect();
+        self.selected_commit_id = hash;
+    }
+
     pub fn selected_commit(&self) -> Option<&Commit> {
         let id = self.selected_commit_id.as_ref()?;
-        self.commits.iter().find(|c| &c.hash == id)
+        self.commits.iter().chain(&self.graph_picks).find(|c| &c.hash == id)
     }
 
     /// The commits picked together in the Log (#72), newest first as it lists them; empty unless there are two or more.
@@ -1014,7 +1023,9 @@ impl Project {
         if self.selected_commit_ids.len() < 2 {
             return Vec::new();
         }
-        let picked: Vec<Commit> = self.commits.iter().filter(|c| self.selected_commit_ids.contains(&c.hash)).cloned().collect();
+        let picked = |list: &[Commit]| list.iter().filter(|c| self.selected_commit_ids.contains(&c.hash)).cloned().collect::<Vec<_>>();
+        let (listed, in_graph) = (picked(&self.commits), picked(&self.graph_picks));
+        let picked = if in_graph.len() > listed.len() { in_graph } else { listed };
         if picked.len() < 2 { Vec::new() } else { picked }
     }
 
@@ -1191,7 +1202,13 @@ impl Project {
                 }
                 if reset {
                     p.history_paths = paths;
+                    let listed = |p: &Project| p.selected_commit_id.as_ref().is_some_and(|id| p.commits.iter().any(|c| &c.hash == id));
+                    let was_listed = listed(p);
                     p.commits = page.clone();
+                    // Listed here until now, the commit picked is gone, also when it was picked in the graph (#179).
+                    if was_listed && !listed(p) {
+                        p.graph_picks.clear();
+                    }
                 } else {
                     for (k, v) in paths {
                         p.history_paths.entry(k).or_insert(v);
@@ -1205,8 +1222,7 @@ impl Project {
                     p.load_unpushed();
                 }
                 if reset && p.selected_commit().is_none() {
-                    p.selected_commit_id = p.commits.first().map(|c| c.hash.clone());
-                    p.selected_commit_ids = p.selected_commit_id.iter().cloned().collect();
+                    p.pick_commit(p.commits.first().map(|c| c.hash.clone()));
                     // A new commit is picked: its files come next (a completion given does that itself).
                     if completion.is_none() {
                         let id = p.id;

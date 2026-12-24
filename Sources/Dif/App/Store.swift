@@ -134,7 +134,8 @@ final class AppStore {
     var memoryMB: Double = 0
     var titlebarHeight: CGFloat = 38
     var listFocusToken = 0
-    var logFilesFocusToken = 0
+    /// Of a range of its own: a commit's files that are only now coming on screen take a request made for them.
+    var logFilesFocusToken = 5_000_000
     /// Counts in a range of its own: the tree and the list are on screen together and must not answer each other's requests.
     var treeFocusToken = 1_000_000
     /// The projects' list (#132), in a range of its own too.
@@ -190,7 +191,7 @@ final class AppStore {
             let inTree = self.currentProject.map { $0.browsedPath != nil || self.showsFilesTab($0) } == true
             if inTree, self.treeShows {
                 self.focusTree()
-            } else if self.currentProject?.tab == .log, self.listVisible {
+            } else if self.currentProject?.tab == .log, self.listVisible, self.settings.logDetails != .message {
                 self.logFilesFocusToken += 1
             } else {
                 self.focusList()
@@ -1620,8 +1621,9 @@ final class AppStore {
     func toggleTab(_ tab: ProjectTab) {
         guard let project = currentProject else { return }
         if listVisible, project.tab == tab, !showsFilesTab(project) {
-            // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it.
-            if keyboardRegion == .list, canHide(.list) {
+            // As in the IDE: the first press brings the keyboard to the tool window, the next one hides it. Over a commit's
+            // message alone, the docked graph has the keyboard (#179).
+            if keyboardRegion == .list || listIsMessage && keyboardRegion == .graph, canHide(.list) {
                 withAnimation(.snappy(duration: 0.2)) { listVisible = false }
                 focusAfterHiding()
             } else {
@@ -1661,8 +1663,20 @@ final class AppStore {
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         // The file tree is what the list shows (#167).
         if currentProject.map(showsFilesTab) == true { return focusTree() }
+        if listIsMessage { return gitGraph.focusGraph() }
+        // The docked graph lists the commits (#179): the Log has the files of the one picked.
+        if let project = currentProject, project.tab == .log, graphListsLog(project) {
+            logFilesFocusToken += 1
+            KeyCatcher.pending = (logFilesFocusToken, CACurrentMediaTime())
+            return
+        }
         listFocusToken += 1
         KeyCatcher.pending = (listFocusToken, CACurrentMediaTime())
+    }
+
+    /// From a commit's files up to the commits: the Log's, or the docked graph's that stand in for them (#179).
+    func focusCommits() {
+        if let project = currentProject, graphListsLog(project) { focusDockedGraph() } else { focusList() }
     }
 
     /// Puts the keyboard in the viewer, showing it first if it was hidden (#43).

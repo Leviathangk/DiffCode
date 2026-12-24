@@ -12,7 +12,7 @@ use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowC
 use crate::app::change_tree;
 use crate::app::git_graph::{BranchRow, BranchRowKind, SEARCH_LIMIT};
 use crate::app::listing::{Listing, ListingKey, ListingPart};
-use crate::app::project::ProjectId;
+use crate::app::project::{ProjectId, ProjectTab};
 use crate::app::{ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::git::LogAuthor;
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
@@ -157,7 +157,7 @@ fn parts(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Plat
     let popup = app.popup;
     let scale = t.scale.max(0.5);
     let panel = body.w / scale;
-    let details = details_width(app.settings.git_graph_details, app.settings.git_graph_details_width, panel);
+    let details = details_width(app.shows_graph_details(), app.settings.git_graph_details_width, panel);
     let rest = panel - details.map_or(0.0, |d| d + 1.0);
     let branches = branches_width(app.settings.git_graph_branches, app.settings.git_graph_branches_width, rest);
     let branches_rect = branches.map(|w| Rect::new(body.x, body.y, t.s(w), body.h));
@@ -441,8 +441,10 @@ fn search_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rec
     let t = ui.theme;
     let button = |x: f32| Rect::new(x, rect.y + t.s(8.0), t.s(26.0), t.s(24.0));
     let list = button(rect.x + t.s(6.0));
+    // The details' button, unless the list below shows them (#179).
+    let below = app.graph_details_are_below();
     let b = button(rect.right() - t.s(8.0) - t.s(26.0));
-    let who = button(b.x - t.s(2.0) - t.s(26.0));
+    let who = if below { b } else { button(b.x - t.s(2.0) - t.s(26.0)) };
     let field_x = list.right() + t.s(4.0);
     let field = Rect::new(field_x, rect.y + t.s(8.0), (who.x - t.s(4.0) - field_x).max(0.0), t.s(24.0));
     let branches = app.settings.git_graph_branches;
@@ -476,6 +478,9 @@ fn search_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rec
             let items = graph_author_menu(app);
             app.open_menu(at, items);
         });
+    }
+    if below {
+        return;
     }
     let shown = app.settings.git_graph_details;
     let tip = if shown { l("Hide commit details", "隐藏提交详情") } else { l("Show commit details", "显示提交详情") };
@@ -674,14 +679,18 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     ui.label(Rect::new(header.x + tw + t.s(6.0), header.y, t.s(40.0), header.h), &count.to_string(), t.font(10.5), t.text3);
     let (rows, row_ids) = (&listing.rows, &listing.ids);
     let mut clicks = RowClicks::default();
-    let view = ListView::new(list_id, area, t.s(24.0), row_ids, None);
+    // Docked, the file whose diff is on screen beside them (#179).
+    let project = app.git_graph.project.filter(|id| app.graph_docked() && app.tab_on_top(*id) == Some(ProjectTab::Log)).and_then(|id| app.project(id));
+    let on_screen = project.filter(|p| p.selected_commit_id.as_ref() == Some(&commit.hash)).and_then(|p| p.selected_commit_file_id.clone());
+    let view = ListView::new(list_id, area, t.s(24.0), row_ids, on_screen.as_deref());
     let result = components::list(ui, vs.list(list_id.with("memory")), view, |ui, i, r, _, _| {
         draw_change_row(ui, list_id, &rows[i], i, r, true, None, &mut clicks);
     });
     if let Some((i, rect)) = hovered_row(ui, vs, area, list_id.with("memory"), rows.len(), t.s(24.0)) {
         let id = list_id.with(("tip", i));
         let response = Response { id, rect, hovered: true, ..Default::default() };
-        ui.tooltip(&response, &l("Show the diff in the Log", "在「历史」中查看差异"));
+        let tip = if app.graph_docked() { l("Show the diff", "查看差异") } else { l("Show the diff in the Log", "在「历史」中查看差异") };
+        ui.tooltip(&response, &tip);
     }
     let picked = result.select.flatten().or(result.clicked.map(|i| row_ids[i].clone()));
     if let Some(file) = picked.and_then(|id| rows.iter().find(|r| r.id == id)).and_then(|r| r.file().cloned()) {
@@ -700,10 +709,17 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect, has_
             late_spinner(app, ui, area.center(), t.s(7.0));
         } else if g.is_filtering() && g.error.is_none() {
             let detail = if g.searched_part {
-                lf!(
-                    "Only the latest {SEARCH_LIMIT} commits were searched; search older ones in the Log.",
-                    "只搜索了最近 {SEARCH_LIMIT} 个提交，更早的请在「历史」里搜索。"
-                )
+                if app.graph_docked() {
+                    lf!(
+                        "Only the latest {SEARCH_LIMIT} commits were searched; list the commits in the Log to search older ones.",
+                        "只搜索了最近 {SEARCH_LIMIT} 个提交，更早的请在「历史」里列出提交后搜索。"
+                    )
+                } else {
+                    lf!(
+                        "Only the latest {SEARCH_LIMIT} commits were searched; search older ones in the Log.",
+                        "只搜索了最近 {SEARCH_LIMIT} 个提交，更早的请在「历史」里搜索。"
+                    )
+                }
             } else {
                 String::new()
             };
@@ -769,6 +785,9 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect, has_
     }
     if result.at_end && g.has_more && !g.is_loading {
         app.load_git_graph(false, 0);
+    }
+    if result.select.is_some() {
+        app.graph_commit_picked();
     }
     if let Some(i) = result.double_clicked {
         // On a label, the branch is checked out (or compared, #131); elsewhere the commit shows in the Log.
@@ -1185,6 +1204,8 @@ fn summary(app: &App) -> String {
             parts.push(lf!("in the latest {SEARCH_LIMIT} commits", "在最近 {SEARCH_LIMIT} 个提交中"));
         }
         parts.join(" · ")
+    } else if g.is_capped && app.graph_docked() {
+        lf!("{scope} · latest {n} commits · the Log can list older ones", "{scope} · 最近 {n} 个提交 · 更早的可在「历史」里列出")
     } else if g.is_capped {
         lf!("{scope} · latest {n} commits · older ones in the Log", "{scope} · 最近 {n} 个提交 · 更早的在「历史」里")
     } else {

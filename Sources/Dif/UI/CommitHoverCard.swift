@@ -15,6 +15,8 @@ final class CommitHoverCard {
     private var pending: Task<Void, Never>?
     /// The commit whose card shows, or will once the pointer has rested long enough.
     private(set) var current: String?
+    /// The commit whose card a click or a key put away: it stays away until the pointer has been elsewhere.
+    private var putAway: String?
     private var monitor: Any?
     private var resignObserver: NSObjectProtocol?
     /// Commits' whole messages, read on the first hover.
@@ -24,12 +26,15 @@ final class CommitHoverCard {
     /// `avatars` and `onGitHub` say how the author shows (#82).
     func hover(_ commit: Commit, in dir: URL?, inside: Bool, avatars: Settings.AuthorAvatars = .off, onGitHub: Bool = false) {
         guard inside else {
+            if putAway == commit.hash { putAway = nil }
             if current == commit.hash { hide() }
             return
         }
-        guard current != commit.hash else { return }
+        guard current != commit.hash, putAway != commit.hash else { return }
         hide()
+        putAway = nil
         current = commit.hash
+        watchForInput()
         pending = Task { [weak self] in
             try? await Task.sleep(for: Self.delay)
             guard !Task.isCancelled, let self, self.current == commit.hash else { return }
@@ -89,11 +94,14 @@ final class CommitHoverCard {
         origin.y = min(max(room.minY + 4, origin.y), room.maxY - size.height - 4)
         panel.setFrame(CGRect(origin: origin, size: size), display: true)
         panel.orderFront(nil)
+    }
 
-        // Gone at a click, a key, a scroll, or when the app is left.
+    /// The card goes at a click, a key, a scroll, or when the app is left. A click or a key does not wait for it to show
+    /// either: a commit just picked shows elsewhere, and the card would come up over that.
+    private func watchForInput() {
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
-                self?.hide()
+                self?.input(event.type)
                 return event
             }
         }
@@ -101,6 +109,16 @@ final class CommitHoverCard {
             resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.hide() }
             }
+        }
+    }
+
+    func input(_ type: NSEvent.EventType) {
+        if type != .scrollWheel {
+            let commit = current
+            hide()
+            putAway = commit
+        } else if panel?.isVisible == true {
+            hide()
         }
     }
 
