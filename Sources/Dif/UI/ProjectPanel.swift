@@ -1449,8 +1449,10 @@ struct RefChip: View {
     var body: some View {
         let tint = Self.tint(label.kind)
         HStack(spacing: 4) {
+            // Names of one kind start alike, "feature/checkout/…": the end is what tells them apart.
             Text(label.name)
                 .foregroundStyle(tint)
+                .truncationMode(.middle)
                 .layoutPriority(1)
             // A local branch with its copies on remotes at the same commit: "main │ origin".
             ForEach(label.remotes, id: \.self) { remote in
@@ -1509,7 +1511,8 @@ struct RefLabels: View {
         }
     }
 
-    private func chips(_ count: Int) -> some View {
+    /// The first `count` of them, and how many more there are.
+    func chips(_ count: Int) -> some View {
         HStack(spacing: spacing) {
             ForEach(labels.prefix(count), id: \.self) { label in RefChip(label: label) }
             if labels.count > count {
@@ -1523,13 +1526,52 @@ struct RefLabels: View {
     }
 }
 
-/// A commit's labels, then its subject. The labels never crowd the subject out: it keeps half the width, or all it
-/// needs when that is less, and the labels make do with the rest.
-struct LabelsAndSubject: Layout {
+/// A commit's labels and subject in the Git graph (#181), where a branch's name comes first: the subject keeps a few
+/// words beside one label, more beside several, and the labels take what they need of the rest.
+struct LabeledSubject: View {
+    var refs: [String]
+    var subject: String
     var spacing: CGFloat
 
+    var body: some View {
+        if refs.isEmpty {
+            text.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            let labels = RefLabels(refs: refs, spacing: spacing)
+            // The first with room enough; when none has, the last, its label shortened.
+            ViewThatFits(in: .horizontal) {
+                if labels.labels.count >= 3 { line(labels, 3, keeping: 200) }
+                if labels.labels.count >= 2 { line(labels, 2, keeping: 200) }
+                line(labels, 1, keeping: 72)
+            }
+        }
+    }
+
+    private var text: some View {
+        Text(CommitEmoji.display(subject))
+            .font(.ui(size: 12.5))
+            .foregroundStyle(Color.difText)
+            .lineLimit(1)
+    }
+
+    private func line(_ labels: RefLabels, _ count: Int, keeping: CGFloat) -> some View {
+        LabelsAndSubject(spacing: spacing, kept: UI.s(keeping)) {
+            labels.chips(count)
+            text
+        }
+    }
+}
+
+/// A commit's labels, then its subject. The labels never crowd the subject out: it keeps half the width, or `kept`, or
+/// all it needs when that is less, and the labels make do with the rest.
+struct LabelsAndSubject: Layout {
+    var spacing: CGFloat
+    var kept: CGFloat?
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        // Asked how wide it would like to be, no wider than it has to.
+        if let kept, let subject = sizes.last { sizes[sizes.count - 1].width = min(subject.width, kept) }
         let ideal = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(sizes.count - 1, 0))
         return CGSize(width: proposal.width ?? ideal, height: sizes.map(\.height).max() ?? 0)
     }
@@ -1538,7 +1580,7 @@ struct LabelsAndSubject: Layout {
         guard let subject = subviews.last else { return }
         var x = bounds.minX
         if subviews.count > 1 {
-            let kept = min(subject.sizeThatFits(.unspecified).width, bounds.width / 2)
+            let kept = min(subject.sizeThatFits(.unspecified).width, kept ?? bounds.width / 2)
             let room = ProposedViewSize(width: max(bounds.width - kept - spacing, 0), height: bounds.height)
             subviews[0].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: room)
             x += subviews[0].sizeThatFits(room).width + spacing

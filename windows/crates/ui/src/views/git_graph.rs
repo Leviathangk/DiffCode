@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::caption;
 use super::components::{self, ListView, ViewState};
 use super::layout_switches;
-use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowClicks};
+use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowClicks, SubjectRoom};
 use crate::app::change_tree;
 use crate::app::git_graph::{BranchRow, BranchRowKind, SEARCH_LIMIT};
 use crate::app::listing::{Listing, ListingKey, ListingPart};
@@ -18,7 +18,7 @@ use crate::core::git::LogAuthor;
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::util::{branch_exact_text, branch_relative_text, date_time_text, relative_text};
+use crate::core::util::{branch_exact_text, branch_relative_text, commit_date_text, date_time_text};
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
@@ -755,7 +755,7 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect, has_
     let (unpushed, on_github, avatars) = (&app.git_graph.unpushed, app.git_graph.on_github, app.settings.author_avatars);
     let result = components::list(ui, mem, view, |ui, i, r, _, _| {
         let commit = &rows[i].commit;
-        let date = dates.entry(commit.date).or_insert_with(|| relative_text(commit.date)).clone();
+        let date = dates.entry(commit.date).or_insert_with(|| commit_date_text(commit.date)).clone();
         let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
         chips.extend(graph_row(ui, &rows[i], lanes, r, &date, unpushed.contains(&commit.hash), avatar, columns));
     });
@@ -869,8 +869,9 @@ pub fn log_lanes(needed: usize, width: f32, lane: f32) -> usize {
     needed.min(fit.max(2)).max(1)
 }
 
-/// Draws a commit's row. `unpushed`: on no remote yet (#82); `avatar`: the author's picture, or None for the letter,
-/// when Settings shows one. Returns where its labels are.
+/// Draws a commit's row: its lines, and what it says right behind them (#181), so that where there are few the text is
+/// not far off, on whichever row more of them run. `unpushed`: on no remote yet (#82); `avatar`: the author's picture, or
+/// None for the letter, when Settings shows one. Returns where its labels are.
 #[allow(clippy::too_many_arguments)]
 fn graph_row(
     ui: &mut Ui,
@@ -884,7 +885,7 @@ fn graph_row(
 ) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let commit = &row.commit;
-    let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes), rect.h);
+    let lanes_rect = Rect::new(rect.x + t.s(8.0), rect.y, lanes_width(ui, lanes.min(row.width as usize)), rect.h);
     let mut right = rect.right() - t.s(14.0);
 
     // From the right: hash, date, author.
@@ -895,12 +896,13 @@ fn graph_row(
         right -= hw + t.s(8.0);
     }
     if columns.date {
-        let dw = t.s(70.0);
+        // A day never loses its end, in whichever font.
+        let dw = ui.text_width("0000-00-00", t.font(11.5)).ceil().max(t.s(70.0));
         ui.label_with(Rect::new(right - dw, rect.y, dw, rect.h), date, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
         right -= dw + t.s(8.0);
     }
     if columns.author {
-        let aw = t.s(if avatar.is_some() { 120.0 } else { 104.0 });
+        let aw = t.s(if avatar.is_some() { 84.0 } else { 68.0 });
         let mut ax = right - aw;
         if let Some(picture) = &avatar {
             let s = t.s(14.0);
@@ -917,7 +919,7 @@ fn graph_row(
 
     // From the left: the labels and the subject.
     let x = lanes_rect.right() + t.s(8.0);
-    let chips = labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0));
+    let chips = labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0), SubjectRoom::AfterNames);
 
     ui.clipped(lanes_rect, |ui| draw_lanes(ui, row, lanes_rect.x, rect, ui.theme.elevated));
     chips
@@ -1257,6 +1259,46 @@ mod tests {
         assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.5, false).w, 1410.0);
         // With the commit details (#77) it is wider by their usual width.
         assert_eq!(graph_rect(window, Point::new(30.0, 120.0), false, 38.0, 1.0, true).w, 1241.0);
+    }
+
+    /// What a row says starts behind its own lines, and a branch's name shows whole (#181). The fake text is half its
+    /// size wide, 5 to a character of a label and 6.25 to one of a subject, and a full stop twice that.
+    #[test]
+    fn a_row_starts_behind_its_own_lines_and_names_the_branch_whole() {
+        let theme = crate::theme::Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        // Where the labels are in a row `w` wide: x, width, and how many each stands for.
+        let chips = |refs: &[&str], subject: &str, width: u16, lanes: usize, w: f32| {
+            let commit = crate::core::git::Commit {
+                hash: "a1b2c3d4".into(),
+                parents: vec![],
+                author: "Test Author".into(),
+                email: "test@example.com".into(),
+                date: 0,
+                refs: refs.iter().map(|r| r.to_string()).collect(),
+                subject: subject.into(),
+                body: String::new(),
+            };
+            let row = GraphRow { commit, column: 0, color: 0, segments: vec![], width };
+            let (mut st, mut painter) = (crate::ui::UiState::default(), crate::markdown::export::NoPainter);
+            let mut ui = Ui::begin(&mut st, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, None, crate::geom::Size::new(w, 26.0));
+            let drawn = graph_row(&mut ui, &row, lanes, Rect::new(0.0, 0.0, w, 26.0), "2026-12-20", false, None, Columns::fitting(w));
+            drawn.into_iter().map(|(r, labels)| (r.x, r.w.round(), labels.len())).collect::<Vec<_>>()
+        };
+        let long = "Card payments behind a switch, with receipts sent by mail";
+        // One line of nine runs through it: the text is behind that one, not behind the ninth.
+        assert_eq!(chips(&["refs/heads/feature/checkout/payment"], long, 1, 9, 560.0), [(36.0, 130.0, 1)]);
+        assert_eq!(chips(&["refs/heads/feature/checkout/payment"], long, 3, 9, 560.0), [(64.0, 130.0, 1)]);
+        // More lines than the graph shows: behind the last of those.
+        assert_eq!(chips(&["refs/heads/main"], long, 20, 12, 900.0)[0].0, 190.0);
+
+        // The subject keeps a few words beside one label; further ones show where it keeps more.
+        let refs = ["refs/heads/feature/checkout/payment", "refs/heads/feature/checkout/refund", "tag: refs/tags/v1.2.0"];
+        assert_eq!(chips(&refs, long, 1, 1, 560.0), [(36.0, 130.0, 1), (174.0, 11.0, 2)]);
+        assert_eq!(chips(&refs, long, 1, 1, 860.0), [(36.0, 130.0, 1), (174.0, 125.0, 1), (307.0, 50.0, 1)]);
+        // A short subject needs no more than it is.
+        assert_eq!(chips(&refs[..2], "Fix", 1, 1, 620.0), [(36.0, 130.0, 1), (174.0, 125.0, 1)]);
+        // No room for the name whole: shortened, and the subject keeps its few words.
+        assert_eq!(chips(&refs[..1], long, 1, 1, 230.0), [(36.0, 100.0, 1)]);
     }
 
     #[test]

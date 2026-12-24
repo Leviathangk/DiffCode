@@ -1817,7 +1817,7 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: 
     }
     let right = rect.right() - t.s(14.0);
     let line1 = Rect::new(x0, rect.y + t.s(5.0), right - x0, t.s(18.0));
-    labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0));
+    labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0), SubjectRoom::Half);
     let line2 = Rect::new(x0, rect.y + t.s(23.0), right - x0, t.s(16.0));
     let hash = commit.short_hash();
     let hash_font = t.mono(10.5);
@@ -1842,11 +1842,20 @@ fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: 
     ui.label(Rect::new(x0, line2.y, (end - x0).max(0.0), line2.h), &text, t.font(11.0), t.text3);
 }
 
-/// A commit's branch and tag labels, then its subject, in `line`. The labels never crowd the subject out: it keeps
-/// half the line, or all it needs when that is less. Of the labels, up to three show, as many as fit whole in the
-/// rest, and "+N" counts the others; when not even the first fits whole, it is shortened. Returns where the labels
-/// are and what each stands for (the "+N", the labels it counts), for the Git Graph's menus and double-clicks (#36).
-pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rect, gap: f32) -> Vec<(Rect, Vec<RefLabel>)> {
+/// How much of its line a commit's subject keeps beside its labels, or all it needs when that is less.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SubjectRoom {
+    /// Half of it: the Log's list, which is narrow.
+    Half,
+    /// A few words beside one label, more beside several, so that a branch's name shows whole: the Git graph (#181).
+    AfterNames,
+}
+
+/// A commit's branch and tag labels, then its subject, in `line`. The labels never crowd the subject out, which keeps
+/// `room`. Of the labels, up to three show, as many as fit whole in the rest, and "+N" counts the others; when not even
+/// the first fits whole, it is shortened. Returns where the labels are and what each stands for (the "+N", the labels it
+/// counts), for the Git Graph's menus and double-clicks (#36).
+pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rect, gap: f32, room: SubjectRoom) -> Vec<(Rect, Vec<RefLabel>)> {
     let t = ui.theme;
     let font = t.font(12.5);
     let mut x = line.x;
@@ -1854,8 +1863,13 @@ pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rec
     let subject = subject.as_ref();
     let mut chips = Vec::new();
     if !refs.is_empty() {
-        let kept = ui.text_width(subject, font).ceil().min(line.w / 2.0);
-        x = ref_chips(ui, &RefLabel::labels(refs), x, line.center().y, line.right() - kept - gap, gap, &mut chips);
+        let whole = ui.text_width(subject, font).ceil();
+        let end = |most: f32| line.right() - whole.min(most) - gap;
+        let ends = match room {
+            SubjectRoom::Half => (end(line.w / 2.0), end(line.w / 2.0)),
+            SubjectRoom::AfterNames => (end(t.s(72.0)), end(t.s(200.0))),
+        };
+        x = ref_chips(ui, &RefLabel::labels(refs), x, line.center().y, ends, gap, &mut chips);
     }
     if line.right() - x > t.s(8.0) {
         ui.label(Rect::new(x, line.y, line.right() - x, line.h), subject, font, t.text);
@@ -1863,9 +1877,9 @@ pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rec
     chips
 }
 
-/// Draws the labels from `x`, ending by `end`, noting each in `chips`. Returns where the subject starts: past what was
-/// drawn and a `gap`, or `x` when nothing was.
-fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, end: f32, gap: f32, chips: &mut Vec<(Rect, Vec<RefLabel>)>) -> f32 {
+/// Draws the labels from `x`, noting each in `chips`: the first alone ends by the first of `ends`, several by the second.
+/// Returns where the subject starts: past what was drawn and a `gap`, or `x` when nothing was.
+fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, ends: (f32, f32), gap: f32, chips: &mut Vec<(Rect, Vec<RefLabel>)>) -> f32 {
     let t = ui.theme;
     let more_font = t.font_w(10.0, Weight::Semibold);
     // The "+N" after the first `shown`, with the gap before it.
@@ -1882,7 +1896,7 @@ fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, end: f32, gap: f
     let mut used = 0.0;
     for (i, w) in widths.iter().enumerate() {
         let next = if i == 0 { *w } else { used + gap + w };
-        if x + next + more_width(ui, i + 1) > end {
+        if x + next + more_width(ui, i + 1) > if i == 0 { ends.0 } else { ends.1 } {
             break;
         }
         used = next;
@@ -1890,6 +1904,7 @@ fn ref_chips(ui: &mut Ui, labels: &[RefLabel], x: f32, cy: f32, end: f32, gap: f
     }
     let h = t.s(16.0);
     let mut cx = x;
+    let end = if shown > 1 { ends.1 } else { ends.0 };
     if shown == 0 {
         // Not even the first fits whole: it is shortened, when there is room for a few letters.
         let room = end - x - more_width(ui, 1);
@@ -1952,7 +1967,8 @@ fn ref_chip(ui: &mut Ui, x: f32, cy: f32, label: &RefLabel, w: f32) {
     let name_w = ui.text_width(&label.name, font).ceil();
     let whole = w >= ref_chip_width(ui, label);
     if !whole || label.remotes.is_empty() {
-        ui.label_with(inner, &label.name, font, tint, Align::Left, Overflow::Ellipsis);
+        // Names of one kind start alike, "feature/checkout/…": the end is what tells them apart.
+        ui.label_with(inner, &label.name, font, tint, Align::Left, Overflow::EllipsisMiddle);
         return;
     }
     ui.label_with(Rect::new(inner.x, inner.y, name_w + 1.0, inner.h), &label.name, font, tint, Align::Left, Overflow::Clip);

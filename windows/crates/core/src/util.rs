@@ -201,6 +201,18 @@ pub fn relative_text(secs: i64) -> String {
     }
 }
 
+/// When a commit in the Git graph was made (#181): how long ago within a day, and the day itself for older ones, which
+/// one looks for by date.
+pub fn commit_date_text(secs: i64) -> String {
+    if secs <= 0 {
+        String::new()
+    } else if (now_secs() - secs).abs() < 86_400 {
+        relative_text(secs)
+    } else {
+        date_text(secs)
+    }
+}
+
 /// Branch list relative timestamp in English or Simplified Chinese ("last week" / "上周", "3 days ago" / "3天前").
 pub fn branch_relative_text(secs: i64) -> String {
     branch_relative_text_at(secs, now_secs(), crate::lang::is_chinese())
@@ -349,6 +361,18 @@ mod tests {
         assert_eq!(byte_size_string(512), "512 bytes");
         assert_eq!(byte_size_string(4_163_009), "4.2 MB");
         assert_eq!(byte_size_string(12_000), "12 KB");
+    }
+
+    #[test]
+    fn a_commit_of_the_last_day_says_how_long_ago_and_an_older_one_its_day() {
+        let now = now_secs();
+        assert_eq!(commit_date_text(now - 13 * 3600), relative_text(now - 13 * 3600));
+        assert_eq!(commit_date_text(now - 86_300), relative_text(now - 86_300));
+        assert_eq!(commit_date_text(now - 86_400), date_text(now - 86_400));
+        assert_eq!(commit_date_text(now - 40 * 86_400), date_text(now - 40 * 86_400));
+        // From a clock that runs ahead by days.
+        assert_eq!(commit_date_text(now + 3 * 86_400), date_text(now + 3 * 86_400));
+        assert_eq!(commit_date_text(0), "");
     }
 
     #[test]

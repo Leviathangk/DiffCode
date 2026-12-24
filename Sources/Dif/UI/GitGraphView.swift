@@ -800,24 +800,14 @@ private struct GraphRowView: View {
     let model: GitGraphModel
     var columns = GraphColumns()
 
-    private static let relative: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
     var body: some View {
         let commit = row.commit
         HStack(spacing: 8) {
-            Color.clear.frame(width: GraphLanes.width(lanes: lanes)) // the lanes are drawn by the overlay
+            // The lanes are drawn by the overlay. What the row says comes right behind its own (#181), so that where
+            // there are few the text is not far off, on whichever row more of them run.
+            Color.clear.frame(width: GraphLanes.width(lanes: min(lanes, row.width)))
             HStack(spacing: 6) {
-                LabelsAndSubject(spacing: 8) {
-                    if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
-                    Text(CommitEmoji.display(commit.subject))
-                        .font(.ui(size: 12.5))
-                        .foregroundStyle(Color.difText)
-                        .lineLimit(1)
-                }
+                LabeledSubject(refs: commit.refs, subject: commit.subject, spacing: 8)
                 if model.unpushed.contains(commit.hash) { UnpushedMark() }
             }
             .padding(.trailing, columns.author ? 16 : 0) // with the spacing, 24 points to the author
@@ -831,13 +821,13 @@ private struct GraphRowView: View {
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
                 }
-                .frame(width: UI.s(model.avatars == .off ? 104 : 120), alignment: .leading)
+                .frame(width: UI.s(model.avatars == .off ? 68 : 84), alignment: .leading)
             }
             if columns.date {
-                Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
+                Text(BranchDateFormat.commit(commit.date))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
-                    .lineLimit(1)
+                    .fixedSize() // a day never loses its end, in whichever font
                     .frame(width: UI.s(70), alignment: .trailing)
             }
             if columns.hash {

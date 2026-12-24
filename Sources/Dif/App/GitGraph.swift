@@ -1197,6 +1197,9 @@ extension AppStore {
 enum BranchDateFormat {
     private static let enRelative = makeRelative(locale: Locale(identifier: "en_US"))
     private static let zhRelative = makeRelative(locale: Locale(identifier: "zh_Hans"))
+    private static let enShort = makeRelative(locale: Locale(identifier: "en_US"), style: .numeric, units: .abbreviated)
+    private static let zhShort = makeRelative(locale: Locale(identifier: "zh_Hans"), style: .numeric, units: .abbreviated)
+    private static let day = makeDay(timeZone: .current)
     private static let enExact = makeExact(chinese: false, timeZone: .current)
     private static let zhExact = makeExact(chinese: true, timeZone: .current)
 
@@ -1208,6 +1211,16 @@ enum BranchDateFormat {
         return (chinese ? zhRelative : enRelative).localizedString(for: date, relativeTo: now)
     }
 
+    /// When a commit in the Git graph was made (#181): how long ago within a day, and the day itself for older ones,
+    /// which one looks for by date.
+    static func commit(_ date: Date, now: Date = Date(), chinese: Bool = Localization.isChinese, timeZone: TimeZone = .current) -> String {
+        guard date.timeIntervalSince1970 > 0 else { return "" }
+        let age = abs(now.timeIntervalSince(date))
+        if age < 60 { return chinese ? "刚刚" : "now" }
+        if age < 86_400 { return (chinese ? zhShort : enShort).localizedString(for: date, relativeTo: now) }
+        return (timeZone == .current ? day : makeDay(timeZone: timeZone)).string(from: date)
+    }
+
     static func exact(_ date: Date, chinese: Bool = Localization.isChinese, timeZone: TimeZone = .current) -> String {
         guard date.timeIntervalSince1970 > 0 else { return "" }
         if timeZone == .current {
@@ -1216,11 +1229,22 @@ enum BranchDateFormat {
         return makeExact(chinese: chinese, timeZone: timeZone).string(from: date)
     }
 
-    private static func makeRelative(locale: Locale) -> RelativeDateTimeFormatter {
+    private static func makeRelative(locale: Locale, style: RelativeDateTimeFormatter.DateTimeStyle = .named,
+                                     units: RelativeDateTimeFormatter.UnitsStyle = .full) -> RelativeDateTimeFormatter {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = locale
-        formatter.dateTimeStyle = .named
-        formatter.unitsStyle = .full
+        formatter.dateTimeStyle = style
+        formatter.unitsStyle = units
+        return formatter
+    }
+
+    /// "2026-12-20", whatever calendar and digits the system uses.
+    private static func makeDay(timeZone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }
 
