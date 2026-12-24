@@ -25,6 +25,7 @@ struct FileTreePanel: View {
         let indent = Self.indent(for: rows, width: store.treeWidth)
         let guide = filtering ? nil : activeGuide(in: rows)
         let onScreen = store.viewer.request.flatMap { $0.root == project.url ? TreeRow.fileID($0.path) : nil }
+        let only = project.onlyFolder
         VStack(spacing: 0) {
             HStack(spacing: 1) {
                 FilterField(text: $project.treeFilter, placeholder: L("Filter files", "筛选文件"), trailingPadding: 4)
@@ -54,16 +55,25 @@ struct FileTreePanel: View {
                 Spacer()
                 if project.isLoadingTree { ProgressView().controlSize(.small) }
                 Spacer()
-            } else if rows.isEmpty {
-                EmptyListState(symbol: filtering ? "line.3.horizontal.decrease.circle" : "folder",
-                               title: filtering ? L("No files match", "没有匹配的文件") : L("No files", "没有文件"), detail: "")
             } else {
-                if !filtering {
-                    TreePathBar(rows: rows, scroll: scroll, rootName: project.name) { row in
+                if !filtering, !rows.isEmpty || only != nil {
+                    // In the list, the strip under its tabs has the ✕.
+                    TreePathBar(rows: rows, scroll: scroll, rootName: project.name, only: only,
+                                onClear: store.settings.treeInList ? nil : { store.showWholeRepository(project) }) { row in
                         project.treeSelectedID = row.id
                         project.treeRevealToken += 1
                     }
                 }
+                if rows.isEmpty {
+                    if let only, !filtering {
+                        // Another branch may not have it.
+                        EmptyListState(symbol: "folder", title: L("This folder is not here now", "现在没有这个文件夹"),
+                                       detail: L("\(only) may be on another branch, or moved or deleted.", "\(only) 可能在别的分支上，或者已经移走、删除。"))
+                    } else {
+                        EmptyListState(symbol: filtering ? "line.3.horizontal.decrease.circle" : "folder",
+                                       title: filtering ? L("No files match", "没有匹配的文件") : L("No files", "没有文件"), detail: "")
+                    }
+                } else {
                 // Rows the user picks open in the viewer; rows selected from code (locating a file) only move the highlight.
                 KeyboardList(rows: rows,
                              selection: Binding(get: { project.treeSelectedID }, set: { id in
@@ -97,9 +107,11 @@ struct FileTreePanel: View {
                              }, perform: { row, urls in
                                  store.move(moves(urls, onto: row), in: project)
                              })) { row, _, _ in
-                    TreeRowView(row: row, indent: indent, filtering: filtering,
+                    // The filter's matches say the folder they are in, from the one the project is narrowed to.
+                    TreeRowView(row: row, indent: indent, directoriesFrom: filtering ? only.map { $0.utf8.count + 1 } ?? 0 : nil,
                                 guideLevel: guide.flatMap { row.depth > $0.level && row.path.hasPrefix($0.prefix) ? $0.level : nil },
                                 isFlashing: project.treeFlashID == row.id, isOnScreen: row.id == onScreen)
+                }
                 }
             }
         }
@@ -291,7 +303,9 @@ struct FileTreePanel: View {
             add(row.isExpanded ? L("Collapse", "折叠") : L("Expand", "展开")) { toggle(row) }
             add(L("Collapse All", "全部折叠")) { project.treeExpanded.removeAll() }
             let history = folderHasHistory(row)
-            if history || AppEnvironment.hasTerminal { menu.addItem(.separator()) }
+            let only = row.isIgnored ? nil : store.onlyFolderItem(row.path, in: project)
+            if only != nil || history || AppEnvironment.hasTerminal { menu.addItem(.separator()) }
+            if let only { menu.addItem(only) }
             if history {
                 add(L("Show History", "查看历史")) { store.showFolderHistory(path: row.path, in: project) }
             }
@@ -342,30 +356,41 @@ struct FileTreePanel: View {
     }
 }
 
-/// One line that names the folder the top of the list is inside, so a thinly indented tree never loses its place.
+/// One line that names the folder the top of the list is inside, so a thinly indented tree never loses its place: at the
+/// tree's own top the project, or the folder it is narrowed to (`only`), with a ✕ out of that.
 private struct TreePathBar: View {
     var rows: [TreeRow]
     var scroll: TreeScrollState
     var rootName: String
+    var only: String?
+    var onClear: (() -> Void)?
     var onSelect: (TreeRow) -> Void
 
     var body: some View {
         let enclosing = FileTree.enclosing(rows, at: min(scroll.topIndex, rows.count - 1)).last
+        let folder = enclosing?.path ?? only
         HStack(spacing: 5) {
-            Image(systemName: enclosing == nil ? "shippingbox" : "folder")
+            Image(systemName: folder == nil ? "shippingbox" : "folder")
                 .font(.ui(size: 9.5, weight: .medium))
-            Text(enclosing.map { $0.path.replacingOccurrences(of: "/", with: " › ") } ?? rootName)
+            Text(folder.map { $0.replacingOccurrences(of: "/", with: " › ") } ?? rootName)
                 .font(.ui(size: 10.5, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.head)
             Spacer(minLength: 0)
+            if only != nil, let onClear {
+                Button(action: onClear) {
+                    Image(systemName: "xmark").font(.ui(size: 8, weight: .bold)).padding(3).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L("Show Whole Repository", "显示整个仓库"))
+            }
         }
-        .foregroundStyle(Color.difText3)
+        .foregroundStyle(only == nil ? Color.difText3 : Color.difAccent)
         .padding(.horizontal, 12)
         .frame(height: UI.s(20))
         .contentShape(Rectangle())
         .onTapGesture { if let enclosing { onSelect(enclosing) } }
-        .help(enclosing?.path ?? rootName)
+        .help(only.map { (folder ?? $0) + "\n" + L("Only \($0)", "只看 \($0)") } ?? folder ?? rootName)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline.opacity(0.7)).frame(height: 1) }
     }
 }
@@ -373,7 +398,8 @@ private struct TreePathBar: View {
 private struct TreeRowView: View {
     var row: TreeRow
     var indent: CGFloat
-    var filtering: Bool
+    /// Filtered, a file says the folder it is in, from this place in its path on.
+    var directoriesFrom: Int?
     /// The depth of the guide line to draw in the accent colour, if this row is under the selection's parent.
     var guideLevel: Int?
     var isFlashing: Bool
@@ -411,10 +437,10 @@ private struct TreeRowView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
-                if filtering {
-                    let directory = (row.path as NSString).deletingLastPathComponent
+                if let from = directoriesFrom {
+                    let directory = String((row.path as NSString).deletingLastPathComponent.utf8.dropFirst(from)) ?? ""
                     if !directory.isEmpty {
-                        Text(FuzzyHighlight.text(directory, positions: row.positions, offset: 0, base: Color.difText3, size: 11))
+                        Text(FuzzyHighlight.text(directory, positions: row.positions, offset: from, base: Color.difText3, size: 11))
                             .font(.ui(size: 11))
                             .lineLimit(1)
                             // Keeps both ends: the module a file belongs to and the folder it sits in.

@@ -247,7 +247,7 @@ extension AppStore {
         endComparisonCommits(in: project)
         project.comparison = swapped
         project.compareCounts = project.compareCounts.map { CompareCounts(newer: $0.older, older: $0.newer) }
-        project.compareChanges = []
+        project.clearCompared()
         project.compareError = nil
         project.loadComparison()
     }
@@ -259,7 +259,7 @@ extension AppStore {
         endComparisonCommits(in: project)
         project.comparison = comparison
         project.compareCounts = nil
-        project.compareChanges = []
+        project.clearCompared()
         project.compareSelectedID = nil
         project.compareCollapsed = []
         project.compareError = nil
@@ -284,7 +284,7 @@ extension AppStore {
         endComparisonCommits(in: project)
         project.comparison = nil
         project.compareCounts = nil
-        project.compareChanges = []
+        project.clearCompared()
         project.compareSelectedID = nil
         project.compareError = nil
         project.loadComparison()
@@ -371,7 +371,7 @@ extension AppStore {
                 return
             }
         }
-        let ordered = ChangeTree.orderedFiles(changes: project.compareChanges, flat: settings.flatList,
+        let ordered = ChangeTree.orderedFiles(from: project.comparedFrom, changes: project.compareChanges, flat: settings.flatList,
                                               filter: project.filter, splitUnversioned: true)
         if let first = ordered.first {
             project.compareSelectedID = ChangeRow.fileID(first)

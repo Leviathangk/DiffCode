@@ -45,7 +45,7 @@ pub fn untrack(path: &str, is_directory: bool, adding_gitignore: bool, root: &Pa
     let after = match after {
         Ok(after) => after,
         Err(e) => {
-            let _ = set_index_entries(&before, root);
+            let _ = set_index_entries(&before, root, &[]);
             undo(&record);
             record.discard();
             return Err(e);

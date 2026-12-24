@@ -212,6 +212,9 @@ extension AppStore {
             // And its icon (#183).
             AppCommand(id: "project.icon", title: L("Change Project Icon…", "更换项目图标…"), symbol: "photo", group: .file,
                        isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.changeCurrentProjectIcon() },
+            // Out of the folder the project on screen is narrowed to.
+            AppCommand(id: "project.whole", title: L("Show Whole Repository", "显示整个仓库"), symbol: "folder", group: .file,
+                       isEnabled: { [weak self] in self?.currentProject != nil }) { [weak self] in self?.showWholeCurrentRepository() },
             // Edits are written on their own a moment after typing stops; this writes them now.
             AppCommand(id: "file.save", title: L("Save", "保存"), symbol: "square.and.arrow.down", group: .file,
                        key: "s", modifiers: .command) { viewer.saveNow() },

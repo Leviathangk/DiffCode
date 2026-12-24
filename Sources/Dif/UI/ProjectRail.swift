@@ -163,7 +163,7 @@ struct ProjectRail: View {
     /// The button of the less used: a click unfolds them over it or folds them away; a picture dropped on it is set
     /// aside.
     private func lessUsed(_ aside: [TopTab], unfolded: Bool, targeted: Bool) -> some View {
-        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.changedFiles.count }
+        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.listedFiles.count }
         var help = aside.isEmpty ? L("Less used projects", "不常用的项目")
             : unfolded ? L("Fold the less used projects away · \(aside.count)", "收起不常用的项目 · \(aside.count) 个")
             : L("Show the less used projects · \(aside.count)", "展开不常用的项目 · \(aside.count) 个")
@@ -229,7 +229,7 @@ private struct ProjectRailItem: View {
     @State private var hovering = false
 
     var body: some View {
-        let changes = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
+        let changes = tab.projects.reduce(0) { $0 + $1.listedFiles.count }
         let waiting = tab.projects.contains { store.terminals.needsAttention($0) }
         Button { store.pickTab(tab.key) } label: {
             picture

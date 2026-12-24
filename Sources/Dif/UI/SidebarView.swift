@@ -704,7 +704,7 @@ private struct GroupRow: View {
     var body: some View {
         let collapsed = store.isProjectCollapsed(folder)
         let inside = store.projects(inGroup: members)
-        let changes = inside.reduce(0) { $0 + $1.changedFiles.count }
+        let changes = inside.reduce(0) { $0 + $1.listedFiles.count }
         let repositories = inside.filter { $0.worktreeOf == nil }.count
         let isSelected = store.groupInView == folder
         HStack(spacing: 9) {
@@ -859,6 +859,18 @@ struct ProjectRemoteItems: View {
     }
 }
 
+/// A project's menu item out of the folder it is narrowed to.
+struct WholeRepositoryItem: View {
+    @Environment(AppStore.self) private var store
+    let project: Project
+
+    var body: some View {
+        if project.onlyFolder != nil {
+            Button(L("Show Whole Repository", "显示整个仓库")) { store.showWholeRepository(project) }
+        }
+    }
+}
+
 /// A project's menu items for its icon in DiffCode (#183).
 struct ProjectIconItems: View {
     @Environment(AppStore.self) private var store
@@ -943,7 +955,8 @@ private struct ProjectRow: View {
 
     var body: some View {
         let collapsed = store.isProjectCollapsed(project.key)
-        let changes = project.changedFiles.count + store.hiddenChanges(under: project)
+        let hidden = store.hiddenChanges(under: project)
+        let changes = project.listedFiles.count + hidden
         HStack(spacing: 9) {
             if nested {
                 Group {
@@ -978,10 +991,23 @@ private struct ProjectRow: View {
                     .onAppear { project.lookForIcon() }
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(ProjectSearchHighlight.text(title, query: query))
-                    .font(.ui(size: 13, weight: .medium))
-                    .foregroundStyle(Color.difText)
-                    .lineLimit(1)
+                if let folder = project.onlyFolder {
+                    // The folder that is all it shows, where there is room for some of it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            name.fixedSize()
+                            Text(folder)
+                                .font(.ui(size: 11))
+                                .foregroundStyle(Color.difText3)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(minWidth: UI.s(28), idealWidth: UI.s(28), maxWidth: .infinity, alignment: .leading)
+                        }
+                        name
+                    }
+                } else {
+                    name
+                }
                 BranchLabel(project: project)
             }
             Spacer(minLength: 4)
@@ -1026,10 +1052,7 @@ private struct ProjectRow: View {
             if focusesList { store.focusProjects() }
         }
         .onHover { hovering = $0 }
-        .help(collapsed && changes > project.changedFiles.count
-              ? project.url.displayPath + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
-                                                    "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
-              : (project.worktreeOf != nil ? L("Worktree", "Worktree") + " · " + project.url.displayPath : project.url.displayPath))
+        .help(tip(hidden: hidden))
         .contextMenu {
             if picked.contains(project.key), !store.removableProjects(picked).isEmpty {
                 PickedMenuItems(picked: picked, offers: offers)
@@ -1037,6 +1060,21 @@ private struct ProjectRow: View {
                 menu(collapsed: collapsed)
             }
         }
+    }
+
+    private var name: some View {
+        Text(ProjectSearchHighlight.text(title, query: query))
+            .font(.ui(size: 13, weight: .medium))
+            .foregroundStyle(Color.difText)
+            .lineLimit(1)
+    }
+
+    /// Where it is, the folder that is all it shows, and the changes folded away under it.
+    private func tip(hidden: Int) -> String {
+        var lines = [project.worktreeOf != nil ? L("Worktree", "Worktree") + " · " + project.url.displayPath : project.url.displayPath]
+        if let folder = project.onlyFolder { lines.append(L("Only \(folder)", "只看 \(folder)")) }
+        if hidden > 0 { lines.append(L("\(hidden) changes folded away under it", "折叠起来的项目里有 \(hidden) 处改动")) }
+        return lines.joined(separator: "\n")
     }
 
     /// A project's right-click.
@@ -1052,6 +1090,7 @@ private struct ProjectRow: View {
             NSPasteboard.general.setString(project.url.displayPath, forType: .string)
         }
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+        WholeRepositoryItem(project: project)
         // Its name in DiffCode only (#127): the folder keeps its own.
         Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
         ProjectIconItems(project: project)

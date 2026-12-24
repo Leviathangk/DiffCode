@@ -1150,7 +1150,9 @@ fn empty_state(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, area: Rect) {
     .into_iter()
     .filter(|(_, k)| !k.is_empty())
     .collect();
-    let clean = id.and_then(|id| app.project(id)).is_some_and(|p| p.has_loaded && p.changes().is_empty() && p.tab == ProjectTab::Changes);
+    let project = id.and_then(|id| app.project(id)).filter(|p| p.has_loaded && p.listed().is_empty() && p.tab == ProjectTab::Changes);
+    let clean = project.is_some();
+    let elsewhere = project.is_some_and(|p| p.left_out() > 0);
     let font = t.font(13.0);
     let row_h = t.s(28.0);
     let label_w = hints.iter().map(|(a, _)| ui.text_width(a, font).ceil()).fold(0.0, f32::max);
@@ -1164,7 +1166,8 @@ fn empty_state(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, area: Rect) {
         let s = t.s(34.0);
         ui.icon(Icon::CheckmarkCircle, Rect::new(area.center().x - s / 2.0, y, s, s), t.added.alpha(0.85));
         y += s + t.s(8.0);
-        ui.label_with(Rect::new(area.x, y, area.w, t.s(22.0)), &l("Working tree clean", "工作区很干净"), t.font_w(15.0, Weight::Medium), t.text2, Align::Center, Overflow::Ellipsis);
+        let title = if elsewhere { l("No changes in this folder", "这个文件夹里没有改动") } else { l("Working tree clean", "工作区很干净") };
+        ui.label_with(Rect::new(area.x, y, area.w, t.s(22.0)), &title, t.font_w(15.0, Weight::Medium), t.text2, Align::Center, Overflow::Ellipsis);
         y += t.s(22.0) + t.s(22.0);
     }
     let x = area.center().x - grid_w / 2.0;

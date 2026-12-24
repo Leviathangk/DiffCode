@@ -1027,9 +1027,9 @@ extension AppStore {
     // MARK: Docked, in place of the Log's commits (#179)
 
     /// The docked graph has the commits the Log of `project` would list: not those of a file, of a comparison or of a
-    /// push.
+    /// push, nor of the folder the project is narrowed to, as the graph is the whole repository's.
     func graphHasLog(_ project: Project) -> Bool {
-        project.id == selectedProjectID && graphIsOpen && project.history == nil && project.logRange == nil
+        project.id == selectedProjectID && graphIsOpen && project.history == nil && project.logRange == nil && project.onlyFolder == nil
     }
 
     /// The Log leaves the commits to the docked graph, and shows only what is picked in it: its message and files.
@@ -1155,12 +1155,16 @@ extension AppStore {
         // the commits comes on screen.
         if gitGraph.projectID == project.id, graphIsOpen, file != nil || !settings.logListWithGraph {
             if gitGraph.selectedCommitID != hash { markInDockedGraph(hash) }
-            if let file { project.selectedCommitFileID = ChangeRow.fileID(file) }
+            if let file {
+                project.askForCommitFile(hash, file.path)
+                project.selectedCommitFileID = ChangeRow.fileID(file)
+            }
             graphCommitPicked()
             if file == nil { focusList() }
             return
         }
-        let index = gitGraph.rows.firstIndex { $0.id == hash } ?? 0
+        let row = gitGraph.rows.firstIndex { $0.id == hash }
+        let index = row ?? 0
         project.logRange = nil
         switch gitGraph.scope {
         case .all:
@@ -1180,12 +1184,17 @@ extension AppStore {
         project.browsedPath = nil
         project.tab = .log
         project.pickCommit(hash)
+        // The history of the folder the project is narrowed to may not have it: it shows all the same.
+        project.graphPicks = project.onlyFolder == nil ? [] : row.map { [gitGraph.rows[$0].commit] } ?? []
         // Enough of the history in one go that the commit is in the list, however far down the graph it was.
         project.loadLog(reset: true, atLeast: index + 50) { [weak self, weak project] in
             guard let self, let project else { return }
             if project.commits.contains(where: { $0.hash == hash }) { project.pickCommit(hash) }
             // Kept by the files' loading when the commit has it.
-            if let file { project.selectedCommitFileID = ChangeRow.fileID(file) }
+            if let file {
+                if let picked = project.selectedCommitID { project.askForCommitFile(picked, file.path) }
+                project.selectedCommitFileID = ChangeRow.fileID(file)
+            }
             self.commitSelectionChanged(project)
         }
         focusList()

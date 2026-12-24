@@ -101,11 +101,17 @@ extension WorkingTree {
         let scratch = try await Scratch.make(for: root)
         defer { scratch.discard() }
         let staged = try await stage(whole: whole, partial: partial, in: root, scratch: scratch)
-        let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
-        _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []),
-                              in: root, environment: staged.environment)
+        return try await commit(staged, message: text, fileCount: whole.count + partial.count, amended: amended, in: root, scratch: scratch)
+    }
 
-        // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
+    /// Commits an index put together here. The real one follows the commit for the paths put in (as `commit --only`
+    /// leaves it); anything else staged stays.
+    /// - Parameter amended: the commit this one replaces.
+    static func commit(_ staged: StagedIndex, message: String, fileCount: Int, amended: String?, in root: URL,
+                       scratch: Scratch) async throws -> CommitResult {
+        let messageFile = try await scratch.write(Data((message + "\n").utf8), named: "message")
+        _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amended == nil ? [] : ["--amend"]),
+                              in: root, environment: staged.environment)
         try? await git(["reset", "--quiet"], paths: staged.paths, in: root)
         let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
         var isRoot = staged.unborn
@@ -114,7 +120,7 @@ extension WorkingTree {
             let line = try await Git.runString(["rev-list", "--parents", "-n", "1", hash], in: root)
             isRoot = line.split(separator: " ").count <= 1
         }
-        return CommitResult(hash: hash, isRoot: isRoot, fileCount: whole.count + partial.count, message: text, amended: amended)
+        return CommitResult(hash: hash, isRoot: isRoot, fileCount: fileCount, message: message, amended: amended)
     }
 
     /// What a commit of `whole` and `partial` would bring, as `git diff --stat --patch` prints it: exactly what Commit
@@ -122,7 +128,12 @@ extension WorkingTree {
     static func pendingDiff(whole: [FileChange], partial: [PartialFile], amend: Bool, in root: URL) async throws -> String {
         let scratch = try await Scratch.make(for: root)
         defer { scratch.discard() }
-        let staged = try await stage(whole: whole, partial: partial, in: root, scratch: scratch)
+        return try await diff(try await stage(whole: whole, partial: partial, in: root, scratch: scratch), amend: amend, in: root)
+    }
+
+    /// What committing an index put together here would bring, as `git diff --stat --patch` prints it; with `amend`, the
+    /// whole amended commit.
+    static func diff(_ staged: StagedIndex, amend: Bool, in root: URL) async throws -> String {
         var base = "HEAD"
         if staged.unborn {
             base = Git.emptyTree
@@ -144,6 +155,41 @@ extension WorkingTree {
         var unborn: Bool
         /// Every path put in, the old path of a rename too.
         var paths: [String]
+    }
+
+    /// An index under `scratch` that has what HEAD has, for `paths` to be put in.
+    private static func indexOfHead(for paths: [String], in root: URL, scratch: Scratch) async throws -> StagedIndex {
+        let environment = ["GIT_INDEX_FILE": scratch.url.appendingPathComponent("index").path]
+        let unborn = (try? await Git.run(["rev-parse", "--verify", "--quiet", "HEAD"], in: root)) == nil
+        if unborn {
+            _ = try await Git.run(["read-tree", "--empty"], in: root, environment: environment)
+        } else {
+            // Started from a copy of the real index, whose file stamps carry over to the files HEAD has as they are:
+            // the commit (and its hooks) then need not read every file of the working tree again.
+            var started = false
+            if let real = try? await Git.runString(["rev-parse", "--git-path", "index"], in: root) {
+                let name = real.trimmingCharacters(in: .newlines)
+                let absolute = root.isSSH ? SSH.isAbsolutePath(name) : name.hasPrefix("/")
+                let url = absolute ? root.sibling(atPath: name) : root.appendingPathComponent(name)
+                if await scratch.copy(url, named: "index") != nil,
+                   (try? await Git.run(["read-tree", "-m", "HEAD"], in: root, environment: environment)) != nil {
+                    started = true
+                }
+            }
+            if !started {
+                await scratch.remove(named: "index")
+                _ = try await Git.run(["read-tree", "HEAD"], in: root, environment: environment)
+            }
+        }
+        return StagedIndex(environment: environment, unborn: unborn, paths: paths)
+    }
+
+    /// Puts together, in an index started from HEAD, what the real index has staged for `changes` and nothing else that
+    /// is staged there: a project narrowed to a folder commits only that folder's. The files on disk do not count.
+    static func stagedAlone(_ changes: [FileChange], in root: URL, scratch: Scratch) async throws -> StagedIndex {
+        let staged = try await indexOfHead(for: indexPaths(changes), in: root, scratch: scratch)
+        try await setIndexEntries(try await indexEntries(staged.paths, in: root), in: root, environment: staged.environment)
+        return staged
     }
 
     /// Puts together, in an index under `directory` started from HEAD, `whole` as they are on disk and `partial`
@@ -170,37 +216,14 @@ extension WorkingTree {
             if change.kind == .renamed, let old = change.oldPath { paths.append(old) }
         }
         let partialPaths = contents.map(\.path)
-
-        let index = scratch.url.appendingPathComponent("index")
-        let environment = ["GIT_INDEX_FILE": index.path]
-
-        let unborn = (try? await Git.run(["rev-parse", "--verify", "--quiet", "HEAD"], in: root)) == nil
-        if unborn {
-            _ = try await Git.run(["read-tree", "--empty"], in: root, environment: environment)
-        } else {
-            // Started from a copy of the real index, whose file stamps carry over to the files HEAD has as they are:
-            // the commit (and its hooks) then need not read every file of the working tree again.
-            var started = false
-            if let real = try? await Git.runString(["rev-parse", "--git-path", "index"], in: root) {
-                let name = real.trimmingCharacters(in: .newlines)
-                let absolute = root.isSSH ? SSH.isAbsolutePath(name) : name.hasPrefix("/")
-                let url = absolute ? root.sibling(atPath: name) : root.appendingPathComponent(name)
-                if await scratch.copy(url, named: "index") != nil,
-                   (try? await Git.run(["read-tree", "-m", "HEAD"], in: root, environment: environment)) != nil {
-                    started = true
-                }
-            }
-            if !started {
-                await scratch.remove(named: "index")
-                _ = try await Git.run(["read-tree", "HEAD"], in: root, environment: environment)
-            }
-        }
+        let staged = try await indexOfHead(for: paths, in: root, scratch: scratch)
+        let environment = staged.environment
 
         // The modes HEAD has, for a partial file the working tree no longer has (deleted, in part).
         let headModes = try await stagedModes(partialPaths, in: root, environment: environment)
         // Removals the real index has staged on purpose (files git stopped tracking, left on disk) go in as removals:
         // `add` would take the files back from the disk.
-        let removed = unborn ? [] : await stagedRemovals(in: root)
+        let removed = staged.unborn ? [] : await stagedRemovals(in: root)
         // `-f`: a ticked file git tracks in an ignored folder is added all the same, but `add` fails without it.
         try await git(["add", "-A", "-f"], paths: paths.filter { !removed.contains($0) }, in: root, environment: environment)
         try await git(["update-index", "--force-remove"], paths: paths.filter(removed.contains), in: root, environment: environment)
@@ -218,7 +241,7 @@ extension WorkingTree {
             _ = try await Git.run(["update-index", "--add", "--cacheinfo", "\(mode),\(hash),\(item.path)"],
                                   in: root, environment: environment)
         }
-        return StagedIndex(environment: environment, unborn: unborn, paths: paths)
+        return staged
     }
 
     /// `path → mode` of the entries the index has for `paths`.

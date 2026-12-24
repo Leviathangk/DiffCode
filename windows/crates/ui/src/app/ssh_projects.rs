@@ -38,7 +38,7 @@ impl App {
         // shell's.
         let folder = typed.shell_word();
         let depth = self.settings.scan_depth as usize;
-        let script = format!("[ -d {folder} ] || exit 3; cd -- {folder} 2>/dev/null || exit 4; git rev-parse --show-toplevel");
+        let script = format!("[ -d {folder} ] || exit 3; cd -- {folder} 2>/dev/null || exit 4; git rev-parse --show-toplevel --show-prefix");
         let target = typed.target.clone();
         let folder_there = Self::folder_there(&typed);
         self.jobs.spawn(
@@ -63,7 +63,11 @@ impl App {
             Ok(reply) => reply,
             Err(error) => return self.show_ssh_problem(error.message(), String::new(), Some(&typed.target)),
         };
-        let top = reply.output_text().trim().to_string();
+        // The repository, and on a line of its own where in it the folder is: nothing for its own.
+        let found = reply.output_text();
+        let mut lines = found.lines();
+        let top = lines.next().unwrap_or_default().trim().to_string();
+        let inside_it = lines.next().unwrap_or_default().trim_end_matches('/').to_string();
         if reply.status != 0 || !ssh::is_absolute_there(&top) {
             let (label, host, said) = (typed.label(), typed.target.label(), reply.error_text());
             // The folder is there and can be opened, but is no repository itself: the repositories inside it.
@@ -92,6 +96,7 @@ impl App {
             self.select(existing);
             self.persist_projects();
             self.show_toast(l("Already in the list", "已经在列表里了"));
+            self.narrow_to_chosen(vec![(root.clone(), inside_it)]);
             // One added before may hold repositories that are not listed yet (#125).
             self.list_again(&root);
             self.look_inside(vec![existing]);
@@ -105,6 +110,7 @@ impl App {
         self.persist_projects();
         let shown = ssh::display(&root);
         self.show_toast(lf!("Added {shown}", "已添加 {shown}"));
+        self.narrow_to_chosen(vec![(root, inside_it)]);
         // The repositories inside it (#125), as for one on this computer: they come a moment later, since the network
         // may be slow and the repository asked for is here already.
         self.look_inside(vec![id]);

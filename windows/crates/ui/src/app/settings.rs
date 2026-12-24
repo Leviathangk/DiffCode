@@ -523,6 +523,8 @@ pub struct Settings {
     /// The names the user gave projects in DiffCode (#127), by the project's folder (`project_tree::key`); the folders
     /// keep their own.
     pub project_names: BTreeMap<String, String>,
+    /// The folder of its repository a project is narrowed to ("src/pay"), by the project's folder (`project_tree::key`).
+    pub project_folders: BTreeMap<String, String>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
     /// The Git graph shows its branch list, on its left (#165).
@@ -767,6 +769,7 @@ impl Default for Settings {
             project_scripts: BTreeMap::new(),
             global_scripts: Vec::new(),
             project_names: BTreeMap::new(),
+            project_folders: BTreeMap::new(),
             git_graph_maximized: false,
             git_graph_branches: true,
             git_graph_branches_width: None,
@@ -915,6 +918,11 @@ impl Settings {
                 _ if k.starts_with("projectName.") => {
                     if let Some(project) = decode_favorite_key(&k[12..]).filter(|_| !v.is_empty()) {
                         s.project_names.insert(project, v.to_string());
+                    }
+                }
+                _ if k.starts_with("projectFolder.") => {
+                    if let (Some(project), Some(folder)) = (decode_favorite_key(&k[14..]), decode_favorite_key(v).filter(|f| !f.is_empty())) {
+                        s.project_folders.insert(project, folder);
                     }
                 }
                 _ if k.starts_with("groupName.") => {
@@ -1179,6 +1187,9 @@ impl Settings {
         for (project, name) in &self.project_names {
             put(&format!("projectName.{}", encode_favorite_key(project)), name.clone());
         }
+        for (project, folder) in &self.project_folders {
+            put(&format!("projectFolder.{}", encode_favorite_key(project)), encode_favorite_key(folder));
+        }
         for (group, name) in &self.group_names {
             put(&format!("groupName.{}", encode_favorite_key(group)), name.clone());
         }
@@ -1323,7 +1334,8 @@ impl Settings {
             keys
         };
         if self.single_repository {
-            changed.retain(|k| !MAIN_WINDOW_KEYS.contains(&k.as_str()) && !k.starts_with("groupName.") && !k.starts_with("projectGroup."));
+            let main = |k: &str| MAIN_WINDOW_KEYS.contains(&k) || ["groupName.", "projectGroup.", "projectFolder."].iter().any(|p| k.starts_with(p));
+            changed.retain(|k| !main(k));
         }
         *self.written.0.borrow_mut() = now.clone();
         if changed.is_empty() {

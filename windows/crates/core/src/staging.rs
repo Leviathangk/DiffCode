@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use crate::commit::{amend_target, is_root_commit, partial_content, relocate, trimmed_message, ChangeLine, CommitResult, Sides};
+use crate::commit::{amend_target, is_root_commit, partial_content, relocate, staged_alone, trimmed_message, ChangeLine, CommitResult, Sides};
 use crate::host::{self, Scratch};
 use crate::diff::{self, join_repo_path, Hunk};
 use crate::git::{self, ChangeKind, FileChange, EMPTY_TREE, INDEX_REV};
@@ -44,19 +44,26 @@ pub fn index_entries(paths: &[String], root: &Path) -> Result<BTreeMap<String, O
     Ok(result)
 }
 
-/// Gives the index the entries of `entries` back: an entry for each path that had one, none for the others.
-pub fn set_index_entries(entries: &BTreeMap<String, Option<String>>, root: &Path) -> Result<()> {
-    let present: Vec<(&String, &String)> = entries.iter().filter_map(|(p, e)| e.as_ref().map(|e| (p, e))).collect();
-    for chunk in present.chunks(200) {
-        let mut args: Vec<String> = vec!["update-index".into(), "--add".into()];
-        for (path, entry) in chunk {
-            args.push("--cacheinfo".into());
-            args.push(format!("{entry},{path}"));
-        }
-        git::run(root, args)?;
-    }
+/// Gives the index the entries of `entries`: an entry for each path that has one, none for the others. `env` is added
+/// to git's own (`GIT_INDEX_FILE`, for another index than the repository's).
+pub fn set_index_entries(entries: &BTreeMap<String, Option<String>>, root: &Path, env: &[(&str, &str)]) -> Result<()> {
+    // What goes first: a folder may stand where a file was.
     let absent: Vec<String> = entries.iter().filter(|(_, e)| e.is_none()).map(|(p, _)| p.clone()).collect();
-    git_paths(&["update-index", "--force-remove"], &absent, root, &[])
+    git_paths(&["update-index", "--force-remove"], &absent, root, env)?;
+    // "<mode> <hash> 0\t<path>" each, on standard input: a command line has no room for many.
+    let mut lines: Vec<u8> = Vec::new();
+    for (path, entry) in entries.iter().filter_map(|(p, e)| Some((p, e.as_ref()?))) {
+        lines.extend(format!("{} 0\t{path}\0", entry.replacen(',', " ", 1)).into_bytes());
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut command = git::cmd(root, ["update-index", "-z", "--index-info"]).stdin(lines);
+    for (key, value) in env {
+        command = command.env(key, *value);
+    }
+    command.run()?;
+    Ok(())
 }
 
 /// Every path a change touches in the index: a rename's old name too.
@@ -309,23 +316,32 @@ pub fn restore_index(snapshot: &IndexSnapshot, root: &Path) -> (Vec<String>, usi
         .map(|(p, e)| (p.clone(), e.clone()))
         .collect();
     let skipped = snapshot.before.len() - untouched.len();
-    if set_index_entries(&untouched, root).is_err() {
+    if set_index_entries(&untouched, root, &[]).is_err() {
         return (Vec::new(), snapshot.before.len());
     }
     (untouched.into_keys().collect(), skipped)
 }
 
-/// Commits what the index has, as `git commit` does. Hooks run.
+/// Commits what the index has, as `git commit` does; with `only`, what it has staged for these changes and nothing else,
+/// and the rest stays staged. Hooks run.
 /// `amend` replaces the last commit with one that has what is staged too, and this message; with nothing staged, only
 /// the message changes.
-pub fn commit_index(message: &str, amend: bool, root: &Path) -> Result<CommitResult> {
+pub fn commit_index(message: &str, only: Option<&[FileChange]>, amend: bool, root: &Path) -> Result<CommitResult> {
     let text = trimmed_message(message)?;
-    let staged = git::run(root, ["diff", "--cached", "--name-only", "-z", "--no-renames"])?;
-    let count = staged.split(|&b| b == 0).filter(|r| !r.is_empty()).count();
+    let count = match only {
+        Some(only) => only.len(),
+        None => {
+            let staged = git::run(root, ["diff", "--cached", "--name-only", "-z", "--no-renames"])?;
+            staged.split(|&b| b == 0).filter(|r| !r.is_empty()).count()
+        }
+    };
     if count == 0 && !amend {
         return Err(Failure::new(l("Stage the files to commit first.", "先暂存要提交的文件。")));
     }
     let amended = if amend { Some(amend_target(root)?) } else { None };
+    if let Some(only) = only {
+        return staged_alone(only, root)?.commit(text, count, amended, root);
+    }
     let scratch = Scratch::make(root)?;
     let message_file = scratch.write("message", format!("{text}\n").as_bytes())?;
     let mut args: Vec<String> = vec!["commit".into(), "--quiet".into(), format!("--file={message_file}")];
@@ -339,7 +355,11 @@ pub fn commit_index(message: &str, amend: bool, root: &Path) -> Result<CommitRes
 }
 
 /// What committing the index would bring, as `git diff --stat --patch` prints it; with `amend`, the whole amended commit.
-pub fn staged_diff(amend: bool, root: &Path) -> Result<String> {
+/// `only` as `commit_index` takes it.
+pub fn staged_diff(only: Option<&[FileChange]>, amend: bool, root: &Path) -> Result<String> {
+    if let Some(only) = only {
+        return staged_alone(only, root)?.diff(amend, root);
+    }
     let mut args: Vec<String> =
         ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M"].iter().map(|s| s.to_string()).collect();
     if amend {
@@ -534,20 +554,74 @@ mod tests {
         write(root, "a.txt", "a\n");
         sh(root, &["add", "a.txt"]);
         write(root, "b.txt", "b\n");
-        let first = staged_diff(false, root).unwrap();
+        let first = staged_diff(None, false, root).unwrap();
         assert!(first.contains("+a") && !first.contains("+b"));
-        let made = commit_index("Add a", false, root).unwrap();
+        let made = commit_index("Add a", None, false, root).unwrap();
         assert!(made.is_root);
         assert_eq!(made.file_count, 1);
         assert_eq!(sh(root, &["ls-files"]), "a.txt\n");
-        assert!(commit_index("Nothing", false, root).is_err());
+        assert!(commit_index("Nothing", None, false, root).is_err());
 
         sh(root, &["add", "b.txt"]);
-        let amend_diff = staged_diff(true, root).unwrap();
+        let amend_diff = staged_diff(None, true, root).unwrap();
         assert!(amend_diff.contains("+a") && amend_diff.contains("+b"));
-        let amended = commit_index("Add a and b", true, root).unwrap();
+        let amended = commit_index("Add a and b", None, true, root).unwrap();
         assert_eq!(amended.amended.as_deref(), Some(made.hash.as_str()));
         assert_eq!(sh(root, &["log", "--format=%s"]), "Add a and b\n");
+    }
+
+    /// A project narrowed to a folder commits what is staged in there: as it is staged, not as it is on disk, and what
+    /// is staged elsewhere stays staged.
+    #[test]
+    fn only_some_of_the_index_can_be_committed() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        for (path, text) in [("pay/a.txt", "one\n"), ("pay/gone.txt", "gone\n"), ("pay/old.txt", "moved\nas it\nis\n"), ("other/b.txt", "bee\n"), ("spot", "a file\n")] {
+            std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            write(root, path, text);
+        }
+        commit_all(root);
+        write(root, "pay/a.txt", "staged\n");
+        write(root, "pay/new.txt", "new\n");
+        write(root, "other/b.txt", "BEE\n");
+        std::fs::remove_file(root.join("pay/gone.txt")).unwrap();
+        std::fs::rename(root.join("pay/old.txt"), root.join("pay/newer name.txt")).unwrap();
+        sh(root, &["add", "-A"]);
+        write(root, "pay/a.txt", "newer\n");
+
+        let s = status(root);
+        let only: Vec<FileChange> = s.staged.iter().filter(|c| c.path.starts_with("pay/")).cloned().collect();
+        assert_eq!(paths(&only), ["pay/a.txt", "pay/gone.txt", "pay/new.txt", "pay/newer name.txt"]);
+        let diff = staged_diff(Some(&only), false, root).unwrap();
+        assert!(diff.contains("+staged") && diff.contains("+new") && diff.contains("rename from pay/old.txt"));
+        assert!(!diff.contains("newer\n") && !diff.contains("BEE"));
+
+        let made = commit_index("Pay", Some(&only), false, root).unwrap();
+        assert_eq!(made.file_count, 4);
+        assert_eq!(sh(root, &["show", "--format=", "--name-status", "HEAD"]), "M\tpay/a.txt\nD\tpay/gone.txt\nA\tpay/new.txt\nR100\tpay/old.txt\tpay/newer name.txt\n");
+        assert_eq!(sh(root, &["show", "HEAD:pay/a.txt"]), "staged\n");
+        // The rest is as it was: staged elsewhere, and newer on disk here.
+        assert_eq!(sh(root, &["diff", "--cached", "--name-status"]), "M\tother/b.txt\n");
+        assert_eq!(sh(root, &["diff", "--name-status"]), "M\tpay/a.txt\n");
+        assert_eq!(read(root, "pay/a.txt"), "newer\n");
+
+        // Nothing staged there: a commit has nothing to take, an amended one only its message.
+        assert!(commit_index("Nothing", Some(&[]), false, root).is_err());
+        commit_index("Payments", Some(&[]), true, root).unwrap();
+        assert_eq!(sh(root, &["log", "--format=%s", "-n", "1"]), "Payments\n");
+        assert_eq!(sh(root, &["diff", "--cached", "--name-status"]), "M\tother/b.txt\n");
+
+        // A folder where a file was.
+        std::fs::remove_file(root.join("spot")).unwrap();
+        std::fs::create_dir(root.join("spot")).unwrap();
+        write(root, "spot/in.txt", "in\n");
+        sh(root, &["add", "-A"]);
+        let only: Vec<FileChange> = status(root).staged.iter().filter(|c| c.path.starts_with("spot")).cloned().collect();
+        commit_index("Spot", Some(&only), false, root).unwrap();
+        assert_eq!(sh(root, &["ls-tree", "-r", "--name-only", "HEAD", "spot"]), "spot/in.txt\n");
     }
 
     #[test]

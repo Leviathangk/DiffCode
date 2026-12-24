@@ -8,9 +8,12 @@ enum GroupChangeTree {
         var id: UUID
         var title: String
         var branch: String?
+        /// Those its own list shows: of the folder it is narrowed to, if it is.
         var changes: [FileChange]
         /// The folders and groups folded in the repository's own list; folded here too.
         var collapsed: Set<String>
+        /// The folder its rows start at, "" for the repository's top.
+        var from = ""
     }
 
     static func headerID(_ project: UUID) -> String { "r:" + project.uuidString }
@@ -32,11 +35,11 @@ enum GroupChangeTree {
         for member in members {
             // In the staging-area mode (#35) Staged and Unstaged each keep their header.
             let staging = member.changes.contains { $0.stage != nil }
-            let own = ChangeTree.rows(changes: member.changes, flat: flat,
+            let own = ChangeTree.rows(from: member.from, changes: member.changes, flat: flat,
                                       collapsed: staging ? member.collapsed : member.collapsed.subtracting(["g:changes"]),
                                       filter: filter, splitUnversioned: true)
             // Files, not rows: a file both staged and not (#35) counts once.
-            let count = Set(visible(member.changes, filter: filter).map(\.path)).count
+            let count = Set(visible(member, filter: filter).map(\.path)).count
             guard count > 0 else { continue }
             let header = headerID(member.id)
             let open = !folded.contains(header)
@@ -53,10 +56,10 @@ enum GroupChangeTree {
         return rows
     }
 
-    /// The changes a filter typed over the list keeps.
-    static func visible(_ changes: [FileChange], filter: String) -> [FileChange] {
-        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        return needle.isEmpty ? changes : changes.filter { $0.path.lowercased().contains(needle) }
+    /// A repository's changes a filter typed over the list keeps.
+    static func visible(_ member: Member, filter: String) -> [FileChange] {
+        let needle = ChangeTree.needle(filter)
+        return needle.isEmpty ? member.changes : member.changes.filter { ChangeTree.passes($0, needle, from: member.from) }
     }
 
     /// The files `ids` stand for in each repository (a header for all of them), in the order of `members`.
@@ -68,7 +71,7 @@ enum GroupChangeTree {
             if let row { own[project, default: []].insert(row) } else { whole.insert(project) }
         }
         return members.compactMap { member in
-            let visible = visible(member.changes, filter: filter)
+            let visible = visible(member, filter: filter)
             let files = whole.contains(member.id) ? visible : ChangeTree.files(for: own[member.id] ?? [], in: visible)
             return files.isEmpty ? nil : (member.id, files)
         }
@@ -77,7 +80,8 @@ enum GroupChangeTree {
     /// Every file in list order, folded or not: what Next and Previous File walk through.
     static func orderedFiles(members: [Member], flat: Bool, filter: String) -> [(project: UUID, change: FileChange)] {
         members.flatMap { member in
-            ChangeTree.orderedFiles(changes: member.changes, flat: flat, filter: filter, splitUnversioned: true).map { (member.id, $0) }
+            ChangeTree.orderedFiles(from: member.from, changes: member.changes, flat: flat, filter: filter, splitUnversioned: true)
+                .map { (member.id, $0) }
         }
     }
 }
@@ -112,10 +116,16 @@ extension AppStore {
         return String(project.key.dropFirst(folder.count + 1))
     }
 
+    /// The title over its changes there: with the folder it is narrowed to, as only what changed in that is below.
+    private func groupHeading(_ project: Project, in folder: String) -> String {
+        let title = groupTitle(project, in: folder)
+        return project.listedFrom.isEmpty ? title : title + " › " + project.listedFrom
+    }
+
     func groupMembers(_ folder: String, projects: [Project]? = nil) -> [GroupChangeTree.Member] {
         (projects ?? groupProjects(folder)).map {
-            GroupChangeTree.Member(id: $0.id, title: groupTitle($0, in: folder), branch: $0.status.branch, changes: $0.changes,
-                                   collapsed: $0.collapsed)
+            GroupChangeTree.Member(id: $0.id, title: groupHeading($0, in: folder), branch: $0.status.branch, changes: $0.listed,
+                                   collapsed: $0.collapsed, from: $0.listedFrom)
         }
     }
 
@@ -123,14 +133,14 @@ extension AppStore {
     func groupListingKey(_ folder: String, _ projects: [Project]) -> ListingKey {
         ListingKey(parts: projects.map { project in
             var part = project.changesPart
-            part.title = groupTitle(project, in: folder)
+            part.title = groupHeading(project, in: folder)
             return part
         }, flat: settings.flatList, filter: groupFilter, folded: groupFolded)
     }
 
     func groupListing(_ members: [GroupChangeTree.Member]) -> ChangeListing {
         ChangeListing(rows: GroupChangeTree.rows(members: members, flat: settings.flatList, folded: groupFolded, filter: groupFilter),
-                      files: members.map { FilesByPlace(changes: $0.changes, filter: groupFilter, split: true) })
+                      files: members.map { FilesByPlace(changes: $0.changes, filter: groupFilter, split: true, from: $0.from) })
     }
 
     /// A row's tick: a file's own, or whether all, some or none of the files under a header or folder go in. `members`
@@ -157,10 +167,10 @@ extension AppStore {
         }
         if !listVisible { listVisible = true }
         let current = members.first { $0.id == selectedProjectID }
-        let active = [current].compactMap { $0 }.first { !$0.changes.isEmpty } ?? members.first { !$0.changes.isEmpty } ?? current ?? members[0]
+        let active = [current].compactMap { $0 }.first { !$0.listed.isEmpty } ?? members.first { !$0.listed.isEmpty } ?? current ?? members[0]
         for project in members { project.refresh() }
         activate(active, row: active.selectedChangeID.flatMap { id in
-            active.changes.contains { ChangeRow.fileID($0) == id } ? id : nil
+            active.listed.contains { ChangeRow.fileID($0) == id } ? id : nil
         })
     }
 
@@ -169,7 +179,7 @@ extension AppStore {
         if project.tab != .changes { project.tab = .changes }
         if project.comparison != nil {
             project.comparison = nil
-            project.compareChanges = []
+            project.clearCompared()
             project.compareSelectedID = nil
             project.compareError = nil
         }
@@ -210,8 +220,8 @@ extension AppStore {
 
     /// The repository on screen has nothing left to show: the next one with changes takes its place.
     func moveOnInGroup(from project: Project) {
-        guard let folder = groupInView, project.id == selectedProjectID, project.changes.isEmpty,
-              let next = groupProjects(folder).first(where: { !$0.changes.isEmpty }) else { return }
+        guard let folder = groupInView, project.id == selectedProjectID, project.listed.isEmpty,
+              let next = groupProjects(folder).first(where: { !$0.listed.isEmpty }) else { return }
         activate(next, row: nil)
     }
 

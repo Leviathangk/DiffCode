@@ -41,10 +41,7 @@ struct HistoryFilter: Equatable {
     }
 
     /// For a folder's history, whether a commit's change is in the folder: a file moved out of it or into it counts.
-    func holds(_ change: FileChange) -> Bool {
-        let prefix = path + "/"
-        return change.path.hasPrefix(prefix) || change.oldPath?.hasPrefix(prefix) == true
-    }
+    func holds(_ change: FileChange) -> Bool { OneFolder.touches(path, change) }
 }
 
 /// The Changes tab comparing the working tree with another commit or branch instead of HEAD:
@@ -185,7 +182,14 @@ final class Project: Identifiable {
     /// What the project goes by wherever it shows.
     var name: String { displayName ?? folderName }
 
-    var status = RepoStatus() { didSet { versions.status = ListVersion.next() } }
+    var status = RepoStatus() {
+        didSet {
+            versions.status = ListVersion.next()
+            narrow()
+        }
+    }
+    /// The folder of the repository that is all that shows, and what of the status is in it (`OneFolder`).
+    var narrowed = Narrowed() { didSet { versions.narrowed = ListVersion.next() } }
     var hasLoaded = false
     var isRefreshing = false
     var errorMessage: String?
@@ -347,11 +351,11 @@ final class Project: Identifiable {
     /// The Log's commits as a graph (#94), and what they were when it was worked out.
     @ObservationIgnored private var logGraphCache: (key: Int, graph: LogGraph)?
 
-    /// The lines between the Log's commits (#94), a row for each; nil while the Log lists only what a search, an author
-    /// or a file's history picks, whose commits do not join up. Worked out again only when the commits, or the labels
-    /// on them, change.
+    /// The lines between the Log's commits (#94), a row for each; nil while the Log lists only what a search, an author,
+    /// a file's history or a folder picks, whose commits do not join up. Worked out again only when the commits, or the
+    /// labels on them, change.
     var logGraph: LogGraph? {
-        guard history == nil, logAuthor == nil, logQuery.trimmingCharacters(in: .whitespaces).isEmpty, !commits.isEmpty else { return nil }
+        guard history == nil, logFolder == nil, logAuthor == nil, logQuery.trimmingCharacters(in: .whitespaces).isEmpty, !commits.isEmpty else { return nil }
         var hasher = Hasher()
         for commit in commits {
             hasher.combine(commit.hash)
@@ -372,6 +376,10 @@ final class Project: Identifiable {
         didSet { if selectedCommitID != oldValue { revisionView = nil } }
     }
     var commitFiles: [FileChange] = [] { didSet { versions.commitFiles = ListVersion.next() } }
+    /// The commit whose files are all listed though the project is narrowed to a folder: one from elsewhere was asked for.
+    @ObservationIgnored var wholeCommit: String?
+    /// How many files of the commit in the Log are not in `commitFiles`, being outside that folder.
+    var commitLeftOut = 0
     var commitBody = ""
     /// The branches that hold the selected commit (#82), local ones first; nil while they are read.
     var commitBranches: [String]?
@@ -400,6 +408,8 @@ final class Project: Identifiable {
     /// The Changes tab lists what differs from this commit instead of the local changes.
     var comparison: Comparison?
     var compareChanges: [FileChange] = [] { didSet { versions.compareChanges = ListVersion.next() } }
+    /// What else differs, outside the folder the project is narrowed to: only counted.
+    var compareLeftOut: [FileChange] = []
     var compareSelectedID: String? {
         didSet {
             if compareSelectedID != nil { viewerClosed = false }
@@ -464,7 +474,8 @@ final class Project: Identifiable {
     /// On another computer, reached with ssh (#13).
     var isRemote: Bool { url.isSSH }
 
-    /// The Changes list: each changed file once, or in the staging-area mode what is staged, then what is not.
+    /// The repository's changes: each changed file once, or in the staging-area mode what is staged, then what is not.
+    /// The Changes list has `listed` of them.
     var changes: [FileChange] { isStaging ? status.split : status.changes }
 
     /// Each changed file once, staged or not: for counting files and marking them, not for the list.
@@ -476,7 +487,8 @@ final class Project: Identifiable {
         return commitOverrides[change.path] ?? (change.kind != .untracked)
     }
 
-    var includedChanges: [FileChange] { changes.filter(isIncluded) }
+    /// The files that go into the next commit. Narrowed to a folder, only that folder's do.
+    var includedChanges: [FileChange] { listed.filter(isIncluded) }
 
     /// What the next commit takes, for the line over its message.
     struct CommitTotals {
@@ -486,7 +498,7 @@ final class Project: Identifiable {
     var commitTotals: CommitTotals {
         let staging = isStaging, excludedLines = excludedLines
         var totals = CommitTotals()
-        for change in changes where isIncluded(change) {
+        for change in listed where isIncluded(change) {
             totals.files += 1
             totals.added += change.additions ?? 0
             totals.deleted += change.deletions ?? 0
@@ -504,23 +516,24 @@ final class Project: Identifiable {
     /// Which write each value the lists are made from is at (`ListVersion`). Read through the functions below, which
     /// also read the value: a view that keeps rows by its number is drawn again when it is written to.
     private struct Versions {
-        var status = 0, commitFiles = 0, compareChanges = 0, treeExpanded = 0, treeMatches = 0
+        var status = 0, narrowed = 0, commitFiles = 0, compareChanges = 0, treeExpanded = 0, treeMatches = 0
     }
     @ObservationIgnored private var versions = Versions()
 
     var changesPart: ListingKey.Part {
-        _ = status
-        return ListingKey.Part(project: id, version: versions.status, isStaging: isStaging, collapsed: collapsed)
+        _ = (status, narrowed)
+        return ListingKey.Part(project: id, version: narrowsChanges ? versions.narrowed : versions.status, isStaging: isStaging,
+                               collapsed: collapsed, from: listedFrom)
     }
 
     var comparePart: ListingKey.Part {
         _ = compareChanges
-        return ListingKey.Part(project: id, version: versions.compareChanges, collapsed: compareCollapsed)
+        return ListingKey.Part(project: id, version: versions.compareChanges, collapsed: compareCollapsed, from: comparedFrom)
     }
 
     var commitPart: ListingKey.Part {
         _ = commitFiles
-        return ListingKey.Part(project: id, version: versions.commitFiles, collapsed: commitCollapsed)
+        return ListingKey.Part(project: id, version: versions.commitFiles, collapsed: commitCollapsed, from: commitFilesFrom)
     }
 
     /// What `treeRows` is made from.
@@ -530,13 +543,14 @@ final class Project: Identifiable {
         var expanded: Int
         var matches: Int
         var status: Int
+        var from: String
         var isFiltering: Bool
     }
 
     var treeRowsKey: TreeRowsKey {
         _ = (status, treeExpanded, treeMatches)
         return TreeRowsKey(project: id, index: treeVersion, expanded: versions.treeExpanded, matches: versions.treeMatches,
-                           status: versions.status, isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty)
+                           status: versions.status, from: onlyFolder ?? "", isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
@@ -826,7 +840,7 @@ final class Project: Identifiable {
         logTask?.cancel()
         isLoadingLog = true
         let skip = reset ? 0 : commits.count
-        let query = logQuery, scope = logScope, history = self.history, author = logAuthor
+        let query = logQuery, scope = logScope, history = self.history ?? logFolder, author = logAuthor
         let limit = max(Self.logPageSize, atLeast)
         let knowsPaths = !historyPaths.isEmpty
         logTask = Task { @MainActor [weak self] in
@@ -950,8 +964,10 @@ final class Project: Identifiable {
     /// Loads the file list of the selected commit. `completion` runs once the list is in place.
     func loadSelectedCommit(completion: @escaping () -> Void) {
         commitTask?.cancel()
+        if wholeCommit != selectedCommitID { wholeCommit = nil }
         guard let commit = selectedCommit else {
             commitFiles = []
+            commitLeftOut = 0
             commitBody = ""
             combined = nil
             selectedCommitFileID = nil
@@ -966,12 +982,13 @@ final class Project: Identifiable {
                 guard let self else { return }
                 var files = (try? await Git.combinedFiles(picked, in: self.url)) ?? []
                 if Task.isCancelled || self.pickedCommits.map(\.hash) != hashes { return }
-                if let history = self.history, history.isFolder { files = files.filter { history.holds($0.change) } }
+                files = self.listedInLog(files) { $0.change }
                 self.combined = Dictionary(files.map { ($0.change.path, (after: $0.after, before: $0.before)) }, uniquingKeysWith: { a, _ in a })
                 self.commitFiles = files.map(\.change)
                 self.commitBody = picked.map { "\($0.shortHash)  \($0.subject)" }.joined(separator: "\n")
                 let keep = self.selectedCommitFileID.flatMap { id in self.commitFiles.contains { ChangeRow.fileID($0) == id } ? id : nil }
-                self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(changes: self.commitFiles, flat: false, filter: "", splitUnversioned: false)
+                self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(from: self.commitFilesFrom, changes: self.commitFiles, flat: false,
+                                                                            filter: "", splitUnversioned: false)
                     .first.map { ChangeRow.fileID($0) }
                 completion()
             }
@@ -986,7 +1003,7 @@ final class Project: Identifiable {
             let body = await bodyResult
             if Task.isCancelled || self.selectedCommitID != commit.id { return }
             // A folder's history lists only what each commit changed in that folder.
-            if let history = self.history, history.isFolder { files = files.filter(history.holds) }
+            files = self.listedInLog(files) { $0 }
             self.commitFiles = files
             self.commitBody = body
             self.combined = nil
@@ -1000,7 +1017,8 @@ final class Project: Identifiable {
                 }
             }
             let keep = self.selectedCommitFileID.flatMap { id in files.contains { ChangeRow.fileID($0) == id } ? id : nil }
-            self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(changes: files, flat: false, filter: "", splitUnversioned: false)
+            self.selectedCommitFileID = keep ?? ChangeTree.orderedFiles(from: self.commitFilesFrom, changes: files, flat: false, filter: "",
+                                                                        splitUnversioned: false)
                 .first.map { ChangeRow.fileID($0) }
             completion()
         }
@@ -1013,12 +1031,12 @@ final class Project: Identifiable {
     func loadComparison() {
         guard let comparison else {
             compareTask?.cancel()
-            compareChanges = []
+            clearCompared()
             isLoadingCompare = false
             return
         }
         compareTask?.cancel()
-        if compareChanges.isEmpty { isLoadingCompare = true }
+        if compareChanges.isEmpty, compareLeftOut.isEmpty { isLoadingCompare = true }
         compareTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var current = comparison
@@ -1044,7 +1062,7 @@ final class Project: Identifiable {
             if current != active { self.comparison = current }
             if counts != self.compareCounts { self.compareCounts = counts }
             if let files {
-                if files != self.compareChanges { self.compareChanges = files }
+                self.setCompared(files)
                 self.compareError = gone.map { L("\($0) no longer exists · showing the last commit found",
                                                  "\($0) 已不存在 · 显示的是上次找到的提交") }
             } else {
@@ -1057,7 +1075,7 @@ final class Project: Identifiable {
 
     /// The local change or compared file shown for `path` while comparing.
     func comparedChange(_ path: String) -> FileChange? {
-        compareChanges.first { $0.path == path }
+        compareChanges.first { $0.path == path } ?? compareLeftOut.first { $0.path == path }
     }
 
     func request(compared change: FileChange, with comparison: Comparison, ignoreWhitespace: Bool) -> DiffRequest {
@@ -1154,13 +1172,14 @@ final class Project: Identifiable {
         }
     }
 
-    /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories.
+    /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories, from the
+    /// folder the project is narrowed to if it is.
     func treeRows() -> [TreeRow] {
         guard let index = treeIndex else { return [] }
         if !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty {
             return FileTree.rows(matches: treeMatches, changes: changedFiles, ignored: index.ignoredFiles)
         }
-        return FileTree.rows(index: index, expanded: treeExpanded, changes: changedFiles)
+        return FileTree.rows(from: onlyFolder ?? "", index: index, expanded: treeExpanded, changes: changedFiles)
     }
 
     func updateTreeFilter() {
@@ -1170,10 +1189,11 @@ final class Project: Identifiable {
             treeMatches = []
             return
         }
-        let paths = index.paths
+        let paths = index.paths, folder = onlyFolder
         treeFilterTask = Task { @MainActor [weak self] in
             let ranked = await Task.detached(priority: .userInitiated) {
-                Fuzzy.rank(query: query, in: paths, limit: 200, isCancelled: { Task.isCancelled })
+                guard let folder else { return Fuzzy.rank(query: query, in: paths, limit: 200, isCancelled: { Task.isCancelled }) }
+                return OneFolder.rank(query: query, under: folder, in: paths, limit: 200, isCancelled: { Task.isCancelled })
             }.value
             guard let self, !Task.isCancelled else { return }
             self.treeMatches = ranked
@@ -1185,9 +1205,10 @@ final class Project: Identifiable {
     }
 
     /// Opens the directories above `path`, selects it and scrolls it into view.
-    /// Returns false when the working tree has no such file.
+    /// Returns false when the working tree has no such file, or the tree leaves it out.
     @discardableResult
     func revealInTree(_ path: String, flash: Bool) -> Bool {
+        if let folder = onlyFolder, !OneFolder.holds(folder, path) { return false }
         if let index = treeIndex, !index.paths.contains(path) { return false }
         if !treeFilter.isEmpty {
             treeFilter = ""

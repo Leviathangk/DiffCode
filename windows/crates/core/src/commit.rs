@@ -173,39 +173,13 @@ pub fn commit_partial(
 ) -> Result<CommitResult> {
     let text = trimmed_message(message)?;
     let amended = if amend { Some(amend_target(root)?) } else { None };
-    let staged = stage(whole, partial, root)?;
-    let message_file = staged.scratch.write("message", format!("{text}\n").as_bytes())?;
-    let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={message_file}")];
-    if amend {
-        args.push("--amend".into());
-    }
-    staged.cmd(root, args).run()?;
-
-    // The real index follows the commit for these paths (as `commit --only` leaves it); anything else staged stays.
-    let _ = git_paths(&["reset", "--quiet"], &staged.paths, root, &[]);
-    let hash = head(root)?;
-    // An amended first commit is still the first.
-    let is_root = staged.unborn || is_root_commit(&hash, root)?;
-    Ok(CommitResult { hash, is_root, file_count: whole.len() + partial.len(), message: text, amended })
+    stage(whole, partial, root)?.commit(text, whole.len() + partial.len(), amended, root)
 }
 
 /// What a commit of `whole` and `partial` would bring, as `git diff --stat --patch` prints it: exactly what Commit
 /// would put in (#35), staged nowhere but in an index of DiffCode's own. With `amend`, the whole amended commit.
 pub fn pending_diff(whole: &[FileChange], partial: &[PartialFile], amend: bool, root: &Path) -> Result<String> {
-    let staged = stage(whole, partial, root)?;
-    let base = if staged.unborn {
-        git::EMPTY_TREE.to_string()
-    } else if amend {
-        // The commit an amend replaces brings its own changes along; a first commit has none before it.
-        let parent = git::run_string(root, ["rev-parse", "--verify", "--quiet", "HEAD^"]).unwrap_or_default();
-        let parent = parent.trim();
-        if parent.is_empty() { git::EMPTY_TREE.to_string() } else { parent.to_string() }
-    } else {
-        "HEAD".to_string()
-    };
-    let args = ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M", &base];
-    let out = staged.cmd(root, args.iter().map(|s| s.to_string()).collect()).run()?;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    stage(whole, partial, root)?.diff(amend, root)
 }
 
 /// An index of DiffCode's own, in a folder that goes when this does, holding what a commit would have.
@@ -227,6 +201,74 @@ impl StagedIndex {
     pub(crate) fn cmd(&self, root: &Path, args: Vec<String>) -> git::Cmd {
         git::cmd(root, args).env("GIT_INDEX_FILE", self.index_arg.clone())
     }
+
+    /// An index that has what HEAD has, for `paths` to be put in.
+    fn from_head(paths: Vec<String>, root: &Path) -> Result<StagedIndex> {
+        let scratch = Scratch::make(root)?;
+        let mut staged = StagedIndex { index_arg: scratch.arg("index"), scratch, unborn: false, paths };
+        let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        staged.unborn = git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
+        if staged.unborn {
+            staged.cmd(root, strings(&["read-tree", "--empty"])).run()?;
+            return Ok(staged);
+        }
+        // Started from a copy of the real index, whose file stamps carry over to the files HEAD has as they are:
+        // the commit (and its hooks) then need not read every file of the working tree again.
+        let mut started = false;
+        if let Ok(real) = git::run_string(root, ["rev-parse", "--git-path", "index"]) {
+            let real_index = git::resolved_path_from_git(root, real.trim_end_matches(['\r', '\n']));
+            if staged.scratch.copy(&real_index, "index") && staged.cmd(root, strings(&["read-tree", "-m", "HEAD"])).run().is_ok() {
+                started = true;
+            }
+        }
+        if !started {
+            staged.scratch.remove("index");
+            staged.cmd(root, strings(&["read-tree", "HEAD"])).run()?;
+        }
+        Ok(staged)
+    }
+
+    /// Commits this index. The real one follows the commit for the paths put in (as `commit --only` leaves it);
+    /// anything else staged stays. `amended`: the commit this one replaces.
+    pub(crate) fn commit(&self, message: String, file_count: usize, amended: Option<String>, root: &Path) -> Result<CommitResult> {
+        let message_file = self.scratch.write("message", format!("{message}\n").as_bytes())?;
+        let mut args = vec!["commit".to_string(), "--quiet".into(), format!("--file={message_file}")];
+        if amended.is_some() {
+            args.push("--amend".into());
+        }
+        self.cmd(root, args).run()?;
+        let _ = git_paths(&["reset", "--quiet"], &self.paths, root, &[]);
+        let hash = head(root)?;
+        // An amended first commit is still the first.
+        let is_root = self.unborn || is_root_commit(&hash, root)?;
+        Ok(CommitResult { hash, is_root, file_count, message, amended })
+    }
+
+    /// What committing it would bring, as `git diff --stat --patch` prints it; with `amend`, the whole amended commit.
+    pub(crate) fn diff(&self, amend: bool, root: &Path) -> Result<String> {
+        let base = if self.unborn {
+            git::EMPTY_TREE.to_string()
+        } else if amend {
+            // The commit an amend replaces brings its own changes along; a first commit has none before it.
+            let parent = git::run_string(root, ["rev-parse", "--verify", "--quiet", "HEAD^"]).unwrap_or_default();
+            let parent = parent.trim();
+            if parent.is_empty() { git::EMPTY_TREE.to_string() } else { parent.to_string() }
+        } else {
+            "HEAD".to_string()
+        };
+        let args = ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M", &base];
+        let out = self.cmd(root, args.iter().map(|s| s.to_string()).collect()).run()?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+/// Puts together, in an index started from HEAD, what the real index has staged for `changes` and nothing else that is
+/// staged there: a project narrowed to a folder commits only that folder's. The files on disk do not count.
+pub(crate) fn staged_alone(changes: &[FileChange], root: &Path) -> Result<StagedIndex> {
+    let staged = StagedIndex::from_head(commit_paths(changes), root)?;
+    let entries = crate::staging::index_entries(&staged.paths, root)?;
+    crate::staging::set_index_entries(&entries, root, &staged.env())?;
+    Ok(staged)
 }
 
 /// Puts together, in an index started from HEAD, `whole` as they are on disk and `partial` without the lines left out
@@ -250,32 +292,8 @@ pub(crate) fn stage(whole: &[FileChange], partial: &[PartialFile], root: &Path) 
         contents.push((change.path.clone(), data));
     }
 
-    let paths = commit_paths(whole.iter().chain(partial.iter().map(|p| &p.change)));
     let partial_paths: Vec<String> = contents.iter().map(|(p, _)| p.clone()).collect();
-
-    let scratch = Scratch::make(root)?;
-    let mut staged = StagedIndex { index_arg: scratch.arg("index"), scratch, unborn: false, paths };
-    let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-
-    staged.unborn = git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err();
-    if staged.unborn {
-        staged.cmd(root, strings(&["read-tree", "--empty"])).run()?;
-    } else {
-        // Started from a copy of the real index, whose file stamps carry over to the files HEAD has as they are:
-        // the commit (and its hooks) then need not read every file of the working tree again.
-        let mut started = false;
-        if let Ok(real) = git::run_string(root, ["rev-parse", "--git-path", "index"]) {
-            let real_index = git::resolved_path_from_git(root, real.trim_end_matches(['\r', '\n']));
-            if staged.scratch.copy(&real_index, "index") && staged.cmd(root, strings(&["read-tree", "-m", "HEAD"])).run().is_ok() {
-                started = true;
-            }
-        }
-        if !started {
-            staged.scratch.remove("index");
-            staged.cmd(root, strings(&["read-tree", "HEAD"])).run()?;
-        }
-    }
-
+    let staged = StagedIndex::from_head(commit_paths(whole.iter().chain(partial.iter().map(|p| &p.change))), root)?;
     let env = staged.env();
     // The modes HEAD has, for a partial file the working tree no longer has (deleted, in part).
     let head_modes = staged_modes(&partial_paths, root, &env)?;

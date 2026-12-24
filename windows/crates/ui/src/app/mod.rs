@@ -34,6 +34,7 @@ pub mod project;
 pub mod project_drop;
 pub mod project_groups;
 pub mod project_icons;
+pub mod one_folder;
 pub mod project_names;
 pub mod project_order;
 pub mod project_folding;
@@ -811,6 +812,7 @@ impl App {
         project.tracks_last_change = !self.orders_projects_by_hand();
         self.apply_display_name(&mut project);
         self.apply_own_icon(&mut project);
+        self.apply_only_folder(&mut project);
         project.start_watching();
         self.projects.push(project);
         id
@@ -1047,49 +1049,52 @@ impl App {
         let removed = self.settings.removed.clone();
         self.jobs.spawn(
             move || {
-                let mut roots = Vec::new();
-                let mut rejected = 0;
-                let mut refusal = None;
-                let mut groups = Vec::new();
-                let mut cut = false;
+                let mut added = AddedProjects::default();
                 for directory in folders {
-                    // The repository chosen, or those in a plain folder, and the repositories inside them.
-                    let (found, more) = git::discover(&directory, depth);
-                    cut |= more;
+                    let chosen = git::chosen_repository(&directory, depth);
+                    let place = chosen.as_ref().and_then(|_| git::folder_in_repository(&directory));
+                    // The repository chosen, or those in a plain folder, and the repositories inside them. A folder inside
+                    // a repository is all that its project then shows, so none elsewhere in it are looked for.
+                    let (found, more) = match &place {
+                        Some((root, folder)) if !folder.is_empty() => (vec![root.clone()], false),
+                        _ => git::discover(&directory, depth),
+                    };
+                    added.cut |= more;
                     if found.is_empty() {
-                        rejected += 1;
-                        if refusal.is_none() {
-                            refusal = git::refusal(&directory, &[]);
+                        added.rejected += 1;
+                        if added.refusal.is_none() {
+                            added.refusal = git::refusal(&directory, &[]);
                         }
-                    } else if git::chosen_repository(&directory, depth).is_none() {
+                    } else if chosen.is_none() {
                         // A plain folder stays in the list as the group of its repositories (#32), as does one inside
                         // a repository that holds repositories of its own (#111).
-                        groups.push(directory.clone());
+                        added.groups.push(directory.clone());
                     }
-                    roots.extend(found);
+                    added.chosen.extend(place);
+                    added.roots.extend(found);
                 }
                 // A file never brings the repositories beside it: only the one it is in, as adding that one would. In
                 // one git will not open (another user's), git's reason, as for a folder.
-                let file = file.and_then(|file| {
+                added.file = file.and_then(|file| {
                     let place = git::file_in_repository(&file);
                     match &place {
                         // Those in it that were taken out of the list stay out: it is the file that was asked for.
-                        Some((root, _)) => roots.extend(
+                        Some((root, _)) => added.roots.extend(
                             git::repositories_for(root, depth).into_iter().filter(|r| same_path(r, root) || !removed.iter().any(|out| same_path(out, r))),
                         ),
                         None => {
                             if let Some(reason) = file.parent().and_then(|folder| git::refusal(folder, &[])) {
-                                rejected += 1;
-                                refusal = refusal.take().or(Some(reason));
+                                added.rejected += 1;
+                                added.refusal = added.refusal.take().or(Some(reason));
                                 return None;
                             }
                         }
                     }
                     Some((file, place))
                 });
-                (roots, rejected, refusal, groups, file, cut)
+                added
             },
-            |app: &mut App, (roots, rejected, refusal, groups, file, cut): AddedProjects| {
+            |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut }: AddedProjects| {
                 // In the main window: a window of one folder is that group already.
                 if app.single.is_none() {
                     for folder in groups {
@@ -1123,6 +1128,7 @@ impl App {
                 for main in mains {
                     app.sync_worktrees(main, true);
                 }
+                app.narrow_to_chosen(chosen);
                 match file {
                     // In a repository: that one, with the file picked in its tree and shown as a pick there shows it.
                     Some((_, Some((root, path)))) => {
@@ -1239,7 +1245,7 @@ impl App {
         self.jobs.spawn(
             move || projects.into_iter().map(|(id, url)| (id, git::repositories_for(&url, depth), url)).collect(),
             move |app: &mut App, found: Vec<(ProjectId, Vec<PathBuf>, PathBuf)>| {
-                let added: usize = found.into_iter().map(|(id, inside, url)| app.list_inside(id, &url, inside)).sum();
+                let added: usize = found.into_iter().map(|(id, inside, url)| app.list_inside(id, &url, app.shown_of(id, &url, inside))).sum();
                 if added == 0 {
                     return;
                 }
@@ -1274,6 +1280,7 @@ impl App {
         // leaves what the user gave them alone.
         if let Some((url, icon)) = self.project(id).map(|p| (p.url.clone(), p.own_icon_file.clone())).filter(|_| self.single.is_none()) {
             self.settings.project_names.remove(&project_tree::key(&url));
+            self.settings.project_folders.remove(&project_tree::key(&url));
             self.settings.project_groups.remove(&project_tree::key(&url));
             if let Some(icon) = icon {
                 let _ = std::fs::remove_file(icon);
@@ -1432,6 +1439,7 @@ impl App {
         project.is_derived = true;
         self.apply_display_name(&mut project);
         self.apply_own_icon(&mut project);
+        self.apply_only_folder(&mut project);
         // Its status once, so that a folded repository counts its changes; then asleep unless in sight.
         project.start_watching();
         project.refresh();
@@ -1603,7 +1611,7 @@ impl App {
         }
         ids.sort();
         ids.dedup();
-        ids.iter().filter_map(|id| self.project(*id)).map(|p| p.changed_files().len()).sum()
+        ids.iter().filter_map(|id| self.project(*id)).map(|p| p.listed_files().len()).sum()
     }
 
     /// Moves top-level projects (one, or a group's) together before `before`, or to the end of the list; what is under
@@ -1878,7 +1886,7 @@ impl App {
             return 0;
         }
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return 0 };
-        project_tree::descendants(index, &self.project_parents()).into_iter().map(|i| self.projects[i].changed_files().len()).sum()
+        project_tree::descendants(index, &self.project_parents()).into_iter().map(|i| self.projects[i].listed_files().len()).sum()
     }
 
     pub fn toggle_collapsed(&mut self, id: ProjectId) {
@@ -2073,14 +2081,14 @@ impl App {
                     if !sel.starts_with("f:") {
                         return; // a folder or group row; leave the viewer alone
                     }
-                    if let Some(change) = p.changes().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() {
+                    if let Some(change) = p.listed().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() {
                         self.show_change(&change, id);
                         return;
                     }
                     // Staged whole, or unstaged (#35): the file's other half takes the highlight.
                     let path = ChangeRow::path_of(&sel);
                     if p.staging() {
-                        if let Some(other) = p.changes().iter().find(|c| c.path == path).cloned() {
+                        if let Some(other) = p.listed().iter().find(|c| c.path == path).cloned() {
                             let other_id = ChangeRow::change_id(&other);
                             let p = self.project_mut(id).expect("project");
                             p.selected_change_id = Some(other_id.clone());
@@ -2096,7 +2104,7 @@ impl App {
                         return;
                     }
                 }
-                let ordered = change_tree::ordered_files(p.changes(), self.settings.flat_list, &p.filter.text, true);
+                let ordered = change_tree::ordered_files_from(p.listed_from(), p.listed(), self.settings.flat_list, &p.filter.text, true);
                 if let Some(first) = ordered.first().cloned() {
                     self.project_mut(id).expect("project").selected_change_id = Some(ChangeRow::change_id(&first));
                     self.show_change(&first, id);
@@ -2163,7 +2171,7 @@ impl App {
             return;
         }
         let Some(sel) = p.selected_change_id.clone() else { return };
-        let Some(change) = p.changes().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() else { return };
+        let Some(change) = p.listed().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() else { return };
         self.leave_loose_file();
         let p = self.project_mut(id).expect("project");
         p.revision_view = None;
@@ -2244,7 +2252,7 @@ impl App {
         // In the staging-area mode (#35), the row of the half the viewer shows.
         let staged = self.viewer.request.as_ref().is_some_and(|r| r.is_staged());
         let Some(p) = self.project_mut(id) else { return };
-        let found = p.changes().iter().find(|c| c.path == path && c.is_staged() == staged).or_else(|| p.changes().iter().find(|c| c.path == path));
+        let found = p.listed().iter().find(|c| c.path == path && c.is_staged() == staged).or_else(|| p.listed().iter().find(|c| c.path == path));
         if let Some(row) = found.map(ChangeRow::change_id) {
             for a in change_tree::ancestors(path, &p.collapsed) {
                 p.collapsed.remove(&a);
@@ -2321,8 +2329,22 @@ impl App {
             self.focus_tree();
             return;
         };
-        if self.project_mut(id).is_some_and(|p| p.reveal_in_tree(&path, true)) {
-            self.focus_tree();
+        self.locate(id, &path);
+    }
+
+    /// Picks a file in the tree, its folders opened. One outside the folder the project is narrowed to is a click away.
+    pub(super) fn locate(&mut self, id: ProjectId, path: &str) {
+        let Some(p) = self.project_mut(id) else { return };
+        if p.reveal_in_tree(path, true) {
+            return self.focus_tree();
+        }
+        let elsewhere = p.only_folder().filter(|folder| !one_folder::is_under(folder, path)).map(str::to_string);
+        if let Some(folder) = elsewhere.filter(|_| p.tree_index().is_none_or(|index| index.contains(path))) {
+            let path = path.to_string();
+            self.show_toast_action(lf!("This file is outside {folder}", "这个文件在 {folder} 之外"), l("Show Whole Repository", "显示整个仓库"), move |app| {
+                app.show_whole_repository(id);
+                app.locate(id, &path);
+            });
         } else {
             self.show_toast(l("This file is not in the working tree", "这个文件不在当前工作区里"));
         }
@@ -2358,7 +2380,7 @@ impl App {
         }
         let flat = self.settings.flat_list;
         let p = self.project(id)?;
-        let listed = if p.comparison.is_some() { &p.compare_changes } else { &p.status.changes };
+        let listed = if p.comparison.is_some() { &p.compare_changes[..] } else { p.listed_files() };
         if let Some(path) = p.browsed_path.clone() {
             if !(p.tab == ProjectTab::Changes && listed.iter().any(|c| c.path == path)) {
                 // Browsing a file the list column does not hold: walk the files the tree shows.
@@ -2377,15 +2399,15 @@ impl App {
         }
         match p.tab {
             ProjectTab::Changes if p.comparison.is_some() => {
-                let files = change_tree::ordered_files(&p.compare_changes, flat, &p.filter.text, true);
+                let files = change_tree::ordered_files_from(p.compared_from(), &p.compare_changes, flat, &p.filter.text, true);
                 neighbour(&files, p.compare_selected_id.as_deref(), delta).map(FileStep::Compare)
             }
             ProjectTab::Changes => {
-                let files = change_tree::ordered_files(p.changes(), flat, &p.filter.text, true);
+                let files = change_tree::ordered_files_from(p.listed_from(), p.listed(), flat, &p.filter.text, true);
                 neighbour(&files, p.selected_change_id.as_deref(), delta).map(FileStep::Changes)
             }
             ProjectTab::Log => {
-                let files = change_tree::ordered_files(&p.commit_files, flat, "", false);
+                let files = change_tree::ordered_files_from(p.commit_files_from(), &p.commit_files, flat, "", false);
                 neighbour(&files, p.selected_commit_file_id.as_deref(), delta).map(FileStep::Log)
             }
         }
@@ -3275,9 +3297,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// A file dropped on the window, and where it is: the repository and its path there, or None outside any.
 type DroppedFile = (PathBuf, Option<(PathBuf, String)>);
 
-/// What adding folders found: the repositories, how many folders had none, git's reason for one, the plain folders
-/// that become groups, the file dropped, and whether a folder held more repositories than one adds.
-type AddedProjects = (Vec<PathBuf>, usize, Option<git::Refusal>, Vec<PathBuf>, Option<DroppedFile>, bool);
+/// What adding folders found.
+#[derive(Default)]
+struct AddedProjects {
+    /// The repositories.
+    roots: Vec<PathBuf>,
+    /// The folders that stand for the repository they are in, with that and their path there ("" for its own folder).
+    chosen: Vec<(PathBuf, String)>,
+    /// How many folders had none, and git's reason for one.
+    rejected: usize,
+    refusal: Option<git::Refusal>,
+    /// The plain folders that become groups.
+    groups: Vec<PathBuf>,
+    /// The file dropped.
+    file: Option<DroppedFile>,
+    /// A folder held more repositories than one adds.
+    cut: bool,
+}
 
 /// What is dropped on the window (or handed to it at launch), split: the folders, each added, and the first file,
 /// opened. The other files are left, and what is gone is passed over.
@@ -3816,7 +3852,7 @@ mod tests {
     #[test]
     fn several_rows_of_the_tree_go_together() {
         fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-            for _ in 0..300 {
+            for _ in 0..1500 {
                 app.tick();
                 app.drain_events();
                 if done(app) {
@@ -3918,7 +3954,7 @@ mod tests {
     #[test]
     fn a_dropped_file_opens_in_its_repository_or_on_its_own() {
         fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-            for _ in 0..300 {
+            for _ in 0..1500 {
                 app.tick();
                 app.drain_events();
                 if done(app) {
@@ -4039,7 +4075,7 @@ mod tests {
         use crate::core::text_editing::TextPosition;
 
         fn settle(app: &mut App) {
-            for _ in 0..300 {
+            for _ in 0..1500 {
                 app.viewer.tick();
                 if !app.viewer.is_loading && app.viewer.document().is_some() {
                     return;

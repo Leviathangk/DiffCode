@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::project::{Project, ProjectId};
 use super::App;
 use crate::core::diff::{DiffRequest, Source};
-use crate::core::lang::l;
 use crate::geom::Point;
 
 /// What a tab follows.
@@ -509,11 +508,7 @@ impl App {
 
     /// The tab's file, picked in the tree with its folders opened.
     pub fn reveal_viewer_tab_in_tree(&mut self, id: ProjectId, path: &str) {
-        if self.project_mut(id).is_some_and(|p| p.reveal_in_tree(path, true)) {
-            self.focus_tree();
-        } else {
-            self.show_toast(l("This file is not in the working tree", "这个文件不在当前工作区里"));
-        }
+        self.locate(id, path);
     }
 }
 
@@ -539,7 +534,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..300 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if done(app) {

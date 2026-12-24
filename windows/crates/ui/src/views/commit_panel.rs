@@ -89,7 +89,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     let t = ui.theme;
     let Some(s) = summary(app, id) else { return };
     let Some(p) = app.project(id) else { return };
-    let changes = p.changed_files().len();
+    let changes = p.listed_files().len();
     let head = p.status.short_head();
     let is_initial = p.status.is_initial;
     let raw_amend = p.amend;
@@ -131,6 +131,7 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     } else if s.staging {
         // "3 files staged": what Commit takes in the staging-area mode (#35).
         match n {
+            0 if p.narrows_changes() => l("Nothing staged in this folder · tick files to stage them", "这个文件夹里没有已暂存的文件 · 勾选即可暂存"),
             0 => l("Nothing staged · tick files to stage them", "暂存区是空的 · 勾选文件即可暂存"),
             1 => l("1 file staged to commit", "已暂存 1 个文件，将提交"),
             _ => lf!("{n} files staged to commit", "已暂存 {n} 个文件，将提交"),

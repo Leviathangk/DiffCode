@@ -75,6 +75,7 @@ extension AppStore {
     }
 
     private func pickAnnotationCommit(_ hash: String, file: String, in project: Project) {
+        project.askForCommitFile(hash, ChangeRow.path(ofFileID: file))
         project.pickCommit(hash)
         // Kept by the files' loading, as the commit has it.
         project.selectedCommitFileID = file

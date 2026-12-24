@@ -386,10 +386,6 @@ extension AppStore {
 
     /// The tab's file, picked in the tree with its folders opened.
     func revealTabInTree(_ tab: ViewerTab, in project: Project) {
-        if project.revealInTree(tab.request.path, flash: true) {
-            focusTree()
-        } else {
-            showToast(L("This file is not in the working tree", "这个文件不在当前工作区里"))
-        }
+        locate(tab.request.path, in: project)
     }
 }

@@ -99,7 +99,7 @@ pub fn rail(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect)
     // Over it the less used: their button, and over that their pictures, all of them unfolded, else the one on screen.
     let unfolded = app.settings.rail_less_used && !aside.is_empty();
     let count = aside.len();
-    let changes: usize = aside.iter().flat_map(|tab| tab.projects.iter()).filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+    let changes: usize = aside.iter().flat_map(|tab| tab.projects.iter()).filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
     let shown_aside: Vec<&Tab> = aside.into_iter().filter(|tab| unfolded || is_active(tab)).collect();
     let button = (count > 0 || dragging.is_some()).then(|| Rect::new(all.x, all.y - t.s(8.0) - all.h, all.w, all.h));
 

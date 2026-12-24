@@ -549,7 +549,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let collapsed = app.is_group_collapsed(folder);
     let searching = !picks.query.is_empty();
     let inside = app.projects_in_group(members);
-    let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+    let changes: usize = inside.iter().filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
     let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
@@ -719,7 +719,12 @@ fn project_row(
         path = format!("{} · {path}", l("Worktree", "Worktree"));
     }
     let error = p.error_message.clone();
-    let count = p.changed_files().len() + hidden;
+    let count = p.listed_files().len() + hidden;
+    let folder = p.only_folder().map(str::to_string);
+    if let Some(folder) = &folder {
+        path.push('\n');
+        path.push_str(&lf!("Only {folder}", "只看 {folder}"));
+    }
     if hidden > 0 {
         path.push('\n');
         path.push_str(&lf!("{hidden} changes folded away under it", "折叠起来的项目里有 {hidden} 处改动"));
@@ -807,7 +812,14 @@ fn project_row(
     }
     let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
     let marks = project_tree::match_positions(&name, picks.query);
-    components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
+    let shown = components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
+    // The folder that is all it shows, where there is room for some of it.
+    if let Some(folder) = &folder {
+        let x = name_rect.x + shown.size().w.ceil() + t.s(6.0);
+        if name_rect.right() - x > t.s(28.0) {
+            ui.label_with(Rect::new(x, name_rect.y, name_rect.right() - x, name_rect.h), folder, t.font(11.0), t.text3, Align::Left, Overflow::EllipsisMiddle);
+        }
+    }
     let branch_rect = Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0));
     let label_hit = branch_label(app, ui, id, branch_rect);
 
@@ -934,6 +946,10 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     }
     items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
     items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_and_discover(id)));
+    // Narrowed to a folder of it.
+    if app.project(id).is_some_and(|p| p.only_folder().is_some()) {
+        items.push(MenuItem::new(l("Show Whole Repository", "显示整个仓库"), move |app| app.show_whole_repository(id)));
+    }
     // Its name in DiffCode only (#127): the folder keeps its own.
     items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.ask_project_name(id)));
     // And its icon (#183).

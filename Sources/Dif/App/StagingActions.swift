@@ -65,7 +65,8 @@ extension AppStore {
         let own = ChangeTree.files(for: [current], in: visibleChanges(in: project))
         guard !own.isEmpty, own.allSatisfy({ gone.contains(ChangeRow.fileID($0)) }) else { return }
         func listed(folded: Set<String>) -> [String] {
-            ChangeTree.rows(changes: project.changes, flat: settings.flatList, collapsed: folded, filter: project.filter, splitUnversioned: true)
+            ChangeTree.rows(from: project.listedFrom, changes: project.listed, flat: settings.flatList, collapsed: folded,
+                            filter: project.filter, splitUnversioned: true)
                 .compactMap(\.file).filter { $0.stage == stage }.map { ChangeRow.fileID($0) }
         }
         let all = listed(folded: []), onScreen = Set(listed(folded: project.collapsed))

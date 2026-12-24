@@ -42,8 +42,8 @@ extension AppStore {
 
     /// The changes the list shows, i.e. with its filter applied.
     func visibleChanges(in project: Project) -> [FileChange] {
-        let needle = project.filter.trimmingCharacters(in: .whitespaces).lowercased()
-        return needle.isEmpty ? project.changes : project.changes.filter { $0.path.lowercased().contains(needle) }
+        let needle = ChangeTree.needle(project.filter), from = project.listedFrom
+        return needle.isEmpty ? project.listed : project.listed.filter { ChangeTree.passes($0, needle, from: from) }
     }
 
     /// Every file selected in the Changes list; a selected folder or group stands for the files under it.
@@ -775,7 +775,7 @@ extension AppStore {
     private func moveSelection(awayFrom leaving: [FileChange], in project: Project) {
         let gone = Set(leaving.map { ChangeRow.fileID($0) })
         guard !gone.isEmpty else { return }
-        let ordered = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
+        let ordered = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.listed, flat: settings.flatList,
                                               filter: project.filter, splitUnversioned: true).map { ChangeRow.fileID($0) }
         defer { project.selectedChangeIDs = project.selectedChangeID.map { [$0] } ?? [] }
         guard let current = project.selectedChangeID, gone.contains(current) || !current.hasPrefix("f:"),

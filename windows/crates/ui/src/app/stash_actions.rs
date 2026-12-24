@@ -33,6 +33,12 @@ impl App {
         let total = p.changed_files().len();
         let head = p.status.branch.clone().unwrap_or_else(|| p.status.short_head());
         let changes = p.changed_files().to_vec();
+        // The stash knows no folders: narrowed to one, it is said that the rest goes too.
+        let beyond = match (p.left_out(), p.only_folder()) {
+            (0, _) | (_, None) => String::new(),
+            (1, Some(folder)) => lf!(" The whole repository's changes go, 1 file outside {folder} included.", "放到一边的是整个仓库的改动，包括 {folder} 之外的 1 个文件。"),
+            (n, Some(folder)) => lf!(" The whole repository's changes go, {n} files outside {folder} included.", "放到一边的是整个仓库的改动，包括 {folder} 之外的 {n} 个文件。"),
+        };
         if !self.viewer.save_edits() {
             return;
         }
@@ -40,7 +46,7 @@ impl App {
             .message(lf!(
                 "They are put aside, and the files go back to how {head} has them. Bring them back from the stash list (Git ▸ Stashes…).",
                 "改动会被放到一边，文件回到 {head} 中的样子。之后可以从 Stash 列表（Git ▸ Stash 列表…）恢复。"
-            ))
+            ) + &beyond)
             .with_files(&changes, 5)
             .with_input(l("Message (optional)", "说明（可选）"), "", |_| None)
             .answer(move |app, answer| app.stash_push(answer.text, answer.option, id));

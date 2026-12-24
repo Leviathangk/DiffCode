@@ -114,12 +114,12 @@ struct ProjectTabBar: View {
 
     /// The less used, to open one, and to take them all back; a tab dropped on it is set aside.
     private func lessUsed(_ aside: [TopTab], targeted: Bool) -> some View {
-        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.changedFiles.count }
+        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.listedFiles.count }
         var help = L("Less used projects · drag a tab here to set it aside", "不常用的项目 · 把标签拖到这里即可放进不常用")
         if changes > 0 { help += "\n" + L("\(changes) changes in them", "其中共有 \(changes) 处改动") }
         return Menu {
             ForEach(aside) { tab in
-                let count = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
+                let count = tab.projects.reduce(0) { $0 + $1.listedFiles.count }
                 Button(count > 0 ? "\(store.tabTitle(tab))    \(count)" : store.tabTitle(tab)) { store.pickTab(tab.key) }
             }
             Divider()
@@ -205,7 +205,7 @@ struct ProjectTabItem: View {
     }
 
     var body: some View {
-        let changes = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
+        let changes = tab.projects.reduce(0) { $0 + $1.listedFiles.count }
         let waiting = tab.projects.contains { store.terminals.needsAttention($0) }
         let project = self.project
         let showsClose = isActive || hovering
@@ -314,7 +314,7 @@ struct ProjectTabItem: View {
 extension AppStore {
     /// A tab's tooltip: where it is (`name` first, where the tab does not show it), its branch, and its changes.
     func tabTip(_ tab: TopTab, named: Bool = false) -> String {
-        let changes = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
+        let changes = tab.projects.reduce(0) { $0 + $1.listedFiles.count }
         var project: Project?
         if case .project(let id) = tab.kind { project = projects.first { $0.id == id } }
         var lines = named ? [tabTitle(tab)] : []
@@ -324,6 +324,7 @@ extension AppStore {
             var line = project.branchLabel
             if changes > 0 { line += L(" · \(changes) changes", " · \(changes) 处改动") }
             lines.append(line)
+            if let folder = project.onlyFolder { lines.append(L("Only \(folder)", "只看 \(folder)")) }
         } else {
             let n = tab.projects.filter { $0.worktreeOf == nil }.count
             var line = n == 1 ? L("1 repository", "1 个仓库") : L("\(n) repositories", "\(n) 个仓库")
@@ -365,6 +366,7 @@ struct ProjectTabMenu: View {
                 NSPasteboard.general.setString(project.url.displayPath, forType: .string)
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
+            WholeRepositoryItem(project: project)
             Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
             ProjectIconItems(project: project)
             Divider()
@@ -495,7 +497,7 @@ struct AllProjectsList: View {
                 .padding(.bottom, 2)
         case .group(let folder, let members):
             let inside = store.projects(inGroup: members)
-            let changes = inside.reduce(0) { $0 + $1.changedFiles.count }
+            let changes = inside.reduce(0) { $0 + $1.listedFiles.count }
             let n = inside.filter { $0.worktreeOf == nil }.count
             line(entry, selected: store.groupInView == folder, depth: 0) {
                 RoundedRectangle(cornerRadius: UI.s(20) * 0.28, style: .continuous)
@@ -527,7 +529,7 @@ struct AllProjectsList: View {
                 }
                 .font(.ui(size: 10.5))
                 .foregroundStyle(Color.difText2)
-            } count: { project.changedFiles.count }
+            } count: { project.listedFiles.count }
         }
     }
 

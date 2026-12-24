@@ -447,6 +447,7 @@ final class AppStore {
         project.showsIgnored = settings.showIgnoredFiles
         project.usesStagingArea = settings.useStagingArea
         project.displayName = settings.projectNames[project.key]
+        applyOnlyFolder(to: project)
         project.startWatching()
         projects.append(project)
     }
@@ -533,16 +534,29 @@ final class AppStore {
             var file: (url: URL, root: URL?)?
             // A folder held more repositories than one adds (#113).
             var cut = false
+            // The folders that stand for the repository they are in, with that and their path there.
+            var chosen: [(root: URL, path: String)] = []
             for url in urls {
                 var isDirectory: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
                 let directory = isDirectory.boolValue ? url : url.deletingLastPathComponent()
                 let roots: [URL]
+                // Neither a repository nor in one, or one of a repository's folders that holds others.
+                var isPlainFolder = false
                 if isDirectory.boolValue {
-                    // The repository chosen, or those in a plain folder, and the repositories inside them.
-                    let found = await Git.discover(for: directory, depth: self.settings.scanDepth)
-                    roots = found.repositories
-                    cut = cut || found.cut
+                    isPlainFolder = await Git.chosenRepository(for: directory, depth: self.settings.scanDepth) == nil
+                    let place = isPlainFolder ? nil : await Git.folderInRepository(directory)
+                    if let place { chosen.append(place) }
+                    if let place, !place.path.isEmpty {
+                        // A folder inside a repository is all that its project then shows, so none elsewhere in it are
+                        // looked for.
+                        roots = [place.root]
+                    } else {
+                        // The repository chosen, or those in a plain folder, and the repositories inside them.
+                        let found = await Git.discover(for: directory, depth: self.settings.scanDepth)
+                        roots = found.repositories
+                        cut = cut || found.cut
+                    }
                 } else {
                     // A file: the repository it is in, never the ones beside it; in none, it shows on its own. In
                     // one git will not open (another user's), git's reason, as for a folder.
@@ -560,8 +574,7 @@ final class AppStore {
                 }
                 // A plain folder stays in the list as the group of its repositories (#32), in the main window: a
                 // window of one folder is that group already.
-                if !roots.isEmpty, isDirectory.boolValue, self.isMainWindow,
-                   await Git.chosenRepository(for: directory, depth: self.settings.scanDepth) == nil {
+                if !roots.isEmpty, isPlainFolder, self.isMainWindow {
                     let folder = directory.standardizedFileURL.path
                     if !self.projectGroups.contains(folder) { self.projectGroups.append(folder) }
                 }
@@ -593,6 +606,7 @@ final class AppStore {
             // A work tree just added goes under its repository now, not at that one's next look. All are on this Mac: no
             // other computer is asked.
             for project in self.projects where project.worktreeOf == nil && !project.isRemote { self.syncWorktrees(of: project, force: true) }
+            self.narrow(toChosen: chosen)
             if let file, self.openDropped(file.url, in: file.root) {
                 // The file dropped is on screen, in its repository or on its own.
             } else if let landed {
@@ -650,7 +664,7 @@ final class AppStore {
             var added = 0
             for project in looked {
                 let found = await Git.repositories(for: project.url, depth: self.settings.scanDepth)
-                added += self.listInside(project, found)
+                added += self.listInside(project, self.shown(found, in: project))
             }
             guard added > 0 else { return }
             self.persistProjects()
@@ -728,10 +742,11 @@ final class AppStore {
         project.stopWatching()
         if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
-        // Its name in DiffCode goes with it (#127), and an icon of its own (#183); a window of one folder's repositories
-        // leaves what the user gave them alone.
+        // Its name in DiffCode goes with it (#127), an icon of its own (#183) and the folder that is all it shows; a
+        // window of one folder's repositories leaves what the user gave them alone.
         if isMainWindow {
             forgetDisplayName(of: project)
+            if settings.projectFolders.removeValue(forKey: project.key) != nil { settings.save() }
             projectChoices[project.key] = nil
             try? FileManager.default.removeItem(at: project.ownIconFile)
         }
@@ -908,7 +923,7 @@ final class AppStore {
     /// (a work tree's as they were when it was folded: it is not watched meanwhile).
     func hiddenChanges(under project: Project) -> Int {
         guard isProjectCollapsed(project.key), let index = projects.firstIndex(where: { $0.id == project.id }) else { return 0 }
-        return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].changedFiles.count }
+        return ProjectTree.descendants(of: index, parents: projectParents).reduce(0) { $0 + projects[$1].listedFiles.count }
     }
 
     func toggleCollapsed(_ project: Project) {
@@ -1187,13 +1202,13 @@ final class AppStore {
             }
             if let id = project.selectedChangeID {
                 if !id.hasPrefix("f:") { return } // a folder or group row; leave the viewer alone
-                if let change = project.changes.first(where: { ChangeRow.fileID($0) == id }) {
+                if let change = project.listed.first(where: { ChangeRow.fileID($0) == id }) {
                     show(change, in: project)
                     return
                 }
                 // Staged whole, or unstaged (#35): the file's other half takes the highlight.
                 let path = ChangeRow.path(ofFileID: id)
-                if project.isStaging, let other = project.changes.first(where: { $0.path == path }) {
+                if project.isStaging, let other = project.listed.first(where: { $0.path == path }) {
                     project.selectedChangeID = ChangeRow.fileID(other)
                     project.selectedChangeIDs = [ChangeRow.fileID(other)]
                     show(other, in: project)
@@ -1206,7 +1221,7 @@ final class AppStore {
                     return
                 }
             }
-            let ordered = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
+            let ordered = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.listed, flat: settings.flatList,
                                                   filter: project.filter, splitUnversioned: true)
             if let first = ordered.first {
                 project.selectedChangeID = ChangeRow.fileID(first)
@@ -1248,7 +1263,7 @@ final class AppStore {
     func changeSelectionChanged(_ project: Project) {
         guard project.id == selectedProjectID, project.tab == .changes, project.followsList,
               let id = project.selectedChangeID,
-              let change = project.changes.first(where: { ChangeRow.fileID($0) == id }) else { return }
+              let change = project.listed.first(where: { ChangeRow.fileID($0) == id }) else { return }
         // Picking another change ends browsing; the highlight following the browsed file does not.
         if project.browsedPath != change.path { project.browsedPath = nil }
         show(change, in: project)
@@ -1305,8 +1320,8 @@ final class AppStore {
         }
         // In the staging-area mode (#35), the row of the half the viewer shows.
         let staged = viewer.request?.isStaged ?? false
-        if let change = project.changes.first(where: { $0.path == path && ($0.stage == .staged) == staged })
-            ?? project.changes.first(where: { $0.path == path }) {
+        if let change = project.listed.first(where: { $0.path == path && ($0.stage == .staged) == staged })
+            ?? project.listed.first(where: { $0.path == path }) {
             for id in ChangeTree.ancestors(of: path, in: project.collapsed) { project.collapsed.remove(id) }
             let id = ChangeRow.fileID(change)
             if project.selectedChangeID != id { project.selectedChangeID = id }
@@ -1378,11 +1393,7 @@ final class AppStore {
             focusTree()
             return
         }
-        if project.revealInTree(path, flash: true) {
-            focusTree()
-        } else {
-            showToast(L("This file is not in the working tree", "这个文件不在当前工作区里"))
-        }
+        locate(path, in: project)
     }
 
     func setTab(_ tab: ProjectTab) {
@@ -1421,7 +1432,7 @@ final class AppStore {
         if let folder = groupInView, project.browsedPath == nil {
             return groupStepTarget(folder, delta).map { .group($0.project, $0.change) }
         }
-        let listed = project.comparison != nil ? project.compareChanges : project.changes
+        let listed = project.comparison != nil ? project.compareChanges : project.listed
         if let path = project.browsedPath, !(project.tab == .changes && listed.contains { $0.path == path }) {
             // Browsing a file the list column does not hold: walk the files the tree shows.
             let files = project.treeRows().filter { !$0.isDirectory }
@@ -1433,15 +1444,15 @@ final class AppStore {
         }
         switch project.tab {
         case .changes where project.comparison != nil:
-            let files = ChangeTree.orderedFiles(changes: project.compareChanges, flat: settings.flatList,
+            let files = ChangeTree.orderedFiles(from: project.comparedFrom, changes: project.compareChanges, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
             return neighbour(in: files, of: project.compareSelectedID, delta: delta).map { .compare($0) }
         case .changes:
-            let files = ChangeTree.orderedFiles(changes: project.changes, flat: settings.flatList,
+            let files = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.listed, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
             return neighbour(in: files, of: project.selectedChangeID, delta: delta).map { .changes($0) }
         case .log:
-            let files = ChangeTree.orderedFiles(changes: project.commitFiles, flat: settings.flatList,
+            let files = ChangeTree.orderedFiles(from: project.commitFilesFrom, changes: project.commitFiles, flat: settings.flatList,
                                                 filter: "", splitUnversioned: false)
             return neighbour(in: files, of: project.selectedCommitFileID, delta: delta).map { .log($0) }
         }

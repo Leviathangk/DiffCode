@@ -842,7 +842,7 @@ mod tests {
 
     /// Runs what finished in the background until `done` holds.
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..400 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if done(app) {

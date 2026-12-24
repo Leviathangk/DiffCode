@@ -40,29 +40,24 @@ extension WorkingTree {
         return result
     }
 
-    /// Gives the index the entries of `entries` back: an entry for each path that had one, none for the others.
-    static func setIndexEntries(_ entries: [String: String?], in root: URL) async throws {
-        var cacheinfo: [String] = []
-        var bytes = 0
-        func flush() async throws {
-            guard !cacheinfo.isEmpty else { return }
-            _ = try await Git.run(["update-index", "--add"] + cacheinfo, in: root)
-            cacheinfo = []
-            bytes = 0
-        }
-        for (path, entry) in entries.sorted(by: { $0.key < $1.key }) {
-            guard let entry else { continue }
-            cacheinfo += ["--cacheinfo", "\(entry),\(path)"]
-            bytes += path.utf8.count + 64
-            if bytes > 60_000 { try await flush() }
-        }
-        try await flush()
+    /// Gives the index the entries of `entries`: an entry for each path that has one, none for the others.
+    /// - Parameter environment: added to git's own (`GIT_INDEX_FILE`, for another index than the repository's).
+    static func setIndexEntries(_ entries: [String: String?], in root: URL, environment: [String: String] = [:]) async throws {
+        // What goes first: a folder may stand where a file was.
         let absent = entries.filter { $0.value == nil }.map(\.key).sorted()
-        try await git(["update-index", "--force-remove"], paths: absent, in: root)
+        try await git(["update-index", "--force-remove"], paths: absent, in: root, environment: environment)
+        // "<mode> <hash> 0\t<path>" each, on standard input: a command line has no room for many.
+        var lines = Data()
+        for (path, entry) in entries.sorted(by: { $0.key < $1.key }) {
+            guard let entry, let comma = entry.firstIndex(of: ",") else { continue }
+            lines += Data("\(entry[..<comma]) \(entry[entry.index(after: comma)...]) 0\t\(path)\0".utf8)
+        }
+        guard !lines.isEmpty else { return }
+        _ = try await Git.run(["update-index", "-z", "--index-info"], in: root, environment: environment, input: lines)
     }
 
     /// Every path a change touches in the index: a rename's old name too.
-    private static func indexPaths(_ changes: [FileChange]) -> [String] {
+    static func indexPaths(_ changes: [FileChange]) -> [String] {
         var paths: [String] = []
         for change in changes {
             paths.append(change.path)
@@ -280,22 +275,32 @@ extension WorkingTree {
     }
 
     /// Commits what the index has, as `git commit` does. Hooks run.
+    /// - Parameter only: with it, what the index has staged for these changes and nothing else; the rest stays staged.
     /// - Parameter amend: replaces the last commit with one that has what is staged too, and this message. With
     ///   nothing staged, only the message changes.
-    static func commitIndex(message: String, amend: Bool, in root: URL) async throws -> CommitResult {
+    static func commitIndex(message: String, only: [FileChange]? = nil, amend: Bool, in root: URL) async throws -> CommitResult {
         let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw Failure(message: L("Write a commit message first.", "先写提交说明。"))
         }
-        let staged = try await Git.run(["diff", "--cached", "--name-only", "-z", "--no-renames"], in: root)
-        let count = staged.split(separator: 0, omittingEmptySubsequences: true).count
+        let count: Int
+        if let only {
+            count = only.count
+        } else {
+            let staged = try await Git.run(["diff", "--cached", "--name-only", "-z", "--no-renames"], in: root)
+            count = staged.split(separator: 0, omittingEmptySubsequences: true).count
+        }
         guard count > 0 || amend else {
             throw Failure(message: L("Stage the files to commit first.", "先暂存要提交的文件。"))
         }
         let amended = amend ? try await amendTarget(in: root) : nil
-        let unborn = await isUnborn(root)
         let scratch = try await Scratch.make(for: root)
         defer { scratch.discard() }
+        if let only {
+            return try await commit(try await stagedAlone(only, in: root, scratch: scratch), message: text, fileCount: count,
+                                    amended: amended, in: root, scratch: scratch)
+        }
+        let unborn = await isUnborn(root)
         let messageFile = try await scratch.write(Data((text + "\n").utf8), named: "message")
         _ = try await Git.run(["commit", "--quiet", "--file=\(messageFile.path)"] + (amend ? ["--amend"] : []), in: root)
         let hash = try await Git.runString(["rev-parse", "HEAD"], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -308,8 +313,13 @@ extension WorkingTree {
     }
 
     /// What committing the index would bring, as `git diff --stat --patch` prints it (#35); with `amend`, the whole
-    /// amended commit.
-    static func stagedDiff(amend: Bool, in root: URL) async throws -> String {
+    /// amended commit. `only` as `commitIndex` takes it.
+    static func stagedDiff(only: [FileChange]? = nil, amend: Bool, in root: URL) async throws -> String {
+        if let only {
+            let scratch = try await Scratch.make(for: root)
+            defer { scratch.discard() }
+            return try await diff(try await stagedAlone(only, in: root, scratch: scratch), amend: amend, in: root)
+        }
         var args = ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M"]
         if amend {
             let parent = try? await Git.runString(["rev-parse", "--verify", "--quiet", "HEAD^"], in: root)

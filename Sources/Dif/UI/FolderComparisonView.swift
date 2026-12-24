@@ -202,7 +202,7 @@ private struct FolderComparisonList: View {
                      onKey: { event, row in handleKey(event, row, rows) },
                      onDoubleClick: { row in if row.file != nil { store.focusViewer() } else { toggle(row) } },
                      menu: { row in menu(row) }) { row, _, _ in
-            ChangeRowView(row: row, showDirectory: store.settings.flatList, isBetweenFolders: true) { toggle(row) }
+            ChangeRowView(row: row, directoriesFrom: store.settings.flatList ? "" : nil, isBetweenFolders: true) { toggle(row) }
         }
     }
 

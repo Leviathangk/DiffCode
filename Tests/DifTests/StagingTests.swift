@@ -61,6 +61,61 @@ class StagingTests: XCTestCase {
         try git("commit", "-q", "-m", message)
     }
 
+    /// A project narrowed to one folder commits what the index has of it, and leaves the rest staged.
+    func testOnlySomeOfTheIndexCanBeCommitted() async throws {
+        for folder in ["pay", "other"] { try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        for (path, text) in [("pay/a.txt", "one\n"), ("pay/gone.txt", "gone\n"), ("pay/old.txt", "moved\nas it\nis\n"), ("other/b.txt", "bee\n"),
+                             ("spot", "a file\n")] { try write(path, text) }
+        try commitAll("Initial import")
+        try write("pay/a.txt", "staged\n")
+        try write("pay/new.txt", "new\n")
+        try write("other/b.txt", "BEE\n")
+        try fm.removeItem(at: root.appendingPathComponent("pay/gone.txt"))
+        try fm.moveItem(at: root.appendingPathComponent("pay/old.txt"), to: root.appendingPathComponent("pay/newer name.txt"))
+        try git("add", "-A")
+        try write("pay/a.txt", "newer\n")
+
+        var only = try await status().staged.filter { $0.path.hasPrefix("pay/") }
+        XCTAssertEqual(only.map(\.path).sorted(), ["pay/a.txt", "pay/gone.txt", "pay/new.txt", "pay/newer name.txt"])
+        let diff = try await WorkingTree.stagedDiff(only: only, amend: false, in: repo)
+        XCTAssertTrue(diff.contains("+staged") && diff.contains("+new") && diff.contains("rename from pay/old.txt"), diff)
+        XCTAssertFalse(diff.contains("newer\n") || diff.contains("BEE"), diff)
+
+        let made = try await WorkingTree.commitIndex(message: "Pay", only: only, amend: false, in: repo)
+        XCTAssertEqual(made.fileCount, 4)
+        var text = try await output(["show", "--format=", "--name-status", "HEAD"])
+        XCTAssertEqual(text, "M\tpay/a.txt\nD\tpay/gone.txt\nA\tpay/new.txt\nR100\tpay/old.txt\tpay/newer name.txt\n")
+        text = try await output(["show", "HEAD:pay/a.txt"])
+        XCTAssertEqual(text, "staged\n")
+        // The rest is as it was: staged elsewhere, and newer on disk here.
+        text = try await output(["diff", "--cached", "--name-status"])
+        XCTAssertEqual(text, "M\tother/b.txt\n")
+        text = try await output(["diff", "--name-status"])
+        XCTAssertEqual(text, "M\tpay/a.txt\n")
+        XCTAssertEqual(try read("pay/a.txt"), "newer\n")
+
+        // Nothing staged there: a commit has nothing to take, an amended one only its message.
+        do {
+            _ = try await WorkingTree.commitIndex(message: "Nothing", only: [], amend: false, in: repo)
+            XCTFail("a commit of nothing")
+        } catch {}
+        _ = try await WorkingTree.commitIndex(message: "Payments", only: [], amend: true, in: repo)
+        text = try await output(["log", "--format=%s", "-n", "1"])
+        XCTAssertEqual(text, "Payments\n")
+        text = try await output(["diff", "--cached", "--name-status"])
+        XCTAssertEqual(text, "M\tother/b.txt\n")
+
+        // A folder where a file was.
+        try fm.removeItem(at: root.appendingPathComponent("spot"))
+        try fm.createDirectory(at: root.appendingPathComponent("spot"), withIntermediateDirectories: true)
+        try write("spot/in.txt", "in\n")
+        try git("add", "-A")
+        only = try await status().staged.filter { $0.path.hasPrefix("spot") }
+        _ = try await WorkingTree.commitIndex(message: "Spot", only: only, amend: false, in: repo)
+        text = try await output(["ls-tree", "-r", "--name-only", "HEAD", "spot"])
+        XCTAssertEqual(text, "spot/in.txt\n")
+    }
+
     func testAFileWithStagedAndUnstagedChangesIsInBothLists() async throws {
         try write("a.txt", "one\ntwo\n")
         try write("gone.txt", "bye\n")

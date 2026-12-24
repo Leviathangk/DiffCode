@@ -20,6 +20,12 @@ struct ChangeRow: Identifiable, Equatable {
         return nil
     }
 
+    /// A folder's row: its path, from the repository's top wherever the rows start.
+    var folder: String? {
+        guard case .directory = kind else { return nil }
+        return ChangeTree.directory(ofID: id)?.folder
+    }
+
     static func fileID(_ path: String) -> String { "f:" + path }
 
     /// A file's row: in the staging-area mode a file can be both staged and not (#35), a row in each list, so the
@@ -47,34 +53,55 @@ enum ChangeTree {
         var total = 0
     }
 
+    /// `path` from the folder `from` on ("" for the repository's top), or the whole of it when it is elsewhere.
+    static func path(_ path: String, from: String) -> String {
+        !from.isEmpty && OneFolder.holds(from, path) ? String(path.utf8.dropFirst(from.utf8.count + 1)) ?? path : path
+    }
+
+    /// The folder a file is in, from the folder `from` on: "" right in it.
+    static func directory(_ change: FileChange, from: String) -> String {
+        (path(change.path, from: from) as NSString).deletingLastPathComponent
+    }
+
+    /// What a filter typed over a list looks for.
+    static func needle(_ filter: String) -> String { filter.trimmingCharacters(in: .whitespaces).lowercased() }
+
+    /// Whether a filter typed over a list keeps a file. `needle` is looked for in the path as the list has it, from the
+    /// folder `from` on.
+    static func passes(_ change: FileChange, _ needle: String, from: String) -> Bool {
+        needle.isEmpty || path(change.path, from: from).lowercased().contains(needle)
+    }
+
     /// - Parameters:
+    ///   - from: the folder the tree starts at: the way there, the same for every file, is not drawn. What is elsewhere
+    ///     follows by its whole path. "" for the repository's top.
     ///   - splitUnversioned: show untracked files under their own "Unversioned Files" header, as IntelliJ does.
-    static func rows(changes: [FileChange], flat: Bool, collapsed: Set<String>, filter: String,
+    static func rows(from: String = "", changes: [FileChange], flat: Bool, collapsed: Set<String>, filter: String,
                      splitUnversioned: Bool) -> [ChangeRow] {
-        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        let visible = needle.isEmpty ? changes : changes.filter { $0.path.lowercased().contains(needle) }
+        let needle = needle(filter)
+        let visible = needle.isEmpty ? changes : changes.filter { passes($0, needle, from: from) }
 
         guard splitUnversioned else {
-            return build(visible, group: "c", depth: 0, flat: flat, collapsed: collapsed)
+            return build(visible, group: "c", depth: 0, flat: flat, collapsed: collapsed, from: from)
         }
         // The staging-area mode (#35) lists what is staged first, then what is not.
         let staging = changes.contains { $0.stage != nil }
         let groups: [(String, String)] = staging
             ? [("staged", L("Staged", "已暂存")), ("changes", L("Unstaged", "未暂存")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
             : [("changes", L("Changes", "变更")), ("unversioned", L("Unversioned Files", "未跟踪文件"))]
-        return grouped(visible, groups, flat: flat, collapsed: collapsed, by: group(of:))
+        return grouped(visible, groups, flat: flat, collapsed: collapsed, from: from, by: group(of:))
     }
 
     /// The rows of two folders compared (#146): what differs, then what only one of them has.
     static func sideRows(changes: [FileChange], flat: Bool, collapsed: Set<String>, filter: String) -> [ChangeRow] {
-        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        let visible = needle.isEmpty ? changes : changes.filter { $0.path.lowercased().contains(needle) }
+        let needle = needle(filter)
+        let visible = needle.isEmpty ? changes : changes.filter { passes($0, needle, from: "") }
         let groups = [("differ", L("Different", "内容不同")), ("left", L("Only on the Left", "只在左侧")), ("right", L("Only on the Right", "只在右侧"))]
-        return grouped(visible, groups, flat: flat, collapsed: collapsed) { $0.kind == .deleted ? "left" : $0.kind == .added ? "right" : "differ" }
+        return grouped(visible, groups, flat: flat, collapsed: collapsed, from: "") { $0.kind == .deleted ? "left" : $0.kind == .added ? "right" : "differ" }
     }
 
     private static func grouped(_ visible: [FileChange], _ groups: [(String, String)], flat: Bool, collapsed: Set<String>,
-                                by group: (FileChange) -> String) -> [ChangeRow] {
+                                from: String, by group: (FileChange) -> String) -> [ChangeRow] {
         var rows: [ChangeRow] = []
         for (key, title) in groups {
             let list = visible.filter { group($0) == key }
@@ -83,34 +110,39 @@ enum ChangeTree {
             let expanded = !collapsed.contains(id)
             rows.append(ChangeRow(id: id, depth: 0, kind: .group(title: title, count: list.count), isExpanded: expanded))
             if expanded {
-                rows += build(list, group: key, depth: 1, flat: flat, collapsed: collapsed)
+                rows += build(list, group: key, depth: 1, flat: flat, collapsed: collapsed, from: from)
             }
         }
         return rows
     }
 
-    private static func build(_ changes: [FileChange], group: String, depth: Int, flat: Bool, collapsed: Set<String>) -> [ChangeRow] {
+    private static func build(_ changes: [FileChange], group: String, depth: Int, flat: Bool, collapsed: Set<String>,
+                              from: String) -> [ChangeRow] {
         if flat {
             return changes
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 .map { ChangeRow(id: ChangeRow.fileID($0), depth: depth, kind: .file($0)) }
         }
-        let root = Node()
-        for change in changes {
-            var node = root
-            node.total += 1
-            let parts = change.path.split(separator: "/")
-            for part in parts.dropLast() {
-                let key = String(part)
-                let child = node.children[key] ?? Node()
-                node.children[key] = child
-                child.total += 1
-                node = child
-            }
-            node.files.append(change)
-        }
         var rows: [ChangeRow] = []
-        emit(root, path: "", group: group, depth: depth, collapsed: collapsed, into: &rows)
+        let inside = from.isEmpty ? changes : changes.filter { OneFolder.holds(from, $0.path) }
+        let elsewhere = from.isEmpty ? [] : changes.filter { !OneFolder.holds(from, $0.path) }
+        for (top, files) in [(from, inside), ("", elsewhere)] {
+            let root = Node()
+            for change in files {
+                var node = root
+                node.total += 1
+                let parts = path(change.path, from: top).split(separator: "/")
+                for part in parts.dropLast() {
+                    let key = String(part)
+                    let child = node.children[key] ?? Node()
+                    node.children[key] = child
+                    child.total += 1
+                    node = child
+                }
+                node.files.append(change)
+            }
+            emit(root, path: top, group: group, depth: depth, collapsed: collapsed, into: &rows)
+        }
         return rows
     }
 
@@ -138,9 +170,9 @@ enum ChangeTree {
         }
     }
 
-    /// Files in display order, ignoring collapsed state.
-    static func orderedFiles(changes: [FileChange], flat: Bool, filter: String, splitUnversioned: Bool) -> [FileChange] {
-        rows(changes: changes, flat: flat, collapsed: [], filter: filter, splitUnversioned: splitUnversioned).compactMap(\.file)
+    /// Files in display order, ignoring collapsed state. `from` as `rows` takes it.
+    static func orderedFiles(from: String = "", changes: [FileChange], flat: Bool, filter: String, splitUnversioned: Bool) -> [FileChange] {
+        rows(from: from, changes: changes, flat: flat, collapsed: [], filter: filter, splitUnversioned: splitUnversioned).compactMap(\.file)
     }
 
     /// Which group of the list a change is under: "staged" (#35), "unversioned" or "changes".

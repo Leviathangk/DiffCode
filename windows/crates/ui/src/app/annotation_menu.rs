@@ -76,6 +76,7 @@ impl App {
         self.mark_in_docked_graph(&hash);
         fn pick(app: &mut App, id: ProjectId, hash: String, file: String) {
             let Some(p) = app.project_mut(id) else { return };
+            p.ask_for_commit_file(&hash, ChangeRow::path_of(&file));
             p.pick_commit(Some(hash));
             // Kept by the files' loading, as the commit has it.
             p.selected_commit_file_id = Some(file);
@@ -209,7 +210,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..300 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if done(app) {

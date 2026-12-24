@@ -22,6 +22,13 @@ extension AppStore {
                                     message: L("They are put aside, and the files go back to how \(head) has them. Bring them back from the stash list (Git ▸ Stashes…).",
                                                "改动会被放到一边，文件回到 \(head) 中的样子。之后可以从 Stash 列表（Git ▸ Stash 列表…）恢复。"),
                                     confirmTitle: L("Stash", "暂存 (Stash)"))
+        // The stash knows no folders: narrowed to one, it is said that the rest goes too.
+        if let folder = project.onlyFolder, project.leftOut > 0 {
+            request.message += project.leftOut == 1
+                ? L(" The whole repository's changes go, 1 file outside \(folder) included.", "放到一边的是整个仓库的改动，包括 \(folder) 之外的 1 个文件。")
+                : L(" The whole repository's changes go, \(project.leftOut) files outside \(folder) included.",
+                    "放到一边的是整个仓库的改动，包括 \(folder) 之外的 \(project.leftOut) 个文件。")
+        }
         (request.items, request.hiddenCount) = DialogRequest.files(project.changes, limit: 5)
         request.input = .init(placeholder: L("Message (optional)", "说明（可选）"))
         if untracked > 0 {

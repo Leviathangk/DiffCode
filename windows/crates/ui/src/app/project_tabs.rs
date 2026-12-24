@@ -37,10 +37,11 @@ pub struct Tab {
     pub aside: bool,
 }
 
-/// What the user gave the projects of a closed tab, for its Undo: their names (#127) and the groups they were put in
-/// (#180), by the projects' keys, and their icons (#183), by the files those are in.
+/// What the user gave the projects of a closed tab, for its Undo: their names (#127), the folders they are narrowed to
+/// and the groups they were put in (#180), by the projects' keys, and their icons (#183), by the files those are in.
 pub struct Kept {
     names: Vec<(String, String)>,
+    folders: Vec<(String, String)>,
     groups: Vec<(String, String)>,
     icons: Vec<(PathBuf, Vec<u8>)>,
 }
@@ -272,14 +273,15 @@ impl App {
                 } else {
                     None
                 };
-                // Their names in DiffCode (#127) go with them, where the user put them (#180) and icons of their own (#183);
-                // all come back with the Undo.
+                // Their names in DiffCode (#127) go with them, the folder that is all they show, where the user put them
+                // (#180) and icons of their own (#183); all come back with the Undo.
                 let keys: Vec<String> = tab.projects.iter().filter_map(|id| self.project(*id)).map(|p| project_tree::key(&p.url)).collect();
                 let kept = |all: &BTreeMap<String, String>| -> Vec<(String, String)> {
                     keys.iter().filter_map(|k| all.get(k).map(|v| (k.clone(), v.clone()))).collect()
                 };
                 let kept = Kept {
                     names: kept(&self.settings.project_names),
+                    folders: kept(&self.settings.project_folders),
                     groups: kept(&self.settings.project_groups),
                     icons: self.own_icons(&tab.projects),
                 };
@@ -307,6 +309,9 @@ impl App {
     pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, kept: Kept) {
         for (key, name) in kept.names {
             self.settings.project_names.entry(key).or_insert(name);
+        }
+        for (key, folder) in kept.folders {
+            self.settings.project_folders.entry(key).or_insert(folder);
         }
         for (key, group) in kept.groups {
             self.settings.project_groups.entry(key).or_insert(group);

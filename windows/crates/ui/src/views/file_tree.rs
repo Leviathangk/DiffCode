@@ -9,6 +9,7 @@ use crate::app::project::ProjectId;
 use crate::app::{copy_path_items, ids, App, MenuItem, PlatformRequest};
 use crate::core::git::ChangeKind;
 use crate::core::lang::l;
+use crate::core::lf;
 use crate::geom::Rect;
 use crate::icons::Icon;
 use crate::input::Key;
@@ -94,23 +95,34 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         return;
     }
     let Some(p) = app.project(id) else { return };
-    if rows.is_empty() {
-        let (icon, title) = if filtering { (Icon::Filter, l("No files match", "没有匹配的文件")) } else { (Icon::Folder, l("No files", "没有文件")) };
-        components::empty_state(ui, area, icon, &title, "");
-        return;
-    }
+    let only = p.only_folder().map(str::to_string);
     let list_key = ids::tree().with(("memory", id));
     let row_h = t.s(ROW_HEIGHT);
-    if !filtering {
+    if !filtering && (!rows.is_empty() || only.is_some()) {
         let bar = area.take_top(t.s(20.0));
         let top_index = ((vs.list(list_key).scroll.offset - t.s(LIST_PAD)) / row_h).max(0.0) as usize;
-        if let Some(target) = path_bar(ui, bar, rows, top_index.min(rows.len() - 1), &p.name) {
-            if let Some(p) = app.project_mut(id) {
-                p.tree_selected_id = Some(target);
-                p.tree_reveal = true;
+        // In the list, the strip under its tabs has the ✕.
+        match path_bar(ui, bar, rows, top_index, &p.name, only.as_deref(), !app.settings.tree_in_list) {
+            Some(PathBar::Row(target)) => {
+                if let Some(p) = app.project_mut(id) {
+                    p.tree_selected_id = Some(target);
+                    p.tree_reveal = true;
+                }
+                return;
             }
-            return;
+            Some(PathBar::Whole) => return app.show_whole_repository(id),
+            None => {}
         }
+    }
+    if rows.is_empty() {
+        let (icon, title, detail) = match &only {
+            _ if filtering => (Icon::Filter, l("No files match", "没有匹配的文件"), String::new()),
+            // Another branch may not have it.
+            Some(folder) => (Icon::Folder, l("This folder is not here now", "现在没有这个文件夹"), lf!("{folder} may be on another branch, or moved or deleted.", "{folder} 可能在别的分支上，或者已经移走、删除。")),
+            None => (Icon::Folder, l("No files", "没有文件"), String::new()),
+        };
+        components::empty_state(ui, area, icon, &title, &detail);
+        return;
     }
 
     let Some(p) = app.project(id) else { return };
@@ -147,7 +159,9 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let result = components::list(ui, vs.list(list_key), view, |ui, i, rect, _selected, _focused| {
         let row = &rows[i];
         let guide_level = guide.as_ref().and_then(|(level, prefix)| (row.depth > *level && row.path.starts_with(prefix.as_str())).then_some(*level));
-        draw_row(ui, row, rect, indent, filtering, guide_level, flash.as_deref() == Some(row.id.as_str()), on_screen.as_deref() == Some(row.id.as_str()));
+        // The filter's matches say the folder they are in, from the one the project is narrowed to.
+        let from = only.as_deref().map_or(0, |folder| folder.len() + 1);
+        draw_row(ui, row, rect, indent, filtering.then_some(from), guide_level, flash.as_deref() == Some(row.id.as_str()), on_screen.as_deref() == Some(row.id.as_str()));
         // The whole path, as on the Mac: a filtered row's name can be cut short (#90).
         let row_id = ids::tree().with(("row", &row.id));
         let hover = crate::ui::Response { id: row_id, rect, hovered: ui.is_hovered(row_id), ..Default::default() };
@@ -426,9 +440,11 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             }
         }));
         let history = folder_has_history(app, id, row);
-        if history || app.has_terminal() {
+        let only = app.only_folder_item(id, &row.path).filter(|_| !row.ignored);
+        if only.is_some() || history || app.has_terminal() {
             items.push(MenuItem::separator());
         }
+        items.extend(only);
         if history {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_folder_history(&path, id)));
@@ -488,29 +504,51 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     items
 }
 
-/// One line that names the folder the top of the list is inside, so a thinly indented tree never loses its place.
-/// Returns the row to select when it is clicked.
-fn path_bar(ui: &mut Ui, rect: Rect, rows: &[TreeRow], top: usize, root: &str) -> Option<String> {
+/// What of the path bar was clicked: the folder it names, whose row is then selected, or its ✕.
+enum PathBar {
+    Row(String),
+    Whole,
+}
+
+/// One line that names the folder the top of the list is inside, so a thinly indented tree never loses its place: at the
+/// tree's own top the project, or the folder it is narrowed to (`only`), with a ✕ (`clears`) out of that.
+fn path_bar(ui: &mut Ui, rect: Rect, rows: &[TreeRow], top: usize, root: &str, only: Option<&str>, clears: bool) -> Option<PathBar> {
     let t = ui.theme;
-    let enclosing = file_tree::enclosing(rows, top).pop();
+    let enclosing = file_tree::enclosing(rows, top.min(rows.len().saturating_sub(1))).pop();
     let r = ui.interact(Id::new("tree-path-bar"), rect);
     let icon = t.s(11.0);
     let x = rect.x + t.s(12.0);
-    ui.icon(if enclosing.is_some() { Icon::Folder } else { Icon::Cube }, Rect::new(x, rect.center().y - icon / 2.0, icon, icon), t.text3);
-    let text = enclosing.as_ref().map(|e| e.path.replace('/', " › ")).unwrap_or_else(|| root.to_string());
-    let tr = Rect::new(x + icon + t.s(5.0), rect.y, rect.right() - x - icon - t.s(17.0), rect.h);
-    ui.label_with(tr, &text, t.font_w(10.5, Weight::Medium), t.text3, Align::Left, Overflow::EllipsisMiddle);
+    let folder = enclosing.as_ref().map(|e| e.path.as_str()).or(only);
+    let color = if only.is_some() { t.accent } else { t.text3 };
+    ui.icon(if folder.is_some() { Icon::Folder } else { Icon::Cube }, Rect::new(x, rect.center().y - icon / 2.0, icon, icon), color);
+    let text = folder.map_or_else(|| root.to_string(), |path| path.replace('/', " › "));
+    let mut right = rect.right() - t.s(12.0);
     ui.hline(rect.x, rect.bottom() - 1.0, rect.w, t.hairline.alpha(0.7));
-    let tip = enclosing.as_ref().map(|e| e.path.clone()).unwrap_or_else(|| root.to_string());
-    ui.tooltip(&r, &tip);
-    if r.clicked {
-        return enclosing.map(|e| e.id);
+    if only.is_some() && clears {
+        let close = Rect::new(rect.right() - t.s(6.0) - t.s(16.0), rect.center().y - t.s(8.0), t.s(16.0), t.s(16.0));
+        let c = ui.interact(Id::new("tree-path-bar-close"), close);
+        if c.hovered {
+            ui.round(close, t.s(8.0), t.accent.alpha(0.15));
+        }
+        ui.icon(Icon::Dismiss, close.inset(t.s(3.5)), color);
+        ui.tooltip(&c, &l("Show Whole Repository", "显示整个仓库"));
+        if c.clicked {
+            return Some(PathBar::Whole);
+        }
+        right = close.x - t.s(4.0);
     }
-    None
+    let tr = Rect::new(x + icon + t.s(5.0), rect.y, (right - x - icon - t.s(5.0)).max(0.0), rect.h);
+    ui.label_with(tr, &text, t.font_w(10.5, Weight::Medium), color, Align::Left, Overflow::EllipsisMiddle);
+    ui.tooltip(&r, &match only {
+        Some(only) => format!("{}\n{}", folder.unwrap_or(only), lf!("Only {only}", "只看 {only}")),
+        None => folder.unwrap_or(root).to_string(),
+    });
+    enclosing.filter(|_| r.clicked).map(|e| PathBar::Row(e.id))
 }
 
+/// `directories_from`: filtered, a file says the folder it is in, from this place in its path on.
 #[allow(clippy::too_many_arguments)]
-fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool, guide_level: Option<usize>, flashing: bool, on_screen: bool) {
+fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_from: Option<usize>, guide_level: Option<usize>, flashing: bool, on_screen: bool) {
     let t = ui.theme;
     let leading = t.s(LEADING);
     if flashing {
@@ -573,13 +611,13 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
         let w = layout.size().w;
         ui.hline(name_x, cy, w, t.status(Some(ChangeKind::Deleted)).alpha(0.7));
     }
-    if filtering {
-        let directory = row.path.rfind('/').map(|i| &row.path[..i]).unwrap_or("");
+    if let Some(from) = directories_from {
+        let directory = row.path.rfind('/').and_then(|i| row.path.get(from..i)).unwrap_or("");
         if !directory.is_empty() {
             let dx = name_x + name_w + t.s(5.0);
             if end - dx > t.s(20.0) {
                 // Keeps both ends: the module a file belongs to and the folder it sits in.
-                components::fuzzy_label(ui, Rect::new(dx, rect.y, end - dx, rect.h), directory, &row.positions, 0, t.text3, t.font(11.0), Overflow::EllipsisMiddle);
+                components::fuzzy_label(ui, Rect::new(dx, rect.y, end - dx, rect.h), directory, &row.positions, from, t.text3, t.font(11.0), Overflow::EllipsisMiddle);
             }
         }
     }

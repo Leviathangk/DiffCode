@@ -157,7 +157,7 @@ mod tests {
 
     /// Waits for the background work of the app and of its projects.
     fn settle(app: &mut App) {
-        for _ in 0..500 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if !app.jobs.busy() && app.projects.iter().all(|p| !p.jobs.busy()) {

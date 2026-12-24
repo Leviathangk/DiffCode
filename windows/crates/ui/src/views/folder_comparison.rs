@@ -227,7 +227,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platf
     let list_id = ids::list();
     let memory = list_id.with("folders");
     let key = ListingKey {
-        parts: vec![ListingPart { project: 0, version: folders.outcome.version(), staging: false, title: String::new(), collapsed: folders.collapsed.clone() }],
+        parts: vec![ListingPart { project: 0, version: folders.outcome.version(), staging: false, title: String::new(), collapsed: folders.collapsed.clone(), from: String::new() }],
         flat: app.settings.flat_list,
         filter: folders.filter.text.clone(),
         folded: HashSet::new(),
@@ -242,7 +242,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platf
     let (selected, flat, row_h) = (folders.selected.clone(), app.settings.flat_list, t.s(24.0));
     let mut clicks = RowClicks::default();
     let result = components::list(ui, vs.list(memory), ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()), |ui, i, r, _, _| {
-        draw_file_row(ui, list_id, &rows[i], i, r, flat, None, true, &mut clicks);
+        draw_file_row(ui, list_id, &rows[i], i, r, flat.then_some(""), None, true, &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, memory, false);
     let mut picked = result.select.clone();

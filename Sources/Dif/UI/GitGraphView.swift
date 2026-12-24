@@ -697,7 +697,7 @@ private struct CommitDetailsPane: View {
                              store.leaveGraph()
                              return true
                          }) { row, _, _ in
-                ChangeRowView(row: row, showDirectory: true) {}
+                ChangeRowView(row: row, directoriesFrom: "") {}
                     .help(docked ? L("Show the diff", "查看差异") : L("Show the diff in the Log", "在「历史」中查看差异"))
             }
         } else {

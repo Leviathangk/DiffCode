@@ -864,7 +864,7 @@ private struct ViewerEmptyState: View {
             (L("Next / Previous Difference", "下一处 / 上一处差异"), next.isEmpty || previous.isEmpty ? "" : "\(next) / \(previous)"),
             (L("Git Log", "提交历史"), store.shortcutLabel("view.log")),
         ].filter { !$0.1.isEmpty }
-        let clean = project.hasLoaded && project.changes.isEmpty && project.tab == .changes
+        let clean = project.hasLoaded && project.listed.isEmpty && project.tab == .changes
         // A tall terminal can leave little room: the shortcuts go first, then the "clean" badge.
         ViewThatFits(in: .vertical) {
             content(clean: clean, hints: hints)
@@ -881,7 +881,7 @@ private struct ViewerEmptyState: View {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.ui(size: 34))
                         .foregroundStyle(Color.difAdded.opacity(0.85))
-                    Text(L("Working tree clean", "工作区很干净"))
+                    Text(project.leftOut > 0 ? L("No changes in this folder", "这个文件夹里没有改动") : L("Working tree clean", "工作区很干净"))
                         .font(.ui(size: 15, weight: .medium))
                         .foregroundStyle(Color.difText2)
                 }

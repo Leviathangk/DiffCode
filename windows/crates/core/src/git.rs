@@ -615,9 +615,15 @@ pub fn repository_root(path: &Path) -> Option<PathBuf> {
 /// The repository a file is in, and the file's path there (slashes, from its top): a file dropped on the window opens
 /// in it. None outside any work tree, in a repository's `.git` folder too.
 pub fn file_in_repository(file: &Path) -> Option<(PathBuf, String)> {
-    let folder = file.parent()?;
     let name = file.file_name()?.to_string_lossy().into_owned();
-    // The folder's place in the work tree as git gives it, whatever links led to it and in whatever case.
+    let (top, folder) = folder_in_repository(file.parent()?)?;
+    Some((top, if folder.is_empty() { name } else { format!("{folder}/{name}") }))
+}
+
+/// The repository a folder is in, and the folder's path there: slashes, from its top, "" for the top itself. The place
+/// is as git gives it, whatever links led to it and in whatever case. None outside any work tree, in a repository's
+/// `.git` folder too.
+pub fn folder_in_repository(folder: &Path) -> Option<(PathBuf, String)> {
     let out = run_string(folder, ["rev-parse", "--show-toplevel", "--show-prefix"]).ok()?;
     let mut lines = out.lines();
     let top = lines.next()?.trim();
@@ -625,7 +631,7 @@ pub fn file_in_repository(file: &Path) -> Option<(PathBuf, String)> {
         return None;
     }
     let prefix = lines.next().unwrap_or_default();
-    Some((path_from_git(folder, top), format!("{prefix}{name}")))
+    Some((path_from_git(folder, top), prefix.trim_end_matches('/').to_string()))
 }
 
 /// Why git would not take a folder as a repository, when the reason is not just that there is none.

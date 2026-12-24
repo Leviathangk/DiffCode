@@ -44,6 +44,10 @@ pub fn project_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &
     ui.hline(area.x, area.y, area.w, t.hairline);
     area.take_top(1.0);
     let comparing = app.project(id).is_some_and(|p| p.comparison.is_some());
+    if app.project(id).is_some_and(|p| p.only_folder().is_some()) {
+        let strip = area.take_top(t.s(30.0));
+        only_folder_strip(app, ui, id, strip);
+    }
     match app.tab_on_top(id) {
         Some(ProjectTab::Changes) if comparing => comparison_list(app, vs, ui, platform, id, area),
         Some(ProjectTab::Changes) => changes_list(app, vs, ui, platform, id, area),
@@ -61,7 +65,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let tab = app.tab_on_top(id);
     let Some(p) = app.project(id) else { return };
     let comparing = p.comparison.is_some();
-    let count = if comparing { p.compare_changes.len() } else { p.changed_files().len() };
+    let count = if comparing { p.compare_changes.len() } else { p.listed_files().len() };
     let refreshing = p.is_refreshing;
     let mut x = rect.x + t.s(8.0);
     let cy = rect.center().y;
@@ -209,8 +213,9 @@ pub(super) struct RowClicks {
     pub tick: Option<usize>,
 }
 
-/// One row of a list of changed files: a group, a folder or a file. `tick`: the commit tick, where there is something
-/// to commit, and whether it stages (the staging-area mode, #35).
+/// One row of a list of changed files: a group, a folder or a file. `directories_from`: a flat list's files say the
+/// folder they are in, from this one on. `tick`: the commit tick, where there is something to commit, and whether it
+/// stages (the staging-area mode, #35).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_change_row(
     ui: &mut Ui,
@@ -218,11 +223,11 @@ pub(super) fn draw_change_row(
     row: &ChangeRow,
     index: usize,
     rect: Rect,
-    show_directory: bool,
+    directories_from: Option<&str>,
     tick: Option<(Inclusion, bool)>,
     clicks: &mut RowClicks,
 ) {
-    draw_file_row(ui, list, row, index, rect, show_directory, tick, false, clicks);
+    draw_file_row(ui, list, row, index, rect, directories_from, tick, false, clicks);
 }
 
 /// `between_folders`: two folders compared (#146), where a file only one of them has was not deleted or added, and its
@@ -234,7 +239,7 @@ pub(super) fn draw_file_row(
     row: &ChangeRow,
     index: usize,
     rect: Rect,
-    show_directory: bool,
+    directories_from: Option<&str>,
     tick: Option<(Inclusion, bool)>,
     between_folders: bool,
     clicks: &mut RowClicks,
@@ -359,8 +364,8 @@ pub(super) fn draw_file_row(
                     x += d + t.s(1.0) + gap;
                 }
             }
-            let directory = change.directory();
-            if show_directory && !directory.is_empty() && end - x > t.s(16.0) {
+            let directory = directories_from.and_then(|from| change_tree::path_from(&change.path, from).rsplit_once('/')).map_or("", |(d, _)| d);
+            if !directory.is_empty() && end - x > t.s(16.0) {
                 ui.label_with(Rect::new(x, rect.y, end - x, rect.h), directory, t.font(11.0), t.text3, Align::Left, Overflow::EllipsisMiddle);
             }
         }
@@ -532,7 +537,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let t = ui.theme;
     let mut area = rect;
     let Some(p) = app.project(id) else { return };
-    let has_changes = !p.changes().is_empty();
+    let has_changes = !p.listed().is_empty();
     let show_commit = has_changes || p.amend;
     let column_h = rect.h;
 
@@ -548,6 +553,16 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         let bottom = area.take_bottom(h.min(area.h));
         commit_panel::commit_panel(app, vs, ui, platform, id, bottom, column_h, None);
     }
+    let left_out = app.project(id).map_or(0, |p| p.left_out());
+    if left_out > 0 {
+        let text = if left_out == 1 {
+            l("1 more change outside this folder", "这个文件夹之外还有 1 个改动")
+        } else {
+            lf!("{left_out} more changes outside this folder", "这个文件夹之外还有 {left_out} 个改动")
+        };
+        let row = area.take_bottom(t.s(LEFT_OUT_ROW).min(area.h));
+        left_out_row(app, ui, id, row, &text, false);
+    }
     let Some(p) = app.project(id) else { return };
     let operation = p.status.operation;
     let has_banner = operation.is_some() || (p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0));
@@ -561,7 +576,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         }
     }
     let Some(p) = app.project(id) else { return };
-    if p.changes().len() > 8 || !p.filter.text.is_empty() {
+    if p.listed().len() > 8 || !p.filter.text.is_empty() {
         let row = area.take_top(t.s(36.0));
         let field = Rect::new(row.x + t.s(8.0), row.y + t.s(8.0), row.w - t.s(16.0), t.s(26.0));
         if let Some(p) = app.project_mut(id) {
@@ -585,7 +600,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
                 ui,
                 area,
                 Icon::CheckmarkCircle,
-                &l("Working tree clean", "工作区很干净"),
+                &if p.narrows_changes() { l("No changes in this folder", "这个文件夹里没有改动") } else { l("Working tree clean", "工作区很干净") },
                 &match app.shortcut_label("view.log") {
                     keys if keys.is_empty() => l("Nothing to compare.", "没有改动。"),
                     keys => lf!("Nothing to compare. Press {keys} to browse history.", "没有改动。按 {keys} 查看提交历史。"),
@@ -595,8 +610,9 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         return;
     }
     let list_id = ids::list();
-    let key = listing_key(app, id, p.status.version(), &p.collapsed, &p.filter.text);
-    let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(p.changes(), key, true));
+    let from = p.listed_from().to_string();
+    let key = listing_key(app, id, p.listed_version(), &p.collapsed, &p.filter.text, &from);
+    let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(p.listed(), key, true));
     let rows = &listing.rows;
     if rows.is_empty() {
         components::empty_state(ui, area, Icon::Filter, &l("No files match", "没有匹配的文件"), "");
@@ -605,7 +621,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     // A row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
     let tick = |row: &ChangeRow| match row.file() {
         Some(file) => p.inclusion(file),
-        None => listing.files[0].inclusion(Some(&row.id), p.changes(), |c| p.inclusion(c)),
+        None => listing.files[0].inclusion(Some(&row.id), p.listed(), |c| p.inclusion(c)),
     };
     let selected = p.selected_change_id.clone();
     let multi = p.selected_change_ids.clone();
@@ -615,7 +631,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let row_h = t.s(24.0);
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((tick(&rows[i]), staging)), &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat.then_some(from.as_str()), Some((tick(&rows[i]), staging)), &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, list_id.with(("changes", id)), !staging);
 
@@ -714,10 +730,11 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
 }
 
 /// What one repository's list is made from: files of the value numbered `version`.
-fn listing_key(app: &App, id: ProjectId, version: u64, collapsed: &HashSet<String>, filter: &str) -> ListingKey {
+/// `from`: the folder its rows start at.
+fn listing_key(app: &App, id: ProjectId, version: u64, collapsed: &HashSet<String>, filter: &str, from: &str) -> ListingKey {
     let staging = app.project(id).is_some_and(|p| p.staging());
     ListingKey {
-        parts: vec![ListingPart { project: id, version, staging, title: String::new(), collapsed: collapsed.clone() }],
+        parts: vec![ListingPart { project: id, version, staging, title: String::new(), collapsed: collapsed.clone(), from: from.to_string() }],
         flat: app.settings.flat_list,
         filter: filter.to_string(),
         folded: HashSet::new(),
@@ -726,8 +743,9 @@ fn listing_key(app: &App, id: ProjectId, version: u64, collapsed: &HashSet<Strin
 }
 
 fn file_listing(changes: &[FileChange], key: &ListingKey, split: bool) -> Listing {
-    let rows = change_tree::rows(changes, key.flat, &key.parts[0].collapsed, &key.filter, split);
-    Listing::new(rows, vec![FilesByPlace::new(changes, &key.filter, split)])
+    let part = &key.parts[0];
+    let rows = change_tree::rows_from(&part.from, changes, key.flat, &part.collapsed, &key.filter, split);
+    Listing::new(rows, vec![FilesByPlace::new(changes, &key.filter, split, &part.from)])
 }
 
 /// A tooltip for the row under the pointer (the file's path, or where it was renamed from).
@@ -865,6 +883,10 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
                 p.collapsed.clear();
             }
         }));
+        if let Some(only) = row.folder().and_then(|folder| app.only_folder_item(id, folder)) {
+            items.push(MenuItem::separator());
+            items.push(only);
+        }
     }
     items
 }
@@ -1007,10 +1029,86 @@ fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOp
     ui.label(Rect::new(tx, rect.y + t.s(23.0), tw, t.s(15.0)), &detail, t.font(10.5), t.text2);
 }
 
+const LEFT_OUT_ROW: f32 = 28.0;
+
+/// Below a list that leaves out what is not in the folder its project is narrowed to: how much there is, which a click
+/// shows with the rest. For a commit's files that is only that commit.
+fn left_out_row(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect, text: &str, of_commit: bool) {
+    let t = ui.theme;
+    ui.hline(rect.x, rect.y, rect.w, t.hairline);
+    let r = ui.interact(Id::new("left-out").with((id, of_commit)), rect);
+    if r.hovered {
+        ui.fill(rect.inset_by(0.0, 1.0, 0.0, 0.0), t.hover);
+    }
+    let color = if r.hovered { t.text } else { t.text2 };
+    let s = t.s(10.0);
+    let arrow = Rect::new(rect.right() - t.s(12.0) - s, rect.center().y - s / 2.0, s, s);
+    ui.icon(Icon::ChevronRight, arrow, color);
+    let x = rect.x + t.s(14.0);
+    ui.label_with(Rect::new(x, rect.y, (arrow.x - t.s(6.0) - x).max(0.0), rect.h), text, t.font(11.5), color, Align::Left, Overflow::EllipsisMiddle);
+    if of_commit {
+        ui.tooltip(&r, &l("Show everything the commit changed", "显示这个提交改动的所有文件"));
+    } else {
+        ui.tooltip(&r, &l("Show Whole Repository", "显示整个仓库"));
+    }
+    if r.clicked && of_commit {
+        app.show_whole_commit(id);
+    } else if r.clicked {
+        app.show_whole_repository(id);
+    }
+}
+
+/// Under the tabs, the folder the project is narrowed to: a click has the folders around it, ✕ shows the whole
+/// repository. Beside it, that the list on top is not narrowed.
+fn only_folder_strip(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
+    let t = ui.theme;
+    let Some(folder) = app.project(id).and_then(|p| p.only_folder()).map(str::to_string) else { return };
+    let narrowed = app.list_is_narrowed(id);
+    let why = l(
+        "A merge or rebase in progress, a stash, and the commits of a comparison or a push are the whole repository's",
+        "正在进行的合并或变基、Stash，以及比较和推送的提交，都是整个仓库的",
+    );
+    let tip = if narrowed { folder.clone() } else { format!("{folder}\n{why}") };
+    // The other's words first: the chip gets what they leave.
+    let note = l("The whole repository's here", "这里显示的是整个仓库");
+    let font = t.font(11.0);
+    let note_w = if narrowed { 0.0 } else { ui.text_width(&note, font).ceil() + t.s(8.0) };
+    let room = Rect::new(rect.x, rect.y + t.s(4.0), (rect.w - note_w).max(rect.w / 2.0), rect.h - t.s(4.0));
+    let (chip, hit) = chip(ui, Id::new("only-folder"), room, Icon::Folder, &lf!("Only {folder}", "只看 {folder}"), &tip, &l("Show Whole Repository", "显示整个仓库"), !narrowed);
+    if !narrowed {
+        let x = chip.right() + t.s(8.0);
+        let label = Rect::new(x, room.y, (rect.right() - t.s(8.0) - x).max(0.0), room.h);
+        ui.label_with(label, &note, font, t.text3, Align::Left, Overflow::Ellipsis);
+        let r = ui.interact(Id::new("only-folder-note"), label);
+        ui.tooltip(&r, &why);
+    }
+    match hit {
+        Some(ChipHit::Clear) => app.show_whole_repository(id),
+        Some(ChipHit::Text) => {
+            let items = app.wider_folders_menu(id);
+            app.open_menu(Point::new(chip.x, chip.bottom() + t.s(3.0)), items);
+        }
+        None => {}
+    }
+}
+
+/// What of a chip was clicked.
+enum ChipHit {
+    Text,
+    Clear,
+}
+
 /// A filter the list is under, with ✕ to drop it: the branch the Log lists, or the file whose history it lists.
 /// Returns true when ✕ was clicked.
 fn filter_chip(ui: &mut Ui, id: Id, rect: Rect, icon: Icon, text: &str, tip: &str, clear_tip: &str) -> bool {
+    matches!(chip(ui, id, rect, icon, text, tip, clear_tip, false).1, Some(ChipHit::Clear))
+}
+
+/// The chip itself and where it is. `idle`: in the list's own greys, as what it says does not go for the list on top.
+#[allow(clippy::too_many_arguments)]
+fn chip(ui: &mut Ui, id: Id, rect: Rect, icon: Icon, text: &str, tip: &str, clear_tip: &str, idle: bool) -> (Rect, Option<ChipHit>) {
     let t = ui.theme;
+    let (fill, color) = if idle { (t.chip, t.text2) } else { (t.selection, t.accent) };
     let font = t.font_w(11.5, Weight::Medium);
     let h = t.s(22.0);
     let x = rect.x + t.s(10.0);
@@ -1019,24 +1117,25 @@ fn filter_chip(ui: &mut Ui, id: Id, rect: Rect, icon: Icon, text: &str, tip: &st
     let w = (t.s(8.0) + t.s(11.0) + t.s(5.0) + text_w + t.s(5.0) + t.s(14.0) + t.s(6.0)).min(max_w);
     let chip = Rect::new(x, rect.center().y - h / 2.0, w, h);
     let r = ui.interact(id, chip);
-    ui.round(chip, h / 2.0, t.selection);
+    ui.round(chip, h / 2.0, fill);
     let mut cx = chip.x + t.s(8.0);
     let s = t.s(11.0);
-    ui.icon(icon, Rect::new(cx, chip.center().y - s / 2.0, s, s), t.accent);
+    ui.icon(icon, Rect::new(cx, chip.center().y - s / 2.0, s, s), color);
     cx += s + t.s(5.0);
-    ui.label_with(Rect::new(cx, chip.y, text_w, h), text, font, t.accent, Align::Left, Overflow::EllipsisMiddle);
+    ui.label_with(Rect::new(cx, chip.y, text_w, h), text, font, color, Align::Left, Overflow::EllipsisMiddle);
     cx += text_w + t.s(3.0);
     let close = Rect::new(cx, chip.center().y - t.s(8.0), t.s(16.0), t.s(16.0));
     let c = ui.interact(id.with("clear"), close);
     if c.hovered {
-        ui.round(close, t.s(8.0), t.accent.alpha(0.15));
+        ui.round(close, t.s(8.0), color.alpha(0.15));
     }
-    ui.icon(Icon::Dismiss, close.inset(t.s(3.5)), t.accent);
+    ui.icon(Icon::Dismiss, close.inset(t.s(3.5)), color);
     ui.tooltip(&c, clear_tip);
     if !c.hovered {
         ui.tooltip(&r, tip);
     }
-    c.clicked
+    let hit = if c.clicked { Some(ChipHit::Clear) } else { (r.clicked && !c.hovered).then_some(ChipHit::Text) };
+    (chip, hit)
 }
 
 fn short(hash: &str) -> String {
@@ -1242,6 +1341,16 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         let banner = area.take_top(t.s(52.0) + pills);
         comparison_banner(app, ui, id, &comparison, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     }
+    let left_out = app.project(id).map_or(0, |p| p.compare_left_out.len());
+    if left_out > 0 {
+        let text = if left_out == 1 {
+            l("1 more file differs outside this folder", "这个文件夹之外还有 1 个文件不同")
+        } else {
+            lf!("{left_out} more files differ outside this folder", "这个文件夹之外还有 {left_out} 个文件不同")
+        };
+        let row = area.take_bottom(t.s(LEFT_OUT_ROW).min(area.h));
+        left_out_row(app, ui, id, row, &text, false);
+    }
     let Some(p) = app.project(id) else { return };
     if p.compare_changes.len() > 8 || !p.filter.text.is_empty() {
         let row = area.take_top(t.s(36.0));
@@ -1265,6 +1374,7 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         } else {
             let title = &comparison.title;
             let detail = match &comparison.other {
+                _ if left_out > 0 => l("No file differs in this folder.", "这个文件夹里的文件都相同。"),
                 Some(other) => {
                     let o = &other.title;
                     lf!("{title} and {o} have the same files.", "{title} 与 {o} 的文件完全相同。")
@@ -1277,7 +1387,8 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
     }
     let list_id = ids::list();
     let memory = list_id.with(("compare", id));
-    let key = listing_key(app, id, p.compare_changes.version(), &p.compare_collapsed, &p.filter.text);
+    let from = p.compared_from().to_string();
+    let key = listing_key(app, id, p.compare_changes.version(), &p.compare_collapsed, &p.filter.text, &from);
     let listing = vs.listing(memory, key, |key| file_listing(&p.compare_changes, key, true));
     let rows = &listing.rows;
     if rows.is_empty() {
@@ -1295,7 +1406,7 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         view = view.draggable();
     }
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat.then_some(from.as_str()), None, &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, memory, false);
     let mut changed = false;
@@ -1567,7 +1678,7 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     if p.commits.is_empty() {
         if p.is_loading_log {
             components::spinner(ui, area.center(), t.s(8.0), t.text3);
-        } else if let Some(history) = &p.history {
+        } else if let Some(history) = p.history.clone().or_else(|| p.log_folder()) {
             let title = if history.folder {
                 l("No commits changed this folder", "没有提交改动过这个文件夹")
             } else if history.lines.is_none() {
@@ -1989,6 +2100,16 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let t = ui.theme;
     let mut area = rect;
     let shows = detail_tabs(app, ui, area.take_top(t.s(28.0)));
+    let left_out = app.project(id).map_or(0, |p| p.commit_left_out);
+    if left_out > 0 && shows != LogDetails::Message {
+        let text = if left_out == 1 {
+            l("1 more file outside this folder", "这个文件夹之外还有 1 个文件")
+        } else {
+            lf!("{left_out} more files outside this folder", "这个文件夹之外还有 {left_out} 个文件")
+        };
+        let row = area.take_bottom(t.s(LEFT_OUT_ROW));
+        left_out_row(app, ui, id, row, &text, true);
+    }
     // What the message and the files share: the panel under the tabs.
     let panel = area;
     let Some(p) = app.project(id) else { return };
@@ -2142,7 +2263,8 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let Some(p) = app.project(id) else { return };
     let list_id = ids::log_files();
     let memory = list_id.with(("files", id));
-    let key = listing_key(app, id, p.commit_files.version(), &p.commit_collapsed, "");
+    let from = p.commit_files_from().to_string();
+    let key = listing_key(app, id, p.commit_files.version(), &p.commit_collapsed, "", &from);
     let listing = vs.listing(memory, key, |key| file_listing(&p.commit_files, key, false));
     let rows = &listing.rows;
     let selected = p.selected_commit_file_id.clone();
@@ -2151,7 +2273,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
     let row_h = t.s(24.0);
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref());
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, None, &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, flat.then_some(from.as_str()), None, &mut clicks);
     });
     // After the files, so that it takes the clicks on the line over their first row.
     if let Some((line_y, shown, longest)) = message_line {

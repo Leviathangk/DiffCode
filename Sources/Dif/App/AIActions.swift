@@ -113,9 +113,10 @@ extension AppStore {
             do {
                 var diffs: [String] = []
                 for (number, item) in parts.enumerated() {
-                    // In the staging-area mode (#35), what the index has is what goes in.
+                    // In the staging-area mode (#35), what the index has is what goes in, or what it has of the folder the
+                    // project is narrowed to.
                     let diff = item.project.isStaging
-                        ? try await WorkingTree.stagedDiff(amend: amend, in: item.project.url)
+                        ? try await WorkingTree.stagedDiff(only: item.project.stagedAlone, amend: amend, in: item.project.url)
                         : try await WorkingTree.pendingDiff(whole: item.parts.whole, partial: item.parts.partial, amend: amend,
                                                             in: item.project.url)
                     if diff.isEmpty { continue }

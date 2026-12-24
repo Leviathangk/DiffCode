@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use super::one_folder::is_under;
 use crate::core::git::{ChangeKind, FileChange};
 use crate::core::lang::l;
 use crate::core::util::natural_cmp;
@@ -28,6 +29,14 @@ impl ChangeRow {
     pub fn file(&self) -> Option<&FileChange> {
         match &self.kind {
             RowKind::File(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// A folder's row: its path, from the repository's top wherever the rows start.
+    pub fn folder(&self) -> Option<&str> {
+        match self.kind {
+            RowKind::Directory { .. } => self.id.strip_prefix("d:").and_then(|rest| rest.split_once(':')).map(|(_, path)| path),
             _ => None,
         }
     }
@@ -82,13 +91,34 @@ struct Node {
     total: usize,
 }
 
-/// `split_unversioned`: untracked files under their own "Unversioned Files" header.
+/// `path` from the folder `from` on ("" for the repository's top), or the whole of it when it is elsewhere.
+pub fn path_from<'a>(path: &'a str, from: &str) -> &'a str {
+    if !from.is_empty() && is_under(from, path) {
+        &path[from.len() + 1..]
+    } else {
+        path
+    }
+}
+
+/// Whether a filter typed over a list keeps a file (`needle`: trimmed and in lower case). It is looked for in the path as
+/// the list has it, from the folder `from` on.
+pub fn passes(change: &FileChange, needle: &str, from: &str) -> bool {
+    needle.is_empty() || path_from(&change.path, from).to_lowercase().contains(needle)
+}
+
+/// `rows_from` the repository's top.
 pub fn rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, filter: &str, split_unversioned: bool) -> Vec<ChangeRow> {
+    rows_from("", changes, flat, collapsed, filter, split_unversioned)
+}
+
+/// The rows of a list of changes, whose tree starts at the folder `from`: the way there, the same for every file, is not
+/// drawn. What is elsewhere follows by its whole path.
+/// `split_unversioned`: untracked files under their own "Unversioned Files" header.
+pub fn rows_from(from: &str, changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, filter: &str, split_unversioned: bool) -> Vec<ChangeRow> {
     let needle = filter.trim().to_lowercase();
-    let visible: Vec<&FileChange> =
-        if needle.is_empty() { changes.iter().collect() } else { changes.iter().filter(|c| c.path.to_lowercase().contains(&needle)).collect() };
+    let visible: Vec<&FileChange> = changes.iter().filter(|c| passes(c, &needle, from)).collect();
     if !split_unversioned {
-        return build(&visible, "c", 0, flat, collapsed);
+        return build(&visible, "c", 0, flat, collapsed, from);
     }
     // The staging-area mode (#35) lists what is staged first, then what is not.
     let groups = if changes.iter().any(|c| c.stage.is_some()) {
@@ -96,7 +126,7 @@ pub fn rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>, fil
     } else {
         vec![("changes", l("Changes", "变更")), ("unversioned", l("Unversioned Files", "未跟踪文件"))]
     };
-    grouped(&visible, groups, flat, collapsed, group_of)
+    grouped(&visible, groups, flat, collapsed, from, group_of)
 }
 
 /// The rows of two folders compared (#146): what differs, then what only one of them has.
@@ -104,14 +134,21 @@ pub fn side_rows(changes: &[FileChange], flat: bool, collapsed: &HashSet<String>
     let needle = filter.trim().to_lowercase();
     let visible: Vec<&FileChange> = changes.iter().filter(|c| needle.is_empty() || c.path.to_lowercase().contains(&needle)).collect();
     let groups = vec![("differ", l("Different", "内容不同")), ("left", l("Only on the Left", "只在左侧")), ("right", l("Only on the Right", "只在右侧"))];
-    grouped(&visible, groups, flat, collapsed, |c| match c.kind {
+    grouped(&visible, groups, flat, collapsed, "", |c| match c.kind {
         ChangeKind::Deleted => "left",
         ChangeKind::Added => "right",
         _ => "differ",
     })
 }
 
-fn grouped(visible: &[&FileChange], groups: Vec<(&str, String)>, flat: bool, collapsed: &HashSet<String>, group: impl Fn(&FileChange) -> &'static str) -> Vec<ChangeRow> {
+fn grouped(
+    visible: &[&FileChange],
+    groups: Vec<(&str, String)>,
+    flat: bool,
+    collapsed: &HashSet<String>,
+    from: &str,
+    group: impl Fn(&FileChange) -> &'static str,
+) -> Vec<ChangeRow> {
     let mut out = Vec::new();
     for (key, title) in groups {
         let list: Vec<&FileChange> = visible.iter().copied().filter(|c| group(c) == key).collect();
@@ -122,7 +159,7 @@ fn grouped(visible: &[&FileChange], groups: Vec<(&str, String)>, flat: bool, col
         let expanded = !collapsed.contains(&id);
         out.push(ChangeRow { id, depth: 0, kind: RowKind::Group { title, count: list.len() }, expanded });
         if expanded {
-            out.extend(build(&list, key, 1, flat, collapsed));
+            out.extend(build(&list, key, 1, flat, collapsed, from));
         }
     }
     out
@@ -132,7 +169,7 @@ fn by_name(a: &FileChange, b: &FileChange) -> std::cmp::Ordering {
     natural_cmp(a.name(), b.name())
 }
 
-fn build(changes: &[&FileChange], group: &str, depth: usize, flat: bool, collapsed: &HashSet<String>) -> Vec<ChangeRow> {
+fn build(changes: &[&FileChange], group: &str, depth: usize, flat: bool, collapsed: &HashSet<String>, from: &str) -> Vec<ChangeRow> {
     if flat {
         let mut sorted: Vec<&FileChange> = changes.to_vec();
         sorted.sort_by(|a, b| by_name(a, b));
@@ -141,19 +178,22 @@ fn build(changes: &[&FileChange], group: &str, depth: usize, flat: bool, collaps
             .map(|c| ChangeRow { id: ChangeRow::change_id(c), depth, kind: RowKind::File(c.clone()), expanded: true })
             .collect();
     }
-    let mut root = Node::default();
-    for change in changes {
-        let mut node = &mut root;
-        node.total += 1;
-        let parts: Vec<&str> = change.path.split('/').filter(|p| !p.is_empty()).collect();
-        for part in &parts[..parts.len().saturating_sub(1)] {
-            node = node.children.entry(part.to_string()).or_default();
-            node.total += 1;
-        }
-        node.files.push((*change).clone());
-    }
     let mut out = Vec::new();
-    emit(&root, "", group, depth, collapsed, &mut out);
+    let (inside, elsewhere): (Vec<&FileChange>, Vec<&FileChange>) = changes.iter().copied().partition(|c| from.is_empty() || is_under(from, &c.path));
+    for (top, files) in [(from, inside), ("", elsewhere)] {
+        let mut root = Node::default();
+        for change in files {
+            let mut node = &mut root;
+            node.total += 1;
+            let parts: Vec<&str> = path_from(&change.path, top).split('/').filter(|p| !p.is_empty()).collect();
+            for part in &parts[..parts.len().saturating_sub(1)] {
+                node = node.children.entry(part.to_string()).or_default();
+                node.total += 1;
+            }
+            node.files.push(change.clone());
+        }
+        emit(&root, top, group, depth, collapsed, &mut out);
+    }
     out
 }
 
@@ -187,7 +227,12 @@ fn emit(node: &Node, path: &str, group: &str, depth: usize, collapsed: &HashSet<
 
 /// Files in display order, ignoring what is collapsed.
 pub fn ordered_files(changes: &[FileChange], flat: bool, filter: &str, split_unversioned: bool) -> Vec<FileChange> {
-    rows(changes, flat, &HashSet::new(), filter, split_unversioned).into_iter().filter_map(|r| r.file().cloned()).collect()
+    ordered_files_from("", changes, flat, filter, split_unversioned)
+}
+
+/// The same, of a list that starts at the folder `from`.
+pub fn ordered_files_from(from: &str, changes: &[FileChange], flat: bool, filter: &str, split_unversioned: bool) -> Vec<FileChange> {
+    rows_from(from, changes, flat, &HashSet::new(), filter, split_unversioned).into_iter().filter_map(|r| r.file().cloned()).collect()
 }
 
 /// The files a set of rows stands for (file rows, and everything under folder and group rows), in the order of

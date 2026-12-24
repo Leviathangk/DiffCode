@@ -24,6 +24,8 @@ struct ListingKey: Equatable {
         var isStaging = false
         var title = ""
         var collapsed: Set<String>
+        /// The folder the rows start at, "" for the repository's top.
+        var from = ""
     }
 
     var parts: [Part]
@@ -63,10 +65,10 @@ struct FilesByPlace {
     private let order: [Int32]
     private let split: Bool
 
-    /// - Parameter split: the list has its files under group headers, as `ChangeTree.rows` takes it.
-    init(changes: [FileChange], filter: String, split: Bool) {
-        let needle = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        var order = (0..<Int32(changes.count)).filter { needle.isEmpty || changes[Int($0)].path.lowercased().contains(needle) }
+    /// - Parameter split: the list has its files under group headers, as `ChangeTree.rows` takes it, and `from` too.
+    init(changes: [FileChange], filter: String, split: Bool, from: String = "") {
+        let needle = ChangeTree.needle(filter)
+        var order = (0..<Int32(changes.count)).filter { ChangeTree.passes(changes[Int($0)], needle, from: from) }
         order.sort { a, b in
             let (a, b) = (changes[Int(a)], changes[Int(b)])
             let (first, second) = (split ? Self.rank(a) : 0, split ? Self.rank(b) : 0)

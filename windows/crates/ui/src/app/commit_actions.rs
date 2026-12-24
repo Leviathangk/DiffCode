@@ -26,7 +26,7 @@ impl App {
         let Some(id) = self.selected else { return };
         self.list_visible = true;
         if let Some(folder) = self.group_in_view() {
-            if self.group_projects(&folder).iter().all(|m| self.project(*m).is_none_or(|p| p.changes().is_empty())) {
+            if self.group_projects(&folder).iter().all(|m| self.project(*m).is_none_or(|p| p.listed().is_empty())) {
                 self.show_toast(l("Nothing to commit", "没有可提交的改动"));
             } else {
                 self.focus_request = Some(ids::commit_message());
@@ -43,7 +43,7 @@ impl App {
             self.sync_viewer();
         }
         let p = self.project(id).expect("project");
-        if p.changes().is_empty() && !p.amend {
+        if p.listed().is_empty() && !p.amend {
             self.show_toast(l("Nothing to commit", "没有可提交的改动"));
             return;
         }
@@ -170,7 +170,9 @@ impl App {
         }
         // Files with lines left out go in part; the rest as they are.
         let (whole, partial) = if staging { (Vec::new(), Vec::new()) } else { self.ticked_parts(id) };
-        let url = self.project(id).expect("project").url.clone();
+        let p = self.project(id).expect("project");
+        // Of a folder it is narrowed to, what is staged there.
+        let (url, only) = (p.url.clone(), p.staged_alone());
         self.project_mut(id).expect("project").is_committing = true;
         let partial_count = partial.len();
         let committed: HashSet<String> = targets.iter().map(|c| c.path.clone()).collect();
@@ -181,7 +183,7 @@ impl App {
                 let _turn = super::staging_actions::index_turn();
                 if staging {
                     // The staging-area mode (#35): what the index has, as `git commit` takes it.
-                    crate::core::staging::commit_index(&text, amend, &url)
+                    crate::core::staging::commit_index(&text, only.as_deref(), amend, &url)
                 } else if partial.is_empty() {
                     commit::commit(&text, &targets, amend, &url)
                 } else {

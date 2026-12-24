@@ -189,8 +189,11 @@ final class FileTreeIndex: @unchecked Sendable {
 
 /// Flattens the file tree into the rows that are currently visible.
 enum FileTree {
-    /// - Parameter expanded: paths of the directories that are open.
-    static func rows(index: FileTreeIndex, expanded: Set<String>, changes: [FileChange]) -> [TreeRow] {
+    /// - Parameters:
+    ///   - from: only what is in this folder, "" for the repository's top: nothing when there is no such folder.
+    ///   - expanded: paths of the directories that are open.
+    static func rows(from: String = "", index: FileTreeIndex, expanded: Set<String>, changes: [FileChange]) -> [TreeRow] {
+        guard let top = index.directory(at: from) else { return [] }
         var byPath: [String: FileChange] = [:]
         var below: [String: Int] = [:]
         for change in changes {
@@ -202,7 +205,7 @@ enum FileTree {
             }
         }
         var rows: [TreeRow] = []
-        emit(index.root, depth: 0, index: index, expanded: expanded, changes: byPath, below: below, into: &rows)
+        emit(top, depth: 0, index: index, expanded: expanded, changes: byPath, below: below, into: &rows)
         return rows
     }
 

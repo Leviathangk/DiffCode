@@ -6,6 +6,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::listing::Versioned;
+use super::one_folder::{is_under, Narrowed};
 use super::change_tree::{self, ChangeRow};
 use super::file_tree::{self, FileTreeIndex, TreeRow};
 use super::jobs::Jobs;
@@ -100,8 +101,7 @@ impl HistoryFilter {
 
     /// For a folder's history, whether a commit's change is in the folder: a file moved out of it or into it counts.
     pub fn holds(&self, change: &FileChange) -> bool {
-        let prefix = format!("{}/", self.path);
-        change.path.starts_with(&prefix) || change.old_path.as_deref().is_some_and(|p| p.starts_with(&prefix))
+        is_under(&self.path, &change.path) || change.old_path.as_deref().is_some_and(|p| is_under(&self.path, p))
     }
 
     /// "Main.kt", "Main.kt:12-20", "Sources/".
@@ -250,6 +250,8 @@ pub struct Project {
     pub events: Vec<ProjectEvent>,
 
     pub status: Versioned<RepoStatus>,
+    /// The folder of the repository that is all that shows, and what of the status is in it (`one_folder`).
+    pub(super) narrowed: Versioned<Narrowed>,
     pub has_loaded: bool,
     pub is_refreshing: bool,
     pub error_message: Option<String>,
@@ -392,6 +394,12 @@ pub struct Project {
     /// The Changes tab lists what differs from this commit instead of the local changes.
     pub comparison: Option<Comparison>,
     pub compare_changes: Versioned<Vec<FileChange>>,
+    /// What else differs, outside the folder the project is narrowed to: only counted.
+    pub compare_left_out: Vec<FileChange>,
+    /// The commit whose files are all listed though the project is narrowed to a folder: one from elsewhere was asked for.
+    pub(super) whole_commit: Option<String>,
+    /// How many files of the commit in the Log are not in `commit_files`, being outside that folder.
+    pub commit_left_out: usize,
     pub compare_selected_id: Option<String>,
     pub compare_collapsed: HashSet<String>,
     pub is_loading_compare: bool,
@@ -464,6 +472,7 @@ impl Project {
             jobs: Jobs::default(),
             events: Vec::new(),
             status: Default::default(),
+            narrowed: Default::default(),
             has_loaded: false,
             is_refreshing: false,
             error_message: None,
@@ -546,6 +555,9 @@ impl Project {
             history_paths: HashMap::new(),
             comparison: None,
             compare_changes: Default::default(),
+            compare_left_out: Vec::new(),
+            whole_commit: None,
+            commit_left_out: 0,
             compare_counts: None,
             compare_selected_id: None,
             compare_collapsed: HashSet::new(),
@@ -680,8 +692,9 @@ impl Project {
     }
 
     /// The files that go into the next commit, without a copy of each: the commit box looks at every frame.
+    /// Narrowed to a folder, only that folder's are.
     pub fn included(&self) -> impl Iterator<Item = &FileChange> {
-        self.changes().iter().filter(|c| self.is_included(c))
+        self.listed().iter().filter(|c| self.is_included(c))
     }
 
     pub fn included_changes(&self) -> Vec<FileChange> {
@@ -933,6 +946,7 @@ impl Project {
                                 p.log_stale |= moved && !p.commits.is_empty();
                             }
                             p.status = fresh.into();
+                            p.narrow();
                         }
                         p.error_message = None;
                     }
@@ -1102,10 +1116,11 @@ impl Project {
 
     /// Reads who wrote what the Log lists, for its author menu (#58), unless that is known for this scope and HEAD.
     /// The lines between the Log's commits (#94), one row for each; None while the Log lists only what a search, an
-    /// author or a file's history picks, whose commits do not join up. Worked out again only when the commits, or the
-    /// labels on them, change.
+    /// author, a file's history or a folder picks, whose commits do not join up. Worked out again only when the commits,
+    /// or the labels on them, change.
     pub fn log_graph(&mut self) -> Option<std::sync::Arc<Vec<history::GraphRow>>> {
-        if self.history.is_some() || self.log_author.is_some() || !self.log_query.text.trim().is_empty() || self.commits.is_empty() {
+        let picks = self.history.is_some() || self.log_folder().is_some() || self.log_author.is_some();
+        if picks || !self.log_query.text.trim().is_empty() || self.commits.is_empty() {
             return None;
         }
         use std::hash::{Hash, Hasher};
@@ -1197,7 +1212,7 @@ impl Project {
         let query = self.log_query.text.clone();
         let log_scope = self.log_scope();
         let author = self.log_author.clone();
-        let filter = self.history.clone();
+        let filter = self.history.clone().or_else(|| self.log_folder());
         let limit = LOG_PAGE_SIZE.max(at_least);
         let knows_paths = !self.history_paths.is_empty();
         let url = self.url.clone();
@@ -1279,8 +1294,12 @@ impl Project {
     pub fn load_selected_commit(&mut self, completion: AppCallback) {
         self.commit_generation += 1;
         let generation = self.commit_generation;
+        if self.whole_commit != self.selected_commit_id {
+            self.whole_commit = None;
+        }
         let Some(commit) = self.selected_commit().cloned() else {
             self.commit_files.clear();
+            self.commit_left_out = 0;
             self.commit_body.clear();
             self.combined = None;
             self.selected_commit_file_id = None;
@@ -1299,17 +1318,14 @@ impl Project {
                     if p.commit_generation != generation || p.picked_commits().iter().map(|c| &c.hash).ne(hashes.iter()) {
                         return;
                     }
-                    let mut files = files;
-                    if let Some(filter) = p.history.as_ref().filter(|f| f.folder) {
-                        files.retain(|f| filter.holds(&f.change));
-                    }
+                    let files = p.listed_in_log(files, |f| &f.change);
                     p.combined = Some(files.iter().map(|f| (f.change.path.clone(), (f.after.clone(), f.before.clone()))).collect());
                     p.commit_files = files.into_iter().map(|f| f.change).collect::<Vec<_>>().into();
                     p.commit_body = message;
                     let keep =
                         p.selected_commit_file_id.clone().filter(|id| p.commit_files.iter().any(|f| ChangeRow::change_id(f) == *id));
                     p.selected_commit_file_id =
-                        keep.or_else(|| change_tree::ordered_files(&p.commit_files, false, "", false).first().map(ChangeRow::change_id));
+                        keep.or_else(|| change_tree::ordered_files_from(p.commit_files_from(), &p.commit_files, false, "", false).first().map(ChangeRow::change_id));
                     p.events.push(ProjectEvent::Callback(completion));
                 },
             );
@@ -1325,12 +1341,8 @@ impl Project {
                 if p.commit_generation != generation || p.selected_commit_id.as_deref() != Some(commit.hash.as_str()) {
                     return;
                 }
-                let mut files = files;
                 // A folder's history lists only what each commit changed in that folder.
-                if let Some(filter) = p.history.as_ref().filter(|f| f.folder) {
-                    files.retain(|f| filter.holds(f));
-                }
-                p.commit_files = files.into();
+                p.commit_files = p.listed_in_log(files, |f| f).into();
                 p.commit_body = body;
                 p.combined = None;
                 // A file's history shows that file in each commit, under whatever name it had there.
@@ -1350,7 +1362,7 @@ impl Project {
                     .clone()
                     .filter(|id| p.commit_files.iter().any(|f| ChangeRow::change_id(f) == *id));
                 p.selected_commit_file_id = keep.or_else(|| {
-                    change_tree::ordered_files(&p.commit_files, false, "", false).first().map(ChangeRow::change_id)
+                    change_tree::ordered_files_from(p.commit_files_from(), &p.commit_files, false, "", false).first().map(ChangeRow::change_id)
                 });
                 p.events.push(ProjectEvent::Callback(completion));
             },
@@ -1365,11 +1377,11 @@ impl Project {
         self.compare_generation += 1;
         let generation = self.compare_generation;
         let Some(comparison) = self.comparison.clone() else {
-            self.compare_changes.clear();
+            self.clear_compared();
             self.is_loading_compare = false;
             return;
         };
-        if self.compare_changes.is_empty() {
+        if self.compare_changes.is_empty() && self.compare_left_out.is_empty() {
             self.is_loading_compare = true;
         }
         let url = self.url.clone();
@@ -1426,9 +1438,7 @@ impl Project {
                 let title = &comparison.title;
                 match files {
                     Some(files) => {
-                        if files != *p.compare_changes {
-                            p.compare_changes = files.into();
-                        }
+                        p.set_compared(files);
                         p.compare_error = gone.map(|title| {
                             lf!("{title} no longer exists · showing the last commit found", "{title} 已不存在 · 显示的是上次找到的提交")
                         });
@@ -1443,7 +1453,7 @@ impl Project {
 
     /// The compared file shown for `path` while comparing.
     pub fn compared_change(&self, path: &str) -> Option<&FileChange> {
-        self.compare_changes.iter().find(|c| c.path == path)
+        self.compare_changes.iter().chain(&self.compare_left_out).find(|c| c.path == path)
     }
 
     // MARK: File index (Go to File)
@@ -1585,18 +1595,20 @@ impl Project {
     }
 
     /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
-    pub fn tree_rows_key(&self) -> [u64; 5] {
+    pub fn tree_rows_key(&self) -> [u64; 6] {
         let filtering = !self.tree_filter.text.trim().is_empty();
-        [self.tree_index.version(), self.tree_expanded.version(), self.tree_matches.version(), self.status.version(), filtering.into()]
+        let versions = [self.tree_index.version(), self.tree_expanded.version(), self.tree_matches.version(), self.status.version()];
+        [versions[0], versions[1], versions[2], versions[3], self.narrowed_version(), filtering.into()]
     }
 
-    /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories.
+    /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories, from the
+    /// folder the project is narrowed to if it is.
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(index) = self.tree_index() else { return Vec::new() };
         if !self.tree_filter.text.trim().is_empty() {
             return file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path));
         }
-        file_tree::rows(index, &self.tree_expanded, self.changed_files())
+        file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, self.changed_files())
     }
 
     pub fn update_tree_filter(&mut self) {
@@ -1612,8 +1624,12 @@ impl Project {
             self.tree_paths = std::sync::Arc::new(index.all_paths());
         }
         let paths = self.tree_paths.clone();
+        let folder = self.only_folder().map(str::to_string);
         self.jobs.spawn(
-            move || fuzzy::rank(&query, &paths, 200, || false),
+            move || match folder {
+                Some(folder) => super::one_folder::rank_under(&folder, &query, &paths),
+                None => fuzzy::rank(&query, &paths, 200, || false),
+            },
             move |p: &mut Project, ranked: Vec<Ranked>| {
                 if p.tree_filter_generation != generation {
                     return;
@@ -1637,8 +1653,11 @@ impl Project {
     }
 
     /// Opens the directories above `path`, selects it and scrolls it into view. Returns false when the working tree
-    /// has no such file.
+    /// has no such file, or the tree leaves it out.
     pub fn reveal_in_tree(&mut self, path: &str, flash: bool) -> bool {
+        if self.only_folder().is_some_and(|folder| !is_under(folder, path)) {
+            return false;
+        }
         if let Some(index) = self.tree_index() {
             if !index.contains(path) {
                 return false;

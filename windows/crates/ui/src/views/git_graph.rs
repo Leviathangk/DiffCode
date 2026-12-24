@@ -541,7 +541,7 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     // The files as they are listed, kept while they are this commit's.
     let list_id = ids::graph_files();
     let listing = loaded.zip(g.project).map(|(d, project)| {
-        let part = ListingPart { project, version: d.files.version(), staging: false, title: String::new(), collapsed: HashSet::new() };
+        let part = ListingPart { project, version: d.files.version(), staging: false, title: String::new(), collapsed: HashSet::new(), from: String::new() };
         let key = ListingKey { parts: vec![part], flat: true, filter: String::new(), folded: HashSet::new(), chinese: false };
         let make = |_: &ListingKey| Listing::new(change_tree::rows(&d.files, true, &HashSet::new(), "", false), Vec::new());
         (d.files.len(), vs.listing(list_id.with("rows"), key, make))
@@ -684,7 +684,7 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     let on_screen = project.filter(|p| p.selected_commit_id.as_ref() == Some(&commit.hash)).and_then(|p| p.selected_commit_file_id.clone());
     let view = ListView::new(list_id, area, t.s(24.0), row_ids, on_screen.as_deref());
     let result = components::list(ui, vs.list(list_id.with("memory")), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, true, None, &mut clicks);
+        draw_change_row(ui, list_id, &rows[i], i, r, Some(""), None, &mut clicks);
     });
     if let Some((i, rect)) = hovered_row(ui, vs, area, list_id.with("memory"), rows.len(), t.s(24.0)) {
         let id = list_id.with(("tip", i));

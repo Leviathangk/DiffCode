@@ -28,8 +28,11 @@ extension AppStore {
             do {
                 // Asked before going in, so a missing folder is told apart from one we may not enter, in our words rather than the shell's.
                 let folder = location.shellWord
-                let reply = try await SSH.run("[ -d \(folder) ] || exit 3; cd -- \(folder) 2>/dev/null || exit 4; git rev-parse --show-toplevel", on: location.target)
-                let top = String(decoding: reply.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let reply = try await SSH.run("[ -d \(folder) ] || exit 3; cd -- \(folder) 2>/dev/null || exit 4; git rev-parse --show-toplevel --show-prefix",
+                                              on: location.target)
+                // The repository, and on a line of its own where in it the folder is: nothing for its own.
+                let found = String(decoding: reply.output, as: UTF8.self).components(separatedBy: .newlines).filter { !$0.isEmpty }
+                let top = found.first ?? "", inside = found.count > 1 ? found[1] : ""
                 guard reply.status == 0, SSH.isAbsolutePath(top) else {
                     let said = reply.errorText
                     // A plain folder holding several repositories, as a workspace usually is: those inside it.
@@ -61,6 +64,7 @@ extension AppStore {
                     self.select(existing)
                     self.persistProjects()
                     self.showToast(L("Already in the list", "已经在列表里了"))
+                    self.narrow(toChosen: [(url, inside.hasSuffix("/") ? String(inside.dropLast()) : inside)])
                     // One added before may hold repositories that are not listed yet (#125).
                     self.listAgain(inside: existing.key)
                     self.lookInside([existing])
@@ -71,6 +75,7 @@ extension AppStore {
                 self.select(project)
                 self.persistProjects()
                 self.showToast(L("Added \(url.displayPath)", "已添加 \(url.displayPath)"))
+                self.narrow(toChosen: [(url, inside.hasSuffix("/") ? String(inside.dropLast()) : inside)])
                 // The repositories inside it (#125), as for one on this Mac: they come a moment later, since the network
                 // may be slow and the repository asked for is here already.
                 self.lookInside([project])

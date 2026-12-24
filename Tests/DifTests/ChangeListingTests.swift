@@ -25,7 +25,7 @@ final class ChangeListingTests: XCTestCase {
                 for split in [true, false] {
                     let rows = ChangeTree.rows(changes: changes, flat: false, collapsed: [], filter: filter, splitUnversioned: split)
                     let files = FilesByPlace(changes: changes, filter: filter, split: split)
-                    let shown = GroupChangeTree.visible(changes, filter: filter)
+                    let shown = GroupChangeTree.visible(.init(id: UUID(), title: "", branch: nil, changes: changes, collapsed: []), filter: filter)
                     for row in rows where row.file == nil {
                         let found = files.files(under: row.id).map { ChangeRow.fileID($0) }.sorted()
                         let wanted = ChangeTree.files(for: [row.id], in: shown).map { ChangeRow.fileID($0) }.sorted()

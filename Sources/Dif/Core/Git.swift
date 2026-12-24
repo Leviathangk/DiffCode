@@ -370,6 +370,16 @@ enum Git {
         return path.isEmpty ? nil : url.sibling(atPath: path)
     }
 
+    /// The repository a folder is in, and the folder's path there: slashes, from its top, "" for the top itself. The
+    /// place is as git gives it, whatever links led to it and in whatever case. Nil outside any work tree.
+    static func folderInRepository(_ folder: URL) async -> (root: URL, path: String)? {
+        guard let out = try? await runString(["rev-parse", "--show-toplevel", "--show-prefix"], in: folder) else { return nil }
+        let lines = out.split(separator: "\n", omittingEmptySubsequences: false).map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0) }
+        guard let top = lines.first, !top.isEmpty else { return nil }
+        let prefix = lines.count > 1 ? lines[1] : ""
+        return (folder.sibling(atPath: top), prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix)
+    }
+
     /// Why git would not take a folder as a repository, when the reason is not just that there is none.
     struct Refusal: Equatable {
         /// Git's own words, without "fatal: ".

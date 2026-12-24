@@ -903,6 +903,33 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        case "onlyfolder":
+            // "onlyfolder:src/pay" narrows the current project to that folder, "onlyfolder:-" shows it whole again;
+            // "onlyfolder:commit" is the row under a commit's files, "onlyfolder:menu" lists the chip's menu; "onlystate"
+            // says what shows.
+            guard let project = store.currentProject else { break }
+            switch argument {
+            case "-": store.showWholeRepository(project)
+            case "commit": store.showWholeCommit(in: project)
+            case "menu":
+                FileHandle.standardError.write(Data("onlyfolder: \(store.widerFoldersMenu(project).items.map(\.title))\n".utf8))
+            default: store.showOnly(argument, in: project)
+            }
+        case "onlystate":
+            guard let project = store.currentProject else { break }
+            let rows = ChangeTree.rows(from: project.listedFrom, changes: project.listed, flat: store.settings.flatList, collapsed: project.collapsed,
+                                       filter: project.filter, splitUnversioned: true)
+            let picked = project.selectedCommit?.subject ?? "-", folder = project.onlyFolder ?? "-"
+            let parts: [String] = [
+                "folder: only=\(folder) narrows=\(project.narrowsChanges)",
+                "listed=\(project.listed.map(\.path)) of \(project.changedFiles.count) left=\(project.leftOut) rows=\(rows.count)",
+                "tree=\(project.treeRows().map(\.path).prefix(12))",
+                "commits=\(project.commits.map(\.subject)) picked=\(picked) files=\(project.commitFiles.map(\.path)) left=\(project.commitLeftOut)",
+                "compared=\(project.compareChanges.map(\.path)) left=\(project.compareLeftOut.count)",
+                "saved=\(store.settings.projectFolders.values.sorted())",
+                "toast=\(store.toast ?? "-") action=\(store.toastAction?.title ?? "-")",
+            ]
+            FileHandle.standardError.write(Data((parts.joined(separator: " ") + "\n").utf8))
         case "projecticon":
             // "projecticon:/a/picture.png" gives the current project an icon (#183), "projecticon:-" takes it away again;
             // "projecticon:/a/picture.png|name" does it to the listed project of that name.

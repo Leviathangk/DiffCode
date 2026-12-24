@@ -104,11 +104,11 @@ impl App {
 
     /// The changes the list shows, i.e. with its filter applied.
     pub fn visible_changes(&self, id: ProjectId) -> impl Iterator<Item = &FileChange> {
-        let (changes, needle) = match self.project(id) {
-            Some(p) => (p.changes(), p.filter.text.trim().to_lowercase()),
-            None => (&[][..], String::new()),
+        let (changes, needle, from) = match self.project(id) {
+            Some(p) => (p.listed(), p.filter.text.trim().to_lowercase(), p.listed_from()),
+            None => (&[][..], String::new(), ""),
         };
-        changes.iter().filter(move |c| needle.is_empty() || c.path.to_lowercase().contains(&needle))
+        changes.iter().filter(move |c| change_tree::passes(c, &needle, from))
     }
 
     /// Every file selected in the Changes list; a selected folder or group stands for the files under it.
@@ -898,7 +898,7 @@ impl App {
         let flat = self.settings.flat_list;
         let Some(p) = self.project(id) else { return };
         let ordered: Vec<String> =
-            change_tree::ordered_files(p.changes(), flat, &p.filter.text, true).iter().map(ChangeRow::change_id).collect();
+            change_tree::ordered_files_from(p.listed_from(), p.listed(), flat, &p.filter.text, true).iter().map(ChangeRow::change_id).collect();
         let next = (|| {
             let current = p.selected_change_id.as_ref()?;
             if !(gone.contains(current) || !current.starts_with("f:")) {

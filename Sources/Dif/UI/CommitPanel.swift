@@ -67,7 +67,7 @@ struct CommitPanel: View {
                                             : L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件"))
                                  : amend ? amendSummary(included: totals.files, partial: partial)
                                  : staging ? stagedSummary(totals.files)
-                                 : L("\(totals.files) of \(project.changes.count) files to commit", "将提交 \(totals.files) / \(project.changes.count) 个文件")
+                                 : L("\(totals.files) of \(project.listedFiles.count) files to commit", "将提交 \(totals.files) / \(project.listedFiles.count) 个文件")
                                    + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交")))
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
@@ -143,6 +143,8 @@ struct CommitPanel: View {
     /// "3 files staged": what Commit takes in the staging-area mode (#35).
     private func stagedSummary(_ count: Int) -> String {
         switch count {
+        case 0 where project.narrowsChanges:
+            return L("Nothing staged in this folder · tick files to stage them", "这个文件夹里没有已暂存的文件 · 勾选即可暂存")
         case 0: return L("Nothing staged · tick files to stage them", "暂存区是空的 · 勾选文件即可暂存")
         case 1: return L("1 file staged to commit", "已暂存 1 个文件，将提交")
         default: return L("\(count) files staged to commit", "已暂存 \(count) 个文件，将提交")
@@ -156,7 +158,7 @@ struct CommitPanel: View {
             return included == 1 ? L("Amending \(head), adding 1 staged file", "修改 \(head)，加入 1 个已暂存的文件")
                                  : L("Amending \(head), adding \(included) staged files", "修改 \(head)，加入 \(included) 个已暂存的文件")
         }
-        return L("Amending \(head), adding \(included) of \(project.changes.count) files", "修改 \(head)，加入 \(included) / \(project.changes.count) 个文件")
+        return L("Amending \(head), adding \(included) of \(project.listedFiles.count) files", "修改 \(head)，加入 \(included) / \(project.listedFiles.count) 个文件")
             + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交"))
     }
 

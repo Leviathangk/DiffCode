@@ -23,9 +23,12 @@ pub struct Member<'a> {
     pub id: ProjectId,
     pub title: String,
     pub branch: Option<String>,
+    /// Those its own list shows: of the folder it is narrowed to, if it is.
     pub changes: &'a [FileChange],
     /// The folders and groups folded in the repository's own list; folded here too.
     pub collapsed: &'a HashSet<String>,
+    /// The folder its rows start at, "" for the repository's top.
+    pub from: &'a str,
 }
 
 pub fn header_id(project: ProjectId) -> String {
@@ -46,13 +49,10 @@ pub fn split(id: &str) -> Option<(ProjectId, Option<&str>)> {
     Some((project.parse().ok()?, Some(row)))
 }
 
-/// The changes a filter typed over the list keeps.
-pub fn visible(changes: &[FileChange], filter: &str) -> Vec<FileChange> {
+/// A repository's changes a filter typed over the list keeps.
+pub fn visible(member: &Member, filter: &str) -> Vec<FileChange> {
     let needle = filter.trim().to_lowercase();
-    if needle.is_empty() {
-        return changes.to_vec();
-    }
-    changes.iter().filter(|c| c.path.to_lowercase().contains(&needle)).cloned().collect()
+    member.changes.iter().filter(|c| change_tree::passes(c, &needle, member.from)).cloned().collect()
 }
 
 /// The repositories with changes `filter` keeps, in turn. Under each header, its changes as its own list shows them,
@@ -61,7 +61,7 @@ pub fn rows(members: &[Member], flat: bool, folded: &HashSet<String>, filter: &s
     let mut out = Vec::new();
     for m in members {
         // Files, not rows: a file both staged and not (#35) counts once.
-        let count = visible(m.changes, filter).iter().map(|c| c.path.as_str()).collect::<HashSet<_>>().len();
+        let count = visible(m, filter).iter().map(|c| c.path.as_str()).collect::<HashSet<_>>().len();
         if count == 0 {
             continue;
         }
@@ -78,7 +78,7 @@ pub fn rows(members: &[Member], flat: bool, folded: &HashSet<String>, filter: &s
             collapsed.remove("g:changes");
         }
         let mut unversioned = false;
-        for row in change_tree::rows(m.changes, flat, &collapsed, filter, true) {
+        for row in change_tree::rows_from(m.from, m.changes, flat, &collapsed, filter, true) {
             if row.id == "g:changes" && !staging {
                 continue;
             }
@@ -109,7 +109,7 @@ pub fn files_for(ids: &HashSet<String>, members: &[Member], filter: &str) -> Vec
     members
         .iter()
         .filter_map(|m| {
-            let shown = visible(m.changes, filter);
+            let shown = visible(m, filter);
             let files = if whole.contains(&m.id) { shown } else { change_tree::files_for(own.get(&m.id).unwrap_or(&HashSet::new()), &shown) };
             (!files.is_empty()).then_some((m.id, files))
         })
@@ -118,7 +118,7 @@ pub fn files_for(ids: &HashSet<String>, members: &[Member], filter: &str) -> Vec
 
 /// Every file in list order, folded or not: what Next and Previous File walk through.
 pub fn ordered_files(members: &[Member], flat: bool, filter: &str) -> Vec<(ProjectId, FileChange)> {
-    members.iter().flat_map(|m| change_tree::ordered_files(m.changes, flat, filter, true).into_iter().map(move |c| (m.id, c))).collect()
+    members.iter().flat_map(|m| change_tree::ordered_files_from(m.from, m.changes, flat, filter, true).into_iter().map(move |c| (m.id, c))).collect()
 }
 
 /// What one group commit did in one repository.
@@ -170,12 +170,28 @@ impl App {
         p.name.clone()
     }
 
+    /// The title over its changes there: with the folder it is narrowed to, as only what changed in that is below.
+    fn group_heading(&self, id: ProjectId, folder: &Path) -> String {
+        let title = self.group_title(id, folder);
+        match self.project(id).map(|p| p.listed_from()).filter(|from| !from.is_empty()) {
+            Some(from) => format!("{title} › {from}"),
+            None => title,
+        }
+    }
+
     pub fn group_members(&self, folder: &Path) -> Vec<Member<'_>> {
         self.group_projects(folder)
             .into_iter()
             .filter_map(|id| {
                 let p = self.project(id)?;
-                Some(Member { id, title: self.group_title(id, folder), branch: p.status.branch.clone(), changes: p.changes(), collapsed: &p.collapsed })
+                Some(Member {
+                    id,
+                    title: self.group_heading(id, folder),
+                    branch: p.status.branch.clone(),
+                    changes: p.listed(),
+                    collapsed: &p.collapsed,
+                    from: p.listed_from(),
+                })
             })
             .collect()
     }
@@ -184,7 +200,14 @@ impl App {
     pub fn group_listing_key(&self, folder: &Path) -> ListingKey {
         let part = |id: ProjectId| {
             let p = self.project(id)?;
-            Some(ListingPart { project: id, version: p.status.version(), staging: p.staging(), title: self.group_title(id, folder), collapsed: p.collapsed.clone() })
+            Some(ListingPart {
+                project: id,
+                version: p.listed_version(),
+                staging: p.staging(),
+                title: self.group_heading(id, folder),
+                collapsed: p.collapsed.clone(),
+                from: p.listed_from().to_string(),
+            })
         };
         ListingKey {
             parts: self.group_projects(folder).into_iter().filter_map(part).collect(),
@@ -197,7 +220,7 @@ impl App {
 
     pub fn group_listing(&self, folder: &Path, key: &ListingKey) -> Listing {
         let members = self.group_members(folder);
-        let files = members.iter().map(|m| FilesByPlace::new(m.changes, &key.filter, true)).collect();
+        let files = members.iter().map(|m| FilesByPlace::new(m.changes, &key.filter, true, m.from)).collect();
         Listing::new(rows(&members, key.flat, &key.folded, &key.filter), files)
     }
 
@@ -216,7 +239,7 @@ impl App {
             self.group_filter.set_text("");
         }
         self.list_visible = true;
-        let has_changes = |app: &App, id: ProjectId| app.project(id).is_some_and(|p| !p.changes().is_empty());
+        let has_changes = |app: &App, id: ProjectId| app.project(id).is_some_and(|p| !p.listed().is_empty());
         let current = self.selected.filter(|s| members.contains(s));
         let active = current
             .filter(|c| has_changes(self, *c))
@@ -228,7 +251,7 @@ impl App {
                 p.refresh();
             }
         }
-        let row = self.project(active).and_then(|p| p.selected_change_id.clone().filter(|s| p.changes().iter().any(|c| ChangeRow::change_id(c) == *s)));
+        let row = self.project(active).and_then(|p| p.selected_change_id.clone().filter(|s| p.listed().iter().any(|c| ChangeRow::change_id(c) == *s)));
         self.activate(active, row);
     }
 
@@ -239,7 +262,7 @@ impl App {
         p.show_tab(ProjectTab::Changes);
         if p.comparison.is_some() {
             p.comparison = None;
-            p.compare_changes.clear();
+            p.clear_compared();
             p.compare_selected_id = None;
             p.compare_error = None;
         }
@@ -297,10 +320,10 @@ impl App {
     /// The repository on screen has nothing left to show: the next one with changes takes its place.
     pub fn move_on_in_group(&mut self, id: ProjectId) {
         let Some(folder) = self.group_in_view() else { return };
-        if self.selected != Some(id) || self.project(id).is_none_or(|p| !p.changes().is_empty()) {
+        if self.selected != Some(id) || self.project(id).is_none_or(|p| !p.listed().is_empty()) {
             return;
         }
-        let next = self.group_projects(&folder).into_iter().find(|m| self.project(*m).is_some_and(|p| !p.changes().is_empty()));
+        let next = self.group_projects(&folder).into_iter().find(|m| self.project(*m).is_some_and(|p| !p.listed().is_empty()));
         if let Some(next) = next {
             self.activate(next, None);
         }
@@ -337,7 +360,7 @@ impl App {
             return p.inclusion(file);
         }
         let files = members.iter().position(|m| *m == id).and_then(|i| listing.files.get(i));
-        files.map_or(Inclusion::Off, |files| files.inclusion(own, p.changes(), |c| p.inclusion(c)))
+        files.map_or(Inclusion::Off, |files| files.inclusion(own, p.listed(), |c| p.inclusion(c)))
     }
 
     pub fn toggle_group_inclusion(&mut self, parts: Vec<(ProjectId, Vec<FileChange>)>) {
@@ -588,7 +611,9 @@ impl App {
                 .collect();
             let whole: Vec<FileChange> = targets.iter().filter(|c| p.excluded_lines.get(&c.path).is_none_or(|e| e.is_empty())).cloned().collect();
             p.is_committing = true;
-            work.push((*id, p.url.clone(), targets, whole, partial, p.staging()));
+            // In the staging-area mode (#35), what each index has: of a folder it is narrowed to, what is staged there.
+            let staged = p.staging().then(|| p.staged_alone());
+            work.push((*id, p.url.clone(), targets, whole, partial, staged));
         }
         self.is_group_committing = true;
         let text = message.clone();
@@ -596,10 +621,9 @@ impl App {
             move || {
                 let _turn = super::staging_actions::index_turn();
                 work.into_iter()
-                    .map(|(id, url, targets, whole, partial, staging)| {
-                        // In the staging-area mode (#35), what each index has.
-                        let result = if staging {
-                            crate::core::staging::commit_index(&text, false, &url)
+                    .map(|(id, url, targets, whole, partial, staged)| {
+                        let result = if let Some(only) = staged {
+                            crate::core::staging::commit_index(&text, only.as_deref(), false, &url)
                         } else if partial.is_empty() {
                             commit::commit(&text, &targets, false, &url)
                         } else {
@@ -735,9 +759,9 @@ mod tests {
         let empty = HashSet::new();
         let mut folded_src = HashSet::from(["d:changes:src".to_string(), "g:changes".to_string()]);
         let members = vec![
-            Member { id: 1, title: "services/api".into(), branch: Some("main".into()), changes: &api, collapsed: &empty },
-            Member { id: 2, title: "docs".into(), branch: Some("main".into()), changes: &none, collapsed: &empty },
-            Member { id: 3, title: "web".into(), branch: Some("feature/cart".into()), changes: &web, collapsed: &empty },
+            Member { id: 1, title: "services/api".into(), branch: Some("main".into()), changes: &api, collapsed: &empty, from: "" },
+            Member { id: 2, title: "docs".into(), branch: Some("main".into()), changes: &none, collapsed: &empty, from: "" },
+            Member { id: 3, title: "web".into(), branch: Some("feature/cart".into()), changes: &web, collapsed: &empty, from: "" },
         ];
         let rows = rows(&members, false, &HashSet::new(), "");
         assert_eq!(
@@ -761,8 +785,8 @@ mod tests {
         // cannot hide anything. A folded header hides its repository's changes.
         folded_src.insert("unused".into());
         let members2 = vec![
-            Member { id: 1, title: "services/api".into(), branch: Some("main".into()), changes: &api, collapsed: &folded_src },
-            Member { id: 3, title: "web".into(), branch: Some("feature/cart".into()), changes: &web, collapsed: &empty },
+            Member { id: 1, title: "services/api".into(), branch: Some("main".into()), changes: &api, collapsed: &folded_src, from: "" },
+            Member { id: 3, title: "web".into(), branch: Some("feature/cart".into()), changes: &web, collapsed: &empty, from: "" },
         ];
         let folded = rows_with(&members2, &HashSet::from([header_id(3)]));
         assert_eq!(describe(&folded), ["services/api @main 3", "  src/ 2", "  Unversioned Files 1", "    notes.txt", "web @feature/cart 1"]);

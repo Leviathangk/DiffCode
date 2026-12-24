@@ -15,7 +15,9 @@ struct GroupPanel: View {
         let rows = listing.rows
         // Read here, so that a tick changing draws the rows again.
         let _ = members.forEach { _ = ($0.commitOverrides, $0.excludedLines) }
-        let total = members.reduce(0) { $0 + $1.changedFiles.count }
+        let total = members.reduce(0) { $0 + $1.listedFiles.count }
+        // Narrowed to a folder, one may have changes elsewhere.
+        let leftOut = members.reduce(0) { $0 + $1.leftOut }
         VStack(spacing: 0) {
             tabs(total: total)
             Rectangle().fill(Color.difHairline).frame(height: 1)
@@ -25,7 +27,12 @@ struct GroupPanel: View {
                         FilterField(text: $store.groupFilter, placeholder: L("Filter files", "筛选文件"))
                     }
                     if total == 0 {
-                        if members.allSatisfy(\.hasLoaded) {
+                        if members.allSatisfy(\.hasLoaded), leftOut > 0 {
+                            EmptyListState(symbol: "checkmark.seal", title: L("No changes to show", "没有可显示的改动"),
+                                           detail: leftOut == 1 ? L("1 change is outside the folder its repository is narrowed to.", "有 1 个改动在仓库“只看”的文件夹之外。")
+                                                                : L("\(leftOut) changes are outside the folders their repositories are narrowed to.",
+                                                                    "有 \(leftOut) 个改动在仓库“只看”的文件夹之外。"))
+                        } else if members.allSatisfy(\.hasLoaded) {
                             EmptyListState(symbol: "checkmark.seal", title: L("Every repository is clean", "所有仓库都很干净"),
                                            detail: members.count == 1 ? L("1 repository in this group", "这个分组里有 1 个仓库")
                                                                       : L("\(members.count) repositories in this group", "这个分组里有 \(members.count) 个仓库"))
@@ -63,7 +70,8 @@ struct GroupPanel: View {
                             dragURLs: { row in
                                 store.groupEditTargets(for: row, in: folder).flatMap { $0.project.existingURLs($0.files) }
                             }) { row, _, _ in
-            ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: store.groupInclusion(row, members: members, listing),
+            ChangeRowView(row: row, directoriesFrom: store.settings.flatList ? project(of: row)?.listedFrom ?? "" : nil,
+                          inclusion: store.groupInclusion(row, members: members, listing),
                           staging: store.settings.useStagingArea, onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) }) {
                 store.toggleGroupRow(row)
             }
@@ -137,13 +145,16 @@ struct GroupPanel: View {
         }
     }
 
+    /// The repository a row is one of.
+    private func project(of row: ChangeRow) -> Project? { GroupChangeTree.split(row.id).flatMap { store.project($0.project) } }
+
     /// Built on the right-click, like a repository's own list's.
     private func rowMenu(_ row: ChangeRow) -> NSMenu {
         let menu = NSMenu()
         let targets = store.groupEditTargets(for: row, in: folder)
         let rollback = targets.map { ($0.project, $0.files.filter(AppStore.canRollback)) }.filter { !$0.1.isEmpty }
         let delete = targets.map { ($0.project, $0.files.filter(AppStore.canDelete)) }.filter { !$0.1.isEmpty }
-        let target = GroupChangeTree.split(row.id).flatMap { store.project($0.project) }
+        let target = project(of: row)
         if let file = row.file, let project = target {
             menu.addItem(ClosureMenuItem(L("Show Diff", "查看差异")) {
                 store.pickInGroup(row.id)
@@ -219,7 +230,7 @@ struct GroupCommitPanel: View {
         @Bindable var settings = store.settings
         let picked = members.map(\.commitTotals).filter { $0.files > 0 }
         let included = picked.reduce(0) { $0 + $1.files }
-        let total = members.reduce(0) { $0 + $1.changes.count }
+        let total = members.reduce(0) { $0 + $1.listedFiles.count }
         let partial = picked.reduce(0) { $0 + $1.partial }
         let added = picked.reduce(0) { $0 + $1.added }, deleted = picked.reduce(0) { $0 + $1.deleted }
         let message = Binding(get: { store.groupMessage(folder) }, set: { store.groupMessages[folder] = $0 })

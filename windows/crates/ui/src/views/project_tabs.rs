@@ -41,7 +41,7 @@ pub(super) struct Look {
 }
 
 pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
-    let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+    let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
     let waiting = tab.projects.iter().any(|id| app.terminals.needs_attention(*id));
     let mut tip = if matches!(tab.kind, TabKind::Group(..)) { app.group_tip(&tab.path) } else { crate::core::ssh::display(&tab.path) };
     match &tab.kind {
@@ -79,6 +79,10 @@ pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
             }
             if changes > 0 {
                 tip.push_str(&lf!(" · {changes} changes", " · {changes} 处改动"));
+            }
+            if let Some(folder) = p.only_folder() {
+                tip.push('\n');
+                tip.push_str(&lf!("Only {folder}", "只看 {folder}"));
             }
             Look { name: p.name.clone(), icon: p.shown_icon().cloned(), group: false, changes, extras: extras.join(" "), error: p.error_message.clone(), waiting, tip }
         }
@@ -169,7 +173,7 @@ pub fn tab_bar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         let fill = if target { t.accent.alpha(0.18) } else if hit.hovered { t.hover } else { t.text.alpha(0.05) };
         ui.round(b, t.s(6.0), fill);
         ui.label_with(b, &text, font, if target { t.accent } else { t.text2 }, Align::Center, Overflow::Clip);
-        let changes: usize = aside.iter().flat_map(|tab| tab.projects.iter()).filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+        let changes: usize = aside.iter().flat_map(|tab| tab.projects.iter()).filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
         let mut tip = l("Less used projects · drag a tab here to set it aside", "不常用的项目 · 把标签拖到这里即可放进不常用");
         if changes > 0 {
             tip = format!("{tip}\n{}", lf!("{changes} changes in them", "其中共有 {changes} 处改动"));
@@ -419,7 +423,7 @@ pub(super) fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
             TabKind::Group(folder, _) => app.group_name(folder),
             TabKind::Project(id) => app.project(*id).map(|p| p.name.clone()).unwrap_or_default(),
         };
-        let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+        let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
         let key = tab.key.clone();
         let mut item = MenuItem::new(name, move |app| app.pick_tab(&key));
         if changes > 0 {

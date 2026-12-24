@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..300 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if done(app) {

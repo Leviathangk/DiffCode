@@ -70,7 +70,7 @@ extension AppStore {
             case .project(let row): ids.insert(projects[row.index].id)
             }
         }
-        return projects.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.changedFiles.count }
+        return projects.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.listedFiles.count }
     }
 
     /// The top-level projects a block moves with: the project, or its group's, in order.

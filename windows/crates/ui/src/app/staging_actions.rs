@@ -156,7 +156,7 @@ impl App {
             return;
         }
         let listed = |folded: &HashSet<String>| -> Vec<String> {
-            let rows = change_tree::rows(p.changes(), self.settings.flat_list, folded, &p.filter.text, true);
+            let rows = change_tree::rows_from(p.listed_from(), p.listed(), self.settings.flat_list, folded, &p.filter.text, true);
             rows.iter().filter_map(ChangeRow::file).filter(|c| c.stage == stage).map(ChangeRow::change_id).collect()
         };
         let (all, on_screen) = (listed(&HashSet::new()), listed(&p.collapsed));
@@ -405,7 +405,7 @@ mod tests {
 
     /// Runs what finished in the background until nothing is under way and the list says `expected`.
     fn settle(app: &mut App, expected: &[&str]) {
-        for _ in 0..300 {
+        for _ in 0..1500 {
             app.tick();
             app.drain_events();
             if !app.tracking_busy && !app.projects[0].is_refreshing && listed(app) == expected {

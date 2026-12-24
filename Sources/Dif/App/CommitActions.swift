@@ -17,7 +17,7 @@ extension AppStore {
         guard let project = currentProject else { return }
         if !listVisible { withAnimation(.snappy(duration: 0.2)) { listVisible = true } }
         if let folder = groupInView {
-            guard groupProjects(folder).contains(where: { !$0.changes.isEmpty }) else {
+            guard groupProjects(folder).contains(where: { !$0.listed.isEmpty }) else {
                 showToast(L("Nothing to commit", "没有可提交的改动"))
                 return
             }
@@ -31,7 +31,7 @@ extension AppStore {
             project.browsedPath = nil
             syncViewer()
         }
-        guard !project.changes.isEmpty || project.amend else {
+        guard !project.listed.isEmpty || project.amend else {
             showToast(L("Nothing to commit", "没有可提交的改动"))
             return
         }
@@ -164,8 +164,9 @@ extension AppStore {
         // A file just ticked is being added to git: the commit waits for it, rather than racing it for the index.
         await trackingWork?.value
         if project.isStaging {
-            // The staging-area mode (#35): what the index has, as `git commit` takes it.
-            let result = try await WorkingTree.commitIndex(message: message, amend: amend, in: project.url)
+            // The staging-area mode (#35): what the index has, as `git commit` takes it, or what it has of the folder the
+            // project is narrowed to.
+            let result = try await WorkingTree.commitIndex(message: message, only: project.stagedAlone, amend: amend, in: project.url)
             project.lastCommit = result
             dropStagingUndo(for: project)
             afterHistoryChanged(project)

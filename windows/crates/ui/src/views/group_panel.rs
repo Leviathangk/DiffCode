@@ -30,7 +30,7 @@ pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
     ui.fill(rect, t.panel);
     app.follow_active_selection();
     let members = app.group_projects(&folder);
-    let total: usize = members.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
+    let total: usize = members.iter().filter_map(|id| app.project(*id)).map(|p| p.listed_files().len()).sum();
     let mut area = rect;
     let tabs_rect = area.take_top(t.s(38.0));
     tabs(app, ui, &folder, total, tabs_rect);
@@ -57,7 +57,14 @@ pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         if members.iter().all(|id| app.project(*id).is_some_and(|p| p.has_loaded)) {
             let n = members.len();
             let detail = if n == 1 { l("1 repository in this group", "这个分组里有 1 个仓库") } else { lf!("{n} repositories in this group", "这个分组里有 {n} 个仓库") };
-            components::empty_state(ui, area, Icon::CheckmarkCircle, &l("Every repository is clean", "所有仓库都很干净"), &detail);
+            // Narrowed to a folder, one may have changes elsewhere.
+            let left_out: usize = members.iter().filter_map(|id| app.project(*id)).map(|p| p.left_out()).sum();
+            let (title, detail) = match left_out {
+                0 => (l("Every repository is clean", "所有仓库都很干净"), detail),
+                1 => (l("No changes to show", "没有可显示的改动"), l("1 change is outside the folder its repository is narrowed to.", "有 1 个改动在仓库“只看”的文件夹之外。")),
+                _ => (l("No changes to show", "没有可显示的改动"), lf!("{left_out} changes are outside the folders their repositories are narrowed to.", "有 {left_out} 个改动在仓库“只看”的文件夹之外。")),
+            };
+            components::empty_state(ui, area, Icon::CheckmarkCircle, &title, &detail);
         }
         return;
     }
@@ -131,7 +138,8 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     let memory = list_id.with(("group-changes", folder));
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((app.group_inclusion(&rows[i], &members, listing), staging)), &mut clicks);
+        let from = split(&rows[i].id).filter(|_| flat).and_then(|(id, _)| app.project(id)).map(|p| p.listed_from());
+        draw_change_row(ui, list_id, &rows[i], i, r, from, Some((app.group_inclusion(&rows[i], &members, listing), staging)), &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, memory, !staging);
 
@@ -312,7 +320,7 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     let mut partial = 0;
     let (mut added, mut deleted) = (0usize, 0usize);
     for p in members.iter().filter_map(|id| app.project(*id)) {
-        total += p.changed_files().len();
+        total += p.listed_files().len();
         let (mut picked, mut more, mut fewer) = (0, 0, 0);
         let mut out = Vec::new();
         for change in p.included() {

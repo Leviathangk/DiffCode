@@ -76,6 +76,8 @@ pub struct ListingPart {
     pub staging: bool,
     pub title: String,
     pub collapsed: HashSet<String>,
+    /// The folder the rows start at, "" for the repository's top.
+    pub from: String,
 }
 
 /// A list's rows, and which files are under each.
@@ -102,12 +104,10 @@ pub struct FilesByPlace {
 }
 
 impl FilesByPlace {
-    /// `split`: the list has its files under group headers, as `change_tree::rows` takes it.
-    pub fn new(changes: &[FileChange], filter: &str, split: bool) -> Self {
+    /// `split`: the list has its files under group headers, as `change_tree::rows_from` takes it, and `from` too.
+    pub fn new(changes: &[FileChange], filter: &str, split: bool, from: &str) -> Self {
         let needle = filter.trim().to_lowercase();
-        let mut order: Vec<u32> = (0..changes.len() as u32)
-            .filter(|&i| needle.is_empty() || changes[i as usize].path.to_lowercase().contains(&needle))
-            .collect();
+        let mut order: Vec<u32> = (0..changes.len() as u32).filter(|&i| change_tree::passes(&changes[i as usize], &needle, from)).collect();
         let group = |i: u32| if split { change_tree::group_of(&changes[i as usize]) } else { "" };
         order.sort_by(|&a, &b| (group(a), &changes[a as usize].path).cmp(&(group(b), &changes[b as usize].path)));
         FilesByPlace { order, split }
@@ -188,7 +188,7 @@ mod tests {
             for filter in ["", "mod", "nothing"] {
                 for split in [true, false] {
                     let rows = change_tree::rows(changes, false, &HashSet::new(), filter, split);
-                    let files = FilesByPlace::new(changes, filter, split);
+                    let files = FilesByPlace::new(changes, filter, split, "");
                     let shown: Vec<FileChange> = changes.iter().filter(|c| c.path.contains(filter)).cloned().collect();
                     for row in rows.iter().filter(|r| r.file().is_none()) {
                         let mut found: Vec<FileChange> = files.under(Some(&row.id), changes).iter().map(|i| changes[*i as usize].clone()).collect();
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn a_folders_tick_says_whether_all_some_or_none_go_in() {
         let changes = [change("a/1", ChangeKind::Modified), change("a/2", ChangeKind::Modified), change("b/1", ChangeKind::Modified)];
-        let files = FilesByPlace::new(&changes, "", true);
+        let files = FilesByPlace::new(&changes, "", true, "");
         let tick = |row: Option<&str>, on: &[&str], mixed: &[&str]| {
             files.inclusion(row, &changes, |c| match c.path.as_str() {
                 p if on.contains(&p) => Inclusion::On,

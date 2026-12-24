@@ -350,7 +350,7 @@ impl App {
         let Some(p) = self.project_mut(id) else { return };
         p.comparison = Some(swapped);
         p.compare_counts = p.compare_counts.map(|c| CompareCounts { newer: c.older, older: c.newer });
-        p.compare_changes.clear();
+        p.clear_compared();
         p.compare_error = None;
         p.load_comparison();
     }
@@ -367,7 +367,7 @@ impl App {
         let Some(p) = self.project_mut(id) else { return };
         p.comparison = Some(comparison);
         p.compare_counts = None;
-        p.compare_changes.clear();
+        p.clear_compared();
         p.compare_selected_id = None;
         p.compare_collapsed.clear();
         p.compare_error = None;
@@ -408,7 +408,7 @@ impl App {
         let Some(p) = self.project_mut(id) else { return };
         p.comparison = None;
         p.compare_counts = None;
-        p.compare_changes.clear();
+        p.clear_compared();
         p.compare_selected_id = None;
         p.compare_error = None;
         p.load_comparison();
@@ -537,7 +537,7 @@ impl App {
                 return;
             }
         }
-        let ordered = change_tree::ordered_files(&p.compare_changes, self.settings.flat_list, &p.filter.text, true);
+        let ordered = change_tree::ordered_files_from(p.compared_from(), &p.compare_changes, self.settings.flat_list, &p.filter.text, true);
         if let Some(first) = ordered.first().cloned() {
             self.project_mut(id).expect("project").compare_selected_id = Some(ChangeRow::change_id(&first));
             self.show_compared(&first, &comparison, id);

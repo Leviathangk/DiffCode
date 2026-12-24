@@ -9,6 +9,7 @@ struct ProjectPanel: View {
         VStack(spacing: 0) {
             tabs
             Rectangle().fill(Color.difHairline).frame(height: 1)
+            if let folder = project.onlyFolder { OnlyFolderStrip(project: project, folder: folder) }
             switch project.tab {
             case _ where store.showsFilesTab(project):
                 FileTreePanel(project: project).id(project.id)
@@ -47,7 +48,7 @@ struct ProjectPanel: View {
         let three = store.settings.treeInList
         let files = store.showsFilesTab(project)
         return HStack(spacing: three ? 2 : 4) {
-            TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.changedFiles.count,
+            TabButton(title: L("Changes", "变更"), count: project.comparison != nil ? project.compareChanges.count : project.listedFiles.count,
                       shortcut: store.shortcutLabel("view.changes"), isSelected: project.tab == .changes && !files, tight: three) {
                 store.setTab(.changes)
             }
@@ -150,9 +151,11 @@ struct ChangesList: View {
 
     var body: some View {
         let key = ListingKey(parts: [project.changesPart], flat: store.settings.flatList, filter: project.filter)
+        let from = project.listedFrom
         let listing = kept.value(for: key) {
-            ChangeListing(rows: ChangeTree.rows(changes: project.changes, flat: key.flat, collapsed: project.collapsed, filter: key.filter, splitUnversioned: true),
-                          files: [FilesByPlace(changes: project.changes, filter: key.filter, split: true)])
+            ChangeListing(rows: ChangeTree.rows(from: from, changes: project.listed, flat: key.flat, collapsed: project.collapsed, filter: key.filter,
+                                                splitUnversioned: true),
+                          files: [FilesByPlace(changes: project.listed, filter: key.filter, split: true, from: from)])
         }
         let rows = listing.rows
         // Read here, so that a tick changing draws the rows again: each works its own out when it comes on screen.
@@ -169,14 +172,15 @@ struct ChangesList: View {
             let stack = across ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             stack {
             VStack(spacing: 0) {
-            if project.changes.count > 8 || !project.filter.isEmpty {
+            if project.listed.count > 8 || !project.filter.isEmpty {
                 FilterField(text: $project.filter, placeholder: L("Filter files", "筛选文件"))
             }
-            if let message = project.errorMessage, project.changes.isEmpty {
+            if let message = project.errorMessage, project.listed.isEmpty {
                 EmptyListState(symbol: "exclamationmark.triangle", title: L("Could not read repository", "无法读取仓库"), detail: message)
-            } else if project.changes.isEmpty {
+            } else if project.listed.isEmpty {
                 if project.hasLoaded {
-                    EmptyListState(symbol: "checkmark.seal", title: L("Working tree clean", "工作区很干净"),
+                    EmptyListState(symbol: "checkmark.seal", title: project.narrowsChanges ? L("No changes in this folder", "这个文件夹里没有改动")
+                                                                                           : L("Working tree clean", "工作区很干净"),
                                    detail: { let keys = store.shortcutLabel("view.log"); return keys.isEmpty ? L("Nothing to compare.", "没有改动。") : L("Nothing to compare. Press \(keys) to browse history.", "没有改动。按 \(keys) 查看提交历史。") }())
                 } else {
                     Spacer()
@@ -199,12 +203,18 @@ struct ChangesList: View {
                              },
                              menu: { row in rowMenu(row) },
                              dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, _, _ in
-                    ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: inclusion(row, listing),
+                    ChangeRowView(row: row, directoriesFrom: store.settings.flatList ? from : nil, inclusion: inclusion(row, listing),
                                   staging: project.isStaging, onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
                 }
             }
+            if project.leftOut > 0 {
+                let count = project.leftOut
+                LeftOutRow(text: count == 1 ? L("1 more change outside this folder", "这个文件夹之外还有 1 个改动")
+                                            : L("\(count) more changes outside this folder", "这个文件夹之外还有 \(count) 个改动"),
+                           help: L("Show Whole Repository", "显示整个仓库")) { store.showWholeRepository(project) }
             }
-            if !project.changes.isEmpty || project.amend {
+            }
+            if !project.listed.isEmpty || project.amend {
                 CommitPanel(project: project, columnHeight: proxy.size.height, across: across, rowWidth: proxy.size.width)
             }
             }
@@ -357,6 +367,10 @@ struct ChangesList: View {
             addPatchItems(row, to: menu)
             menu.addItem(ClosureMenuItem(row.isExpanded ? L("Collapse", "折叠") : L("Expand", "展开")) { toggle(row) })
             menu.addItem(ClosureMenuItem(L("Expand All", "全部展开")) { project.collapsed.removeAll() })
+            if let folder = row.folder, let only = store.onlyFolderItem(folder, in: project) {
+                menu.addItem(.separator())
+                menu.addItem(only)
+            }
         }
         return menu
     }
@@ -498,6 +512,25 @@ struct FilterChip: View {
     var onClear: () -> Void
 
     var body: some View {
+        Chip(symbol: symbol, text: text, help: help, clearHelp: clearHelp, onClear: onClear)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+    }
+}
+
+/// The chip itself.
+private struct Chip: View {
+    var symbol: String
+    var text: String
+    var help: String
+    var clearHelp: String
+    /// In the list's own greys, as what it says does not go for the list on top.
+    var idle = false
+    var onPick: (() -> Void)?
+    var onClear: () -> Void
+
+    var body: some View {
         HStack(spacing: 5) {
             Image(systemName: symbol).font(.ui(size: 9.5, weight: .semibold))
             Text(text).font(.ui(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
@@ -507,14 +540,75 @@ struct FilterChip: View {
             .buttonStyle(.plain)
             .help(clearHelp)
         }
-        .foregroundStyle(Color.difAccent)
+        .foregroundStyle(idle ? Color.difText2 : Color.difAccent)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(Capsule().fill(Color.difSelection))
+        .background(Capsule().fill(idle ? Color.difChip : Color.difSelection))
+        .contentShape(Capsule())
+        .onTapGesture { onPick?() }
         .help(help)
+    }
+}
+
+/// Under the tabs, the folder the project is narrowed to: a click has the folders around it, ✕ shows the whole repository.
+/// Beside it, that the list on top is not narrowed.
+private struct OnlyFolderStrip: View {
+    let project: Project
+    let folder: String
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let narrowed = store.listIsNarrowed(project)
+        let why = L("A merge or rebase in progress, a stash, and the commits of a comparison or a push are the whole repository's",
+                    "正在进行的合并或变基、Stash，以及比较和推送的提交，都是整个仓库的")
+        HStack(spacing: 8) {
+            Chip(symbol: "folder", text: L("Only \(folder)", "只看 \(folder)"), help: narrowed ? folder : folder + "\n" + why,
+                 clearHelp: L("Show Whole Repository", "显示整个仓库"), idle: !narrowed,
+                 onPick: { popUpAtPointer(store.widerFoldersMenu(project)) }) { store.showWholeRepository(project) }
+            if !narrowed {
+                Text(L("The whole repository's here", "这里显示的是整个仓库"))
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+                    .help(why)
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.top, 4)
+        .frame(height: UI.s(30))
+    }
+}
+
+/// Below a list that leaves out what is not in the folder its project is narrowed to: how much there is, which a click
+/// shows with the rest.
+private struct LeftOutRow: View {
+    var text: String
+    var help: String
+    var action: () -> Void
+    @State private var hovering = false
+
+    static var height: CGFloat { UI.s(28) }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(text).font(.ui(size: 11.5)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.ui(size: 8.5, weight: .bold))
+            }
+            .foregroundStyle(hovering ? Color.difText : Color.difText2)
+            .padding(.leading, 14)
+            .padding(.trailing, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(hovering ? Color.difHover : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(height: Self.height)
+        .overlay(alignment: .top) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 
@@ -529,8 +623,9 @@ struct ComparisonList: View {
 
     var body: some View {
         let key = ListingKey(parts: [project.comparePart], flat: store.settings.flatList, filter: project.filter)
+        let from = project.comparedFrom, leftOut = project.compareLeftOut.count
         let rows = kept.value(for: key) {
-            ChangeListing(rows: ChangeTree.rows(changes: project.compareChanges, flat: key.flat, collapsed: project.compareCollapsed,
+            ChangeListing(rows: ChangeTree.rows(from: from, changes: project.compareChanges, flat: key.flat, collapsed: project.compareCollapsed,
                                                 filter: key.filter, splitUnversioned: true))
         }.rows
         VStack(spacing: 0) {
@@ -554,7 +649,7 @@ struct ComparisonList: View {
                 } else {
                     let title = project.comparison?.title ?? ""
                     EmptyListState(symbol: "equal.circle", title: L("No differences", "没有差异"),
-                                   detail: project.comparison?.other.map { other in
+                                   detail: leftOut > 0 ? L("No file differs in this folder.", "这个文件夹里的文件都相同。") : project.comparison?.other.map { other in
                                        L("\(title) and \(other.title) have the same files.", "\(title) 与 \(other.title) 的文件完全相同。")
                                    } ?? L("The working tree is the same as \(title).", "工作区与 \(title) 完全相同。"))
                 }
@@ -578,8 +673,13 @@ struct ComparisonList: View {
                                  guard project.comparison?.head == nil else { return [] }
                                  return project.existingURLs(row.file.map { [$0] } ?? [])
                              }) { row, _, _ in
-                    ChangeRowView(row: row, showDirectory: store.settings.flatList) { toggle(row) }
+                    ChangeRowView(row: row, directoriesFrom: store.settings.flatList ? from : nil) { toggle(row) }
                 }
+            }
+            if leftOut > 0 {
+                LeftOutRow(text: leftOut == 1 ? L("1 more file differs outside this folder", "这个文件夹之外还有 1 个文件不同")
+                                              : L("\(leftOut) more files differ outside this folder", "这个文件夹之外还有 \(leftOut) 个文件不同"),
+                           help: L("Show Whole Repository", "显示整个仓库")) { store.showWholeRepository(project) }
             }
         }
         .onChange(of: project.compareSelectedID) { _, _ in store.compareSelectionChanged(project) }
@@ -906,7 +1006,8 @@ struct FilterField: View {
 
 struct ChangeRowView: View {
     var row: ChangeRow
-    var showDirectory: Bool
+    /// In a flat list a file says the folder it is in, from this one on ("" for the repository's top).
+    var directoriesFrom: String?
     /// The commit tick; nil where there is nothing to commit (a commit's own file list).
     var inclusion: Inclusion? = nil
     /// The staging-area mode (#35): the tick stages and unstages.
@@ -924,12 +1025,20 @@ struct ChangeRowView: View {
                 chevron
                 tick
                 Image(systemName: "shippingbox").font(.ui(size: 11)).foregroundStyle(Color.difText2)
-                Text(title).font(.ui(size: 12, weight: .semibold)).foregroundStyle(Color.difText).lineLimit(1).truncationMode(.head)
-                    .layoutPriority(1)
-                if let branch {
-                    Text(branch).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.middle)
+                // Cut in its middle, so that the repository and the end of the folder it is narrowed to both stay.
+                let name = Text(title).font(.ui(size: 12, weight: .semibold)).foregroundStyle(Color.difText).lineLimit(1).truncationMode(.middle)
+                // The branch only where there is room for some of it beside the whole name.
+                ViewThatFits(in: .horizontal) {
+                    if let branch {
+                        HStack(spacing: 5) {
+                            name.fixedSize()
+                            Text(branch).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.middle)
+                                .frame(minWidth: UI.s(16), idealWidth: UI.s(16), maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    name.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer(minLength: 4)
+                .padding(.trailing, 4)
                 Text(count == 1 ? L("1 file", "1 个文件") : L("\(count) files", "\(count) 个文件"))
                     .font(.ui(size: 11)).foregroundStyle(Color.difText3).fixedSize()
             case .group(let title, let count):
@@ -961,8 +1070,8 @@ struct ChangeRowView: View {
                 if inclusion != nil, !staging, let share = change.indexShare {
                     IndexShareDot(share: share)
                 }
-                if showDirectory, !change.directory.isEmpty {
-                    Text(change.directory).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.head)
+                if let directory = directoriesFrom.map({ ChangeTree.directory(change, from: $0) }), !directory.isEmpty {
+                    Text(directory).font(.ui(size: 11)).foregroundStyle(Color.difText3).lineLimit(1).truncationMode(.head)
                 }
                 Spacer(minLength: 4)
                 StatBadge(additions: change.additions, deletions: change.deletions, size: 10.5)
@@ -1227,7 +1336,7 @@ struct LogPanel: View {
                     Spacer()
                     ProgressView().controlSize(.small)
                     Spacer()
-                } else if let history = project.history {
+                } else if let history = project.history ?? project.logFolder {
                     EmptyListState(symbol: "clock", title: history.isFolder ? L("No commits changed this folder", "没有提交改动过这个文件夹")
                                                          : history.lines == nil ? L("No commits changed this file", "没有提交改动过这个文件")
                                                                                  : L("No commits changed these lines", "没有提交改动过这些行"),
@@ -1649,13 +1758,17 @@ private struct CommitDetail: View {
     /// The height of the row of tabs over the details: all of them, the message or the files (D#102).
     static var tabsHeight: CGFloat { UI.s(28) }
 
+    /// Whether the row under the files says that the commit changed more, outside the folder the project is narrowed to.
+    private var saysLeftOut: Bool { project.commitLeftOut > 0 && store.settings.logDetails != .message }
+
     /// What the message and the files share: the panel under the tabs.
-    private var panel: CGFloat { max(0, height - Self.tabsHeight) }
+    private var panel: CGFloat { max(0, height - Self.tabsHeight - (saysLeftOut ? LeftOutRow.height : 0)) }
 
     var body: some View {
-        let key = ListingKey(parts: [project.commitPart], flat: store.settings.flatList)
+        let part = project.commitPart
+        let key = ListingKey(parts: [part], flat: store.settings.flatList)
         let rows = kept.value(for: key) {
-            ChangeListing(rows: ChangeTree.rows(changes: project.commitFiles, flat: key.flat, collapsed: project.commitCollapsed,
+            ChangeListing(rows: ChangeTree.rows(from: part.from, changes: project.commitFiles, flat: key.flat, collapsed: project.commitCollapsed,
                                                 filter: "", splitUnversioned: false))
         }.rows
         let shows = store.settings.logDetails
@@ -1718,12 +1831,18 @@ private struct CommitDetail: View {
             if shows == .message {
                 Spacer(minLength: 0)
             } else {
-                files(rows)
+                files(rows, from: part.from)
+            }
+            if saysLeftOut {
+                let count = project.commitLeftOut
+                LeftOutRow(text: count == 1 ? L("1 more file outside this folder", "这个文件夹之外还有 1 个文件")
+                                            : L("\(count) more files outside this folder", "这个文件夹之外还有 \(count) 个文件"),
+                           help: L("Show everything the commit changed", "显示这个提交改动的所有文件")) { store.showWholeCommit(in: project) }
             }
         }
     }
 
-    private func files(_ rows: [ChangeRow]) -> some View {
+    private func files(_ rows: [ChangeRow], from: String) -> some View {
             KeyboardList(rows: rows,
                          selection: Binding(get: { project.selectedCommitFileID }, set: { id in
                              project.selectedCommitFileID = id
@@ -1755,7 +1874,7 @@ private struct CommitDetail: View {
                              guard let file = row.file, let commit = project.selectedCommit else { return nil }
                              return store.commitFileMenu(file, in: commit, project: project)
                          }) { row, _, _ in
-                ChangeRowView(row: row, showDirectory: store.settings.flatList) { toggle(row) }
+                ChangeRowView(row: row, directoriesFrom: store.settings.flatList ? from : nil) { toggle(row) }
             }
     }
 

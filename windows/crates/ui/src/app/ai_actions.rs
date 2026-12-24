@@ -246,15 +246,23 @@ impl App {
             MessageTarget::Group(folder) if projects.len() > 1 => projects.iter().map(|m| self.group_title(*m, folder)).collect(),
             _ => Vec::new(),
         };
-        let work: Vec<(PathBuf, Vec<FileChange>, Vec<PartialFile>, bool)> = projects
+        // In the staging-area mode (#35), what the index has is what goes in, or what it has of the folder the project is
+        // narrowed to.
+        struct Part {
+            url: PathBuf,
+            whole: Vec<FileChange>,
+            partial: Vec<PartialFile>,
+            staged: Option<Option<Vec<FileChange>>>,
+        }
+        let work: Vec<Part> = projects
             .iter()
             .filter_map(|m| {
                 let (whole, partial) = self.ticked_parts(*m);
-                self.project(*m).map(|p| (p.url.clone(), whole, partial, p.staging()))
+                self.project(*m).map(|p| Part { url: p.url.clone(), whole, partial, staged: p.staging().then(|| p.staged_alone()) })
             })
             .collect();
-        let staging = work.iter().any(|w| w.3);
-        let Some(root) = work.first().map(|w| w.0.clone()) else { return };
+        let staging = work.iter().any(|w| w.staged.is_some());
+        let Some(root) = work.first().map(|w| w.url.clone()) else { return };
         let cancel = CancelToken::new();
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = tool.name();
@@ -262,10 +270,12 @@ impl App {
         self.jobs.spawn(
             move || -> Result<(String, Vec<String>), RunError> {
                 let mut diffs = Vec::new();
-                for (number, (url, whole, partial, staged)) in work.iter().enumerate() {
-                    // In the staging-area mode (#35), what the index has is what goes in.
-                    let diff = if *staged { crate::core::staging::staged_diff(amend, url) } else { commit::pending_diff(whole, partial, amend, url) }
-                        .map_err(|e| RunError::Failed { message: e.to_string(), output: String::new() })?;
+                for (number, part) in work.iter().enumerate() {
+                    let diff = match &part.staged {
+                        Some(only) => crate::core::staging::staged_diff(only.as_deref(), amend, &part.url),
+                        None => commit::pending_diff(&part.whole, &part.partial, amend, &part.url),
+                    }
+                    .map_err(|e| RunError::Failed { message: e.to_string(), output: String::new() })?;
                     if diff.is_empty() {
                         continue;
                     }

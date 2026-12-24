@@ -1305,9 +1305,9 @@ impl App {
     // MARK: Docked, in place of the Log's commits (#179)
 
     /// The docked graph has the commits the Log of project `id` would list: not those of a file, of a comparison or of
-    /// a push.
+    /// a push, nor of the folder the project is narrowed to, as the graph is the whole repository's.
     pub fn graph_has_log(&self, id: ProjectId) -> bool {
-        self.selected == Some(id) && self.graph_is_open() && self.project(id).is_some_and(|p| p.history.is_none() && p.log_range.is_none())
+        self.selected == Some(id) && self.graph_is_open() && self.project(id).is_some_and(|p| p.history.is_none() && p.log_range.is_none() && p.only_folder().is_none())
     }
 
     /// The Log leaves the commits to the docked graph, and shows only what is picked in it: its message and files.
@@ -1453,6 +1453,7 @@ impl App {
                 self.mark_in_docked_graph(&hash);
             }
             if let (Some(file), Some(p)) = (&file, self.project_mut(id)) {
+                p.ask_for_commit_file(&hash, &file.path);
                 p.selected_commit_file_id = Some(ChangeRow::change_id(file));
             }
             self.graph_commit_picked();
@@ -1465,6 +1466,7 @@ impl App {
         let author = self.git_graph.author.clone();
         let index = self.git_graph.rows.iter().position(|r| r.commit.hash == hash).unwrap_or(0);
         let scope = self.git_graph.scope.clone();
+        let commit = self.git_graph.rows.get(index).map(|r| r.commit.clone()).filter(|c| c.hash == hash);
         self.dismiss_popup(false);
         let Some(p) = self.project_mut(id) else { return };
         p.log_range = None;
@@ -1490,6 +1492,8 @@ impl App {
         p.follows_list = true;
         p.show_tab(ProjectTab::Log);
         p.pick_commit(Some(hash.clone()));
+        // The history of the folder the project is narrowed to may not have it: it shows all the same.
+        p.graph_picks = commit.filter(|_| p.only_folder().is_some()).into_iter().collect();
         self.list_visible = true;
         // Enough of the history in one go that the commit is in the list, however far down the graph it was.
         self.project_mut(id).expect("project").load_log(
@@ -1502,6 +1506,9 @@ impl App {
                     }
                     // Kept by the files' loading when the commit has it.
                     if let Some(file) = &file {
+                        if let Some(hash) = p.selected_commit_id.clone() {
+                            p.ask_for_commit_file(&hash, &file.path);
+                        }
                         p.selected_commit_file_id = Some(ChangeRow::change_id(file));
                     }
                 }

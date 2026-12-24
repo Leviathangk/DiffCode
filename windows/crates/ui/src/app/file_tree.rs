@@ -284,8 +284,16 @@ impl FileTreeIndex {
     }
 }
 
-/// The rows visible with the `expanded` directories open.
+/// `rows_from` the repository's top.
+#[cfg(test)]
 pub fn rows(index: &FileTreeIndex, expanded: &HashSet<String>, changes: &[FileChange]) -> Vec<TreeRow> {
+    rows_from("", index, expanded, changes)
+}
+
+/// The rows visible with the `expanded` directories open, of what is in the folder `from` ("" for the repository's top):
+/// none when there is no such folder.
+pub fn rows_from(from: &str, index: &FileTreeIndex, expanded: &HashSet<String>, changes: &[FileChange]) -> Vec<TreeRow> {
+    let Some(top) = index.by_path.borrow().get(from).copied() else { return Vec::new() };
     let mut by_path: HashMap<&str, &FileChange> = HashMap::new();
     let mut below: HashMap<&str, usize> = HashMap::new();
     for c in changes {
@@ -297,7 +305,7 @@ pub fn rows(index: &FileTreeIndex, expanded: &HashSet<String>, changes: &[FileCh
         }
     }
     let mut out = Vec::new();
-    emit(index, 0, 0, expanded, &by_path, &below, &mut out);
+    emit(index, top, 0, expanded, &by_path, &below, &mut out);
     out
 }
 
