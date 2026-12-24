@@ -264,6 +264,7 @@ pub fn run(program: Box<dyn Program>) {
             dark: system_dark(),
             dpi,
             busy: Cell::new(false),
+            missed: Cell::new(false),
             last_click: None,
             surrogate: None,
             ime_area: None,
@@ -384,6 +385,8 @@ struct Window {
     dpi: u32,
     /// Inside a frame: messages that arrive from a nested loop (a modal dialog) must not touch the state.
     busy: Cell<bool>,
+    /// A paint or a wake came while `busy`: the next frame takes it in.
+    missed: Cell<bool>,
     last_click: Option<(Instant, POINT, MouseButton, u8)>,
     surrogate: Option<u16>,
     ime_area: Option<Rect>,
@@ -496,7 +499,7 @@ impl Window {
             if let Some(d) = self.st.repaint_after {
                 SetTimer(Some(self.hwnd), TIMER_REPAINT, d.as_millis().clamp(1, 60_000) as u32, None);
             }
-            if self.st.repaint_now {
+            if self.missed.take() | self.st.repaint_now {
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
             }
             // Input methods: only while a text field has the caret, with their windows by it.
@@ -1181,14 +1184,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // A nested message loop inside a frame: keep the window alive without touching the state.
         if (*ptr).busy.get() {
             return match msg {
+                // For the frame after this one: a wake lost here would hold back every later one, up to the next frame.
+                // Not by invalidating the window here and now: its paint comes back at once, and again, for as long as
+                // the dialog is open, which keeps a processor busy and every timer, the dialog's own too, from its turn.
                 WM_PAINT => {
                     let _ = ValidateRect(Some(hwnd), None);
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    (*ptr).missed.set(true);
                     LRESULT(0)
                 }
-                // For the frame after this one: a wake lost here would hold back every later one, up to the next frame.
                 WM_WAKE => {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    (*ptr).missed.set(true);
                     LRESULT(0)
                 }
                 WM_ERASEBKGND => LRESULT(1),
