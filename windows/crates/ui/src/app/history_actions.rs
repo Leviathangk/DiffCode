@@ -142,7 +142,10 @@ impl App {
     /// The viewer's request, when it shows a file of the project `id`.
     fn viewer_request_in(&self, id: ProjectId) -> Option<DiffRequest> {
         let url = &self.project(id)?.url;
-        self.viewer.request.clone().filter(|r| &r.root == url)
+        let request = self.viewer.request.clone().filter(|r| &r.root == url)?;
+        // In three panes (#178) the result is beside HEAD's version, whichever one two panes would show.
+        let source = if self.viewer.three_way().is_some() { Source::Worktree { base: "HEAD".into() } } else { request.source };
+        Some(DiffRequest { source, ..request })
     }
 
     /// A file HEAD does not have.
@@ -194,8 +197,8 @@ impl App {
                     return Some(HistoryFilter { path: head_path, lines: None, rev: "HEAD".into(), folder: false });
                 };
                 let Source::Worktree { base } = &request.source else { return None };
-                // The index's lines (#35) are in no commit to start a history from.
-                if base == EMPTY_TREE || base == INDEX_REV {
+                // The index's lines (#35), and those of a conflict's versions in it, are in no commit to start a history from.
+                if base == EMPTY_TREE || base.starts_with(':') {
                     return None;
                 }
                 if side == Side::Left {

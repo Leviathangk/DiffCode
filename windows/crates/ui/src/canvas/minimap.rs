@@ -80,7 +80,7 @@ impl CodeCanvas {
 
     /// What the minimap takes of a canvas `width` wide.
     pub(super) fn minimap_width_in(&self, width: f32) -> f32 {
-        if self.shows_minimap && width >= LEAST_CANVAS && self.is_text() {
+        if self.shows_minimap && width >= LEAST_CANVAS && self.is_text() && self.merge().is_none() {
             WIDTH
         } else {
             0.0

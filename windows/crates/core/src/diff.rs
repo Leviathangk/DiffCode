@@ -15,7 +15,8 @@ use crate::remote::ConflictBase;
 use crate::submodule;
 use crate::syntax::{self, LanguageSpec, State, SyntaxSpan};
 use crate::text_codec::{self, LineBreak, TextFormat};
-use crate::text_editing::{self, Replacement, TextPosition};
+use crate::text_editing::{self, LineEdit, Replacement, TextPosition};
+use crate::three_way_text::{self, ThreeWayText};
 use crate::util::byte_size_string;
 
 // MARK: - Text buffer
@@ -64,6 +65,11 @@ impl TextBuffer {
 
     pub fn max_columns(&self) -> usize {
         self.max_columns
+    }
+
+    /// Stands in for a text that is drawn from elsewhere (#178): as many lines, with nothing in them.
+    pub(crate) fn stand_in(&mut self, count: usize) {
+        self.lines.resize(count, String::new());
     }
 
     /// Approximate monospace columns: tabs to the next stop of four, wide (CJK) characters as two.
@@ -202,18 +208,15 @@ impl Hunk {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub virtual_start: usize,
+    /// How many virtual lines it takes up: as many as the longer side has. With a third text beside these two (#178) that
+    /// one's count, too.
+    pub span: usize,
     pub left_start: usize,
     pub left_count: usize,
     pub right_start: usize,
     pub right_count: usize,
     /// None for unchanged runs.
     pub hunk: Option<usize>,
-}
-
-impl Segment {
-    pub fn span(&self) -> usize {
-        self.left_count.max(self.right_count)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +299,10 @@ pub struct DiffDocument {
     pub is_submodule: bool,
     /// Git or the disk failed at it, so there is only a message: worth asking for again (#172).
     pub is_unread: bool,
+    /// A file in conflict shown in three panes (#178): what goes for all three texts, and the third, with the result on its
+    /// left. Both are there, or neither.
+    pub three_way: Option<Box<ThreeWayText>>,
+    pub incoming: Option<Box<DiffDocument>>,
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     pub left_file: SideFile,
     pub right_file: SideFile,
@@ -321,6 +328,8 @@ impl DiffDocument {
             editing: None,
             is_submodule: false,
             is_unread: false,
+            three_way: None,
+            incoming: None,
             left_file: SideFile::default(),
             right_file: SideFile::default(),
             unified_cache: std::cell::OnceCell::new(),
@@ -442,6 +451,23 @@ impl DiffDocument {
         self.unified_cache = std::cell::OnceCell::new();
     }
 
+    /// New hunks laid out along with a third text (#178): `segments` cover both sides from the first line to the last.
+    pub(crate) fn set_laid_out(&mut self, hunks: Vec<Hunk>, segments: Vec<Segment>) {
+        self.virtual_line_count = segments.last().map_or(0, |s| s.virtual_start + s.span);
+        self.hunks = hunks;
+        self.segments = segments;
+        self.unified_cache = std::cell::OnceCell::new();
+    }
+
+    /// The right side was edited: the changes move along until the real ones come back.
+    pub fn follow_edit(&mut self, change: LineEdit) {
+        if self.three_way.is_some() {
+            self.follow_merge(change);
+        } else {
+            self.set_hunks(text_editing::adjust(&self.hunks, change));
+        }
+    }
+
     fn layout(hunks: Vec<Hunk>, left_count: usize, right_count: usize) -> (Vec<Hunk>, Vec<Segment>, usize) {
         // Clamp defensively: the file may have changed between reading it and diffing it.
         let mut clean: Vec<Hunk> = Vec::with_capacity(hunks.len());
@@ -469,6 +495,7 @@ impl DiffDocument {
             if gap_l > 0 || gap_r > 0 {
                 segs.push(Segment {
                     virtual_start: v,
+                    span: gap_l.max(gap_r),
                     left_start: lpos,
                     left_count: gap_l,
                     right_start: rpos,
@@ -479,6 +506,7 @@ impl DiffDocument {
             }
             segs.push(Segment {
                 virtual_start: v,
+                span: h.left_count.max(h.right_count),
                 left_start: h.left_start,
                 left_count: h.left_count,
                 right_start: h.right_start,
@@ -494,6 +522,7 @@ impl DiffDocument {
         if tail_l > 0 || tail_r > 0 {
             segs.push(Segment {
                 virtual_start: v,
+                span: tail_l.max(tail_r),
                 left_start: lpos,
                 left_count: tail_l,
                 right_start: rpos,
@@ -527,7 +556,7 @@ impl DiffDocument {
     pub fn pane_positions(&self, v: f64) -> (f64, f64) {
         let Some(idx) = self.segment_index(v) else { return (0.0, 0.0) };
         let s = &self.segments[idx];
-        let span = s.span() as f64;
+        let span = s.span as f64;
         let t = if span > 0.0 { ((v - s.virtual_start as f64) / span).clamp(0.0, 1.0) } else { 0.0 };
         (s.left_start as f64 + t * s.left_count as f64, s.right_start as f64 + t * s.right_count as f64)
     }
@@ -554,7 +583,7 @@ impl DiffDocument {
             return s.virtual_start as f64;
         }
         let t = (line.saturating_sub(start) as f64 / count as f64).min(1.0);
-        s.virtual_start as f64 + t * s.span() as f64
+        s.virtual_start as f64 + t * s.span as f64
     }
 
     /// The line of the right side (0-based) that stands for `line` of `side`: the same line where both sides
@@ -569,6 +598,29 @@ impl DiffDocument {
             return s.right_start.min(last);
         }
         (s.right_start + (line - s.left_start).min(s.right_count - 1)).min(last)
+    }
+
+    /// The other way: the line of the left side that stands for `line` of the right one.
+    pub fn left_line(&self, line: usize) -> usize {
+        let last = self.left.len().saturating_sub(1);
+        let Some(s) = self.segments.iter().rev().find(|s| s.right_count > 0 && s.right_start <= line) else { return 0 };
+        if s.left_count == 0 {
+            return s.left_start.min(last);
+        }
+        (s.left_start + (line - s.right_start).min(s.left_count - 1)).min(last)
+    }
+
+    /// The virtual line at which `rows` of a side start; for none, where the lines the other side has there begin.
+    pub fn virtual_start_of_rows(&self, rows: &Range<usize>, side: Side) -> f64 {
+        if rows.is_empty() {
+            let of = |s: &Segment| if side == Side::Left { (s.left_start, s.left_count) } else { (s.right_start, s.right_count) };
+            // Of the steps that begin at a line, one with nothing on this side is the first.
+            let first = self.segments.partition_point(|s| of(s).0 < rows.start);
+            if let Some(s) = self.segments.get(first).filter(|s| of(s) == (rows.start, 0)) {
+                return s.virtual_start as f64;
+            }
+        }
+        self.virtual_position(rows.start, side)
     }
 
     pub fn virtual_start_of_hunk(&self, index: usize) -> usize {
@@ -1130,18 +1182,24 @@ pub fn is_utf16(data: &[u8]) -> bool {
 
 /// Loads the document for a request. Blocking: call it on a worker thread.
 pub fn load(request: &DiffRequest) -> DiffDocument {
+    load_in_panes(request, false)
+}
+
+/// `load`; with `three_panes`, a file in conflict as three texts beside each other (#178), HEAD's version, the result and the
+/// incoming one. Where there are no three, or the file cannot be typed in, it comes as two, as it does without.
+pub fn load_in_panes(request: &DiffRequest, three_panes: bool) -> DiffDocument {
     let started = Instant::now();
-    let mut doc = build(request);
+    let mut doc = build(request, three_panes);
     doc.load_milliseconds = started.elapsed().as_secs_f64() * 1000.0;
     doc
 }
 
 /// What a side has; None when it has no file.
-type SideData = Option<Vec<u8>>;
+pub(crate) type SideData = Option<Vec<u8>>;
 /// The same, or why it could not be read.
-type ReadResult<T> = std::result::Result<T, String>;
+pub(crate) type ReadResult<T> = std::result::Result<T, String>;
 
-fn read_version(rev: &str, path: &str, root: &Path) -> ReadResult<SideData> {
+pub(crate) fn read_version(rev: &str, path: &str, root: &Path) -> ReadResult<SideData> {
     git::read_blob(rev, path, root).map_err(|e| e.message())
 }
 
@@ -1163,11 +1221,11 @@ fn unread(why: &str) -> DiffDocument {
     doc
 }
 
-fn is_image(path: &str) -> bool {
+pub(crate) fn is_image(path: &str) -> bool {
     IMAGE_EXTENSIONS.contains(&crate::util::extension(path).as_str())
 }
 
-fn build(request: &DiffRequest) -> DiffDocument {
+fn build(request: &DiffRequest, three_panes: bool) -> DiffDocument {
     let root = &request.root;
     let language = syntax::detect(&request.path);
 
@@ -1243,6 +1301,13 @@ fn build(request: &DiffRequest) -> DiffDocument {
             return doc;
         }
         Source::Worktree { base } => {
+            if three_panes {
+                match three_way_text::load(request, language) {
+                    Ok(Some(doc)) => return doc,
+                    Ok(None) => {}
+                    Err(why) => return unread(&why),
+                }
+            }
             let has_old = !matches!(request.kind, Some(ChangeKind::Added) | Some(ChangeKind::Untracked));
             let has_new = request.kind != Some(ChangeKind::Deleted);
             let old_path = request.old_path.as_deref().unwrap_or(&request.path);
@@ -1490,7 +1555,7 @@ pub fn is_writable(path: &Path) -> bool {
 
 /// The working tree side of a document: decoded so that it can be written back where that is possible,
 /// and highlighted keeping the lexer states that editing needs. Otherwise read as any other side, with the reason.
-fn make_worktree_side(
+pub(crate) fn make_worktree_side(
     data: &[u8],
     language: &'static LanguageSpec,
     path: &Path,
@@ -1537,7 +1602,7 @@ fn make_worktree_side(
     (make_buffer(Some(data), language), info)
 }
 
-fn make_buffer(data: Option<&[u8]>, language: &'static LanguageSpec) -> TextBuffer {
+pub(crate) fn make_buffer(data: Option<&[u8]>, language: &'static LanguageSpec) -> TextBuffer {
     let Some(data) = data else { return TextBuffer::default() };
     let mut buffer = TextBuffer::new(text_codec::split_lines(&text_codec::decode(data)));
     if data.len() <= 4 * 1024 * 1024 {

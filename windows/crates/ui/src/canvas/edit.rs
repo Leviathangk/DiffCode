@@ -161,6 +161,9 @@ impl CodeCanvas {
     }
 
     fn handle_key(&mut self, ui: &mut Ui, key: Key, mods: Modifiers, clipboard: &mut dyn Clipboard) -> bool {
+        if self.reads_incoming() {
+            return self.handle_incoming_key(key, mods, clipboard);
+        }
         if self.editor.is_some() && self.edit_selection().is_some() {
             if self.editor.as_ref().is_some_and(|e| e.marked().is_some()) {
                 // The input method has the keys while it composes.
@@ -174,7 +177,7 @@ impl CodeCanvas {
     }
 
     /// Keys of a viewer: scrolling, copying, leaving.
-    fn handle_viewing_key(&mut self, key: Key, mods: Modifiers, clipboard: &mut dyn Clipboard) -> bool {
+    pub(super) fn handle_viewing_key(&mut self, key: Key, mods: Modifiers, clipboard: &mut dyn Clipboard) -> bool {
         let lh = self.lh();
         let page = lh.max(self.bounds.h - lh * 2.0);
         let ctrl_only = mods == Modifiers::CTRL;
@@ -292,7 +295,7 @@ impl CodeCanvas {
     }
 
     fn handle_text(&mut self, text: &str) -> bool {
-        if self.editor.is_none() {
+        if self.editor.is_none() || self.reads_incoming() {
             return false;
         }
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -309,7 +312,7 @@ impl CodeCanvas {
     /// An input method's composition so far; empty text ends it, leaving nothing behind (a committed result
     /// arrives as text right after).
     fn handle_preedit(&mut self, text: &str, caret: Option<usize>) -> bool {
-        let Some(marked) = self.editor.as_ref().map(|e| e.marked().is_some()) else { return false };
+        let Some(marked) = self.editor.as_ref().filter(|_| !self.reads_incoming()).map(|e| e.marked().is_some()) else { return false };
         if !marked {
             if text.is_empty() {
                 return false;
@@ -414,6 +417,7 @@ impl CodeCanvas {
     pub fn set_selection(&mut self, anchor: TextPosition, head: TextPosition) {
         let lines = self.lines();
         let (a, b) = (text_editing::clamp(anchor, lines), text_editing::clamp(head, lines));
+        self.take_keyboard();
         self.selection = Some(TextSel { pane: self.edit_side(), anchor: self.row_position(a), head: self.row_position(b) });
         self.blink_from = Instant::now();
     }
@@ -546,7 +550,7 @@ impl CodeCanvas {
 
     /// The caret's line with its line break, when nothing is selected (what Ctrl+C and Ctrl+X take then).
     pub fn caret_line_text(&self) -> Option<String> {
-        let sel = self.edit_selection()?;
+        let sel = self.edit_selection().filter(|_| !self.reads_incoming())?;
         if sel.anchor != sel.head || sel.head.row >= self.lines().len() {
             return None;
         }
@@ -554,6 +558,9 @@ impl CodeCanvas {
     }
 
     pub fn select_all(&mut self) {
+        if self.reads_incoming() {
+            return self.select_all_incoming();
+        }
         let editable = self.editor.is_some() && (self.mode() != Mode::SideBySide || self.selection.is_none_or(|s| s.pane == self.edit_side()));
         if editable {
             self.commit_composition();
@@ -584,14 +591,15 @@ impl CodeCanvas {
             (Some(e), Some(d)) => edit(e, d),
             _ => return,
         };
-        if outcomes.is_empty() {
+        // In three panes (#178) what was decided about a conflict may be all that changed.
+        if outcomes.is_empty() && self.merge().is_none() {
             return;
         }
         self.text_did_change(&outcomes);
         if self.mode() != Mode::SideBySide || anchor_line >= self.lines().len() {
             return;
         }
-        if self.wraps_lines || self.folding() {
+        if self.wraps_lines() || self.folding() {
             // Where the line went depends on how the edited lines break and fold: once that is found again.
             self.wrap_anchor = Some((anchor_line, before));
             return;
@@ -616,11 +624,11 @@ impl CodeCanvas {
                 a.apply(outcome.change);
             }
         }
-        if self.wraps_lines {
+        if self.wraps_lines() {
             let edits: Vec<_> = outcomes.iter().map(|o| o.raw).collect();
             self.wrap.note_edits(side, &edits);
         }
-        if self.folds_unchanged {
+        if self.folds_unchanged() {
             // What was unfolded by hand (lines of the right side) moves with the lines around it, and the folds follow
             // the changes.
             for outcome in outcomes.iter().filter(|_| side == Side::Right) {
@@ -646,14 +654,20 @@ impl CodeCanvas {
                 .collect();
             self.wrap.needs_layout = true;
         }
+        self.forget_incoming_matches();
         self.edit_count += 1;
         self.rebuild_hunk_rows();
         self.clamp_scroll();
     }
 
-    /// New hunks for the text on screen (the real diff, back from git): the line with the caret, or the top
-    /// line, stays where it is on screen while the two sides line up again around it.
+    /// New hunks for the text on screen (the real diff, back from git).
     pub fn replace_hunks(&mut self, hunks: Vec<Hunk>) {
+        self.lay_out_again(|doc| doc.set_hunks(hunks));
+    }
+
+    /// The changes of the text on screen are found anew: the line with the caret, or the top line, stays where it is on
+    /// screen while the sides line up again around it.
+    pub(super) fn lay_out_again(&mut self, change: impl FnOnce(&mut DiffDocument)) {
         if self.doc.is_none() {
             return;
         }
@@ -663,7 +677,7 @@ impl CodeCanvas {
         let anchor_line = caret.map_or(self.row_at(side, self.pane_scroll(side) + lh / 2.0).max(0) as usize, |c| c.head.row);
         let before = self.edit_line_y(anchor_line);
         if let Some(doc) = self.doc.as_mut() {
-            doc.set_hunks(hunks);
+            change(doc);
         }
         // Lines pair up differently around the new changes, and the rows move with them.
         self.wrap.needs_layout = true;
@@ -676,7 +690,7 @@ impl CodeCanvas {
             self.selection = Some(TextSel { pane: side, anchor: self.row_position(c.anchor), head: self.row_position(c.head) });
         }
         self.clamp_scroll();
-        if self.wraps_lines || self.folding() {
+        if self.wraps_lines() || self.folding() {
             self.wrap_anchor = Some((anchor_line, before));
             return;
         }
@@ -960,7 +974,7 @@ impl CodeCanvas {
     }
 
     pub fn cut(&mut self, ui: &mut Ui, clipboard: &mut dyn Clipboard) {
-        if self.editor.is_none() {
+        if self.editor.is_none() || self.reads_incoming() {
             return;
         }
         self.commit_composition();
@@ -980,7 +994,7 @@ impl CodeCanvas {
     }
 
     pub fn paste(&mut self, clipboard: &mut dyn Clipboard) {
-        if self.editor.is_none() || self.edit_selection().is_none() {
+        if self.editor.is_none() || self.edit_selection().is_none() || self.reads_incoming() {
             return;
         }
         let Some(text) = clipboard.get().filter(|t| !t.is_empty()) else { return };
@@ -1102,7 +1116,7 @@ impl CodeCanvas {
                 0.0
             };
             let x = x_text - scroll.x;
-            let dx = if self.wraps_lines {
+            let dx = if self.wraps_lines() {
                 // Nothing scrolls sideways.
                 0.0
             } else if x < margin && scroll.x > 0.0 {

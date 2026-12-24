@@ -355,7 +355,7 @@ impl WrapLayout {
         let segments = doc.segments();
         let i = segments.partition_point(|s| s.virtual_start as f64 <= row).saturating_sub(1);
         let s = &segments[i];
-        let t = if s.span() > 0 { ((row - s.virtual_start as f64) / s.span() as f64).clamp(0.0, 1.0) } else { 0.0 };
+        let t = if s.span > 0 { ((row - s.virtual_start as f64) / s.span as f64).clamp(0.0, 1.0) } else { 0.0 };
         self.segment_starts[i] as f64 + t * (self.segment_starts[i + 1] - self.segment_starts[i]) as f64
     }
 
@@ -375,7 +375,7 @@ impl WrapLayout {
         let start = self.segment_starts[i];
         let span = self.segment_starts[i + 1] - start;
         let t = if span > 0 { ((v - start as f64) / span as f64).clamp(0.0, 1.0) } else { 0.0 };
-        s.virtual_start as f64 + t * s.span() as f64
+        s.virtual_start as f64 + t * s.span as f64
     }
 
     /// Where a hunk starts in the scroll space and how many units it spans there; `row` is where it starts without

@@ -791,7 +791,7 @@ fn go_to_line(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
             let digits = text.split(':').next().unwrap_or(&text).trim().to_string();
             app.dismiss_popup(false);
             if let Ok(line) = digits.parse::<usize>() {
-                app.viewer.reveal(line);
+                app.viewer.reveal_shown(line);
             }
             app.focus_viewer();
         }

@@ -535,6 +535,8 @@ pub struct Settings {
     pub git_graph_details: bool,
     /// How wide those details are, as the user dragged them (unscaled); None is the usual width.
     pub git_graph_details_width: Option<f32>,
+    /// A file in conflict shows in three panes (#178): HEAD's version, the result and the incoming one; off, in two.
+    pub three_pane_merge: bool,
     /// How much of the side-by-side diff the left side takes, as the user dragged the line between them; None is half.
     pub diff_split: Option<f32>,
     /// Keep the file tree's selection on whatever file the viewer shows.
@@ -775,6 +777,7 @@ impl Default for Settings {
             git_graph_branches_width: None,
             git_graph_details: true,
             git_graph_details_width: None,
+            three_pane_merge: true,
             diff_split: None,
             follow_file: false,
             show_ignored_files: false,
@@ -1016,6 +1019,7 @@ impl Settings {
         s.git_graph_branches_width = f("gitGraphBranchesWidth").map(|v| v.max(0.0));
         s.git_graph_details = b("gitGraphDetails").unwrap_or(true);
         s.git_graph_details_width = f("gitGraphDetailsWidth").map(|v| v.max(0.0));
+        s.three_pane_merge = b("threePaneMerge").unwrap_or(true);
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
@@ -1205,6 +1209,7 @@ impl Settings {
         if let Some(v) = self.git_graph_details_width {
             put("gitGraphDetailsWidth", v.to_string());
         }
+        put("threePaneMerge", self.three_pane_merge.to_string());
         if let Some(v) = self.diff_split {
             put("diffSplit", v.to_string());
         }
@@ -1510,6 +1515,7 @@ mod tests {
         s.git_graph_branches_width = Some(312.0);
         s.git_graph_details = false;
         s.git_graph_details_width = Some(280.0);
+        s.three_pane_merge = false;
         s.diff_split = Some(0.375);
         s.groups = vec![PathBuf::from("C:\\work"), PathBuf::from("D:\\x y")];
         s.skipped_update = Some("0.3.1".into());

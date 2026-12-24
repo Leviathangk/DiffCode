@@ -5,6 +5,7 @@
 use diffcode_core::diff::HunkKind;
 use diffcode_core::git::ChangeKind;
 use diffcode_core::syntax::TokenKind;
+use diffcode_core::three_way_text::Look;
 
 use std::sync::Arc;
 
@@ -35,6 +36,9 @@ pub struct CanvasColors {
     pub removed_line: Color,
     pub removed_word: Color,
     pub removed_mark: Color,
+    /// What git could not merge, in three panes (#178); it shows stronger on the dark side of a scheme.
+    pub conflict: Color,
+    pub dark: bool,
     pub selection: Color,
     pub search_match: Color,
     pub search_current: Color,
@@ -46,7 +50,43 @@ pub struct CanvasColors {
     pub on_accent: Color,
 }
 
+/// What a change is drawn in: its lines, what differs in them, and its mark at the ruler or where a side has none of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChangeColors {
+    pub line: Color,
+    pub word: Color,
+    pub mark: Color,
+}
+
 impl CanvasColors {
+    /// A change of a comparison.
+    pub fn change(&self, kind: HunkKind) -> ChangeColors {
+        ChangeColors { line: self.line(kind), word: self.word(kind), mark: self.mark(kind) }
+    }
+
+    /// One in three panes (#178): what is left to do in the colour of a conflict, what was a conflict in grey, and what git
+    /// merged by itself as in any comparison, but paler.
+    pub fn look(&self, look: Look) -> ChangeColors {
+        let of = |base: Color, line: f32, word: f32, mark: f32| ChangeColors {
+            line: base.with_alpha(line),
+            word: base.with_alpha(word),
+            mark: base.with_alpha(mark),
+        };
+        let paler = |kind: HunkKind| {
+            let pale = |color: Color| color.with_alpha(color.a * 0.6);
+            ChangeColors { line: pale(self.line(kind)), word: pale(self.word(kind)), mark: pale(self.mark(kind)) }
+        };
+        match look {
+            Look::Modified => paler(HunkKind::Modified),
+            Look::Added => paler(HunkKind::Added),
+            Look::Deleted => paler(HunkKind::Deleted),
+            Look::Conflict if self.dark => of(self.conflict, 0.22, 0.34, 0.9),
+            Look::Conflict => of(self.conflict, 0.15, 0.24, 0.9),
+            Look::Settled if self.dark => of(self.text, 0.08, 0.13, 0.35),
+            Look::Settled => of(self.text, 0.06, 0.1, 0.35),
+        }
+    }
+
     pub fn line(&self, kind: HunkKind) -> Color {
         match kind {
             HunkKind::Modified => self.modified,
@@ -76,7 +116,7 @@ impl CanvasColors {
     }
 
     /// One side of a scheme. The code sits on the window's colour, plain code in the editor's text colour.
-    pub fn of(colors: &Colors) -> Self {
+    pub fn of(colors: &Colors, dark: bool) -> Self {
         let c = |slot: Slot| Color::rgba(colors[slot]);
         CanvasColors {
             background: c(Slot::Window),
@@ -108,6 +148,8 @@ impl CanvasColors {
             removed_line: c(Slot::RemovedLine),
             removed_word: c(Slot::RemovedWord),
             removed_mark: c(Slot::RemovedMark),
+            conflict: c(Slot::GitConflicted),
+            dark,
             selection: c(Slot::EditorSelection),
             search_match: c(Slot::SearchMatch),
             search_current: c(Slot::SearchCurrent),
@@ -220,7 +262,7 @@ impl Theme {
                 c(Slot::Lane7),
                 c(Slot::Lane8),
             ],
-            canvas: CanvasColors::of(colors),
+            canvas: CanvasColors::of(colors, dark),
             terminal: Palette::of(colors),
         }
     }

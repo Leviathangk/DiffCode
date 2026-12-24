@@ -16,6 +16,7 @@ mod edit;
 mod fold;
 mod minimap;
 pub mod overscroll;
+mod three_panes;
 mod wrap;
 
 use std::borrow::Cow;
@@ -31,7 +32,7 @@ use crate::core::code_blocks::{self, BlockKey, CodeBlock};
 use crate::core::diff::{Content, DiffDocument, HunkKind, RowKind, Side};
 use crate::core::editor_session::EditorSession;
 use crate::core::lang::l;
-use crate::core::remote::{ConflictBlock, ConflictChoice};
+use crate::core::remote::{ConflictBlock, ConflictChoice, ConflictSide};
 use crate::core::script::{self, Place};
 use crate::core::syntax::TokenKind;
 use crate::core::text_editing::{self, TextPosition};
@@ -41,6 +42,7 @@ use crate::input::{Event, MouseButton};
 use crate::paint::{ColorRun, CursorIcon, Font, Overflow, TextLayout, TextRequest, TextStyle, VectorPath, Weight};
 use crate::theme::{CanvasColors, Theme};
 use crate::ui::{Align, Id, Ui};
+use three_panes::{Border, ThreePanes};
 use wrap::{Breaks, Measure, Measured, WrapLayout};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,9 @@ pub enum CanvasAction {
     RevertHunk(usize),
     ToggleCommitHunk(usize),
     ResolveConflict(usize, ConflictChoice),
+    /// A button of a file in three panes (#178) was clicked: `side`'s lines of conflict `index` go into the result (`take`),
+    /// or stay out of it.
+    AnswerConflict { index: usize, side: ConflictSide, take: bool },
     OpenAnnotation(AnnotationEntry),
     /// The right button went down: a context menu for what is under `at` (window coordinates).
     ContextMenu { at: Point, hunk: Option<usize> },
@@ -216,8 +221,8 @@ struct Scroll {
     y: f32,
 }
 
-const RULER: f32 = 12.0;
-const CONNECTOR: f32 = 44.0;
+pub const RULER: f32 = 12.0;
+pub const CONNECTOR: f32 = 44.0;
 const TEXT_INSET: f32 = 10.0;
 /// Room in each gutter for the fold arrows (#114), between the line numbers and the code.
 const ARROW_ROOM: f32 = 10.0;
@@ -306,8 +311,9 @@ pub struct CodeCanvas {
     actions: Vec<CanvasAction>,
     /// Set when an input method's composition was ended here; the shell tells the input method.
     pub ime_cancel: bool,
-    /// Long lines break into as many rows as they need to fit the pane, and nothing scrolls sideways.
-    wraps_lines: bool,
+    /// Long lines are to break into as many rows as they need to fit the pane, with nothing scrolling sideways. Not in three
+    /// panes (#178), which have no folds and no minimap either, whatever is set.
+    wants_wrapping: bool,
     wrap: WrapLayout,
     /// How far a printable ASCII character of the code font goes, as laid out, for breaking lines.
     wrap_cell: f32,
@@ -323,8 +329,8 @@ pub struct CodeCanvas {
     /// The file in miniature beside the ruler (#126).
     shows_minimap: bool,
     minimap: minimap::Minimap,
-    /// Unchanged code more than `fold_context` lines from a change is folded away behind a bar that unfolds it (#22).
-    folds_unchanged: bool,
+    /// Unchanged code more than `fold_context` lines from a change is to be folded away behind a bar that unfolds it (#22).
+    wants_folds: bool,
     fold_context: usize,
     /// Lines of the right side unfolded by hand; they stay unfolded while the file is shown.
     fold_expansions: Vec<Range<usize>>,
@@ -339,6 +345,8 @@ pub struct CodeCanvas {
     gutter_hover: Option<Side>,
     /// The fold arrow under the mouse: its pane and row.
     hovered_arrow: Option<(Side, usize)>,
+    /// What a file in conflict in three panes needs (#178).
+    three: ThreePanes,
 }
 
 impl Default for CodeCanvas {
@@ -403,7 +411,7 @@ impl CodeCanvas {
             caret_style: CaretStyle::Bar,
             actions: Vec::new(),
             ime_cancel: false,
-            wraps_lines: false,
+            wants_wrapping: false,
             wrap: WrapLayout::default(),
             wrap_cell: 7.2,
             pending_scroll: None,
@@ -411,7 +419,7 @@ impl CodeCanvas {
             split: 0.5,
             shows_minimap: false,
             minimap: minimap::Minimap::default(),
-            folds_unchanged: false,
+            wants_folds: false,
             fold_context: 3,
             fold_expansions: Vec::new(),
             hovered_fold: None,
@@ -419,6 +427,7 @@ impl CodeCanvas {
             block_cache: Default::default(),
             gutter_hover: None,
             hovered_arrow: None,
+            three: ThreePanes::default(),
         }
     }
 
@@ -439,6 +448,7 @@ impl CodeCanvas {
     pub fn mode(&self) -> Mode {
         match &self.doc {
             Some(d) if d.is_plain_file => Mode::Single,
+            Some(d) if d.three_way.is_some() => Mode::SideBySide,
             Some(_) => self.requested_mode,
             None => Mode::Single,
         }
@@ -447,11 +457,12 @@ impl CodeCanvas {
     /// Replaces the document. `keep_scroll` keeps the viewport where it was (a live reload).
     pub fn set_document(&mut self, doc: Option<DiffDocument>, mode: Mode, keep_scroll: bool) {
         self.doc = doc;
+        self.update_panes();
         self.overscroll.reset_hold();
         self.overscroll_hint = None;
         self.document_count += 1;
         // The same file again keeps what was unfolded, and folded, by hand.
-        if !keep_scroll {
+        if !keep_scroll || self.merge().is_some() {
             self.fold_expansions.clear();
             self.folded_blocks.clear();
         }
@@ -502,7 +513,9 @@ impl CodeCanvas {
     pub fn take_document(&mut self) -> Option<DiffDocument> {
         self.editor = None;
         self.other_editor = None;
-        self.doc.take()
+        let doc = self.doc.take();
+        self.update_panes();
+        doc
     }
 
     pub fn set_mode(&mut self, mode: Mode) {
@@ -634,7 +647,12 @@ impl CodeCanvas {
     }
 
     pub fn gutter_digits(&self) -> usize {
-        self.doc.as_ref().map_or(3, |d| Self::digits(d.left.len().max(d.right.len())))
+        match (&self.doc, self.merge()) {
+            // The result's numbers are in the canvas beside it.
+            (Some(d), Some((_, ConflictSide::Theirs))) => Self::digits(d.right.len()),
+            (Some(d), _) => Self::digits(d.left.len().max(d.right.len())),
+            (None, _) => 3,
+        }
     }
 
     /// The room the line numbers take in a gutter.
@@ -642,7 +660,11 @@ impl CodeCanvas {
         if self.doc.is_none() {
             return 40.0;
         }
-        (self.gutter_digits() as f32 * self.font().char_width).ceil() + 20.0
+        self.width_of_digits(self.gutter_digits())
+    }
+
+    fn width_of_digits(&self, digits: usize) -> f32 {
+        (digits as f32 * self.font().char_width).ceil() + 20.0
     }
 
     fn gutter_width(&self) -> f32 {
@@ -680,7 +702,11 @@ impl CodeCanvas {
     }
 
     fn edge_in(&self, width: f32) -> f32 {
-        RULER + self.minimap_width_in(width)
+        if self.has_ruler() {
+            RULER + self.minimap_width_in(width)
+        } else {
+            0.0
+        }
     }
 
     /// Each side keeps room for its line numbers and a few characters.
@@ -690,6 +716,9 @@ impl CodeCanvas {
 
     /// Where the left side ends in a canvas `width` wide, side by side: the titles above the sides follow it.
     pub fn pane_width_in(&self, width: f32) -> f32 {
+        if let Some((_, side)) = self.merge() {
+            return if side == ConflictSide::Ours { self.three.first_width } else { 0.0 };
+        }
         let room = (width - self.edge_in(width) - CONNECTOR).max(0.0);
         let least = (room / 2.0).floor().min(self.gutter_width() + 80.0);
         (room * self.split).max(least).min(room - least).floor()
@@ -776,12 +805,17 @@ impl CodeCanvas {
     fn max_x(&self) -> f32 {
         let Some(doc) = &self.doc else { return 0.0 };
         // Wrapped lines fit the width: nothing to scroll sideways to.
-        if !matches!(doc.content, Content::Text) || self.wraps_lines {
+        if !matches!(doc.content, Content::Text) || self.wraps_lines() {
             return 0.0;
+        }
+        if let Some(max_x) = self.shared_max_x() {
+            return max_x;
         }
         let (columns, available) = match self.mode() {
             Mode::SideBySide => {
-                (doc.left.max_columns().max(doc.right.max_columns()), self.text_rect(Side::Left).w.min(self.text_rect(Side::Right).w))
+                let (incoming, room) = self.incoming_columns();
+                let columns = doc.left.max_columns().max(doc.right.max_columns()).max(incoming);
+                (columns, self.text_rect(Side::Left).w.min(self.text_rect(Side::Right).w).min(room))
             }
             Mode::Unified => (doc.left.max_columns().max(doc.right.max_columns()), self.text_rect(Side::Right).w),
             Mode::Single => (doc.right.max_columns(), self.text_rect(Side::Right).w),
@@ -1012,7 +1046,7 @@ impl CodeCanvas {
     }
 
     fn scroll_to_row_at(&mut self, row: f64, fraction: f32, animated: bool) {
-        if (self.wraps_lines || self.folding()) && self.is_text() && !self.wrap_is_current() {
+        if (self.wraps_lines() || self.folding()) && self.is_text() && !self.wrap_is_current() {
             // Where the row is depends on wrapping or folding that is not up to date yet: the next frame scrolls there.
             self.pending_scroll = Some((row, fraction, animated));
             return;
@@ -1044,17 +1078,20 @@ impl CodeCanvas {
     // MARK: Wrapping
 
     pub fn wraps_lines(&self) -> bool {
-        self.wraps_lines
+        self.wants_wrapping && self.merge().is_none()
     }
 
     /// Turns soft wrapping on or off. The line being looked at stays in view while the rows around it change height.
     pub fn set_wraps_lines(&mut self, on: bool) {
-        if on == self.wraps_lines {
+        if on == self.wants_wrapping {
             return;
         }
         let anchor = self.line_in_view();
-        self.wraps_lines = on;
+        self.wants_wrapping = on;
         self.wrap.reset();
+        if self.merge().is_some() {
+            return;
+        }
         self.goal_x = None;
         if on {
             self.origin.x = 0.0;
@@ -1119,18 +1156,21 @@ impl CodeCanvas {
     // MARK: Folding
 
     pub fn folds_unchanged(&self) -> bool {
-        self.folds_unchanged
+        self.wants_folds && self.merge().is_none()
     }
 
     /// Folds unchanged code away, or shows it all again. The line being looked at stays in view.
     pub fn set_folds_unchanged(&mut self, on: bool) {
-        if on == self.folds_unchanged {
+        if on == self.wants_folds {
             return;
         }
         let anchor = self.line_in_view();
-        self.folds_unchanged = on;
+        self.wants_folds = on;
         self.fold_expansions.clear();
         self.folds_changed();
+        if self.merge().is_some() {
+            return;
+        }
         if let Some((side, line)) = anchor {
             let row = self.row_for_line(line, side);
             self.scroll_to_row(row, 0.3, false);
@@ -1152,7 +1192,7 @@ impl CodeCanvas {
 
     /// Whether anything may be folded: unchanged code (#22), or blocks of code folded by hand (#114).
     fn folding(&self) -> bool {
-        self.folds_unchanged || !self.folded_blocks.is_empty()
+        self.folds_unchanged() || !self.folded_blocks.is_empty()
     }
 
     /// The folds now in effect, as the lines of the right side each holds.
@@ -1252,7 +1292,7 @@ impl CodeCanvas {
     fn wanted_folds(&self) -> Vec<fold::Fold> {
         let Some(doc) = self.doc.as_ref() else { return Vec::new() };
         let mode = self.mode();
-        let unchanged = if self.folds_unchanged { fold::folds(doc, mode, self.fold_context, &self.fold_expansions) } else { Vec::new() };
+        let unchanged = if self.folds_unchanged() { fold::folds(doc, mode, self.fold_context, &self.fold_expansions) } else { Vec::new() };
         if self.folded_blocks.is_empty() {
             return unchanged;
         }
@@ -1264,7 +1304,7 @@ impl CodeCanvas {
 
     /// A side's blocks of code, found once for its text as it is.
     fn code_blocks(&self, side: Side) -> &[CodeBlock] {
-        match self.doc.as_ref().filter(|d| matches!(d.content, Content::Text)) {
+        match self.doc.as_ref().filter(|d| matches!(d.content, Content::Text) && d.three_way.is_none()) {
             Some(doc) => self.block_cache[side as usize].get_or_init(|| code_blocks::find(doc.buffer(side).lines())),
             None => &[],
         }
@@ -1302,7 +1342,7 @@ impl CodeCanvas {
 
     /// Whether blocks of code can fold here: the document is text.
     pub fn can_fold_code(&self) -> bool {
-        self.is_text()
+        self.is_text() && self.merge().is_none()
     }
 
     /// Folds the block a row starts, or unfolds it when it is folded.
@@ -1628,7 +1668,7 @@ impl CodeCanvas {
     /// The wrapping, when lines wrap. Between a change and the next frame it may be out of date; it stands in until
     /// `refresh_wrap` brings it up to date.
     fn wrapping(&self) -> Option<&WrapLayout> {
-        let on = self.wraps_lines || (self.folding() && !self.wrap.folds().is_empty());
+        let on = self.wraps_lines() || (self.folding() && !self.wrap.folds().is_empty());
         (on && self.wrap.built && self.is_text()).then_some(&self.wrap)
     }
 
@@ -1656,7 +1696,7 @@ impl CodeCanvas {
     fn wrap_is_current(&self) -> bool {
         let w = &self.wrap;
         let Some(doc) = &self.doc else { return true };
-        if !self.wraps_lines {
+        if !self.wraps_lines() {
             return w.built && !w.needs_layout;
         }
         w.built
@@ -1671,10 +1711,11 @@ impl CodeCanvas {
     /// lays the rows out again. Most frames find nothing to do.
     fn refresh_wrap(&mut self, ui: &mut Ui) {
         let font = self.font();
-        if !(self.wraps_lines || self.folding()) || !self.is_text() {
+        let wraps = self.wraps_lines();
+        if !(wraps || self.folding()) || !self.is_text() {
             return;
         }
-        if self.wraps_lines && self.text_rect(Side::Right).w < font.char_width * 12.0 {
+        if wraps && self.text_rect(Side::Right).w < font.char_width * 12.0 {
             // Not shown yet (or too narrow to be worth it): wait for room.
             return;
         }
@@ -1689,7 +1730,7 @@ impl CodeCanvas {
         let Some(doc) = self.doc.as_ref() else { return };
         let wrap = &mut self.wrap;
         let mut changed = false;
-        for side in [Side::Left, Side::Right].into_iter().filter(|_| self.wraps_lines) {
+        for side in [Side::Left, Side::Right].into_iter().filter(|_| wraps) {
             let s = side as usize;
             let count = doc.buffer(side).len();
             if widths[s] != wrap.widths[s] || wrap.breaks[s].len() != count {
@@ -2047,7 +2088,7 @@ impl CodeCanvas {
     /// The change shown at `p` (relative to the canvas), if there is one there.
     fn hunk_at(&self, p: Point) -> Option<usize> {
         let doc = self.doc.as_ref()?;
-        if !matches!(doc.content, Content::Text) || p.x >= self.bounds.w - self.edge() {
+        if !matches!(doc.content, Content::Text) || p.x >= self.bounds.w - self.edge() || doc.three_way.is_some() {
             return None;
         }
         if let Some(h) = self.revert_hit(p).or(self.tick_hit(p)) {
@@ -2084,7 +2125,7 @@ impl CodeCanvas {
     }
 
     fn pane_at(&self, p: Point) -> Side {
-        if self.mode() != Mode::SideBySide {
+        if self.mode() != Mode::SideBySide || self.shows_incoming() {
             return Side::Right;
         }
         if p.x < self.pane_width() + CONNECTOR / 2.0 {
@@ -2220,6 +2261,10 @@ impl CodeCanvas {
         self.revert_hits.clear();
         self.tick_hits.clear();
         self.conflict_hits.clear();
+        if self.merge().is_some() {
+            self.layout_answers(scroll);
+            return;
+        }
         let mode = self.mode();
         let reverts = self.shows_revert_buttons;
         let ticks = self.commit_ticks.is_some();
@@ -2344,6 +2389,9 @@ impl CodeCanvas {
             self.wrap_cell = Self::measure_cell(ui, font);
             self.wrap.reset();
         }
+        // In three panes the incoming version has a canvas of its own at the right end, and this one the rest.
+        let whole = rect;
+        let rect = self.place_panes(whole);
         let resized = self.bounds.size() != rect.size();
         self.bounds = rect;
         if resized {
@@ -2373,7 +2421,7 @@ impl CodeCanvas {
         }
 
         // The wheel; Ctrl+wheel zooms.
-        if let Some(delta) = ui.scroll_target(id.with("scroll"), rect) {
+        if let Some(delta) = ui.scroll_target(id.with("scroll"), whole) {
             if ui.mods().ctrl {
                 if delta.y.abs() > 0.5 {
                     self.actions.push(CanvasAction::Zoom(if delta.y < 0.0 { 1 } else { -1 }));
@@ -2392,6 +2440,7 @@ impl CodeCanvas {
         self.layout_buttons(ui, &scroll);
         let r = ui.interact(id, rect);
         self.handle_mouse(ui, id, &r, focused);
+        self.handle_panes(ui, id, focused);
         let scroll = self.resolve();
 
         if self.overscroll.is_active() {
@@ -2404,11 +2453,12 @@ impl CodeCanvas {
         }
 
         let colors = theme.canvas.clone();
-        ui.clipped(rect, |ui| {
-            ui.fill(rect, colors.background);
-            self.draw(ui, &scroll, &colors, focused);
+        ui.clipped(whole, |ui| {
+            ui.fill(whole, colors.background);
+            self.draw(ui, &scroll, &colors, focused && !self.three.is_active);
+            self.draw_incoming(ui, &colors);
             if let Some(hint) = &self.overscroll_hint {
-                overscroll_bar(ui, rect, hint);
+                overscroll_bar(ui, whole, hint);
             }
         });
         if std::mem::take(&mut self.ime_cancel) {
@@ -2430,6 +2480,7 @@ impl CodeCanvas {
                 self.origin = origin;
                 self.clamp_scroll();
             }
+            InitialPosition::Change { last } if self.merge().is_some() => self.start_at_a_stop(last),
             InitialPosition::Change { last } => {
                 let Some(doc) = &self.doc else { return };
                 if !doc.hunks().is_empty() && matches!(doc.content, Content::Text) && !doc.is_plain_file {
@@ -2516,7 +2567,7 @@ impl CodeCanvas {
                 && mouse.x >= self.annotation_x()
                 && mouse.x < self.annotation_x() + self.annotation_width();
             let over_ruler = mouse.x >= self.bounds.w - self.edge();
-            let over_hscroll = self.max_x() > 0.0 && mouse.y >= self.bounds.h - HSCROLL;
+            let over_hscroll = self.has_sideways_bar() && mouse.y >= self.bounds.h - HSCROLL;
             if self.hovered_revert.is_some()
                 || self.hovered_tick.is_some()
                 || self.hovered_conflict.is_some()
@@ -2584,7 +2635,7 @@ impl CodeCanvas {
             }
             self.goal_x = None;
             self.blink_from = Instant::now();
-            if mouse.x >= self.bounds.w - RULER {
+            if self.has_ruler() && mouse.x >= self.bounds.w - RULER {
                 self.drag = Drag::Ruler;
                 self.scroll_ruler(mouse.y);
                 return;
@@ -2593,7 +2644,7 @@ impl CodeCanvas {
                 self.press_minimap(mouse.y);
                 return;
             }
-            if self.max_x() > 0.0 && mouse.y >= self.bounds.h - HSCROLL {
+            if self.has_sideways_bar() && mouse.y >= self.bounds.h - HSCROLL {
                 let (thumb, _) = self.hscroll_thumb();
                 let grab = if thumb.contains(Point::new(mouse.x, mouse.y)) { mouse.x - thumb.x } else { thumb.w / 2.0 };
                 self.drag = Drag::HScroll { grab };
@@ -2614,10 +2665,13 @@ impl CodeCanvas {
             }
             if let Some(divider) = self.divider_rect().filter(|d| d.contains(mouse)) {
                 // The strip between the sides moves the line between them; a double click puts it back in the middle.
-                if self.other_editor.is_none() {
+                let three_panes = self.merge().is_some();
+                if self.other_editor.is_none() && !three_panes {
                     self.selection = None;
                 }
-                if r.double_clicked {
+                if r.double_clicked && three_panes {
+                    self.three.border = Some(Border::Even);
+                } else if r.double_clicked {
                     self.set_split(0.5);
                     self.actions.push(CanvasAction::DividerMoved(None));
                 } else {
@@ -2650,6 +2704,7 @@ impl CodeCanvas {
                 return;
             }
             let side = self.pane_at(mouse);
+            self.take_keyboard();
             self.take_side(side);
             let Some(pos) = self.position_at(ui, mouse, side) else {
                 self.selection = None;
@@ -2683,7 +2738,11 @@ impl CodeCanvas {
                 Drag::Minimap { .. } => self.drag_minimap(mouse.y),
                 Drag::HScroll { .. } => self.drag_hscroll(mouse.x),
                 Drag::Divider { grab } => {
-                    self.set_split(self.split_ending_left_at(mouse.x - grab));
+                    if self.merge().is_some() {
+                        self.three.border = Some(Border::To(mouse.x - grab));
+                    } else {
+                        self.set_split(self.split_ending_left_at(mouse.x - grab));
+                    }
                     ui.set_cursor(CursorIcon::ResizeHorizontal);
                 }
                 Drag::Select => {
@@ -2711,6 +2770,8 @@ impl CodeCanvas {
             let at = local(*pos);
             let drag = std::mem::replace(&mut self.drag, Drag::None);
             match drag {
+                // How three panes share the room is kept only as long as the window.
+                Drag::Divider { .. } if self.merge().is_some() => {}
                 Drag::Divider { .. } => self.actions.push(CanvasAction::DividerMoved(Some(self.split))),
                 Drag::Tick(h) => {
                     if self.tick_hit(at) == Some(h) {
@@ -2790,7 +2851,8 @@ impl CodeCanvas {
         }
         let mode = self.mode();
         for pane in [Side::Left, Side::Right] {
-            if mode != Mode::SideBySide && pane == Side::Left {
+            // The result, left of the incoming version, is drawn by the canvas beside this one.
+            if pane == Side::Left && (mode != Mode::SideBySide || self.shows_incoming()) {
                 continue;
             }
             let top = if pane == Side::Left { scroll.left } else { scroll.right };
@@ -2799,10 +2861,13 @@ impl CodeCanvas {
         if mode == Mode::SideBySide {
             self.draw_connectors(ui, scroll, c);
         }
-        self.draw_minimap(ui, scroll, c);
-        self.draw_ruler(ui, scroll, c);
+        if self.has_ruler() {
+            self.draw_minimap(ui, scroll, c);
+            self.draw_ruler(ui, scroll, c);
+        }
         self.draw_buttons(ui, c);
-        if self.max_x() > 0.0 {
+        self.draw_answers(ui, c);
+        if self.has_sideways_bar() {
             let (thumb, _) = self.hscroll_thumb();
             let o = self.bounds.origin();
             let hot = matches!(self.drag, Drag::HScroll { .. })
@@ -2843,6 +2908,7 @@ impl CodeCanvas {
         let mut words: Vec<(Rect, Color)> = Vec::new();
         let hidden_row = |row: usize| self.wrapping().is_some_and(|w| w.is_folded(pane, row));
         match mode {
+            Mode::SideBySide if self.is_result(pane) => self.draw_bands(ui, &rows, top, band, c),
             Mode::SideBySide => {
                 let mut index = Self::first_hunk(doc, pane, rows.start);
                 while index < doc.hunks().len() {
@@ -2851,10 +2917,10 @@ impl CodeCanvas {
                     if start > rows.end {
                         break;
                     }
-                    let kind = hunk.kind();
+                    let shown = self.change_colors(index, c);
                     if n == 0 {
                         if !self.hides_boundary(pane, start) {
-                            ui.fill(Rect::new(band.x, y_of(start) - 1.0, band.w, 2.0), c.mark(kind));
+                            ui.fill(Rect::new(band.x, y_of(start) - 1.0, band.w, 2.0), shown.mark);
                         }
                     } else {
                         let a = start.max(rows.start);
@@ -2864,14 +2930,14 @@ impl CodeCanvas {
                             // Folded rows show nothing of their own: a fold's bar stands in for them, in the colour of a
                             // change it hides.
                             for run in self.shown_runs(pane, a..b) {
-                                ui.fill(Rect::new(band.x, y_of(run.start), band.w, y_of(run.end) - y_of(run.start)), c.line(kind));
+                                ui.fill(Rect::new(band.x, y_of(run.start), band.w, y_of(run.end) - y_of(run.start)), shown.line);
                                 if let Some(t) = ticks {
                                     self.fill_excluded(ui, t, pane, run.clone(), (pane, run.start, top), band, c);
                                 }
                             }
                             if self.focused_hunk == Some(index) {
                                 let x = if pane == Side::Left { band.right() - 2.5 } else { band.x };
-                                words.push((Rect::new(x, r.y, 2.5, r.h), c.mark(kind)));
+                                words.push((Rect::new(x, r.y, 2.5, r.h), shown.mark));
                             }
                             let inline = if pane == Side::Left { &hunk.left_inline } else { &hunk.right_inline };
                             for line in a..b.min(start + inline.len()) {
@@ -2880,7 +2946,7 @@ impl CodeCanvas {
                                 }
                                 for range in &inline[line - start] {
                                     for r in self.range_rects(ui, pane, line, range.start as usize..range.end as usize, y_of(line), text.x - sx) {
-                                        words.push((r, c.word(kind)));
+                                        words.push((r, shown.word));
                                     }
                                 }
                             }
@@ -3312,9 +3378,9 @@ impl CodeCanvas {
         let first_left = self.row_at(Side::Left, scroll.left).max(0) as usize;
         let first_right = self.row_at(Side::Right, scroll.right).max(0) as usize;
         let mut index = Self::first_hunk(doc, Side::Left, first_left).min(Self::first_hunk(doc, Side::Right, first_right));
-        let mut fills: [VectorPath; 3] = [VectorPath::new(), VectorPath::new(), VectorPath::new()];
+        // One path for the ribbons of a colour.
+        let mut fills: Vec<(Color, VectorPath)> = Vec::new();
         let mut outline: Option<(VectorPath, Color)> = None;
-        let kinds = [HunkKind::Modified, HunkKind::Added, HunkKind::Deleted];
         let p = |x: f32, y: f32| Point::new(x0 + x, y0 + y);
         while index < doc.hunks().len() {
             // A change folded away on both sides shows as the colour of its fold's bars, with nothing between them.
@@ -3344,8 +3410,12 @@ impl CodeCanvas {
                 r0 = r0.max(-h);
                 l1 = l1.min(2.0 * h);
                 r1 = r1.min(2.0 * h);
-                let k = kinds.iter().position(|k| *k == hunk.kind()).unwrap_or(0);
-                let path = &mut fills[k];
+                let shown = self.change_colors(index, c);
+                let k = fills.iter().position(|(color, _)| *color == shown.line).unwrap_or_else(|| {
+                    fills.push((shown.line, VectorPath::new()));
+                    fills.len() - 1
+                });
+                let path = &mut fills[k].1;
                 let start = p(0.0, l0);
                 path.move_to(start.x, start.y);
                 path.cubic_to(p(bend, l0), p(x1 - bend, r0), p(x1, r0));
@@ -3360,17 +3430,15 @@ impl CodeCanvas {
                     edges.cubic_to(p(bend, l0), p(x1 - bend, r0), p(x1, r0));
                     edges.move_to(e.x, e.y);
                     edges.cubic_to(p(x1 - bend, r1), p(bend, l1), p(0.0, l1));
-                    outline = Some((edges, c.mark(hunk.kind())));
+                    outline = Some((edges, shown.mark));
                 }
             }
             index += 1;
         }
         let at = crate::paint::Placement { offset: Point::default(), scale: 1.0 };
         ui.push_clip(Rect::new(x0, y0, CONNECTOR, h));
-        for (k, path) in fills.iter().enumerate() {
-            if !path.cmds.is_empty() {
-                ui.painter.fill_path(path, at, c.line(kinds[k]));
-            }
+        for (color, path) in &fills {
+            ui.painter.fill_path(path, at, *color);
         }
         if let Some((edges, color)) = outline {
             ui.painter.stroke_path(&edges, at, 1.0, color);
@@ -3407,6 +3475,9 @@ impl CodeCanvas {
 
     fn draw_ruler_marks(&self, ui: &mut Ui, x: f32, y0: f32, scale: f32, c: &CanvasColors) {
         let Some(doc) = &self.doc else { return };
+        if self.merge().is_some() {
+            return self.draw_marks_of_bands(ui, x, y0, scale, c);
+        }
         let unified = self.mode() == Mode::Unified;
         let wrap = self.wrapping();
         for (index, hunk) in doc.hunks().iter().enumerate() {
@@ -3467,11 +3538,15 @@ impl CodeCanvas {
     // MARK: Text out
 
     pub fn selected_text(&self) -> Option<String> {
-        let sel = self.selection.filter(|s| !s.is_empty())?;
+        let incoming = self.incoming_selection();
+        let sel = incoming.map_or(self.selection, |(sel, _)| Some(sel)).filter(|s| !s.is_empty())?;
         let (lower, upper) = (sel.lower(), sel.upper());
         let mut parts = Vec::new();
         for row in lower.row..=upper.row {
-            let text = self.row_text(sel.pane, row);
+            let text = match incoming {
+                Some((_, doc)) => doc.right.lines().get(row).map_or("", |l| l.as_str()),
+                None => self.row_text(sel.pane, row),
+            };
             let start = if row == lower.row { text_editing::floor_boundary(text, lower.column.min(text.len())) } else { 0 };
             let end = if row == upper.row { text_editing::floor_boundary(text, upper.column.min(text.len())) } else { text.len() };
             parts.push(text[start..end.max(start)].to_string());
@@ -3481,6 +3556,10 @@ impl CodeCanvas {
 
     /// The 1-based line of the selection's start (or the top visible line) on the new side.
     pub fn current_line_number(&self) -> usize {
+        if let Some((sel, doc)) = self.incoming_selection() {
+            // The line of the result beside it.
+            return doc.left_line(sel.lower().row) + 1;
+        }
         if let Some(sel) = self.selection {
             if let Some((_, line)) = self.source(sel.pane, sel.lower().row) {
                 return line + 1;
@@ -3495,6 +3574,9 @@ impl CodeCanvas {
     /// Where an editor should open the working-tree file (1-based line and column): the caret's place; for a line
     /// of the left side, the line that stands for it now; with no caret, the line in view.
     pub fn editor_location(&self) -> (usize, usize) {
+        if let Some(place) = self.incoming_place() {
+            return place;
+        }
         if let Some(place) = self.selection.and_then(|sel| self.editor_place(sel.pane, sel.head)) {
             return place;
         }
@@ -3510,19 +3592,32 @@ impl CodeCanvas {
             return None;
         }
         let (side, line) = self.source(pane, at.row)?;
+        if self.merge().is_some_and(|_| !self.is_as_in_file(side, line)) {
+            return self.place_in_file(side, line);
+        }
         if side == Side::Left {
             return Some((doc.right_line(line, Side::Left) + 1, 1));
         }
         // Editors count characters, not bytes.
         let text = self.line_text(side, line);
         let column = text.get(..at.column.min(text.len())).map_or(0, |t| t.chars().count());
-        Some((line + 1, column + 1))
+        Some((self.place_in_file(side, line).map_or(line + 1, |(line, _)| line), column + 1))
+    }
+
+    /// The 1-based line at the caret, or in view, as the file itself counts its lines: in three panes (#178) it has git's
+    /// markers where the result still has a conflict.
+    pub fn current_file_line(&self) -> usize {
+        if self.merge().is_some() {
+            self.editor_location().0
+        } else {
+            self.current_line_number()
+        }
     }
 
     /// The lines the selection covers on one side (0-based), or the caret's line.
     pub fn selected_lines(&self) -> Option<(Side, Range<usize>)> {
         let doc = self.doc.as_ref()?;
-        if !matches!(doc.content, Content::Text) {
+        if !matches!(doc.content, Content::Text) || self.three.is_active {
             return None;
         }
         let sel = self.selection?;
@@ -3576,13 +3671,18 @@ impl CodeCanvas {
 
     /// The 1-based line numbers the selection covers, when it touches real lines.
     pub fn selected_line_range(&self) -> Option<(usize, usize)> {
+        if let Some((sel, _)) = self.incoming_selection() {
+            return (!sel.is_empty()).then(|| (sel.lower().row + 1, sel.upper().row + 1));
+        }
         let sel = self.selection.filter(|s| !s.is_empty())?;
         let mut first = None;
         let mut last = None;
         for row in sel.lower().row..=sel.upper().row {
-            if let Some((_, line)) = self.source(sel.pane, row) {
-                first.get_or_insert(line + 1);
-                last = Some(line + 1);
+            if let Some((side, line)) = self.source(sel.pane, row) {
+                // The result's lines as the file has them, with git's markers for a conflict still open (#178).
+                let line = if self.is_result(side) { self.place_in_file(side, line).map_or(line + 1, |(line, _)| line) } else { line + 1 };
+                first.get_or_insert(line);
+                last = Some(line);
             }
         }
         Some((first?, last?))
@@ -3596,7 +3696,7 @@ impl CodeCanvas {
     /// The change the caret is in, if it is in one (#115).
     pub fn caret_hunk(&self) -> Option<usize> {
         let (doc, sel) = (self.doc.as_ref()?, self.selection?);
-        if !matches!(doc.content, Content::Text) {
+        if !matches!(doc.content, Content::Text) || doc.three_way.is_some() {
             return None;
         }
         let (side, line) = self.source(sel.pane, sel.head.row)?;

@@ -31,6 +31,7 @@ How the Windows version is built, how it maps onto the Mac app, and where each f
 | HistoryEdits.swift | history_edits.rs | done (cherry-pick, revert, reset+undo, merge, rebase, branches, force push) |
 | Stash.swift | stash.rs | done → history_edits.rs |
 | Annotations.swift | annotations.rs | done |
+| ThreeWay.swift, ThreeWayText.swift | three_way.rs, three_way_text.rs | done (a file in conflict as a result with the two sides beside it) |
 | Fuzzy.swift | fuzzy.rs | done |
 | TextEditing.swift | text_editing.rs | done (byte columns, grapheme moves) |
 | EditorSession.swift | editor_session.rs | done (session takes &mut DiffDocument; IME through WM_IME_* in the shell) |
@@ -55,7 +56,7 @@ Checked against `docs/GUIDE.zh-CN.md`, feature by feature, in the Mac harness (`
 | Commit, partial commit, amend, undo | done |
 | Stash | done |
 | Branches, fetch / pull / push, Smart Checkout, force push | done |
-| Merge conflicts banner and resolution | done |
+| Merge conflicts banner and resolution, in three panes (`canvas/three_panes.rs`, a second canvas for the incoming version) and in two | done |
 | Git graph popup | done |
 | Cherry-pick / revert / reset | done |
 | Blame, file / selection history, compare with branch / commits | done |

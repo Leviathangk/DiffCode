@@ -1007,16 +1007,26 @@ impl App {
     fn resolve_unless_markers(&mut self, has_markers: bool, full: &std::path::Path, resolve: impl FnOnce(&mut App) + 'static) {
         if has_markers {
             let name = file_name(&full.to_string_lossy()).to_string();
+            // In three panes (#178) they are nowhere to be seen.
+            let on_screen = |r: &crate::core::diff::DiffRequest| crate::core::diff::join_repo_path(&r.root, &r.path) == full;
+            let message = if self.viewer.three_way().is_some() && self.viewer.request.as_ref().is_some_and(on_screen) {
+                l(
+                    "A conflict that is still open stays in the file with git’s marker lines, <<<<<<< and >>>>>>>. Mark it as resolved anyway?",
+                    "还没处理的冲突，会连同 git 的 <<<<<<< 和 >>>>>>> 标记留在文件里。仍然标记为已解决？",
+                )
+            } else {
+                l(
+                    "Lines starting with <<<<<<< or >>>>>>> are still in the file. Mark it as resolved anyway?",
+                    "文件里还有以 <<<<<<< 或 >>>>>>> 开头的行。仍然标记为已解决？",
+                )
+            };
             let request = DialogRequest::new(
                 DialogStyle::Caution,
                 Icon::Warning,
                 lf!("{name} still has conflict markers", "{name} 里还有冲突标记"),
                 l("Mark as Resolved", "标记为已解决"),
             )
-            .message(l(
-                "Lines starting with <<<<<<< or >>>>>>> are still in the file. Mark it as resolved anyway?",
-                "文件里还有以 <<<<<<< 或 >>>>>>> 开头的行。仍然标记为已解决？",
-            ))
+            .message(message)
             .confirm(resolve);
             self.ask(request);
         } else {
@@ -1107,6 +1117,7 @@ mod tests {
         assert!(Command::new("git").args(args).current_dir(dir).status().unwrap().success(), "git {args:?}");
     }
 
+    #[track_caller]
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in 0..1500 {
             app.tick();

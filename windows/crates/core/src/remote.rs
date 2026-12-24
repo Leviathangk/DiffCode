@@ -406,6 +406,15 @@ impl ConflictSide {
     fn stage(self) -> &'static str {
         if self == ConflictSide::Ours { "2" } else { "3" }
     }
+
+    /// Its version of a file in conflict, for `git cat-file`.
+    pub fn rev(self) -> &'static str {
+        if self == ConflictSide::Ours { ":2" } else { ":3" }
+    }
+
+    pub fn other(self) -> ConflictSide {
+        if self == ConflictSide::Ours { ConflictSide::Theirs } else { ConflictSide::Ours }
+    }
 }
 
 /// Which sides of a conflict have the file: they can also clash over one that either deleted.

@@ -3,6 +3,8 @@
 //! Positions are a line and a column; the column is a UTF-8 byte offset into the line that always sits on a
 //! character boundary (the Mac version counts UTF-16 units, which is what its text system uses).
 
+use std::ops::Range;
+
 use unicode_segmentation::GraphemeCursor;
 
 use crate::diff::Hunk;
@@ -90,6 +92,34 @@ pub fn clamp<S: AsRef<str>>(position: TextPosition, lines: &[S]) -> TextPosition
     }
     let line = lines[position.row].as_ref();
     TextPosition::new(position.row, floor_boundary(line, position.column))
+}
+
+/// The edit that puts the lines `new` in the place of the lines `rows`; None when that would change nothing.
+pub fn edit_of_rows(lines: &[String], rows: Range<usize>, new: &[String]) -> Option<(TextPosition, TextPosition, String)> {
+    let last_row = lines.len().saturating_sub(1);
+    let text = new.join("\n");
+    let start = |row: usize| TextPosition::new(row, 0);
+    let end = |row: usize| TextPosition::new(row, lines.get(row).map_or(0, String::len));
+    if rows.is_empty() {
+        return if new.is_empty() {
+            None
+        } else if lines.len() <= 1 && lines.first().is_none_or(String::is_empty) {
+            // Everything was deleted: the one empty line that is left becomes the new ones.
+            Some((start(0), start(0), text))
+        } else if rows.start <= last_row {
+            Some((start(rows.start), start(rows.start), text + "\n"))
+        } else {
+            Some((end(last_row), end(last_row), format!("\n{text}")))
+        };
+    }
+    let last = rows.end - 1;
+    Some(if !new.is_empty() {
+        (start(rows.start), end(last), text)
+    } else if last < last_row {
+        (start(rows.start), start(last + 1), String::new())
+    } else {
+        (if rows.start > 0 { end(rows.start - 1) } else { start(0) }, end(last), String::new())
+    })
 }
 
 /// The text between two positions, lines joined with "\n".
@@ -434,5 +464,38 @@ mod tests {
         assert_eq!(indent_unit(&v(&["a", "\tb", "\tc"])), "\t");
         assert_eq!(indent_unit(&v(&["a"])), "    ");
         assert_eq!(visual_column("\tab", 2), 5);
+    }
+
+    /// Lines replaced by lines, wherever they are and however few are left.
+    #[test]
+    fn an_edit_replaces_whole_lines() {
+        let mut seed = 178u64;
+        let mut random = move |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..2000 {
+            let lines: Vec<String> = (0..1 + random(5)).map(|_| ["", "a", "bc"][random(3)].to_string()).collect();
+            let from = random(lines.len() + 1);
+            let to = from + random(lines.len() - from + 1);
+            let new: Vec<String> = (0..random(4)).map(|n| format!("new {n}")).collect();
+            let mut wanted = lines.clone();
+            wanted.splice(from..to, new.clone());
+            // A text always has a line, and one that has only an empty one has nothing.
+            if lines == [""] {
+                wanted = new.clone();
+            }
+            if wanted.is_empty() {
+                wanted = vec![String::new()];
+            }
+            let mut after = lines.clone();
+            match edit_of_rows(&lines, from..to, &new) {
+                Some((a, b, text)) => {
+                    replace(&mut after, a, b, &text);
+                }
+                None => assert!(from == to && new.is_empty()),
+            }
+            assert_eq!(after, wanted, "{lines:?} {from}..{to} {new:?}");
+        }
     }
 }

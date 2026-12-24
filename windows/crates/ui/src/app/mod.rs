@@ -57,6 +57,7 @@ pub mod folder_comparison;
 pub mod text_comparison;
 pub mod themes;
 pub mod update;
+pub mod three_panes;
 pub mod viewer;
 pub mod viewer_tabs;
 
@@ -493,6 +494,7 @@ impl App {
         crate::terminal::set_chosen_shell(settings.terminal_shell.as_deref());
         let mut viewer = Viewer::default();
         viewer.unified = settings.unified;
+        viewer.three_pane_merge = settings.three_pane_merge;
         viewer.markdown_views = (settings.markdown_file_view, settings.markdown_diff_view);
         viewer.canvas.set_wraps_lines(settings.wrap_lines);
         viewer.canvas.set_shows_minimap(settings.show_minimap);
@@ -3049,7 +3051,7 @@ impl App {
         // A file opened on its own has no project to be relative to.
         let mut text = if self.viewer.loose { crate::core::diff::join_repo_path(&request.root, &request.path).to_string_lossy().into_owned() } else { request.path.clone() };
         if with_line {
-            text = format!("{text}:{}", self.viewer.canvas.current_line_number());
+            text = format!("{text}:{}", self.viewer.canvas.current_file_line());
         }
         self.requests.push(PlatformRequest::Copy(text.clone()));
         self.show_toast(lf!("Copied {text}", "已复制 {text}"));
@@ -3110,7 +3112,7 @@ impl App {
             return Vec::new();
         }
         let mut items = Vec::new();
-        if self.viewer.canvas.edit_selection().is_some() {
+        if self.viewer.canvas.edit_selection().is_some() && !self.viewer.canvas.reads_incoming() {
             items.push(MenuItem::new(l("Cut", "剪切"), |app| app.canvas_clipboard(ClipboardCommand::Cut)).shortcut("Ctrl+X"));
             items.push(MenuItem::new(l("Copy", "复制"), |app| app.canvas_clipboard(ClipboardCommand::Copy)).shortcut("Ctrl+C"));
             items.push(MenuItem::new(l("Paste", "粘贴"), |app| app.canvas_clipboard(ClipboardCommand::Paste)).shortcut("Ctrl+V"));

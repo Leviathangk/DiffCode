@@ -17,10 +17,11 @@ use crate::core::history;
 use crate::core::host::{Expectation, WriteOutcome};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::remote::{ConflictBlock, ConflictChoice};
+use crate::core::remote::{ConflictBlock, ConflictChoice, ConflictSide};
 use crate::core::script::Place;
 use crate::core::text_codec;
-use crate::core::text_editing::{self, TextPosition};
+use crate::core::text_editing;
+use crate::core::three_way_text::{self, Stop, ThreeWayText};
 use crate::core::working_tree;
 use crate::geom::Point;
 use crate::markdown::view::MarkdownView;
@@ -33,6 +34,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(1000);
 const DIFF_DELAY: Duration = Duration::from_millis(150);
 const BLAME_DELAY: Duration = Duration::from_millis(350);
 const HISTORY_LIMIT: usize = 8;
+const CHANGED_BY_ANOTHER: (&str, &str) =
+    ("Changed by another program · its version is loaded; Ctrl+Z brings yours back", "文件被其他程序改了，已载入新版本；Ctrl+Z 找回你的修改");
 
 /// A heading of the Markdown file on screen, as the outline lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +98,10 @@ pub struct Viewer {
     pub blame_milliseconds: f64,
     /// The code layout the settings ask for (side by side, or unified).
     pub unified: bool,
+    /// A file in conflict is to show in three panes (#178), as the settings have it.
+    pub three_pane_merge: bool,
+    /// How wide the text has it; 0 until it is on screen.
+    pub text_width: f32,
     /// How the Markdown file on screen is shown (#42); None for any other file.
     pub markdown_mode: Option<MarkdownMode>,
     /// The views the settings keep for Markdown: of a file, and of a comparison of one.
@@ -147,6 +154,11 @@ pub struct Viewer {
     histories: Vec<(String, History)>,
     /// Typing that could not be written when its file was left, kept until the file is opened again.
     unsaved_texts: Vec<UnsavedText>,
+    /// The file changed on disk under typing in three panes (#178): it is read again, and the typing comes back over it as a
+    /// step Ctrl+Z takes back, rather than being written first.
+    keeps_typing: bool,
+    /// Three panes, or two, were just asked for with the switch over this file, which is being read for it.
+    panes_asked_for: Option<(String, bool)>,
     /// Writes to files on other computers (#13) sent and not yet all answered, by editing session.
     remote_writes: HashMap<u64, RemoteWrites>,
     /// Files whose writes there were answered no, since quitting started waiting for the answers.
@@ -179,6 +191,8 @@ impl Default for Viewer {
             conflict_count: 0,
             blame_milliseconds: 0.0,
             unified: false,
+            three_pane_merge: true,
+            text_width: 0.0,
             markdown_mode: None,
             markdown_views: (MarkdownMode::Rendered, MarkdownMode::Source),
             markdown: None,
@@ -210,6 +224,8 @@ impl Default for Viewer {
             diff_generation: 0,
             histories: Vec::new(),
             unsaved_texts: Vec::new(),
+            keeps_typing: false,
+            panes_asked_for: None,
             remote_writes: HashMap::new(),
             remote_writes_refused: Vec::new(),
             annotating: false,
@@ -225,6 +241,11 @@ impl Default for Viewer {
 
 fn history_key(root: &Path, path: &str) -> String {
     format!("{}\u{0}{path}", root.display())
+}
+
+/// The key of the steps taken in a file while it showed in three panes (#178), which are none of its text in two.
+fn steps_key(key: &str, three_way: bool) -> String {
+    format!("{key}{}", if three_way { "\u{0}3" } else { "" })
 }
 
 /// One editing session's writes to a file on another computer (#13).
@@ -258,8 +279,14 @@ impl Viewer {
         self.canvas.is_text()
     }
 
+    /// How many differences the document on screen has to go through.
     pub fn hunk_count(&self) -> usize {
-        self.document().map_or(0, |d| d.hunks().len())
+        self.document().map_or(0, |d| d.three_way.as_ref().map_or(d.hunks().len(), |three| three.bands().len()))
+    }
+
+    /// A file in conflict on screen in three panes (#178).
+    pub fn three_way(&self) -> Option<&ThreeWayText> {
+        self.document()?.three_way.as_deref()
     }
 
     pub fn focused_hunk(&self) -> Option<usize> {
@@ -278,7 +305,7 @@ impl Viewer {
     /// "Copy This Change". Any comparison: a local change, a staged one, a commit's, one with another branch.
     pub fn change_text(&self, index: usize) -> Option<String> {
         let (Some(request), Some(doc)) = (&self.request, self.document()) else { return None };
-        if self.is_loading {
+        if self.is_loading || doc.three_way.is_some() {
             return None;
         }
         // The editor is the document's own (a new document drops it); its last line break is the one typed.
@@ -301,7 +328,7 @@ impl Viewer {
     /// The file on the right side when ▶ may run it (#121), and where it would run: as the working tree has it, in a
     /// repository scripts run in. Not a deleted file, one as a commit or the index has it, or one open on its own.
     fn runnable(&self) -> Option<(String, Place)> {
-        let request = self.request.as_ref().filter(|r| r.kind != Some(ChangeKind::Deleted) && !self.loose)?;
+        let request = self.request.as_ref().filter(|r| r.kind != Some(ChangeKind::Deleted) && !self.loose && self.three_way().is_none())?;
         let is_there = matches!(request.source, Source::Worktree { .. } | Source::File);
         (is_there && super::project_scripts::can_run(&request.root)).then(|| (request.path.clone(), Place::of(&request.root)))
     }
@@ -358,7 +385,11 @@ impl Viewer {
             return;
         }
         self.loose = false;
-        let editing = self.canvas.editor.as_ref().is_some_and(|e| e.has_edits());
+        // Resolved, or in conflict again: three panes give way to two, or two to three (#178).
+        let is_conflicted = |r: &DiffRequest| r.kind == Some(ChangeKind::Conflicted);
+        let changes_panes = self.request.as_ref().is_some_and(is_conflicted) != is_conflicted(&request)
+            && (self.three_way().is_some() || self.shows_three_panes(&request));
+        let editing = !changes_panes && self.canvas.editor.as_ref().is_some_and(|e| e.has_edits());
         if let Some(current) = self.request.clone() {
             if editing && !self.is_loading && current.root == request.root && current.path == request.path {
                 // The file being edited, asked for again because the typing changed its status: it left the list, or
@@ -539,9 +570,20 @@ impl Viewer {
         self.events.push(ViewerEvent::DocumentChanged);
     }
 
+    /// The file on screen is read again without writing what was typed first: that comes back over it (see `keeps_typing`).
+    fn reload_keeping_typing(&mut self) {
+        let Some(request) = self.request.clone() else { return };
+        self.keeps_typing = true;
+        self.load(request, None, true);
+    }
+
     fn load(&mut self, request: DiffRequest, line: Option<usize>, preserve_scroll: bool) {
+        let three_panes = self.shows_three_panes(&request);
         // Leaving the text, or reading it again: what was typed goes to the file first.
-        self.save_edits();
+        self.keeps_typing &= self.request.as_ref() == Some(&request);
+        if !self.keeps_typing {
+            self.save_edits();
+        }
         if let Some(leaving) = self.request.clone().filter(|r| *r != request) {
             if self.document().is_some() && !self.is_loading {
                 self.events.push(ViewerEvent::Left(leaving, self.canvas.scroll_origin()));
@@ -562,7 +604,7 @@ impl Viewer {
             move || {
                 // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
                 let signature = signature(&request, stamp.as_deref());
-                let doc = diff::load(&request);
+                let doc = diff::load_in_panes(&request, three_panes);
                 (request, doc, signature, stamp)
             },
             move |viewer: &mut Viewer, (request, doc, signature, stamp): (DiffRequest, DiffDocument, String, Option<String>)| {
@@ -605,7 +647,7 @@ impl Viewer {
         let mut caret = None;
         if let (Some(previous), Some(request)) = (self.canvas.editor.as_ref(), self.request.clone()) {
             let same_file = previous.root == request.root && previous.path == request.path;
-            if previous.is_dirty() {
+            if previous.is_dirty() && !self.keeps_typing {
                 let saved = self.save_edits();
                 if saved && same_file {
                     // What was just read is older than what is on screen: read it again.
@@ -619,17 +661,28 @@ impl Viewer {
             }
         }
         self.end_editing();
+        let asked_for_three = self.panes_asked_for.take().is_some_and(|(_, three)| three);
+        if self.brings_typing_back_in_two_panes(&doc) {
+            if let Some(request) = self.request.clone() {
+                let line = self.pending_line;
+                return self.load(request, line, preserve_scroll);
+            }
+        }
+        if asked_for_three && doc.three_way.is_none() && !doc.is_unread {
+            toast(&mut self.events, l("This file cannot be shown in three panes", "这个文件没法用三栏显示"));
+        }
         let previous_focus = self.canvas.focused_hunk;
         let hunks = doc.hunks().len();
         self.load_milliseconds = doc.load_milliseconds;
         self.is_loading = false;
         self.armed = None;
+        self.canvas.set_document(Some(doc), self.mode(), preserve_scroll);
         let runnable = self.runnable();
         self.canvas.set_runnable(runnable);
-        self.canvas.set_document(Some(doc), self.mode(), preserve_scroll);
         self.canvas.shows_revert_buttons = self.can_revert_hunks();
         self.refresh_markdown();
         self.begin_editing(caret);
+        self.keeps_typing = false;
         self.refresh_conflicts();
         self.canvas.annotation_hover = None;
         if self.annotating {
@@ -647,6 +700,7 @@ impl Viewer {
             let origin = self.pending_origin.take();
             match self.pending_line.take() {
                 Some(line) => {
+                    let line = self.shown_line(line);
                     self.canvas.position_when_laid_out(InitialPosition::Line(line));
                     self.detached_from_focus = true;
                 }
@@ -666,7 +720,7 @@ impl Viewer {
     /// Decides how the file on screen is shown, when a document arrives or leaves.
     fn refresh_markdown(&mut self) {
         self.markdown_mode = match (&self.request, self.canvas.document()) {
-            (Some(request), Some(doc)) if matches!(doc.content, Content::Text) && is_markdown(&request.path) => {
+            (Some(request), Some(doc)) if matches!(doc.content, Content::Text) && doc.three_way.is_none() && is_markdown(&request.path) => {
                 Some(if doc.is_plain_file { self.markdown_views.0 } else { self.markdown_views.1 })
             }
             _ => None,
@@ -876,8 +930,19 @@ impl Viewer {
 
     // MARK: Navigation
 
-    /// Scrolls to a 1-based line of the new side and tints it.
+    /// The number on screen of a line of the file: in three panes (#178) that one has git's markers for the conflicts still
+    /// open. Both count from 1.
+    fn shown_line(&self, line: usize) -> usize {
+        self.three_way().map_or(line, |three| three.merge().row_of_file_line(line.saturating_sub(1)) + 1)
+    }
+
+    /// Scrolls to a 1-based line of the file on the new side and tints it.
     pub fn reveal(&mut self, line: usize) {
+        self.reveal_shown(self.shown_line(line));
+    }
+
+    /// `reveal`, for a line by its number on screen.
+    pub fn reveal_shown(&mut self, line: usize) {
         if !self.is_text_document() {
             return;
         }
@@ -887,6 +952,9 @@ impl Viewer {
     }
 
     pub fn step_difference(&mut self, delta: i32) {
+        if self.three_way().is_some() {
+            return self.step_conflict(delta);
+        }
         let count = self.hunk_count();
         if count == 0 || !self.is_text_document() {
             self.step_file_with_confirmation(delta);
@@ -922,6 +990,45 @@ impl Viewer {
         }
     }
 
+    /// F7 in three panes (#178): from the caret, or from what is in view after scrolling by hand, to the next conflict still
+    /// open, and once none is, to the next change.
+    fn step_conflict(&mut self, delta: i32) {
+        let Some((doc, three)) = self.document().and_then(|d| Some((d, d.three_way.as_ref()?))) else { return };
+        let stops = three.stops();
+        // Where the caret goes for one: at the end of the text there may be no line for it.
+        let last_row = doc.right.len().saturating_sub(1);
+        let row = |stop: &Stop| stop.rows.start.min(last_row);
+        let top = |stop: &Stop| doc.virtual_start_of_rows(&stop.rows, Side::Right) as usize;
+        let mut is_here = false;
+        let mut target = match self.canvas.edit_selection().filter(|_| !self.detached_from_focus) {
+            Some(selection) => {
+                let caret = selection.head.row;
+                is_here = stops.iter().any(|s| row(s) == caret || s.rows.contains(&caret));
+                if delta > 0 {
+                    stops.iter().position(|s| row(s) > caret)
+                } else {
+                    stops.iter().rposition(|s| row(s) < caret)
+                }
+            }
+            None if delta > 0 => {
+                let from = self.canvas.top_row();
+                stops.iter().position(|s| top(s) > from)
+            }
+            None => {
+                let limit = self.canvas.row_in_view(0.25);
+                stops.iter().rposition(|s| top(s) < limit)
+            }
+        };
+        // One left behind further up comes before the next file.
+        if target.is_none() && !is_here && three.merge().open_count() > 0 {
+            target = Some(if delta > 0 { 0 } else { stops.len() - 1 });
+        }
+        let Some(rows) = target.map(|index| stops[index].rows.clone()) else { return self.step_file_with_confirmation(delta) };
+        self.armed = None;
+        self.detached_from_focus = false;
+        self.canvas.go_to_rows(&rows, true);
+    }
+
     /// At the last change the first press only hints; a second press moves to the next file.
     fn step_file_with_confirmation(&mut self, delta: i32) {
         if self.texts.is_some() {
@@ -935,9 +1042,14 @@ impl Viewer {
             self.events.push(ViewerEvent::StepFile(delta));
         } else {
             self.armed = Some((delta, Instant::now()));
+            let has_open = self.three_way().is_some_and(|three| three.merge().open_count() > 0);
             toast(
                 &mut self.events,
-                if delta > 0 {
+                if has_open && delta > 0 {
+                    l("Last conflict · press F7 again for the next file", "已是最后一处冲突 · 再按 F7 进入下一个文件")
+                } else if has_open {
+                    l("First conflict · press Shift+F7 again for the previous file", "已是第一处冲突 · 再按 Shift+F7 回到上一个文件")
+                } else if delta > 0 {
                     l("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 } else {
                     l("First change · press Shift+F7 again for the previous file", "已是第一处变更 · 再按 Shift+F7 回到上一个文件")
@@ -997,6 +1109,7 @@ impl Viewer {
         self.find_count = 0;
         self.find_index = 0;
         self.canvas.set_highlights([HashMap::new(), HashMap::new()], Vec::new(), None);
+        self.canvas.set_incoming_highlights(HashMap::new());
         self.events.push(ViewerEvent::FocusCanvas);
     }
 
@@ -1006,12 +1119,19 @@ impl Viewer {
             self.find_count = 0;
             self.find_index = 0;
             self.canvas.set_highlights([HashMap::new(), HashMap::new()], Vec::new(), None);
+            self.canvas.set_incoming_highlights(HashMap::new());
             return;
         };
         // Smart case: an uppercase letter in the query makes the search case-sensitive.
         let insensitive = query == query.to_lowercase();
         let mut by_side: [HashMap<usize, Vec<Range<usize>>>; 2] = [HashMap::new(), HashMap::new()];
         let mut navigation: Vec<(f64, SearchMatch)> = Vec::new();
+        let found = |line: &str| if line.len() < query.len() && !insensitive { Vec::new() } else { find_all(line, &query, insensitive) };
+        // The incoming version of three panes (#178) is lit up as well; what it has beyond the result is no stop.
+        let incoming: HashMap<usize, Vec<Range<usize>>> = doc.incoming.as_ref().map_or_else(HashMap::new, |incoming| {
+            let lines = incoming.right.lines().iter().enumerate();
+            lines.map(|(index, line)| (index, found(line))).filter(|(_, ranges)| !ranges.is_empty()).collect()
+        });
         for side in [Side::Left, Side::Right] {
             if side == Side::Left && doc.is_plain_file {
                 continue;
@@ -1021,10 +1141,7 @@ impl Viewer {
             let mut hunk = 0;
             let hunks = doc.hunks();
             for (index, line) in doc.buffer(side).lines().iter().enumerate() {
-                if line.len() < query.len() && !insensitive {
-                    continue;
-                }
-                let ranges = find_all(line, &query, insensitive);
+                let ranges = found(line);
                 if ranges.is_empty() {
                     continue;
                 }
@@ -1058,6 +1175,7 @@ impl Viewer {
         self.find_index = current.map_or(0, |c| c + 1);
         let target = current.map(|c| list[c].clone());
         self.canvas.set_highlights(by_side, list, current);
+        self.canvas.set_incoming_highlights(incoming);
         if reveal {
             if let Some(m) = target {
                 self.reveal_match(&m);
@@ -1111,6 +1229,7 @@ impl Viewer {
                 }
                 CanvasAction::ToggleCommitHunk(index) => self.events.push(ViewerEvent::ToggleCommitHunk(index)),
                 CanvasAction::ResolveConflict(index, choice) => self.resolve_conflict(index, choice),
+                CanvasAction::AnswerConflict { index, side, take } => self.answer_conflict(index, side, take),
                 CanvasAction::Run => {
                     let first_line = self.document().and_then(|d| d.right.lines().first().cloned()).unwrap_or_default();
                     if let (Some(request), Some((path, _)), false) = (&self.request, self.runnable(), self.is_loading) {
@@ -1155,6 +1274,7 @@ impl Viewer {
         self.read_only_reason = reason.clone();
         let Some(request) = self.request.clone() else { return };
         let key = history_key(&request.root, &request.path);
+        let steps = steps_key(&key, doc.three_way.is_some());
         let Some(mut session) = EditorSession::new(doc, request.root.clone(), request.path.clone(), request.ignore_whitespace) else {
             if let Some(reason) = reason {
                 if self.unsaved_texts.iter().any(|u| u.key == key) {
@@ -1169,9 +1289,9 @@ impl Viewer {
             }
             return;
         };
-        if let Some(index) = self.histories.iter().rposition(|(k, _)| *k == key) {
+        if let (Some(index), Some(doc)) = (self.histories.iter().rposition(|(k, _)| *k == steps), self.canvas.document_mut()) {
             let (_, history) = self.histories.remove(index);
-            session.adopt(history);
+            session.adopt(doc, history);
         }
         self.canvas.editor = Some(session);
         if let Some(c) = caret {
@@ -1195,7 +1315,9 @@ impl Viewer {
         });
         self.canvas.set_selection(caret.anchor, caret.head);
         self.did_edit();
-        if changed_since {
+        if changed_since && self.keeps_typing {
+            toast(&mut self.events, l(CHANGED_BY_ANOTHER.0, CHANGED_BY_ANOTHER.1));
+        } else if changed_since {
             toast(
                 &mut self.events,
                 l(
@@ -1218,9 +1340,10 @@ impl Viewer {
         }
         if let Some(editor) = self.canvas.editor.take() {
             let key = history_key(&editor.root, &editor.path);
-            if let Some(history) = editor.history() {
-                self.histories.retain(|(k, _)| *k != key);
-                self.histories.push((key, history));
+            if let Some(history) = self.canvas.document().and_then(|d| editor.history(d)) {
+                let steps = steps_key(&key, self.three_way().is_some());
+                self.histories.retain(|(k, _)| *k != steps);
+                self.histories.push((steps, history));
                 if self.histories.len() > HISTORY_LIMIT {
                     let extra = self.histories.len() - HISTORY_LIMIT;
                     self.histories.drain(..extra);
@@ -1416,7 +1539,8 @@ impl Viewer {
         let Some(editor) = editor else {
             // The file is off screen by now: the typing is kept, for when it is opened again.
             let Some(typing) = typing else { return };
-            self.histories.retain(|(k, _)| *k != key);
+            let steps = steps_key(&key, typing.is_three_way());
+            self.histories.retain(|(k, _)| *k != steps);
             self.unsaved_texts.retain(|u| u.key != key);
             let unsaved = if confirmed.is_some() { typing.over(confirmed) } else { typing };
             self.unsaved_texts.push(UnsavedText { key, name: name.clone(), unsaved, announced: true });
@@ -1454,6 +1578,9 @@ impl Viewer {
         if self.canvas.editor.is_none() {
             return;
         }
+        if self.three_way().is_some() {
+            return self.reload_keeping_typing();
+        }
         let text = (data.len() <= text_editing::MAX_EDITABLE_BYTES)
             .then(|| text_codec::decode_for_editing(data))
             .flatten()
@@ -1473,10 +1600,7 @@ impl Viewer {
         self.canvas.set_selection(caret.anchor, caret.head);
         self.update_dirty();
         self.schedule_diff();
-        toast(
-            &mut self.events,
-            l("Changed by another program · its version is loaded; Ctrl+Z brings yours back", "文件被其他程序改了，已载入新版本；Ctrl+Z 找回你的修改"),
-        );
+        toast(&mut self.events, l(CHANGED_BY_ANOTHER.0, CHANGED_BY_ANOTHER.1));
     }
 
     // MARK: Editing: keeping the diff current
@@ -1498,6 +1622,9 @@ impl Viewer {
         if editor.marked().is_some() {
             self.schedule_diff();
             return;
+        }
+        if doc.three_way.is_some() {
+            return self.compare_three_ways();
         }
         let Some(data) = editor.encoded(doc) else { return };
         let version = editor.version();
@@ -1528,13 +1655,121 @@ impl Viewer {
                 if let Some(doc) = viewer.canvas.document_mut() {
                     doc.note = diff::note(doc.hunks(), base.as_deref(), Some(&data), ignore_whitespace);
                 }
-                viewer.diff_revision += 1;
-                viewer.events.push(ViewerEvent::DocumentChanged);
-                if viewer.find_visible && !viewer.find_field.text.is_empty() {
-                    viewer.run_find(false);
+                viewer.diff_is_current();
+            },
+        );
+    }
+
+    fn diff_is_current(&mut self) {
+        self.diff_revision += 1;
+        self.events.push(ViewerEvent::DocumentChanged);
+        if self.find_visible && !self.find_field.text.is_empty() {
+            self.run_find(false);
+        }
+    }
+
+    // MARK: Three panes (#178)
+
+    /// Whether a file asked for shows in three panes: one in conflict, while that is what the user wants and there is room for
+    /// them. One on screen stays as it is, however narrow the view becomes.
+    fn shows_three_panes(&self, request: &DiffRequest) -> bool {
+        if request.kind != Some(ChangeKind::Conflicted) || !matches!(request.source, Source::Worktree { .. }) {
+            return false;
+        }
+        let key = history_key(&request.root, &request.path);
+        if let Some(typed) = self.unsaved_texts.iter().rfind(|u| u.key == key) {
+            return typed.unsaved.is_three_way();
+        }
+        if let Some((_, three)) = self.panes_asked_for.as_ref().filter(|(asked, _)| *asked == key) {
+            return *three;
+        }
+        let shown = self.request.as_ref().filter(|r| r.root == request.root && r.path == request.path && r.kind == request.kind);
+        if let Some(doc) = self.document().filter(|d| shown.is_some() && !d.is_unread) {
+            return doc.three_way.is_some();
+        }
+        self.three_pane_merge && self.fits_three_panes()
+    }
+
+    /// Whether there is room for three panes with some code in each. Not known before the text is on screen: then there is.
+    pub fn fits_three_panes(&self) -> bool {
+        self.text_width <= 1.0 || self.canvas.fits_three_panes(self.text_width)
+    }
+
+    /// Whether the file in conflict on screen can be switched between three panes and two: texts, and one to type in.
+    pub fn offers_three_panes(&self) -> bool {
+        let is_conflicted = |r: &DiffRequest| r.kind == Some(ChangeKind::Conflicted) && matches!(r.source, Source::Worktree { .. });
+        self.request.as_ref().is_some_and(is_conflicted) && (self.three_way().is_some() || self.canvas.editor.is_some())
+    }
+
+    /// The switch over a file in conflict: three panes or two, here and for every file from now on. The place in the file stays
+    /// in view.
+    pub fn set_three_panes(&mut self, on: bool) {
+        self.three_pane_merge = on;
+        let Some(request) = self.request.clone().filter(|_| self.three_way().is_some() != on) else { return };
+        if !self.save_edits() {
+            return;
+        }
+        self.panes_asked_for = Some((history_key(&request.root, &request.path), on));
+        let line = self.canvas.editor_location().0;
+        self.load(request, Some(line), false);
+    }
+
+    /// Typing kept for this file that was typed in two panes, or in three over another merge than `doc` is of: it comes back in
+    /// two, git's markers and all.
+    fn brings_typing_back_in_two_panes(&mut self, doc: &DiffDocument) -> bool {
+        let Some(key) = self.request.as_ref().filter(|_| doc.three_way.is_some()).map(|r| history_key(&r.root, &r.path)) else { return false };
+        let Some(typed) = self.unsaved_texts.iter_mut().rfind(|u| u.key == key).filter(|u| !u.unsaved.fits(doc)) else { return false };
+        typed.unsaved = typed.unsaved.clone().as_in_file();
+        true
+    }
+
+    /// Both comparisons of a file in three panes, made again for the result as it reads now.
+    fn compare_three_ways(&mut self) {
+        let (Some(editor), Some(doc)) = (self.canvas.editor.as_ref(), self.canvas.document()) else { return };
+        let Some(three) = &doc.three_way else { return };
+        let (versions, merge, result) = (three.versions.clone(), three.merge().clone(), doc.right.lines().to_vec());
+        let (version, near) = (editor.version(), editor.root.clone());
+        self.diff_generation += 1;
+        let generation = self.diff_generation;
+        self.jobs.spawn(
+            move || three_way_text::changes(&versions, &result, &merge, &near),
+            move |viewer: &mut Viewer, changes| {
+                let Some(changes) = changes else { return };
+                if viewer.diff_generation == generation && viewer.canvas.editor.as_ref().is_some_and(|e| e.version() == version) {
+                    viewer.canvas.place_changes(changes);
+                    viewer.diff_is_current();
                 }
             },
         );
+    }
+
+    /// A button beside a conflict: a side's lines go into the result, in the place of what is there, or below the other side's
+    /// when those are in it already; or they stay out of it. One step of Ctrl+Z, and the file is written at once.
+    pub fn answer_conflict(&mut self, index: usize, side: ConflictSide, take: bool) {
+        self.answer_conflicts(&[index], side, take);
+    }
+
+    /// The same for every conflict still open, as one step.
+    pub fn answer_open_conflicts(&mut self, side: ConflictSide) {
+        let open: Vec<usize> = self.three_way().map_or_else(Vec::new, |three| {
+            let conflicts = three.merge().conflicts.iter().enumerate();
+            conflicts.filter(|(_, c)| c.is_open()).map(|(index, _)| index).collect()
+        });
+        self.answer_conflicts(&open, side, true);
+    }
+
+    fn answer_conflicts(&mut self, indices: &[usize], side: ConflictSide, take: bool) {
+        if self.canvas.editor.is_none() {
+            return;
+        }
+        self.canvas.commit_composition();
+        let decision = self.document().and_then(|d| d.three_way.as_ref()?.decide(indices, side, take, d.right.lines()));
+        let Some(decision) = decision else { return };
+        self.canvas.apply_decision(decision);
+        self.update_dirty();
+        self.schedule_diff();
+        self.refresh_conflicts();
+        self.save_edits();
     }
 
     // MARK: Conflicts
@@ -1556,6 +1791,13 @@ impl Viewer {
 
     /// Finds the conflicts in the text on screen again (after it loaded, or was edited, or a merge began or ended).
     fn refresh_conflicts(&mut self) {
+        if let Some(open) = self.three_way().map(|three| three.merge().open_count()) {
+            // They are not in the text here, and what was decided about them may be all that changed.
+            self.conflict_count = open;
+            self.canvas.conflicts.clear();
+            self.canvas.shows_revert_buttons = false;
+            return;
+        }
         let looks = self.request.as_ref().is_some_and(|r| {
             (r.kind == Some(ChangeKind::Conflicted) && matches!(r.source, Source::Worktree { .. }))
                 || (self.is_merging && (r.is_against_head() || r.is_staged()))
@@ -1582,17 +1824,7 @@ impl Viewer {
         let lines = doc.right.lines();
         let blocks = ConflictBlock::find(lines);
         let Some(block) = blocks.get(index).copied() else { return };
-        let replacement = block.resolution(choice, lines);
-        let end = |row: usize| TextPosition::new(row, lines[row].len());
-        let (from, to, text) = if !replacement.is_empty() {
-            (TextPosition::new(block.start, 0), end(block.end), replacement.join("\n"))
-        } else if block.end + 1 < lines.len() {
-            (TextPosition::new(block.start, 0), TextPosition::new(block.end + 1, 0), String::new())
-        } else if block.start > 0 {
-            (end(block.start - 1), end(block.end), String::new())
-        } else {
-            (TextPosition::new(0, 0), end(block.end), String::new())
-        };
+        let Some((from, to, text)) = text_editing::edit_of_rows(lines, block.start..block.end + 1, &block.resolution(choice, lines)) else { return };
         self.canvas.apply_command_edit(from, to, &text, Some(from));
         self.update_dirty();
         self.schedule_diff();
@@ -1611,32 +1843,10 @@ impl Viewer {
         self.canvas.commit_composition();
         let Some(doc) = self.document() else { return false };
         let Some(hunk) = doc.hunks().get(index).cloned() else { return false };
-        let left = doc.left.lines()[hunk.left_start..hunk.left_start + hunk.left_count].join("\n");
-        let right = doc.right.lines();
-        let left_count = doc.left.len();
-        let last_row = right.len() - 1;
-        let end = |row: usize| TextPosition::new(row, right[row].len());
-        let (from, to, text) = if hunk.right_count > 0 {
-            let (first, last) = (hunk.right_start, hunk.right_start + hunk.right_count - 1);
-            if hunk.left_count > 0 {
-                (TextPosition::new(first, 0), end(last), left)
-            } else if last < last_row {
-                (TextPosition::new(first, 0), TextPosition::new(last + 1, 0), String::new())
-            } else if first > 0 {
-                (end(first - 1), end(last), String::new())
-            } else {
-                (TextPosition::new(0, 0), end(last), String::new())
-            }
-        } else if right.len() == 1 && right[0].is_empty() {
-            // Everything was deleted: the file's one empty line becomes the old lines.
-            (TextPosition::new(0, 0), TextPosition::new(0, 0), left)
-        } else if hunk.right_start <= last_row {
-            let at = TextPosition::new(hunk.right_start, 0);
-            (at, at, format!("{left}\n"))
-        } else {
-            (end(last_row), end(last_row), format!("\n{left}"))
-        };
-        let at_end = hunk.right_start + hunk.right_count >= right.len() || hunk.left_start + hunk.left_count >= left_count;
+        let (left, right) = (doc.left.lines(), doc.right.lines());
+        let edit = text_editing::edit_of_rows(right, hunk.right_start..hunk.right_end(), &left[hunk.left_start..hunk.left_end()]);
+        let Some((from, to, text)) = edit else { return false };
+        let at_end = hunk.right_end() >= right.len() || hunk.left_end() >= left.len();
         self.canvas.apply_command_edit(from, to, &text, Some(from));
         // At the end of the file, whether it ends with a line break is part of the change too.
         if at_end {
@@ -1695,7 +1905,8 @@ impl Viewer {
     /// What `git blame` reads for the document on screen: the file in the working tree (rev None) or in a commit.
     fn blame_target(&self) -> Option<(String, Option<String>)> {
         let request = self.request.as_ref()?;
-        if self.is_loading || !self.is_text_document() || self.loose || self.document().is_some_and(|d| d.is_submodule) {
+        let is_none = |d: &DiffDocument| d.is_submodule || d.three_way.is_some();
+        if self.is_loading || !self.is_text_document() || self.loose || self.document().is_some_and(is_none) {
             return None;
         }
         match &request.source {
@@ -2196,6 +2407,8 @@ mod tests {
         assert!(!git(&["merge", "-q", "other"]), "it stops at the conflicts");
 
         let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        // In two panes: three (#178) have no use for the markers.
+        app.viewer.three_pane_merge = false;
         app.projects = vec![Project::new(1, root.clone())];
         app.next_project_id = 2;
         app.selected = Some(1);

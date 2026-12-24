@@ -5,12 +5,14 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::diff::{join_repo_path, Content, DiffDocument, Hunk, Side};
 use crate::syntax::LanguageSpec;
 use crate::text_codec::{self, EditableText, TextFormat};
 use crate::text_editing::{self, LineEdit, TextPosition};
+use crate::three_way::{Merge, Versions};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Selection {
@@ -53,6 +55,9 @@ struct Group {
     /// Whether the last line ended with a line break before and after, when the group changed that.
     final_newline: Option<(bool, bool)>,
     time: Instant,
+    /// Of a file in three panes (#178), what was decided about its conflicts before the group, or, while the group is undone,
+    /// after it.
+    merge: Option<Merge>,
 }
 
 /// What an edit did to the lines, for redrawing them.
@@ -73,6 +78,8 @@ pub struct History {
     redo: Vec<Group>,
     /// The bytes the history ends with.
     pub fingerprint: Option<[u8; 32]>,
+    /// In three panes (#178) the lines it ends with, what was merged, and what was decided about the conflicts.
+    three_way: Option<(Vec<String>, Arc<Versions>, Merge)>,
 }
 
 /// Typing that could not be written, for a later session of the same file to carry on with.
@@ -85,9 +92,28 @@ pub struct Unsaved {
     redo: Vec<Group>,
     /// What the file held when it was last read or written.
     fingerprint: Option<[u8; 32]>,
+    /// Of a file in three panes (#178), what was merged there and what was decided about the conflicts in it.
+    three_way: Option<(Arc<Versions>, Merge)>,
 }
 
 impl Unsaved {
+    /// Typed with a file in conflict in three panes: it is no text to go on with in two, nor the other way.
+    pub fn is_three_way(&self) -> bool {
+        self.three_way.is_some()
+    }
+
+    /// Whether it can go on in a document as it is: the two are texts of the same kind, out of the same merge.
+    pub fn fits(&self, doc: &DiffDocument) -> bool {
+        self.three_way.as_ref().map(|t| &t.0) == doc.three_way.as_ref().map(|t| &t.versions)
+    }
+
+    /// The same typing with git's markers for the conflicts still open in it, as the file would have them.
+    pub fn as_in_file(self) -> Unsaved {
+        let Some((_, merge)) = &self.three_way else { return self };
+        let (lines, crlf) = merge.file(&self.lines, self.crlf.as_deref());
+        Unsaved { lines, crlf, undo: Vec::new(), redo: Vec::new(), three_way: None, ..self }
+    }
+
     /// The same typing, over a file that held `fingerprint` (a write sent there was not answered yes).
     pub fn over(self, fingerprint: Option<[u8; 32]>) -> Unsaved {
         Unsaved { fingerprint, ..self }
@@ -265,9 +291,11 @@ impl EditorSession {
         let a = text_editing::clamp(from.min(to), lines);
         let b = text_editing::clamp(from.max(to), lines);
         let removed = text_editing::text(lines, a, b);
+        let merge = merge_of(doc);
         let outcome = self.apply(doc, a, b, text);
         let end = outcome.end;
         self.record(
+            merge,
             Change { from: a, removed_end: b, inserted_end: end, removed, inserted: text.to_string() },
             kind,
             selection,
@@ -287,6 +315,7 @@ impl EditorSession {
         if edits.is_empty() {
             return Vec::new();
         }
+        let merge = merge_of(doc);
         let mut changes = Vec::new();
         let mut outcomes = Vec::new();
         for (from, to, text) in edits {
@@ -306,8 +335,37 @@ impl EditorSession {
             selection_after: after,
             final_newline: None,
             time: Instant::now(),
+            merge,
         });
         outcomes
+    }
+
+    /// Something was decided about a conflict of a file in three panes (#178) without a change of the text, as one undo step:
+    /// what the file holds may be another now. `before`: how the conflicts were.
+    pub fn decided(&mut self, before: Merge, selection: Selection) {
+        self.close_group();
+        self.push(Group {
+            changes: Vec::new(),
+            kind: EditKind::Other,
+            selection_before: selection,
+            selection_after: selection,
+            final_newline: None,
+            time: Instant::now(),
+            merge: Some(before),
+        });
+        self.version += 1;
+    }
+
+    /// What was decided about the conflicts before the group, or after it, comes back with the group undone or made again.
+    /// `now`: how it was when that began.
+    fn exchange_merge(&mut self, doc: &mut DiffDocument, group: &mut Group, now: Option<Merge>) {
+        if doc.three_way.is_none() {
+            return;
+        }
+        if let Some(other) = std::mem::replace(&mut group.merge, now) {
+            doc.restore_merge(other);
+            self.version += 1;
+        }
     }
 
     /// Whether the file ends with a line break, as part of the last undo step (a rollback at the end of the file needs it).
@@ -332,8 +390,9 @@ impl EditorSession {
         if self.marked.is_some() {
             return None;
         }
-        let group = self.undo_stack.pop()?;
+        let mut group = self.undo_stack.pop()?;
         self.close_group();
+        let merge = merge_of(doc);
         let mut outcomes = Vec::new();
         for change in group.changes.iter().rev() {
             outcomes.push(self.apply(doc, change.from, change.inserted_end, &change.removed));
@@ -341,6 +400,7 @@ impl EditorSession {
         if let Some((before, _)) = group.final_newline {
             self.format.final_newline = before;
         }
+        self.exchange_merge(doc, &mut group, merge);
         let selection = group.selection_before;
         self.redo_stack.push(group);
         Some((outcomes, selection))
@@ -350,8 +410,9 @@ impl EditorSession {
         if self.marked.is_some() {
             return None;
         }
-        let group = self.redo_stack.pop()?;
+        let mut group = self.redo_stack.pop()?;
         self.close_group();
+        let merge = merge_of(doc);
         let mut outcomes = Vec::new();
         for change in &group.changes {
             outcomes.push(self.apply(doc, change.from, change.removed_end, &change.inserted));
@@ -359,6 +420,7 @@ impl EditorSession {
         if let Some((_, after)) = group.final_newline {
             self.format.final_newline = after;
         }
+        self.exchange_merge(doc, &mut group, merge);
         let selection = group.selection_after;
         self.undo_stack.push(group);
         Some((outcomes, selection))
@@ -404,17 +466,28 @@ impl EditorSession {
     // MARK: History across sessions
 
     /// The history, while what is on screen is exactly what the file holds.
-    pub fn history(&self) -> Option<History> {
+    pub fn history(&self, doc: &DiffDocument) -> Option<History> {
         if !self.has_edits || self.is_dirty() || self.marked.is_some() {
             return None;
         }
-        Some(History { undo: self.undo_stack.clone(), redo: self.redo_stack.clone(), fingerprint: self.disk_fingerprint })
+        Some(History {
+            undo: self.undo_stack.clone(),
+            redo: self.redo_stack.clone(),
+            fingerprint: self.disk_fingerprint,
+            three_way: doc.three_way.as_ref().map(|t| (self.lines(doc).to_vec(), t.versions.clone(), t.merge().clone())),
+        })
     }
 
     /// Takes up a history that ends with exactly this session's text. Returns whether it did.
-    pub fn adopt(&mut self, history: History) -> bool {
+    pub fn adopt(&mut self, doc: &mut DiffDocument, history: History) -> bool {
         if self.has_edits || history.fingerprint != self.disk_fingerprint {
             return false;
+        }
+        // The history of the text with git's markers in it is none of the text without them, nor is one of another merge.
+        match (history.three_way, &doc.three_way) {
+            (None, None) => {}
+            (Some((lines, versions, merge)), Some(shown)) if versions == shown.versions && lines == self.lines(doc) => doc.restore_merge(merge),
+            _ => return false,
         }
         self.undo_stack = history.undo;
         self.redo_stack = history.redo;
@@ -433,6 +506,7 @@ impl EditorSession {
             undo: self.undo_stack.clone(),
             redo: self.redo_stack.clone(),
             fingerprint: self.disk_fingerprint,
+            three_way: doc.three_way.as_ref().map(|t| (t.versions.clone(), t.merge().clone())),
         })
     }
 
@@ -443,6 +517,9 @@ impl EditorSession {
         if self.has_edits || self.marked.is_some() {
             return (Vec::new(), false);
         }
+        // Typed with the file in three panes, and it shows in two now: as the file would have it, without the steps before.
+        let unsaved = if doc.three_way.is_none() { unsaved.as_in_file() } else { unsaved };
+        let disk_merge = merge_of(doc);
         let disk_lines = self.lines(doc).join("\n");
         let disk_format = self.format.clone();
         let disk_crlf = self.crlf.clone();
@@ -454,6 +531,9 @@ impl EditorSession {
         self.redo_stack = unsaved.redo;
         self.group_open = false;
         self.has_edits = true;
+        if let Some((_, merge)) = unsaved.three_way {
+            doc.restore_merge(merge);
+        }
         if unsaved.fingerprint == self.disk_fingerprint {
             return (outcomes, false);
         }
@@ -462,6 +542,9 @@ impl EditorSession {
         self.close_group();
         self.format = disk_format;
         self.crlf = disk_crlf;
+        if let Some(merge) = disk_merge {
+            doc.restore_merge(merge);
+        }
         self.saved_version = self.version;
         (outcomes, true)
     }
@@ -503,6 +586,11 @@ impl EditorSession {
     pub fn encoded(&self, doc: &DiffDocument) -> Option<Vec<u8>> {
         if self.marked.is_some() {
             return None;
+        }
+        if let Some(three) = &doc.three_way {
+            // A conflict that is still open is in the file as git wrote it.
+            let (lines, crlf) = three.merge().file(self.lines(doc), self.crlf.as_deref());
+            return text_codec::encode(&lines, &self.format, crlf.as_deref());
         }
         text_codec::encode(self.lines(doc), &self.format, self.crlf.as_deref())
     }
@@ -602,22 +690,22 @@ impl EditorSession {
             recoloured = recoloured.start.min(range.start)..recoloured.end.max(range.end);
         }
         if !doc.is_plain_file {
-            let hunks = if nothing_to_move || (self.is_loose_text && doc.has_blank_side()) {
-                Vec::new()
+            if nothing_to_move || (self.is_loose_text && doc.has_blank_side()) {
+                doc.set_hunks(Vec::new());
             } else if self.side == Side::Right {
-                text_editing::adjust(doc.hunks(), result.change)
+                doc.follow_edit(result.change);
             } else {
                 // The same, seen from the other side.
                 let mirrored: Vec<Hunk> = doc.hunks().iter().map(Hunk::mirrored).collect();
-                text_editing::adjust(&mirrored, result.change).iter().map(Hunk::mirrored).collect()
-            };
-            doc.set_hunks(hunks);
+                doc.set_hunks(text_editing::adjust(&mirrored, result.change).iter().map(Hunk::mirrored).collect());
+            }
         }
         self.version += 1;
         Outcome { raw, change: result.change, recoloured, end: result.end }
     }
 
-    fn record(&mut self, change: Change, kind: EditKind, before: Selection, after: Selection) {
+    /// `merge`: how the conflicts of a file in three panes were before the change.
+    fn record(&mut self, merge: Option<Merge>, change: Change, kind: EditKind, before: Selection, after: Selection) {
         let now = Instant::now();
         if self.group_open && kind != EditKind::Other {
             if let Some(last) = self.undo_stack.last_mut() {
@@ -642,6 +730,7 @@ impl EditorSession {
             selection_after: after,
             final_newline: None,
             time: now,
+            merge,
         });
         self.group_open = kind != EditKind::Other;
     }
@@ -654,6 +743,11 @@ impl EditorSession {
         self.redo_stack.clear();
         self.has_edits = true;
     }
+}
+
+/// What was decided about the conflicts of a file in three panes (#178); None for any other.
+fn merge_of(doc: &DiffDocument) -> Option<Merge> {
+    doc.three_way.as_ref().map(|t| t.merge().clone())
 }
 
 fn next_id() -> u64 {
