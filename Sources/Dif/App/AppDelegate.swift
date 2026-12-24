@@ -329,11 +329,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         stores.forEach { $0.visibilityChanged() }
         stores.forEach { $0.reorderProjects(after: 0.3, within: 2) }
+        stores.forEach { $0.readWrittenTexts() }
         CommandNotifier.shared.clear()
         CommandNotifier.shared.refresh()
         // A theme file edited meanwhile shows its new colours; one added to the folder is listed.
         ThemeLibrary.shared.reloadIfChanged()
     }
+
+    /// From another window of DiffCode, which may have written a file compared in this one (#174).
+    func windowDidBecomeKey(_ notification: Notification) { store(for: notification.object as? NSWindow)?.readWrittenTexts() }
 
     func applicationDidResignActive(_ notification: Notification) {
         stores.forEach { $0.terminals.leftFront() }
@@ -448,27 +452,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// Opens a window that compares two texts (#135). Each time a new one: closing it drops its texts.
-    func openTextComparison() {
+    /// Opens a window that compares two texts (#135), or the two files named (#174). Each time a new one: closing it drops
+    /// its texts.
+    @discardableResult
+    func openTextComparison(of files: [URL] = []) -> AppStore {
         let store = AppStore(comparesTexts: true)
         let window = makeWindow(for: store)
         place(window, size: NSSize(width: 1100, height: 700))
         folderWindows.append((window, store))
         store.bootstrap()
         window.makeKeyAndOrderFront(nil)
+        store.readTexts(zip(files, [Side.left, .right]).map { ($0, $1) })
         // Ready to paste into the left side.
         DispatchQueue.main.async { store.viewer.focusCanvas() }
+        return store
     }
 
-    /// Opens a window that compares two folders (#146), empty: they are picked or dropped there.
+    /// Opens a window that compares two folders (#146): those named (#174), or empty, for them to be picked or dropped
+    /// there.
     @discardableResult
-    func openFolderComparison() -> AppStore {
+    func openFolderComparison(of folders: [URL] = []) -> AppStore {
         let store = AppStore(comparesFolders: true)
         let window = makeWindow(for: store)
         place(window, size: NSSize(width: 1240, height: 780))
         folderWindows.append((window, store))
         store.bootstrap()
         window.makeKeyAndOrderFront(nil)
+        if folders.count == 2 { store.dropFolders(folders, on: .left) }
         return store
     }
 

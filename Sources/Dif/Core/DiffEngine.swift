@@ -984,9 +984,11 @@ enum DiffLoader {
     static func note(hunks: [Hunk], old: Data?, new: Data?, ignoreWhitespace: Bool) -> String? {
         guard hunks.isEmpty, let old, let new else { return nil }
         if old == new { return L("Contents are identical", "内容完全相同") }
-        return ignoreWhitespace ? L("Only whitespace differs", "仅空白字符不同")
-                                : L("Only line endings or encoding differ", "仅换行符或编码不同")
+        return ignoreWhitespace ? L("Only whitespace differs", "仅空白字符不同") : onlyBytesDiffer
     }
+
+    /// Of two files whose lines are the same and whose bytes are not.
+    static var onlyBytesDiffer: String { L("Only line endings or encoding differ", "仅换行符或编码不同") }
 
     private static func makeRightSide(_ data: Data?, _ language: LanguageSpec, worktree url: URL?, base: Data?) async -> (TextBuffer, EditInfo?) {
         if let data, let url { return await makeWorktreeSide(data, language, url: url, base: base) }

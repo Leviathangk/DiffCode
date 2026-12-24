@@ -249,6 +249,7 @@ pub fn default_commands(app: &App) -> Vec<Command> {
         // Not Ctrl+Alt+N, which types ń in Polish and ñ in US International (AltGr is Ctrl+Alt).
         Command::new("file.compareText", l("Compare Text…", "比较文本…"), Icon::ArrowSwap, File, |a| a.present_text_comparison())
             .key(Char('d'), CTRL_SHIFT),
+        Command::new("file.compareFiles", l("Compare Files…", "比较文件…"), Icon::DocumentText, File, |a| a.present_file_comparison()),
         Command::new("file.compareFolders", l("Compare Folders…", "比较文件夹…"), Icon::Folder, File, |a| a.present_folder_comparison()),
         Command::new("git.refresh", l("Refresh", "刷新"), Icon::ArrowClockwise, File, |a| a.refresh_current())
             .key(Char('y'), CTRL_ALT)

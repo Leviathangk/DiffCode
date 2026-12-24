@@ -196,6 +196,10 @@ extension AppStore {
             // Two texts pasted or typed, in a window of their own (#135).
             AppCommand(id: "file.compareText", title: L("Compare Text…", "比较文本…"), symbol: "arrow.left.arrow.right", group: .file,
                        key: "n", modifiers: [.command, .option]) { [weak self] in self?.presentTextComparison() },
+            // Two files, picked, in a window of their own (#174).
+            AppCommand(id: "file.compareFiles", title: L("Compare Files…", "比较文件…"), symbol: "doc.on.doc", group: .file) { [weak self] in
+                self?.presentFileComparison()
+            },
             // Two folders, file by file, in a window of their own (#146).
             AppCommand(id: "file.compareFolders", title: L("Compare Folders…", "比较文件夹…"), symbol: "folder", group: .file) { [weak self] in
                 self?.presentFolderComparison()

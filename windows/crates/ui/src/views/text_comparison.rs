@@ -107,7 +107,8 @@ fn header(app: &mut App, ui: &mut Ui, rect: Rect) {
     let icon = t.s(15.0);
     ui.icon(Icon::ArrowSwap, Rect::new(x, cy - icon / 2.0, icon, icon), t.text2);
     x += icon + t.s(8.0);
-    let (title, font) = (l("Compare Text", "比较文本"), t.font_w(13.0, Weight::Semibold));
+    let title = if app.viewer.compares_files() { l("Compare Files", "比较文件") } else { l("Compare Text", "比较文本") };
+    let font = t.font_w(13.0, Weight::Semibold);
     let w = ui.text_width(&title, font).ceil().min((end - x).max(0.0));
     ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &title, font, t.text, Align::Left, Overflow::Ellipsis);
     x += w + t.s(10.0);

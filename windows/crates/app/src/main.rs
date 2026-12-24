@@ -728,6 +728,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
             eprintln!("pick file: {title} ({} *.{})", kind.name, kind.extension);
             self.2.clone()
         }
+        fn pick_files(&mut self, title: &str, folder: Option<&Path>, several: bool) -> Vec<PathBuf> {
+            eprintln!("pick {}: {title} (in {folder:?})", if several { "files" } else { "a file" });
+            self.2.iter().cloned().collect()
+        }
         fn save_file(&mut self, title: &str, name: &str, kind: &diffcode_ui::platform::FileKind) -> Option<PathBuf> {
             eprintln!("save file: {title}, {name} ({} *.{})", kind.name, kind.extension);
             self.3.clone()
@@ -842,13 +846,19 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if let Some(single) = flag("--single").and_then(|f| diffcode_ui::app::launch::SingleRepository::find(PathBuf::from(f), app.settings.scan_depth as usize)) {
         app.open_single(single);
     }
-    // Two texts to compare (#135), as a launch with the same argument opens; `--paste` and `--drop` fill them.
-    if args.iter().any(|a| a == "--compare-text") {
-        app.open_text_comparison();
+    // What may be named after an argument: two files, or two folders.
+    let named = |argument: &str| -> Option<Vec<PathBuf>> {
+        let at = args.iter().position(|a| a == argument)?;
+        Some(args[at + 1..].iter().take_while(|a| !a.starts_with('-')).take(2).map(PathBuf::from).collect())
+    };
+    // Two texts to compare (#135), as a launch with the same argument opens; `--paste` and `--drop` fill them, or the
+    // files named: `--compare-text <left> <right>` (#174).
+    if let Some(files) = named("--compare-text") {
+        app.open_text_comparison(files);
     }
     // Two folders (#146): `--compare-folders <left> <right>`.
-    if let Some(at) = args.iter().position(|a| a == "--compare-folders") {
-        app.open_folder_comparison(args[at + 1..].iter().take_while(|a| !a.starts_with('-')).take(2).map(PathBuf::from).collect());
+    if let Some(folders) = named("--compare-folders") {
+        app.open_folder_comparison(folders);
     }
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
@@ -1181,7 +1191,7 @@ fn main() {
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
     let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
-    let (mut single, mut handed, mut texts, mut folders) = (None, None, false, None);
+    let (mut single, mut handed, mut texts, mut folders) = (None, None, None, None);
     let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
@@ -1194,8 +1204,8 @@ fn main() {
             instance
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
-        Launch::Texts => {
-            texts = true;
+        Launch::Texts(named) => {
+            texts = Some(named);
             win::comparison_window()
         }
         Launch::Folders(named) => {
@@ -1213,8 +1223,8 @@ fn main() {
     if let Some(repository) = single {
         app.open_single(repository);
     }
-    if texts {
-        app.open_text_comparison();
+    if let Some(named) = texts {
+        app.open_text_comparison(named);
     }
     if let Some(named) = folders {
         app.open_folder_comparison(named);
@@ -1261,7 +1271,7 @@ fn main() {
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
-    let (mut single, mut handed, mut texts, mut folders) = (None, None, false, None);
+    let (mut single, mut handed, mut texts, mut folders) = (None, None, None, None);
     let instance = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
         Launch::Single(repository) => {
             let name = format!("folder-{:016x}", repository.key());
@@ -1275,8 +1285,8 @@ fn main() {
             Some(instance)
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
-        Launch::Texts => {
-            texts = true;
+        Launch::Texts(named) => {
+            texts = Some(named);
             None
         }
         Launch::Folders(named) => {
@@ -1293,8 +1303,8 @@ fn main() {
     if let Some(repository) = single {
         app.open_single(repository);
     }
-    if texts {
-        app.open_text_comparison();
+    if let Some(named) = texts {
+        app.open_text_comparison(named);
     }
     if let Some(named) = folders {
         app.open_folder_comparison(named);

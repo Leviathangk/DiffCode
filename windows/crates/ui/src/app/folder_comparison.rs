@@ -100,7 +100,12 @@ pub fn summary(outcome: &Outcome) -> String {
 impl App {
     /// File > Compare Folders: two folders compared, in a new window.
     pub fn present_folder_comparison(&mut self) {
-        self.requests.push(PlatformRequest::NewFolderComparison);
+        self.requests.push(PlatformRequest::NewFolderComparison(Vec::new()));
+    }
+
+    /// Two folders chosen already, as in the file tree (#174), compared in a new window.
+    pub fn compare_two_folders(&mut self, left: PathBuf, right: PathBuf) {
+        self.requests.push(PlatformRequest::NewFolderComparison(vec![left, right]));
     }
 
     /// Makes this window one that compares two folders, those named if any were. It has no projects, and leaves the

@@ -1,11 +1,11 @@
 import AppKit
 
-/// The window that compares two texts (#135), as far as it is not the viewer's: what is dropped on it, its header's
-/// buttons, its menu.
+/// The window that compares two texts (#135) or two files (#174), as far as it is not the viewer's: what is dropped on
+/// it, its header's buttons, its menu.
 extension AppStore {
     /// The commands that do something in the window; the rest are for projects and stay out of its way.
     static let textComparisonCommands: Set<String> = [
-        "file.compareText", "file.compareFolders", "view.whitespace", "view.wrap", "view.minimap", "view.fold", "view.foldBlock", "view.unfoldBlock",
+        "file.compareText", "file.compareFiles", "file.compareFolders", "view.whitespace", "view.wrap", "view.minimap", "view.fold", "view.foldBlock", "view.unfoldBlock",
         "view.foldAll", "view.unfoldAll", "view.fontUp", "view.fontDown", "view.uiFontUp", "view.uiFontDown", "view.theme",
         "nav.action", "nav.line", "nav.nextDiff", "nav.prevDiff",
     ]
@@ -24,6 +24,70 @@ extension AppStore {
         (NSApp.delegate as? AppDelegate)?.openTextComparison()
     }
 
+    /// File ▸ Compare Files… (#174): two files, picked together or one after the other, beside each other. They need not
+    /// be in a repository.
+    func presentFileComparison() {
+        pickFiles(L("Choose the two files to compare, or the one on the left first.", "选择要比较的两个文件，或先选左侧的一个。"), several: true,
+                  in: currentProject.flatMap { $0.url.isSSH ? nil : $0.url }) { [weak self] in self?.comparedFilesPicked($0) }
+    }
+
+    func comparedFilesPicked(_ files: [URL]) {
+        switch files.count {
+        case 0: break
+        case 1:
+            let left = files[0], name = left.lastPathComponent
+            pickFiles(L("Choose the file to compare “\(name)” with.", "选择要和“\(name)”比较的文件。"), several: false,
+                      in: left.deletingLastPathComponent()) { [weak self] in
+                if let right = $0.first { self?.compareFiles(left, right) }
+            }
+        case 2: compareFiles(files[0], files[1])
+        default: showToast(L("Choose two files, no more", "一次只能比较两个文件"))
+        }
+    }
+
+    private func pickFiles(_ message: String, several: Bool, in folder: URL?, then take: @escaping ([URL]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = several
+        panel.prompt = L("Choose", "选择")
+        panel.message = message
+        if let folder { panel.directoryURL = folder }
+        guard let window else {
+            if panel.runModal() == .OK { take(panel.urls) }
+            return
+        }
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            // The next panel comes once this one is gone.
+            DispatchQueue.main.async { take(urls) }
+        }
+    }
+
+    /// Two files beside each other in a window that compares texts: this one, when it is one and still empty.
+    func compareFiles(_ left: URL, _ right: URL) {
+        if viewer.hasBlankTexts {
+            readTexts([(left, .left), (right, .right)])
+        } else {
+            (NSApp.delegate as? AppDelegate)?.openTextComparison(of: [left, right])
+        }
+    }
+
+    /// Two rows picked in the file tree beside each other, the upper one on the left: two files or two folders. Not one
+    /// of each, nor what was deleted, nor on another computer: the window reads them from this one's disk.
+    func compareItem(for rows: [TreeRow], in project: Project) -> NSMenuItem? {
+        guard rows.count == 2, rows[0].isDirectory == rows[1].isDirectory, !project.url.isSSH,
+              rows.allSatisfy({ $0.change?.kind != .deleted }) else { return nil }
+        let urls = rows.map { project.url.appendingPathComponent($0.path, isDirectory: $0.isDirectory) }
+        if rows[0].isDirectory {
+            return ClosureMenuItem(L("Compare These Two Folders", "比较这两个文件夹")) {
+                (NSApp.delegate as? AppDelegate)?.openFolderComparison(of: urls)
+            }
+        }
+        return ClosureMenuItem(L("Compare These Two Files", "比较这两个文件")) { [weak self] in self?.compareFiles(urls[0], urls[1]) }
+    }
+
     /// The viewer of such a window asks nothing of the lists and panels the others have beside it.
     func setUpTextComparison() {
         viewer.onExit = nil
@@ -39,25 +103,58 @@ extension AppStore {
     func dropTexts(_ urls: [URL], on side: Side?) {
         let files = urls.filter(\.isFileURL)
         if files.count > 1 {
-            readText(files[0], on: .left)
-            readText(files[1], on: .right)
+            readTexts([(files[0], .left), (files[1], .right)])
         } else if let file = files.first {
-            readText(file, on: side ?? viewer.container?.canvas.editSide ?? .left)
+            readTexts([(file, side ?? viewer.container?.canvas.editSide ?? .left)])
         }
     }
 
-    func readText(_ url: URL, on side: Side) {
+    /// Reads files into the sides named; two of them are then shown from their first difference on.
+    func readTexts(_ files: [(url: URL, side: Side)]) {
+        guard !files.isEmpty else { return }
         Task { @MainActor [weak self] in
-            let read = await Task.detached(priority: .userInitiated) { TextComparison.read(url) }.value
+            let urls = files.map(\.url)
+            let read = await Task.detached(priority: .userInitiated) { urls.map { TextComparison.read($0) } }.value
             guard let self else { return }
-            switch read {
-            case .success(let file):
-                self.viewer.putText(file, on: side)
-                self.viewer.focusCanvas()
-            case .failure(let refusal):
-                self.showToast(refusal.reason)
+            var count = 0
+            // The left one last: the caret is there then.
+            for (file, side) in zip(read, files.map(\.side)).reversed() {
+                switch file {
+                case .success(let file):
+                    self.viewer.putText(file, on: side)
+                    count += 1
+                case .failure(let refusal):
+                    self.showToast(refusal.reason)
+                }
             }
+            if count > 0 { self.viewer.focusCanvas() }
+            if count == 2 { self.viewer.showFirstDifferenceOfTexts() }
         }
+    }
+
+    /// Back in this window: a file that was written meanwhile is read again, unless its text was changed here.
+    func readWrittenTexts() {
+        guard comparesTexts else { return }
+        let files = viewer.textFilesToLookAt
+        guard !files.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            let read = await Task.detached(priority: .userInitiated) {
+                files.compactMap { file -> (side: Side, text: TextComparison.FileText)? in
+                    guard let now = TextComparison.FileState(file.url), now != file.state,
+                          case .success(let text) = TextComparison.read(file.url) else { return nil }
+                    return (file.side, text)
+                }
+            }.value
+            for (side, text) in read { self?.viewer.putTextAgain(text, on: side) }
+        }
+    }
+
+    /// The menu's Open File: into the side typed into.
+    func chooseComparedFile() {
+        let side = viewer.container?.canvas.editSide ?? .left
+        let folder = viewer.textFilesToLookAt.first?.url.deletingLastPathComponent()
+        pickFiles(side == .left ? L("Choose the file on the left.", "选择左侧的文件。") : L("Choose the file on the right.", "选择右侧的文件。"),
+                  several: false, in: folder) { [weak self] files in self?.readTexts(files.prefix(1).map { ($0, side) }) }
     }
 
     func swapTexts() {
@@ -88,6 +185,7 @@ extension AppStore {
         add(L("Paste", "粘贴"), enabled: NSPasteboard.general.availableType(from: [.string]) != nil) { [weak canvas] in canvas?.paste(nil) }
         add(L("Select All", "全选")) { [weak canvas] in canvas?.selectAll(nil) }
         menu.addItem(.separator())
+        add(L("Open File on This Side…", "在这一侧打开文件…")) { [weak self] in self?.chooseComparedFile() }
         add(L("Swap Sides", "交换两侧"), enabled: viewer.hasTexts) { [weak self] in self?.swapTexts() }
         add(L("Clear Both Sides", "清空两侧"), enabled: viewer.hasTexts) { [weak self] in self?.clearTexts() }
         return menu

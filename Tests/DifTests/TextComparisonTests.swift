@@ -259,8 +259,8 @@ final class TextComparisonTests: XCTestCase {
         paste("typed", on: .right, canvas)
         // Two together fill both sides, in their order.
         store.dropTexts([old, new], on: .right)
-        try await waitUntil { store.viewer.textTitles == ["Cart.kt", "Order.kt"] && differences(store) == [[1, 1, 1, 1]] }
-        // Not the line endings: those are no difference.
+        // How their lines end is no difference between the lines: the titles tell of it (#174).
+        try await waitUntil { store.viewer.textTitles == ["Cart.kt · CRLF", "Order.kt · LF"] && differences(store) == [[1, 1, 1, 1]] }
         XCTAssertEqual(texts(store)[0], "class Cart\nval a = 1\n")
         XCTAssertFalse(store.viewer.document?.right.spans(at: 0).isEmpty ?? true, "coloured as its name says")
         // Typed on, it stays coloured.
@@ -275,12 +275,142 @@ final class TextComparisonTests: XCTestCase {
         XCTAssertEqual(texts(store)[0], "class Cart\nval a = 1\n")
         // Swapped, the names go along; taken back, the side has its usual title.
         store.swapTexts()
-        XCTAssertEqual(store.viewer.textTitles, ["Order.kt", "Cart.kt"])
+        XCTAssertEqual(store.viewer.textTitles, ["Order.kt · LF", "Cart.kt · CRLF"])
         canvas.takeSide(.left)
         canvas.undoTyping()
         XCTAssertEqual(texts(store)[0], "typed")
         XCTAssertEqual(store.viewer.textTitles, [TextComparison.defaultTitle(.left), "Cart.kt"])
         XCTAssertEqual(try Data(contentsOf: old), Data("class Cart\r\nval a = 1\r\n".utf8), "nothing is written")
+    }
+
+    private func write(_ name: String, _ text: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    /// Two files (#174): the settings of two projects, say, whose names are the same.
+    func testTwoFilesAreShownFromTheirFirstDifference() async throws {
+        func lines(_ port: Int) -> String { (0..<60).map { $0 == 45 ? "port: \(port)\n" : "key\($0): \($0)\n" }.joined() }
+        let old = try write("harbor/config/app.yml", lines(8080)), new = try write("lantern/config/app.yml", lines(9090))
+        let (store, canvas) = try open()
+        store.compareFiles(old, new)
+        try await waitUntil { store.viewer.focusedHunk == 0 }
+        XCTAssertEqual(store.viewer.textTitles, ["harbor/config/app.yml", "lantern/config/app.yml"])
+        XCTAssertTrue(store.viewer.comparesFiles)
+        XCTAssertEqual(differences(store), [[45, 1, 45, 1]])
+        XCTAssertGreaterThan(canvas.scrollOrigin.y, 0, "the change is in sight")
+        // Changed here, the side says that nothing of it is saved; taken back, it does not.
+        paste("# note\n", on: .right, canvas)
+        XCTAssertTrue(store.viewer.textTitles[1].hasPrefix("lantern/config/app.yml · "), store.viewer.textTitles[1])
+        XCTAssertEqual(store.viewer.comparedFiles, ["harbor/config/app.yml", "lantern/config/app.yml"], "what the window goes by")
+        canvas.undoTyping()
+        XCTAssertEqual(store.viewer.textTitles[1], "lantern/config/app.yml")
+        XCTAssertEqual(try String(contentsOf: new, encoding: .utf8), lines(9090), "nothing is written")
+        store.swapTexts()
+        XCTAssertEqual(store.viewer.textTitles, ["lantern/config/app.yml", "harbor/config/app.yml"])
+    }
+
+    /// Read before the window has a canvas to put them in, they are not lost.
+    func testFilesReadBeforeTheWindowIsBuiltWait() async throws {
+        let old = try write("old.yml", "a: 1\n"), new = try write("new.yml", "a: 2\n")
+        let store = AppStore(comparesTexts: true)
+        store.viewer.settings = Settings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        store.bootstrap()
+        store.readTexts([(old, .left), (new, .right)])
+        try await waitUntil { store.viewer.texts?.waiting.count == 2 }
+        let container = CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: 1000, height: 500))
+        store.viewer.attach(container)
+        XCTAssertEqual(texts(store), ["a: 1\n", "a: 2\n"])
+        try await waitUntil { differences(store) == [[0, 1, 0, 1]] }
+        XCTAssertEqual(container.canvas.editSide, .left)
+    }
+
+    /// Edited in an editor beside the window, a file is read again on the way back.
+    func testAFileWrittenMeanwhileIsReadAgain() async throws {
+        let old = try write("old.yml", "a: 1\nb: 2\n"), new = try write("new.yml", "a: 1\nb: 3\n")
+        let (store, canvas) = try open()
+        store.readTexts([(old, .left), (new, .right)])
+        try await waitUntil { differences(store) == [[1, 1, 1, 1]] }
+        canvas.takeSide(.left)
+        canvas.placeCaret(line: 1, column: 2)
+        // Nothing was written: nothing is read.
+        let revision = store.viewer.diffRevision
+        store.readWrittenTexts()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(store.viewer.diffRevision, revision)
+
+        _ = try write("new.yml", "a: 1\nb: 2\nc: 30\n")
+        store.readWrittenTexts()
+        try await waitUntil { differences(store) == [[2, 0, 2, 1]] }
+        XCTAssertEqual(texts(store)[1], "a: 1\nb: 2\nc: 30\n")
+        XCTAssertEqual(store.viewer.textTitles, ["old.yml", "new.yml"], "as it is on disk")
+        XCTAssertEqual(canvas.editSide, .left)
+        XCTAssertEqual(canvas.editSelection?.head, TextPosition(row: 1, column: 2), "the caret stays")
+
+        // Changed here, it stays as it was made; the other side still follows its file.
+        paste("# mine\n", on: .right, canvas)
+        let mine = texts(store)[1]
+        _ = try write("new.yml", "written over")
+        _ = try write("old.yml", "a: 100\n")
+        store.readWrittenTexts()
+        try await waitUntil { texts(store)[0] == "a: 100\n" }
+        XCTAssertEqual(texts(store)[1], mine)
+        // Gone, the last text of it stays.
+        try FileManager.default.removeItem(at: old)
+        store.readWrittenTexts()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(texts(store)[0], "a: 100\n")
+        XCTAssertNil(store.toast)
+    }
+
+    func testFilesThatOnlyEndTheirLinesOtherwiseSaySo() async throws {
+        let unix = try write("unix.txt", "one\ntwo\n"), dos = try write("dos.txt", "one\r\ntwo\r\n"), empty = try write("empty.txt", "")
+        let (store, canvas) = try open()
+        store.readTexts([(unix, .left), (dos, .right)])
+        try await waitUntil { store.viewer.document?.note != nil }
+        XCTAssertEqual(store.viewer.document?.note, DiffLoader.onlyBytesDiffer)
+        XCTAssertEqual(store.viewer.textTitles, ["unix.txt · LF", "dos.txt · CRLF"])
+        XCTAssertEqual(differences(store), [])
+        // An empty file is a file: what the other has is all new, and it goes by its name.
+        store.readTexts([(empty, .left), (unix, .right)])
+        try await waitUntil { differences(store) == [[0, 0, 0, 2]] }
+        XCTAssertEqual(store.viewer.textTitles, ["empty.txt", "unix.txt"])
+        XCTAssertNil(store.viewer.document?.note)
+        // Taken back, the side is a text again.
+        canvas.takeSide(.left)
+        for _ in 0..<2 { canvas.undoTyping() }
+        XCTAssertFalse(store.viewer.comparesFiles)
+        XCTAssertEqual(store.viewer.textTitles, [TextComparison.defaultTitle(.left), "unix.txt"])
+    }
+
+    func testFilesOfTheSameNameAreToldApartByTheirFolders() {
+        func titles(_ left: String, _ right: String) -> [String?] {
+            TextComparison.titles([URL(fileURLWithPath: left), URL(fileURLWithPath: right)])
+        }
+        XCTAssertEqual(titles("/work/a.yml", "/other/b.yml"), ["a.yml", "b.yml"])
+        XCTAssertEqual(titles("/work/harbor/config/app.yml", "/work/lantern/config/app.yml"), ["harbor/config/app.yml", "lantern/config/app.yml"])
+        // One in a folder beside the other: the folder both are in is named as well.
+        XCTAssertEqual(titles("/work/app.yml", "/work/test/app.yml"), ["work/app.yml", "work/test/app.yml"])
+        XCTAssertEqual(titles("/work/app.yml", "/work/app.yml"), ["app.yml", "app.yml"], "the same file")
+        XCTAssertEqual(TextComparison.titles([nil, URL(fileURLWithPath: "/work/app.yml")]), [nil, "app.yml"])
+    }
+
+    /// Two rows picked in the file tree: two files, or two folders, that are there and on this computer.
+    func testTwoRowsOfTheTreeAreCompared() throws {
+        let store = AppStore()
+        let here = Project(url: folder.appendingPathComponent("shop"))
+        let there = Project(url: try XCTUnwrap(URL(string: "ssh://build@example.com/srv/shop")))
+        func row(_ path: String, directory: Bool = false, _ kind: FileChange.Kind? = nil) -> TreeRow {
+            TreeRow(id: path, path: path, name: path, depth: 0, isDirectory: directory, change: kind.map { FileChange(path: path, oldPath: nil, kind: $0) })
+        }
+        let one = row("one.yml"), two = row("two.yml", .modified), gone = row("gone.yml", .deleted)
+        let dev = row("dev", directory: true), prod = row("prod", directory: true)
+        XCTAssertEqual(store.compareItem(for: [one, two], in: here)?.title, L("Compare These Two Files", "比较这两个文件"))
+        XCTAssertEqual(store.compareItem(for: [dev, prod], in: here)?.title, L("Compare These Two Folders", "比较这两个文件夹"))
+        for rows in [[dev, one], [gone, one], [one], [one, two, gone]] { XCTAssertNil(store.compareItem(for: rows, in: here)) }
+        XCTAssertNil(store.compareItem(for: [one, two], in: there), "the window reads this computer's disk")
     }
 
     func testAFileThatIsNoTextIsRefused() throws {

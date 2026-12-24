@@ -968,6 +968,17 @@ impl Platform for LinuxPlatform {
         path
     }
 
+    fn pick_files(&mut self, title: &str, folder: Option<&Path>, several: bool) -> Vec<PathBuf> {
+        let dialog = self.file_dialog(title, gtk::FileChooserAction::Open, &diffcode_core::lang::l("Open", "打开"));
+        dialog.set_select_multiple(several);
+        if let Some(folder) = folder {
+            dialog.set_current_folder(folder);
+        }
+        let files = if dialog.run() == gtk::ResponseType::Accept { dialog.filenames() } else { Vec::new() };
+        dialog.close();
+        files
+    }
+
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
         self.save_file_in(title, None, name, kind)
     }

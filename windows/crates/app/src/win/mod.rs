@@ -1895,6 +1895,27 @@ impl Platform for WinPlatform {
         }
     }
 
+    fn pick_files(&mut self, title: &str, folder: Option<&Path>, several: bool) -> Vec<PathBuf> {
+        let pick = || unsafe {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let options = dialog.GetOptions().ok()?;
+            let several = if several { FOS_ALLOWMULTISELECT } else { Default::default() };
+            dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | several).ok()?;
+            let _ = dialog.SetTitle(&HSTRING::from(title));
+            match folder.and_then(|f| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(f), None).ok()) {
+                Some(item) => {
+                    let _ = dialog.SetFolder(&item);
+                }
+                None => start_in_documents(&dialog),
+            }
+            dialog.Show(Some(self.hwnd)).ok()?;
+            let items = dialog.GetResults().ok()?;
+            let count = items.GetCount().ok()?;
+            Some((0..count).filter_map(|i| item_path(&items.GetItemAt(i).ok()?)).collect())
+        };
+        pick().unwrap_or_default()
+    }
+
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
         self.save_file_in(title, None, name, kind)
     }

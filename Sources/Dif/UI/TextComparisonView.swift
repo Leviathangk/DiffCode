@@ -42,6 +42,10 @@ struct TextComparisonView: View {
         }
         .background(Color.difWindow)
         .ignoresSafeArea()
+        // The Window menu and Mission Control tell one comparison from another by its files.
+        .onChange(of: viewer.comparedFiles) { _, files in
+            store.window?.title = files.count == 2 ? files.joined(separator: " ↔ ") : L("Compare Text", "比较文本")
+        }
     }
 }
 
@@ -65,7 +69,7 @@ private struct TextComparisonHeader: View {
     private func row(_ viewer: ViewerModel, counts: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.left.arrow.right").font(.ui(size: 12, weight: .medium)).foregroundStyle(Color.difText2)
-            Text(L("Compare Text", "比较文本"))
+            Text(viewer.comparesFiles ? L("Compare Files", "比较文件") : L("Compare Text", "比较文本"))
                 .font(.ui(size: 13, weight: .semibold))
                 .foregroundStyle(Color.difText)
                 .lineLimit(1)

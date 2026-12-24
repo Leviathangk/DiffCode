@@ -124,6 +124,12 @@ pub trait Platform {
         let _ = (title, kind);
         None
     }
+    /// The system's file picker for files of any kind, opening in `folder`: one, or `several` at once; none when
+    /// cancelled.
+    fn pick_files(&mut self, title: &str, folder: Option<&Path>, several: bool) -> Vec<PathBuf> {
+        let _ = (title, folder, several);
+        Vec::new()
+    }
     /// The system's save dialog, starting with the file name `name`; `None` when cancelled. It asks before
     /// replacing a file that is there.
     fn save_file(&mut self, title: &str, name: &str, kind: &FileKind) -> Option<PathBuf> {
@@ -151,16 +157,17 @@ pub trait Platform {
             let _ = std::process::Command::new(exe).arg(folder).spawn();
         }
     }
-    /// Opens a DiffCode window that compares two texts (#135): DiffCode started again, as for a folder.
-    fn open_text_comparison(&mut self) {
+    /// Opens a DiffCode window that compares two texts (#135), or the two `files` named: DiffCode started again, as for
+    /// a folder.
+    fn open_text_comparison(&mut self, files: &[PathBuf]) {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg(crate::app::text_comparison::ARGUMENT).spawn();
+            let _ = std::process::Command::new(exe).arg(crate::app::text_comparison::ARGUMENT).args(files).spawn();
         }
     }
-    /// Opens a DiffCode window that compares two folders (#146).
-    fn open_folder_comparison(&mut self) {
+    /// Opens a DiffCode window that compares two folders (#146), those named if any are.
+    fn open_folder_comparison(&mut self, folders: &[PathBuf]) {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg(crate::app::folder_comparison::ARGUMENT).spawn();
+            let _ = std::process::Command::new(exe).arg(crate::app::folder_comparison::ARGUMENT).args(folders).spawn();
         }
     }
     fn open_url(&mut self, url: &str);

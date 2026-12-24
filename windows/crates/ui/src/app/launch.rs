@@ -11,8 +11,8 @@ pub enum Launch {
     Main(Option<PathBuf>),
     /// A folder's repositories in a window of their own.
     Single(SingleRepository),
-    /// Two texts to compare, in a window of their own (#135).
-    Texts,
+    /// Two texts to compare, in a window of their own (#135); the files named to read them from, if any were (#174).
+    Texts(Vec<PathBuf>),
     /// Two folders to compare, in a window of their own (#146); the ones named, if any were.
     Folders(Vec<PathBuf>),
 }
@@ -23,12 +23,17 @@ pub enum Launch {
 /// which opens it as one dropped on it: with the repository it is in, or on its own, never with the repositories
 /// beside it.
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
-    if args.iter().any(|a| a == super::text_comparison::ARGUMENT) {
-        return Launch::Texts;
+    // The two that may be named after either argument.
+    let named = |argument: &str| -> Option<Vec<PathBuf>> {
+        let at = args.iter().position(|a| a == argument)?;
+        let paths = args[at + 1..].iter().filter(|a| !a.starts_with('-')).map(|a| cwd.map_or_else(|| PathBuf::from(a), |cwd| cwd.join(a)));
+        Some(paths.take(2).collect())
+    };
+    if let Some(files) = named(super::text_comparison::ARGUMENT) {
+        return Launch::Texts(files);
     }
-    if let Some(at) = args.iter().position(|a| a == super::folder_comparison::ARGUMENT) {
-        let named = args[at + 1..].iter().filter(|a| !a.starts_with('-')).map(|a| cwd.map_or_else(|| PathBuf::from(a), |cwd| cwd.join(a)));
-        return Launch::Folders(named.take(2).collect());
+    if let Some(folders) = named(super::folder_comparison::ARGUMENT) {
+        return Launch::Folders(folders);
     }
     let Some(folder) = requested_path(args, cwd, home, inside) else { return Launch::Main(None) };
     if folder.is_file() {
@@ -212,9 +217,12 @@ mod tests {
     fn a_launch_can_ask_for_two_texts_to_compare() {
         let dir = tempfile::tempdir().unwrap();
         let ask = |a: &[&str]| decide(&args(a), Some(dir.path()), None, &[], 3);
-        assert!(matches!(ask(&[super::super::text_comparison::ARGUMENT]), Launch::Texts));
-        assert!(matches!(ask(&[dir.path().to_str().unwrap(), "--compare-text"]), Launch::Texts));
-        assert!(!matches!(ask(&[]), Launch::Texts));
+        assert_eq!(ask(&[super::super::text_comparison::ARGUMENT]), Launch::Texts(vec![]));
+        assert_eq!(ask(&[dir.path().to_str().unwrap(), "--compare-text"]), Launch::Texts(vec![]));
+        assert!(!matches!(ask(&[]), Launch::Texts(_)));
+        // Two files (#174), named from where the terminal is.
+        let (old, new) = (dir.path().join("old.yml"), dir.path().join("new.yml"));
+        assert_eq!(ask(&["--compare-text", old.to_str().unwrap(), "new.yml", "more"]), Launch::Texts(vec![old, new]));
     }
 
     #[test]

@@ -72,6 +72,20 @@ impl CodeCanvas {
         }
     }
 
+    /// The text of a side as it is in its file now: what is in sight, the side typed into and the carets stay as they
+    /// are. One step to take back, as any other replacement.
+    pub fn refresh_side(&mut self, side: Side, text: &str) {
+        let (typed, origin) = (self.edit_side(), self.origin);
+        self.take_side(side);
+        let caret = self.edit_selection().unwrap_or_default();
+        self.replace_side(side, text);
+        self.set_selection(caret.anchor, caret.head);
+        self.take_side(typed);
+        self.origin = origin;
+        self.reveal_pending = false;
+        self.clamp_scroll();
+    }
+
     /// Exchanges the two texts; each keeps its history, and the caret goes with the text it is in.
     pub fn swap_sides(&mut self) {
         if self.other_editor.is_none() {

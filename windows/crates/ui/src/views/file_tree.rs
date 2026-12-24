@@ -389,6 +389,10 @@ fn rows_menu(app: &App, id: ProjectId, rows: Vec<TreeRow>) -> Vec<MenuItem> {
     let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
     let copy = copy_path_items(paths.clone(), p.url.clone());
     let mut items = Vec::new();
+    if let Some(compare) = app.compare_rows_item(id, &rows) {
+        items.push(compare);
+        items.push(MenuItem::separator());
+    }
     if app.has_terminal() {
         items.push(MenuItem::new(l("Insert Paths into Terminal", "把路径插入终端"), move |app| app.insert_paths_in_terminal(&paths, id)));
         items.push(MenuItem::separator());

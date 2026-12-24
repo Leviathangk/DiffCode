@@ -294,7 +294,12 @@ enum DebugHooks {
         case "textload":
             // "textload:left|/path": a file dropped on that side.
             let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
-            if halves.count == 2 { store.readText(URL(fileURLWithPath: halves[1]), on: halves[0] == "left" ? .left : .right) }
+            if halves.count == 2 { store.readTexts([(URL(fileURLWithPath: halves[1]), halves[0] == "left" ? .left : .right)]) }
+        case "comparefiles":
+            // "comparefiles:/a|/b": File ▸ Compare Files… with both picked (#174); `inwindow:1` then takes later actions to
+            // its window.
+            store.comparedFilesPicked(argument.split(separator: "|").map { URL(fileURLWithPath: String($0)) })
+        case "textreread": store.readWrittenTexts()
         case "textpaste":
             // "textpaste:left|/path": what the file holds, pasted into that side from a pasteboard of the tests' own;
             // prints how long the window was held up and when the differences were there.

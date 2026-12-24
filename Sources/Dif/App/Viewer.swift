@@ -126,6 +126,10 @@ final class ViewerModel: CodeCanvasDelegate {
     /// What the sides are called, and whether anything is written in either: what the window's header shows of them.
     var textTitles = ["", ""]
     var hasTexts = false
+    /// What the files on the two sides go by (#174), of a side that is one.
+    var comparedFiles: [String] = []
+    /// Both sides are files read in, rather than texts typed or pasted.
+    var comparesFiles: Bool { comparedFiles.count == 2 }
 
     // Tabs (#120).
     /// The text on screen was typed in.

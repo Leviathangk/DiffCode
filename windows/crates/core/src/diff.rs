@@ -1465,8 +1465,13 @@ pub fn note(hunks: &[Hunk], old: Option<&[u8]>, new: Option<&[u8]>, ignore_white
     } else if ignore_whitespace {
         l("Only whitespace differs", "仅空白字符不同")
     } else {
-        l("Only line endings or encoding differ", "仅换行符或编码不同")
+        only_bytes_differ()
     })
+}
+
+/// Of two files whose lines are the same and whose bytes are not.
+pub fn only_bytes_differ() -> String {
+    l("Only line endings or encoding differ", "仅换行符或编码不同")
 }
 
 /// Whether this process may write the file (permissions, read-only attribute).

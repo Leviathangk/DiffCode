@@ -270,6 +270,8 @@ pub enum PlatformRequest {
     /// The folder picker, opening in a folder (#112).
     PickFolderIn { title: String, folder: PathBuf, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     PickFile { title: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
+    /// Files of any kind, one or `several` at once (#174); the picker opens in `folder`.
+    PickFiles { title: String, folder: Option<PathBuf>, several: bool, then: Box<dyn FnOnce(&mut App, Vec<PathBuf>)> },
     SaveFile { title: String, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
     /// The save dialog, starting in a folder.
     SaveFileIn { title: String, folder: Option<PathBuf>, name: String, kind: crate::platform::FileKind, then: Box<dyn FnOnce(&mut App, PathBuf)> },
@@ -280,10 +282,10 @@ pub enum PlatformRequest {
     OpenFolder(PathBuf),
     /// A folder's repositories in a window of their own.
     NewWindow(PathBuf),
-    /// Two texts to compare, in a window of their own (#135).
-    NewTextComparison,
-    /// A window that compares two folders (#146).
-    NewFolderComparison,
+    /// Two texts to compare, in a window of their own (#135); the files they are read from, if they are files (#174).
+    NewTextComparison(Vec<PathBuf>),
+    /// A window that compares two folders (#146), those named if they were chosen already.
+    NewFolderComparison(Vec<PathBuf>),
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -3317,6 +3319,7 @@ impl Program for App {
                 p.poll_soon();
             }
             self.reorder_projects(Duration::from_millis(300), Duration::from_secs(2));
+            self.read_written_texts();
         }
         if let Some(Event::FocusChanged(false)) = &ui.event {
             // Typing goes to the file when the window loses the keyboard, as the IDE does.
@@ -3420,6 +3423,12 @@ impl Program for App {
                         then(self, path);
                     }
                 }
+                PlatformRequest::PickFiles { title, folder, several, then } => {
+                    let files = platform.pick_files(&title, folder.as_deref(), several);
+                    if !files.is_empty() {
+                        then(self, files);
+                    }
+                }
                 PlatformRequest::SaveFile { title, name, kind, then } => {
                     if let Some(path) = platform.save_file(&title, &name, &kind) {
                         then(self, path);
@@ -3440,8 +3449,8 @@ impl Program for App {
                 }
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),
-                PlatformRequest::NewTextComparison => platform.open_text_comparison(),
-                PlatformRequest::NewFolderComparison => platform.open_folder_comparison(),
+                PlatformRequest::NewTextComparison(files) => platform.open_text_comparison(&files),
+                PlatformRequest::NewFolderComparison(folders) => platform.open_folder_comparison(&folders),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
@@ -3459,7 +3468,7 @@ impl Program for App {
             ui.request_repaint();
         }
         if self.compares_texts() {
-            platform.set_title(&format!("{} — DiffCode", l("Compare Text", "比较文本")));
+            platform.set_title(&format!("{} — DiffCode", self.text_comparison_title()));
             return;
         }
         if self.folders.is_some() {

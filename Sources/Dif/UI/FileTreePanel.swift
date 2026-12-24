@@ -265,6 +265,10 @@ struct FileTreePanel: View {
     private func menu(of rows: [TreeRow]) -> NSMenu {
         let menu = NSMenu()
         let paths = rows.map(\.path)
+        if let compare = store.compareItem(for: rows, in: project) {
+            menu.addItem(compare)
+            menu.addItem(.separator())
+        }
         if AppEnvironment.hasTerminal {
             menu.addItem(ClosureMenuItem(L("Insert Paths into Terminal", "把路径插入终端")) { store.terminals.insert(paths: paths, in: project) })
             menu.addItem(.separator())
