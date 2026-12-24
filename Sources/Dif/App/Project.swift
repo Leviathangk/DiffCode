@@ -185,6 +185,17 @@ final class Project: Identifiable {
     var status = RepoStatus() {
         didSet {
             versions.status = ListVersion.next()
+            // What the tree's details column shows follows the repository: a new HEAD means the commit times are stale,
+            // and a changed file means its size and write time are. Only the caches are dropped here — nothing is read;
+            // the next draw asks for what it needs, off the main thread.
+            if status.headOID != oldValue.headOID {
+                FileDetails.shared.forgetCommits(root: url)
+                FileDetails.shared.invalidateAll()
+            } else if status.changes != oldValue.changes {
+                for change in status.changes {
+                    FileDetails.shared.invalidate(atPath: url.appendingPathComponent(change.path).path)
+                }
+            }
             narrow()
         }
     }
@@ -545,12 +556,17 @@ final class Project: Identifiable {
         var status: Int
         var from: String
         var isFiltering: Bool
+        /// File Details on or off, and how much of its numbers has arrived from the background.
+        var details: Bool
+        var read: Int
     }
 
     var treeRowsKey: TreeRowsKey {
         _ = (status, treeExpanded, treeMatches)
         return TreeRowsKey(project: id, index: treeVersion, expanded: versions.treeExpanded, matches: versions.treeMatches,
-                           status: versions.status, from: onlyFolder ?? "", isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty)
+                           status: versions.status, from: onlyFolder ?? "",
+                           isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty,
+                           details: Settings.shared.treeFileDetails, read: FileDetails.shared.readVersion)
     }
 
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
@@ -1176,10 +1192,30 @@ final class Project: Identifiable {
     /// folder the project is narrowed to if it is.
     func treeRows() -> [TreeRow] {
         guard let index = treeIndex else { return [] }
+        var rows: [TreeRow]
         if !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty {
-            return FileTree.rows(matches: treeMatches, changes: changedFiles, ignored: index.ignoredFiles)
+            rows = FileTree.rows(matches: treeMatches, changes: changedFiles, ignored: index.ignoredFiles)
+        } else {
+            rows = FileTree.rows(from: onlyFolder ?? "", index: index, expanded: treeExpanded, changes: changedFiles)
         }
-        return FileTree.rows(from: onlyFolder ?? "", index: index, expanded: treeExpanded, changes: changedFiles)
+        guard Settings.shared.treeFileDetails else { return rows }
+        // What has been read already goes on the row; whatever is missing is asked for and arrives later. Nothing here
+        // touches the disk or git, so a redraw never waits for either.
+        let root = url
+        let dates = FileDetails.shared.commitDates(root: root)
+        var unread: [String] = []
+        for i in rows.indices where !rows[i].isDirectory {
+            let file = root.appendingPathComponent(rows[i].path)
+            if let facts = FileDetails.shared.knownFacts(atPath: file.path) {
+                rows[i].detail = TreeFileDetail(size: facts.size, modified: facts.modified, committed: dates?[rows[i].path])
+            } else {
+                unread.append(file.path)
+            }
+        }
+        if !unread.isEmpty || dates == nil {
+            FileDetails.shared.request(paths: unread, root: root)
+        }
+        return rows
     }
 
     func updateTreeFilter() {

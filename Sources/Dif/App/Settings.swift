@@ -254,6 +254,8 @@ final class Settings {
     var followFile: Bool
     /// The file tree lists files `.gitignore` leaves out as well (#24, #34).
     var showIgnoredFiles: Bool
+    /// The file tree shows each file's size, write time and last commit beside its name. Off until asked for.
+    var treeFileDetails: Bool
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks
     /// pick what to commit and the index is left alone.
     var useStagingArea: Bool
@@ -381,6 +383,7 @@ final class Settings {
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
+        treeFileDetails = defaults.bool(forKey: "treeFileDetails")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
         confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
         commitThenPush = defaults.bool(forKey: "commitThenPush")
@@ -478,6 +481,7 @@ final class Settings {
         defaults.set(logDetailsWidth, forKey: "logDetailsWidth")
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
+        defaults.set(treeFileDetails, forKey: "treeFileDetails")
         defaults.set(useStagingArea, forKey: "useStagingArea")
         defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
         defaults.set(commitThenPush, forKey: "commitThenPush")
