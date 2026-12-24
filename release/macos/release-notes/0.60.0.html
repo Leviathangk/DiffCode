@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.60.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.60.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>合并冲突分三栏显示。</b>左边是 HEAD 的版本，右边是合并进来的版本，中间是可以直接编辑的合并结果。每处冲突两侧的 <code>»</code> <code>«</code> 采用那一侧的内容，<code>×</code> 不要；采用一侧以后，另一侧的箭头把它的内容加到下面。只有一边改过的地方已经合并好，用浅色标出。<code>F7</code> 跳到下一处还没处理的冲突，「全部采用左侧」「全部采用右侧」把剩下的一次处理完，每一步都能撤销。文件上方可以切回两栏，选择会记住；窗口太窄放不下三栏时，先显示两栏。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>取消组字不再算改动。</b>输入法组字组到一半取消，那一行会一直标成已修改，直到下一次编辑。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Merge conflicts open in three panes.</b> HEAD's version is on the left, the incoming one on the right, and between them the result, which you can edit. Beside each conflict, <code>»</code> and <code>«</code> take that side's lines and <code>×</code> leaves them out; once one side is in, the other's arrow adds its lines below. What only one side changed is merged already and shown in a pale tint. <code>F7</code> goes to the next conflict still open, <code>Take All from Left</code> or <code>Take All from Right</code> settles the rest at once, and every step can be undone. The switch above the file goes back to two panes and is remembered; a window too narrow for three starts with two.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>Cancelled input is no change.</b> Cancelling what an input method was composing left that line marked as changed until the next edit.</li>
+</ul>
+</body>
+</html>
