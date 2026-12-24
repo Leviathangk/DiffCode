@@ -599,12 +599,15 @@ final class ViewerModel: CodeCanvasDelegate {
     private func stepConflict(_ delta: Int, _ threeWay: ThreeWayText, in container: CodeScrollContainer) {
         guard let doc = document else { return }
         let canvas = container.canvas, stops = threeWay.stops
+        // Where the caret is put for a stop: one after the last line has none of its own to be in.
+        let last = max(0, doc.right.lines.count - 1)
+        func row(_ stop: ThreeWayText.Stop) -> Int { min(stop.rows.lowerBound, last) }
         func top(_ stop: ThreeWayText.Stop) -> Int { Int(doc.virtualStart(ofRows: stop.rows, side: .right)) }
         var target: Int?
         var isHere = false
         if !detachedFromFocus, let caret = canvas.editSelection?.head.row {
-            target = delta > 0 ? stops.firstIndex { $0.rows.lowerBound > caret } : stops.lastIndex { $0.rows.lowerBound < caret }
-            isHere = stops.contains { $0.rows.lowerBound == caret || $0.rows.contains(caret) }
+            target = delta > 0 ? stops.firstIndex { row($0) > caret } : stops.lastIndex { row($0) < caret }
+            isHere = stops.contains { row($0) == caret || $0.rows.contains(caret) }
         } else if delta > 0 {
             target = stops.firstIndex { top($0) > container.topRow }
         } else {
@@ -616,7 +619,7 @@ final class ViewerModel: CodeCanvasDelegate {
         guard let target else { return stepFileWithConfirmation(delta) }
         armed = nil
         detachedFromFocus = false
-        canvas.placeCaret(line: stops[target].rows.lowerBound)
+        canvas.placeCaret(line: row(stops[target]))
         container.scroll(toRow: top(stops[target]), fraction: 0.25, animated: true)
     }
 

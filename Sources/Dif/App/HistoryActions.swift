@@ -54,9 +54,17 @@ extension AppStore {
         }
     }
 
+    /// What the viewer compares, when it shows a file of the project. In three panes (#178) the result is beside HEAD's
+    /// version, whichever one two panes would show.
+    private func viewerRequest(in project: Project) -> DiffRequest? {
+        guard var request = viewer.request, request.root == project.url else { return nil }
+        if viewer.threeWay != nil { request.source = .worktree(base: "HEAD") }
+        return request
+    }
+
     /// The history of the file on screen.
     func showHistoryForCurrentFile() {
-        guard let project = currentProject, let request = viewer.request, request.root == project.url else { return }
+        guard let project = currentProject, let request = viewerRequest(in: project) else { return }
         guard let filter = historyFilter(for: request, lines: nil, in: project) else {
             showToast(L("Not committed yet · no history", "这个文件还没有提交过 · 没有历史"))
             return
@@ -66,8 +74,7 @@ extension AppStore {
 
     /// The history of the selected lines of the file on screen, or of the line with the caret.
     func showHistoryForSelection() {
-        guard let project = currentProject, let request = viewer.request, request.root == project.url,
-              let canvas = viewer.container?.canvas else { return }
+        guard let project = currentProject, let request = viewerRequest(in: project), let canvas = viewer.container?.canvas else { return }
         guard let selected = canvas.selectedLines() else {
             showHistoryForCurrentFile()
             return
@@ -150,8 +157,8 @@ extension AppStore {
                 // The whole file: its history up to HEAD, under the name HEAD knows it by.
                 return HistoryFilter(path: headPath)
             }
-            // The index's lines (#35) are in no commit to start a history from.
-            guard case .worktree(let base) = request.source, base != Git.emptyTree, base != Git.indexRev else { return nil }
+            // The index's lines (#35), and those of a conflict's versions in it, are in no commit to start a history from.
+            guard case .worktree(let base) = request.source, base != Git.emptyTree, !base.hasPrefix(":") else { return nil }
             if lines.side == .left {
                 // Lines of the version compared with, where their history starts.
                 return HistoryFilter(path: request.oldPath ?? request.path, lines: oneBased(lines.range), rev: base)
@@ -191,7 +198,7 @@ extension AppStore {
 
     /// A line's commit was clicked in the Annotate column: the file's history, with that commit picked.
     func openAnnotation(_ entry: LineAnnotations.Entry) {
-        guard let project = currentProject, let request = viewer.request, request.root == project.url else { return }
+        guard let project = currentProject, let request = viewerRequest(in: project) else { return }
         let filter = historyFilter(for: request, lines: nil, in: project) ?? HistoryFilter(path: request.path)
         showHistory(filter, in: project, select: entry.hash)
     }
@@ -445,7 +452,7 @@ extension AppStore {
 
     /// History, Annotate and comparison items for the viewer's right-click menu.
     func addHistoryItems(to menu: NSMenu, project: Project) {
-        guard let request = viewer.request, request.root == project.url else { return }
+        guard let request = viewerRequest(in: project) else { return }
         let annotate = ClosureMenuItem(L("Annotate with Git Blame", "逐行追溯 (Blame)")) { [weak self] in self?.viewer.toggleAnnotate() }
         annotate.state = viewer.annotating ? .on : .off
         annotate.isAvailable = viewer.annotating || viewer.canAnnotate

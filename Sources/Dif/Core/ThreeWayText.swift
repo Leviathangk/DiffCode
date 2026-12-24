@@ -92,14 +92,74 @@ final class ThreeWayText {
     /// The result was edited: the conflicts and the changes on both sides move along until they are compared again.
     func follow(_ change: LineEdit, in document: DiffDocument) {
         merge.follow(change)
-        place(Changes(ours: TextEditing.adjust(document.hunks, for: change),
-                      theirs: TextEditing.adjust(incoming.hunks.map(\.mirrored), for: change).map(\.mirrored)), in: document)
+        placeMoved(Changes(ours: TextEditing.adjust(document.hunks, for: change),
+                           theirs: TextEditing.adjust(incoming.hunks.map(\.mirrored), for: change).map(\.mirrored)), in: document)
     }
 
     /// What was decided is what `merge` says, for a text it goes with.
     func restore(_ merge: ThreeWayMerge, in document: DiffDocument) {
         self.merge = merge
-        findConflicts(in: document)
+        placeMoved(Changes(ours: document.hunks, theirs: incoming.hunks), in: document)
+    }
+
+    private func placeMoved(_ changes: Changes, in document: DiffDocument) {
+        let result = document.right.lines
+        place(Changes(ours: withConflictsWhole(.ours, changes.ours, result: result),
+                      theirs: withConflictsWhole(.theirs, changes.theirs, result: result)), in: document)
+    }
+
+    /// A side's changes, moved along with an edit, with every conflict as one of its own, or as none where the result reads as
+    /// that side does: as they will be once the texts are compared again.
+    private func withConflictsWhole(_ side: ConflictSide, _ hunks: [Hunk], result: [String]) -> [Hunk] {
+        func change(_ own: Range<Int>, _ shown: Range<Int>) -> Hunk {
+            let (left, right) = side == .ours ? (own, shown) : (shown, own)
+            return Hunk(leftStart: left.lowerBound, leftCount: left.count, rightStart: right.lowerBound, rightCount: right.count)
+        }
+        let ownCount = (side == .ours ? versions.ours : versions.theirs).count
+        var out: [Hunk] = []
+        out.reserveCapacity(hunks.count)
+        var first = 0, own = 0, shown = 0
+        for index in 0...merge.conflicts.count {
+            let conflict = index < merge.conflicts.count ? merge.conflicts[index] : nil
+            let lines = conflict?.lines(side) ?? ownCount..<ownCount, rows = conflict?.rows ?? result.count..<result.count
+            // The lines above it, up to the conflict before. A change that reaches into either ends there.
+            let above = (own: own..<max(own, lines.lowerBound), shown: shown..<max(shown, rows.lowerBound))
+            var whole: [Hunk] = [], cut: [Hunk] = []
+            while first < hunks.count, ranges(hunks[first], side).own.upperBound < own || ranges(hunks[first], side).shown.upperBound < shown { first += 1 }
+            for hunk in hunks[first...] {
+                let (a, b) = ranges(hunk, side)
+                if a.lowerBound > above.own.upperBound || b.lowerBound > above.shown.upperBound { break }
+                let (ownPart, shownPart) = (a.clamped(to: above.own), b.clamped(to: above.shown))
+                if ownPart.isEmpty, shownPart.isEmpty { continue }
+                if ownPart == a, shownPart == b {
+                    whole.append(hunk)
+                    cut.append(hunk)
+                } else {
+                    cut.append(change(ownPart, shownPart))
+                }
+            }
+            // What no change covers has to be as many lines on both sides. An edit may be taken for one a line or two further
+            // down where the same lines follow, and is none of theirs.
+            func isEven(_ hunks: [Hunk]) -> Bool {
+                let left = hunks.reduce(above.own.count) { $0 - ranges($1, side).own.count }
+                return left >= 0 && left == hunks.reduce(above.shown.count) { $0 - ranges($1, side).shown.count }
+            }
+            guard let even = isEven(cut) ? cut : isEven(whole) ? whole : nil else { return hunks }
+            out += even
+            if conflict != nil, merge.isPinned(index, side, in: versions, result: result) {
+                // One that is as it was keeps its highlights.
+                let same = hunks[first...].prefix { ranges($0, side).shown.lowerBound <= rows.lowerBound }
+                out.append(same.first { ranges($0, side) == (lines, rows) } ?? change(lines, rows))
+            }
+            (own, shown) = (max(own, lines.upperBound), max(shown, rows.upperBound))
+        }
+        return out
+    }
+
+    /// The lines a change has in a side's text, and those it has in the result.
+    private func ranges(_ hunk: Hunk, _ side: ConflictSide) -> (own: Range<Int>, shown: Range<Int>) {
+        let (left, right) = (hunk.leftStart..<hunk.leftEnd, hunk.rightStart..<hunk.rightEnd)
+        return side == .ours ? (left, right) : (right, left)
     }
 
     /// What a decision about conflicts comes to.
@@ -173,16 +233,12 @@ final class ThreeWayText {
             let result = document.right.lines
             for (index, conflict) in merge.conflicts.enumerated() where merge.isPinned(index, side, in: versions, result: result) {
                 let lines = conflict.lines(side), rows = conflict.rows
-                func ranges(_ hunk: Hunk) -> (side: Range<Int>, result: Range<Int>) {
-                    let (left, right) = (hunk.leftStart..<hunk.leftEnd, hunk.rightStart..<hunk.rightEnd)
-                    return side == .ours ? (left, right) : (right, left)
-                }
                 func holds(_ hunk: Hunk) -> Bool {
-                    let has = ranges(hunk)
-                    return has.side.lowerBound <= lines.lowerBound && has.side.upperBound >= lines.upperBound
-                        && has.result.lowerBound <= rows.lowerBound && has.result.upperBound >= rows.upperBound
+                    let (own, shown) = ranges(hunk, side)
+                    return own.lowerBound <= lines.lowerBound && own.upperBound >= lines.upperBound
+                        && shown.lowerBound <= rows.lowerBound && shown.upperBound >= rows.upperBound
                 }
-                while next < hunks.count, !holds(hunks[next]), ranges(hunks[next]).result.upperBound <= rows.upperBound { next += 1 }
+                while next < hunks.count, !holds(hunks[next]), ranges(hunks[next], side).shown.upperBound <= rows.upperBound { next += 1 }
                 if next < hunks.count, holds(hunks[next]) {
                     found[next] = index
                     next += 1
@@ -215,15 +271,16 @@ final class ThreeWayText {
         }
         // What a conflict covers of them is the conflict's.
         let conflicts = merge.conflicts.map { Band(rows: $0.rows, look: $0.isOpen ? .conflict : .settled) }
-        var next = 0
+        var next = 0, covered = 0
         bands = []
         for change in joined {
-            var start = change.rows.lowerBound
+            var start = max(covered, change.rows.lowerBound)
             while next < conflicts.count, conflicts[next].rows.lowerBound < change.rows.upperBound {
                 let rows = conflicts[next].rows
                 if rows.lowerBound > start { bands.append(Band(rows: start..<rows.lowerBound, look: change.look)) }
                 bands.append(conflicts[next])
                 start = max(start, rows.upperBound)
+                covered = start
                 next += 1
             }
             if start < change.rows.upperBound || (change.rows.isEmpty && start == change.rows.lowerBound) {

@@ -440,7 +440,7 @@ extension ViewerModel {
         } else {
             canvas.applyCommandEdits(decision.edits, caret: caret)
         }
-        threeWay.restore(decision.merge, in: doc)
+        canvas.hunksDidChange { threeWay.restore(decision.merge, in: doc) }
         if let endsLine = decision.endsLine { editor.setFinalNewline(endsLine) }
         updateDirty()
         refreshConflicts()

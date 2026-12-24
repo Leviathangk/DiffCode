@@ -3,7 +3,7 @@ import XCTest
 @testable import DifKit
 
 /// A file in conflict in three panes (#178): how it opens, and what its buttons, typing and undo do to the result and to
-/// the file. The same cases as in `viewer.rs`.
+/// the file. The same cases as in `app/three_panes.rs`.
 @MainActor final class ThreePaneTests: XCTestCase {
     private var root: URL!
     private var three = true
@@ -154,6 +154,10 @@ import XCTest
         XCTAssertNotNil(container.incoming)
         store.toggleMaximizeViewer()
         XCTAssertNotNil(viewer.threeWay, "one on screen stays as it is")
+        try write(file.replacingOccurrences(of: "line 20", with: "line 20 by another program"))
+        project.refresh()
+        try await settleMerge(store, project) { viewer.document?.right.lines.last == "line 20 by another program" }
+        XCTAssertNotNil(viewer.threeWay, "and when it is read again")
         // Off, and it is off for the next one, too.
         store.showThreePanes(false)
         try await settleMerge(store, project) { viewer.threeWay == nil }
@@ -206,6 +210,41 @@ import XCTest
         XCTAssertEqual(viewer.conflictCount, 1)
         viewer.saveNow()
         XCTAssertEqual(file, both)
+    }
+
+    /// What is on screen the moment a button is clicked, or a step taken back, is what the comparison that follows gives.
+    func testADecisionShowsAtOnceAsItStays() async throws {
+        try stopAtTwo()
+        let (store, _, container) = try await open()
+        let viewer = store.viewer, threeWay = try threeWay(store), document = try XCTUnwrap(viewer.document)
+        func shape(_ hunks: [Hunk]) -> [[Int]] { hunks.map { [$0.leftStart, $0.leftCount, $0.rightStart, $0.rightCount] } }
+        func check(_ step: String, line: UInt = #line) async throws {
+            let shown = (shape(document.hunks), shape(threeWay.incoming.hunks), threeWay.bands)
+            let changes = await ThreeWayText.changes(threeWay.versions, result: document.right.lines, merge: threeWay.merge)
+            threeWay.place(try XCTUnwrap(changes), in: document)
+            XCTAssertEqual(shown.0, shape(document.hunks), step, line: line)
+            XCTAssertEqual(shown.1, shape(threeWay.incoming.hunks), step, line: line)
+            XCTAssertEqual(shown.2, threeWay.bands, step, line: line)
+        }
+        for (index, side) in [(0, ConflictSide.theirs), (0, .ours), (1, .ours), (1, .theirs)] {
+            viewer.answerConflict(index, side, take: true)
+            try await check("\(index) \(side) taken")
+        }
+        for _ in 0..<4 {
+            container.canvas.undoTyping()
+            try await check("undone")
+        }
+        XCTAssertEqual(viewer.conflictCount, 2)
+        // Its line typed over, and a line put right below it.
+        canvasType("x", at: 2, in: container.canvas)
+        try await check("typed")
+        canvasType("another\n", at: 3, in: container.canvas)
+        try await check("a line below")
+    }
+
+    private func canvasType(_ text: String, at line: Int, in canvas: CodeCanvasView) {
+        canvas.placeCaret(line: line)
+        canvas.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     func testASideLeftOut() async throws {
@@ -381,9 +420,14 @@ import XCTest
         try stopAtTwo()
         let (store, project, _) = try await open()
         store.viewer.answerConflict(0, .ours, take: true)
+        let asks = L("A conflict that is still open stays in the file", "还没处理的冲突，会连同 git 的")
         store.markResolved("story.txt", in: project)
-        XCTAssertNotNil(store.dialog)
+        XCTAssertEqual(store.dialog?.message.hasPrefix(asks), true)
         XCTAssertNotEqual(try git("ls-files", "--unmerged"), "")
+        // Of a file that is not the one on screen it says what is in it.
+        try write(text(["<<<<<<< HEAD", "one", "=======", "two", ">>>>>>> other"]), to: "notes.txt")
+        store.markResolved("notes.txt", in: project)
+        XCTAssertEqual(store.dialog?.message.hasPrefix(L("Lines starting with <<<<<<<", "文件里还有以 <<<<<<<")), true)
     }
 
     // MARK: Going through them
@@ -423,6 +467,26 @@ import XCTest
         XCTAssertEqual(row(), 2)
     }
 
+    /// At the end of the file there is no line below the last for the caret to be in.
+    func testF7GoesOnFromAConflictAfterTheLastLine() async throws {
+        try merge("one\ntwo\n", "one\ntwo\nthree\n", "one\ntwo\nfour\n", also: ["zebra.txt"])
+        let (store, project, container) = try await open()
+        let viewer = store.viewer, canvas = container.canvas
+        XCTAssertEqual(try threeWay(store).merge.conflicts.map(\.rows), [2..<2])
+        XCTAssertEqual(canvas.editSelection?.head.row, 1)
+        viewer.stepDifference(1)
+        XCTAssertEqual(viewer.request?.path, "story.txt", "the first press at the end only says so")
+        viewer.stepDifference(1)
+        try await settleMerge(store, project) { viewer.request?.path == "zebra.txt" }
+        canvas.placeCaret(line: 0)
+        viewer.stepDifference(1)
+        XCTAssertEqual(canvas.editSelection?.head.row, 1)
+        viewer.stepDifference(-1)
+        XCTAssertEqual(viewer.request?.path, "zebra.txt")
+        viewer.stepDifference(-1)
+        try await settleMerge(store, project) { viewer.request?.path == "story.txt" }
+    }
+
     /// Reached from the file after it, it opens at its end.
     func testShiftF7OpensAFileAtItsLastConflict() async throws {
         try stopAtTwo(also: ["apple.txt", "zebra.txt"])
@@ -460,6 +524,27 @@ import XCTest
         XCTAssertEqual(canvas.editSelection?.head.row, 8, "Go to Line means the numbers on screen")
         canvas.setSelection((TextPosition(row: 3, column: 0), TextPosition(row: 5, column: 2)))
         XCTAssertEqual(canvas.selectedLineRange(), 9...11)
+    }
+
+    /// The result is beside HEAD's version, whichever one two panes would show.
+    func testTheHistoryOfLinesIsOfHeads() async throws {
+        try stopAtTwo()
+        let (store, project, container) = try await open()
+        project.conflictBase = .incoming
+        store.showThreePanes(false)
+        try await settleMerge(store, project) { store.viewer.threeWay == nil && store.viewer.request?.source == .worktree(base: ":3") }
+        // In two panes the lines of that version are in no commit to start from.
+        let request = try XCTUnwrap(store.viewer.request)
+        XCTAssertFalse(store.selectionMayHaveHistory(request, (.left, 0...1), in: project))
+        XCTAssertTrue(store.selectionMayHaveHistory(request, (.right, 0...1), in: project))
+
+        store.showThreePanes(true)
+        try await settleMerge(store, project) { store.viewer.threeWay != nil }
+        container.canvas.setSelection((TextPosition(row: 15, column: 0), TextPosition(row: 16, column: 2)))
+        XCTAssertEqual(Array(Self.result[15..<17]), ["line 15", "line 16"])
+        store.showHistoryForSelection()
+        XCTAssertEqual(project.history?.lines, 15...16)
+        XCTAssertEqual(project.history?.rev, "HEAD")
     }
 
     // MARK: Nothing typed is lost

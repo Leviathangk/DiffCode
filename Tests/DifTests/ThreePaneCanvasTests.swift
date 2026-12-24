@@ -2,7 +2,8 @@ import AppKit
 import XCTest
 @testable import DifKit
 
-/// The three panes themselves (#178): how they share the room, scroll together, and what a press in each of them does.
+/// The three panes themselves (#178): how they share the room, scroll together, and what a press in each of them does. The
+/// same cases as in `canvas/three_panes.rs`.
 @MainActor final class ThreePaneCanvasTests: XCTestCase {
     private final class Recorder: CodeCanvasDelegate {
         struct Answer: Equatable { var conflict: Int, side: ConflictSide, take: Bool }
@@ -144,6 +145,11 @@ import XCTest
             for width in h.widths { XCTAssertGreaterThan(width, 100, "\(strip) \(x)") }
             XCTAssertEqual(h.widths.reduce(0, +), h.room, accuracy: 1)
         }
+        // In less room, too.
+        h.container.setFrameSize(NSSize(width: 600, height: 500))
+        h.container.layoutSubtreeIfNeeded()
+        for width in h.widths { XCTAssertGreaterThan(width, 100) }
+        XCTAssertEqual(h.widths.reduce(0, +), h.room, accuracy: 1)
         h.drag(from: CGPoint(x: h.container.strips[1].midX, y: 300), to: CGPoint(x: h.container.strips[1].midX, y: 300), clicks: 2)
         for width in h.widths { XCTAssertEqual(width, h.room / 3, accuracy: 1, "a double click evens them out") }
         XCTAssertEqual(h.recorder.moves, 0, "the line two sides have is another one")
@@ -270,6 +276,12 @@ import XCTest
         XCTAssertGreaterThan(h.container.sidewaysRoom, 0)
         h.container.scroll(toX: 40)
         XCTAssertEqual([h.canvas.scrollOrigin.x, h.incoming.scrollOrigin.x], [40, 40])
+        // Dragged out of one of them at the bottom, a selection takes all along.
+        let y = h.canvas.scrollOrigin.y
+        h.drag(from: CGPoint(x: h.container.strips[1].maxX + 60, y: 300), to: CGPoint(x: h.container.strips[1].maxX + 60, y: 530))
+        XCTAssertGreaterThan(h.canvas.scrollOrigin.y, y)
+        XCTAssertEqual(h.canvas.scrollOrigin, h.incoming.scrollOrigin)
+        XCTAssertNotNil(h.incoming.selection)
     }
 
     /// What is typed in the result shows on both sides at once, before git has compared them again.
