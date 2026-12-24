@@ -720,10 +720,7 @@ impl App {
                 None => {}
             }
         }
-        // The main window looks for updates; one per folder would ask as often as there are windows.
-        if self.single.is_none() {
-            self.start_updates(platform.http_get(), platform.http_download(), platform.update_installer());
-        }
+        self.start_updates(platform.http_get(), platform.http_download(), platform.update_installer());
         // The repositories inside a window's own: looking for them takes git a while, so they come a moment later.
         if self.single.is_some() {
             let depth = self.settings.scan_depth as usize;

@@ -239,14 +239,20 @@ impl App {
         self.update.http = http;
         self.update.download = download;
         self.update.installer = installer;
-        if self.settings.check_updates {
+        if self.looks_for_updates() {
             self.check_for_updates(false);
         }
     }
 
+    /// Whether this window looks for updates by itself. A folder's own window does not, as one per folder would ask as
+    /// often as there are windows; it shows the version and looks when asked to (#193).
+    fn looks_for_updates(&self) -> bool {
+        self.settings.check_updates && self.single.is_none()
+    }
+
     /// The daily check while DiffCode stays open; run every frame, cheap until it is due.
     pub(super) fn tick_updates(&mut self) {
-        if self.settings.check_updates && self.update.next.is_some_and(|t| Instant::now() >= t) {
+        if self.looks_for_updates() && self.update.next.is_some_and(|t| Instant::now() >= t) {
             self.check_for_updates(false);
         }
     }
@@ -603,6 +609,31 @@ mod tests {
         // Neither: what our copy said.
         assert_eq!(latest_release(&fake(Err("could not connect to the server"), Err("the secure connection failed"))), Err("could not connect to the server".into()));
     }
+    /// A folder's own window shows the version too, and looks for a newer one when asked, not by itself (#193).
+    #[test]
+    fn a_folder_window_looks_for_updates_only_when_asked() {
+        use crate::app::launch::SingleRepository;
+        use crate::app::settings::Settings;
+        let dir = tempfile::tempdir().unwrap();
+        for single in [false, true] {
+            let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+            app.settings.check_updates = true;
+            if single {
+                app.open_single(SingleRepository { folder: dir.path().to_path_buf(), roots: Vec::new(), in_repository: false });
+            }
+            app.start_updates(Some(std::sync::Arc::new(|_: &str| Err("not here".to_string()))), None, None);
+            assert!(app.updates_supported(), "the version has its row in Settings");
+            assert_eq!(app.update.checking, !single);
+            app.update.checking = false;
+            app.update.next = Some(Instant::now());
+            app.tick_updates();
+            assert_eq!(app.update.checking, !single, "a day later");
+            app.update.checking = false;
+            app.check_for_updates(true);
+            assert!(app.update.checking);
+        }
+    }
+
     #[test]
     fn reads_the_package_size_when_our_copy_has_it() {
         let json = r#"{"version":"0.24.0","files":{"DiffCode-Setup-x64.exe":"u","DiffCode-windows-x64.zip":"z"},
