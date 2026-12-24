@@ -1436,7 +1436,7 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 VStack(alignment: .trailing, spacing: 6) {
-                    row(L("Notify when a command finishes", "命令完成时通知")) {
+                    row(L("Terminal notifications", "终端通知")) {
                         Picker("", selection: Binding(get: { settings.notifyCommandEnd }, set: { store.terminals.setNotifyCommandEnd($0) })) {
                             Text(L("Off", "关")).tag(false)
                             Text(L("On", "开")).tag(true)
@@ -1453,8 +1453,8 @@ struct SettingsView: View {
                             BannerButton(title: L("Open System Settings…", "打开系统设置…"), prominent: false) { CommandNotifier.openSystemSettings() }
                         }
                     } else {
-                        Text(L("If it ran 10 seconds or more and DiffCode is in the background; not over SSH",
-                               "运行 10 秒以上、结束时 DiffCode 不在前台才通知；SSH 上的命令除外"))
+                        Text(L("When out of sight: a command over 10 s ends, a bell rings, an agent waits for you",
+                               "终端不在眼前时：10 秒以上的命令结束、程序响铃、agent 停下来等你"))
                             .font(.ui(size: 11.5))
                             .foregroundStyle(Color.difText3)
                             .multilineTextAlignment(.trailing)

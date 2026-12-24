@@ -723,6 +723,11 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var startedAt = Date.distantPast
     /// What the notification of a finished command goes by (#134).
     @ObservationIgnored var watch = CommandWatch()
+    /// What the notification of a program that calls for the user goes by (#190).
+    @ObservationIgnored var calls = CallWatch()
+    @ObservationIgnored private var messages = TerminalMessages()
+    /// A notification was about this terminal, and it was not looked at since.
+    @ObservationIgnored var hasNote = false
     @ObservationIgnored private var launchedAt: TimeInterval = 0
     @ObservationIgnored private var activity = TerminalActivity()
     @ObservationIgnored private var cursor: TerminalCursor
@@ -750,8 +755,12 @@ final class TerminalSession: Identifiable {
         view.onBell = { [weak self] in self?.rang() }
         view.onInput = { [weak self] bytes, isReply in
             guard let self else { return }
-            if self.scriptIsOver, !isReply { self.isUsedSince = true }
-            self.activity.poke(at: ProcessInfo.processInfo.systemUptime)
+            let now = ProcessInfo.processInfo.systemUptime
+            if !isReply {
+                if self.scriptIsOver { self.isUsedSince = true }
+                self.calls.saw(at: now)
+            }
+            self.activity.poke(at: now)
             self.pty?.write(bytes)
         }
         view.onResize = { [weak self] in
@@ -795,6 +804,7 @@ final class TerminalSession: Identifiable {
 
     /// Output from the program, on its way to the screen.
     private func show(_ bytes: ArraySlice<UInt8>) {
+        for message in messages.read(bytes) { rang(saying: message) }
         var from = bytes.startIndex
         for end in cursorWatch.read(bytes) {
             view.feed(byteArray: bytes[from..<end])
@@ -899,6 +909,15 @@ final class TerminalSession: Identifiable {
         manager?.sessionEnded(self)
     }
 
+    /// Something goes on here whose end is waited for.
+    var isWatched: Bool { watch.isOpen || calls.isOpen }
+
+    /// What a program that calls for the user goes by: the name on the tab, which an agent gives its task.
+    var callName: String {
+        let name = TerminalMessages.clean(displayTitle) ?? processName
+        return name.count > 60 ? name.prefix(59) + "…" : name
+    }
+
     /// The name of a command that finished here: the script's, for the first thing a tab opened for one ran.
     func name(of command: CommandWatch.Finished) -> String {
         start?.name.flatMap { command.startedAt - launchedAt < 5 ? $0 : nil } ?? command.name
@@ -919,9 +938,20 @@ final class TerminalSession: Identifiable {
 
     /// Output arrived, on the main thread.
     private func printed() {
-        guard activity.printed(at: ProcessInfo.processInfo.systemUptime), isBusy, !isWorking else { return }
-        isWorking = true
+        let now = ProcessInfo.processInfo.systemUptime
+        guard activity.printed(at: now), hasProgram else { return }
+        let isFirst = !calls.isOpen
+        calls.printed(at: now)
+        if isFirst { manager?.updatePolling() }
+        if isBusy, !isWorking { isWorking = true }
     }
+
+    /// Something runs in it that may call for the user. What an ssh runs on the other computer is out of sight: there, its
+    /// shell counts too.
+    var hasProgram: Bool { isBusy || directory.isSSH }
+
+    /// The program takes text that is typed or pasted, as agents do and shells at their prompt. A build does not.
+    var takesText: Bool { view.getTerminal().bracketedPasteMode }
 
     /// Refreshes `processName`, `isBusy` and `isWorking` from the terminal's foreground process group and its output.
     func pollForeground() {
@@ -951,13 +981,16 @@ final class TerminalSession: Identifiable {
         return hasEnded || (scriptIsOver && (directory.isSSH ? !isUsedSince : !hasForegroundJob))
     }
 
-    private func rang() {
-        let focused = view.window?.firstResponder === view && NSApp.isActive
+    /// The program asks for the user, with a bell or in words.
+    private func rang(saying text: String? = nil) {
+        let isActive = NSApp?.isActive ?? false
+        let focused = view.window?.firstResponder === view && isActive
         if !focused {
             needsAttention = true
             // A bell is how a coding agent says "your turn". Nudge the Dock icon if Dif is in the background.
-            if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+            if !isActive { _ = NSApp?.requestUserAttention(.informationalRequest) }
         }
+        manager?.called(in: self, saying: text)
     }
 
     /// Ends the shell and everything it started.
@@ -1180,7 +1213,7 @@ final class TerminalManager {
     /// covered window there is nothing to look at and no timer, unless commands are watched for their end (#134).
     func updatePolling() {
         let interval = pollInterval(at: ProcessInfo.processInfo.systemUptime, inFront: isInFront)
-        let keepAwake = interval != nil && !isInFront && sessions.contains { $0.watch.isOpen }
+        let keepAwake = interval != nil && !isInFront && sessions.contains(where: \.isWatched)
         if keepAwake, awake == nil {
             awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "A command runs in a terminal")
         } else if !keepAwake, let token = awake {
@@ -1204,7 +1237,7 @@ final class TerminalManager {
         guard !openTabs.isEmpty, let store else { return nil }
         if isVisible, store.isWindowVisible { return 1.5 }
         guard store.settings.notifyCommandEnd else { return nil }
-        return inFront || time - leftFrontAt < 5 || sessions.contains { $0.watch.isOpen } ? 3 : nil
+        return inFront || time - leftFrontAt < 5 || sessions.contains(where: \.isWatched) ? 3 : nil
     }
 
     private func poll() {
@@ -1213,7 +1246,13 @@ final class TerminalManager {
         updatePolling()
     }
 
-    // MARK: Commands that finish (#134)
+    // MARK: Commands that finish (#134), programs that call (#190)
+
+    /// The terminal is on screen in its window: with DiffCode in front, the user sees what goes on there.
+    func isInView(_ session: TerminalSession) -> Bool {
+        guard isVisible, let store, store.isWindowVisible, store.shownRegions.contains(.terminal) else { return false }
+        return shownTab(in: store.currentProject)?.panes.contains(session.id) == true
+    }
 
     /// DiffCode goes to the background: a command that has finished by now did so in front of the user.
     func leftFront() {
@@ -1235,26 +1274,58 @@ final class TerminalManager {
     /// Takes a reading of every terminal, and tells of the commands that have finished.
     func readCommands(inFront: Bool, at time: TimeInterval) {
         guard store?.settings.notifyCommandEnd == true else {
-            for session in sessions where session.watch.isOpen { session.watch = CommandWatch() }
+            for session in sessions where session.isWatched { (session.watch, session.calls) = (CommandWatch(), CallWatch()) }
             return
         }
         for session in sessions {
-            guard let done = session.watch.read(running: session.isBusy ? session.processName : nil, inFront: inFront, at: time) else { continue }
-            tell(done, in: session)
+            let isSeen = inFront && isInView(session)
+            if isSeen { looked(at: session, time) }
+            if let done = session.watch.read(running: session.isBusy ? session.processName : nil, inFront: isSeen, at: time) {
+                tell(done, in: session)
+            }
+            guard session.hasProgram else {
+                session.calls.forget()
+                continue
+            }
+            if let seconds = session.calls.hasStopped(waits: session.takesText, at: time) {
+                session.needsAttention = true
+                let name = session.callName, time = CommandWatch.duration(seconds)
+                tell(L("\(name) worked for \(time) and is waiting for you", "\(name) 忙了 \(time)，停下来等你了"), in: session)
+            }
+        }
+    }
+
+    /// A program asks for the user, with a bell or in words of its own.
+    func called(in session: TerminalSession, saying text: String?) {
+        guard store?.settings.notifyCommandEnd == true else { return }
+        if isInFront, isInView(session) { return looked(at: session, ProcessInfo.processInfo.systemUptime) }
+        guard session.calls.called() else { return }
+        tell(text ?? L("\(session.callName) rang the bell", "\(session.callName) 响铃了"), in: session)
+    }
+
+    private func looked(at session: TerminalSession, _ time: TimeInterval) {
+        session.calls.saw(at: time)
+        if session.hasNote {
+            session.hasNote = false
+            CommandNotifier.shared.clear(session.id)
         }
     }
 
     /// The shell exited by itself, with what it ran.
     func shellEnded(in session: TerminalSession) {
         guard store?.settings.notifyCommandEnd == true,
-              let done = session.watch.ended(inFront: isInFront, at: ProcessInfo.processInfo.systemUptime) else { return }
+              let done = session.watch.ended(inFront: isInFront && isInView(session), at: ProcessInfo.processInfo.systemUptime) else { return }
         tell(done, in: session)
     }
 
     private func tell(_ done: CommandWatch.Finished, in session: TerminalSession) {
         let name = session.name(of: done), time = CommandWatch.duration(done.seconds)
-        CommandNotifier.shared.post(.init(title: session.projectID.flatMap { store?.project($0) }?.name ?? L("Home", "主目录"),
-                                          body: L("\(name) finished after \(time)", "\(name) 运行结束，用时 \(time)"),
+        tell(L("\(name) finished after \(time)", "\(name) 运行结束，用时 \(time)"), in: session)
+    }
+
+    private func tell(_ text: String, in session: TerminalSession) {
+        session.hasNote = true
+        CommandNotifier.shared.post(.init(title: session.projectID.flatMap { store?.project($0) }?.name ?? L("Home", "主目录"), body: text,
                                           session: session.id, project: session.projectID))
     }
 

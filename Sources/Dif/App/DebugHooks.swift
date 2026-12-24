@@ -977,9 +977,11 @@ enum DebugHooks {
             FileHandle.standardError.write(Data("scripts: \(owners) every project: \(store.settings.globalScripts.map(\.name)) project=\(store.currentProject.map(store.scripts(of:))?.map(\.name) ?? []) ▶=\(run) file=\(store.viewer.request?.path ?? "-")\n".utf8))
         case "notify":
             // "notify:on" and "notify:off" set the switch without asking the system, "notify:refused" shows it as refused,
-            // "notify:print" prints the notes in place of posting them (#134).
+            // "notify:print" prints the notes in place of posting them (#134), "notify:left" is DiffCode going to the
+            // background, which a window that was never in front does not do.
             switch argument {
             case "refused": CommandNotifier.shared.isRefused = true
+            case "left": store.terminals.leftFront(); store.terminals.updatePolling()
             case "print":
                 CommandNotifier.shared.deliver = { FileHandle.standardError.write(Data("note: \($0.title) | \($0.body)\n".utf8)) }
             default:

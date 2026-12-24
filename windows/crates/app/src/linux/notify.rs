@@ -1,4 +1,4 @@
-//! The notification of a command that finished in the background (#134), through the desktop's notification service
+//! The notifications of terminals nobody looks at (#134, #190), through the desktop's notification service
 //! (`org.freedesktop.Notifications` on the session bus). Without a bus or a service nothing shows and nothing is said.
 
 use std::cell::RefCell;
@@ -29,10 +29,10 @@ impl Notes {
         Notes { bus: Rc::default(), sent: Rc::default(), clicked: Rc::new(clicked) }
     }
 
-    /// Shows `note`, unless a window of DiffCode's own (a file dialog too) is in front.
+    /// Shows `note`, unless a window of DiffCode's own (a file dialog too) came to the front meanwhile.
     pub fn show(&self, note: &Note) {
         let in_front = gtk::Window::list_toplevels().iter().filter_map(|w| w.downcast_ref::<gtk::Window>()).any(|w| w.is_active());
-        if in_front {
+        if in_front && !note.in_front {
             return;
         }
         if let Some(bus) = self.bus.borrow().as_ref() {

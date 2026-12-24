@@ -15,7 +15,7 @@ use crate::geom::{Rect, Size};
 use crate::icons::Icon;
 use crate::pane_tree::{can_split, PaneAxis, PaneDirection, PaneTree};
 use crate::platform::{Platform, Waker};
-use crate::terminal::{Session, SessionId, TermEvent};
+use crate::terminal::{News, Session, SessionId, TermEvent};
 use crate::ui::Id;
 
 /// The running program's name is checked this often while a terminal is on screen.
@@ -67,8 +67,8 @@ pub struct Terminals {
     /// Scripts asked for (#153), started with the next frame: that can ask what goes on in the tab of the last run.
     pub scripts_to_run: Vec<super::project_scripts::ScriptRun>,
     next_id: SessionId,
-    tx: mpsc::Sender<(SessionId, TermEvent)>,
-    rx: mpsc::Receiver<(SessionId, TermEvent)>,
+    tx: mpsc::Sender<(SessionId, News)>,
+    rx: mpsc::Receiver<(SessionId, News)>,
     waker: Option<Waker>,
     next_poll: Option<Instant>,
     /// When the window last lost the keyboard, for the notifications (#134).
@@ -1058,7 +1058,14 @@ impl App {
     /// News from the shells: output to show, titles, bells, clipboard requests, exits.
     pub fn drain_terminal_events(&mut self) {
         let focused = self.focused_terminal();
-        while let Ok((id, event)) = self.terminals.rx.try_recv() {
+        while let Ok((id, news)) = self.terminals.rx.try_recv() {
+            let event = match news {
+                News::Screen(event) => event,
+                News::Said(text) => {
+                    self.terminal_rang(id, focused, Some(text));
+                    continue;
+                }
+            };
             match event {
                 TermEvent::Title(title) => {
                     if let Some(s) = self.terminals.session_mut(id) {
@@ -1070,18 +1077,7 @@ impl App {
                         s.title.clear();
                     }
                 }
-                TermEvent::Bell => {
-                    let looked_at = focused == Some(id) && self.window_active;
-                    if !looked_at {
-                        if let Some(s) = self.terminals.session_mut(id) {
-                            s.needs_attention = true;
-                        }
-                        // A bell is how a coding agent says "your turn": nudge the taskbar when DiffCode is behind.
-                        if !self.window_active {
-                            self.requests.push(PlatformRequest::Attention);
-                        }
-                    }
-                }
+                TermEvent::Bell => self.terminal_rang(id, focused, None),
                 // A program put text on the clipboard (OSC 52): how an agent's "copy" works.
                 TermEvent::ClipboardStore(_, text) => self.requests.push(PlatformRequest::Copy(text)),
                 TermEvent::PtyWrite(text) => {
@@ -1142,6 +1138,27 @@ impl App {
             }
             self.terminals.had_focus = focused;
         }
+    }
+
+    /// A program asks for the user, with a bell or in words of its own.
+    fn terminal_rang(&mut self, id: SessionId, focused: Option<SessionId>, text: Option<String>) {
+        if focused != Some(id) || !self.window_active {
+            if let Some(s) = self.terminals.session_mut(id) {
+                s.needs_attention = true;
+            }
+            // A bell is how a coding agent says "your turn": nudge the taskbar when DiffCode is behind.
+            if !self.window_active {
+                self.requests.push(PlatformRequest::Attention);
+            }
+        }
+        self.program_called(id, text);
+    }
+
+    /// The terminal is on screen in its window: with that in front, the user sees what goes on there.
+    pub(super) fn terminal_in_view(&self, id: SessionId) -> bool {
+        self.terminals.visible
+            && self.shown_regions().contains(&crate::layout::Region::Terminal)
+            && self.shown_tab().and_then(|tab| self.terminals.tab(tab)).is_some_and(|t| t.panes.contains(&id))
     }
 
     /// Which program each tab is running, checked only while the panel, which lists them all, is on screen, or a command's

@@ -75,7 +75,7 @@ struct CommandWatch {
     }
 }
 
-/// The system notifications of commands that finished in the background (#134).
+/// The system notifications of terminals nobody looks at: a command finished (#134), a program calls (#190).
 @MainActor
 @Observable
 final class CommandNotifier: NSObject {
@@ -152,6 +152,12 @@ final class CommandNotifier: NSObject {
         center.removeAllDeliveredNotifications()
     }
 
+    /// The terminal of one is looked at.
+    func clear(_ session: UUID) {
+        guard isStarted, let center else { return }
+        center.removeDeliveredNotifications(withIdentifiers: [session.uuidString])
+    }
+
     /// Where notifications are allowed again.
     static func openSystemSettings() {
         let id = Bundle.main.bundleIdentifier ?? ""
@@ -161,6 +167,12 @@ final class CommandNotifier: NSObject {
 }
 
 extension CommandNotifier: UNUserNotificationCenterDelegate {
+    /// With DiffCode in front the system would keep it to itself; the terminal it is about is not the one on screen.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo

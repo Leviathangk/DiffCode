@@ -1692,7 +1692,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                     y += t.s(28.0);
 
-                    let r = row(ui, &mut y, &l("Notify when a command finishes", "命令完成时通知"));
+                    let r = row(ui, &mut y, &l("Terminal notifications", "终端通知"));
                     let titles = vec![l("Off", "关"), l("On", "开")];
                     let current = usize::from(app.settings.notify_command_end);
                     if let Some(i) = segmented(ui, Id::new("set-notify"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
@@ -1725,19 +1725,12 @@ pub fn branch_double_click_note(choice: BranchDoubleClick) -> String {
     }
 }
 
-/// Which commands are told about (#134), under the switch: what runs inside WSL or on another computer cannot be seen here.
+/// What is told about (#134, #190), under the switch.
 fn notify_note() -> String {
-    if cfg!(target_os = "linux") {
-        l(
-            "If it ran 10 seconds or more and DiffCode is in the background; not over SSH",
-            "运行 10 秒以上、结束时 DiffCode 不在前台才通知；SSH 上的命令除外",
-        )
-    } else {
-        l(
-            "If it ran 10 seconds or more and DiffCode is in the background; not in WSL or SSH",
-            "运行 10 秒以上、结束时 DiffCode 不在前台才通知；WSL 和 SSH 里的命令除外",
-        )
-    }
+    l(
+        "When out of sight: a command over 10 s ends, a bell rings, an agent waits for you",
+        "终端不在眼前时：10 秒以上的命令结束、程序响铃、agent 停下来等你",
+    )
 }
 
 /// What the author pictures setting does (#82), under it.
@@ -1842,7 +1835,7 @@ fn api_title(api: &crate::ai_api::Endpoint) -> String {
 /// What the AI does, under the choice: for a service, what is sent where and when, and where the key is.
 fn ai_note(settings: &crate::app::settings::Settings) -> String {
     let Some(AiTool::Api(api)) = settings.ai_tool() else {
-        return l("Writes commit messages and reviews commits, with a command on this computer or an API", "生成提交说明、审查提交，用本机的命令或 API");
+        return l("Writes commit messages and reviews commits, with a local command or an API", "生成提交说明、审查提交，用本机的命令或 API");
     };
     let host = api.host();
     match settings.ai_key_place {

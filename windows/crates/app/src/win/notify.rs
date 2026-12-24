@@ -1,4 +1,4 @@
-//! The notification of a command that finished in the background (#134): DiffCode's icon in the notification area with a
+//! The notifications of terminals nobody looks at (#134, #190): DiffCode's icon in the notification area with a
 //! balloon, which Windows 10 and 11 show as one of their toasts and keep in the notification centre. The toast interface
 //! itself needs a program that is packaged or registered with a Start menu shortcut of its own; this works for any copy.
 
@@ -38,9 +38,9 @@ impl Notes {
         NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: ICON_ID, ..Default::default() }
     }
 
-    /// Shows `note`, unless a DiffCode window (this one, a dialog of it, or another copy's) is in front.
+    /// Shows `note`, unless a DiffCode window (this one, a dialog of it, or another copy's) came to the front meanwhile.
     pub fn show(&mut self, note: &Note, dpi: u32) {
-        if diffcode_in_front() {
+        if !note.in_front && diffcode_in_front() {
             return;
         }
         unsafe {

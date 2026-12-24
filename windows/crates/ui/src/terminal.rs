@@ -26,6 +26,7 @@ use crate::app::project::ProjectId;
 use crate::core::lf;
 use crate::input::{Key, Modifiers, MouseButton};
 use crate::platform::Waker;
+use crate::terminal_calls::{clean, cut, CallWatch, Listened};
 use crate::theme_file::{Colors, Slot};
 
 pub type SessionId = u64;
@@ -33,12 +34,28 @@ pub type SessionId = u64;
 /// Lines of history per terminal: each costs memory for every column whether used or not.
 pub const SCROLLBACK_LINES: usize = 2000;
 
+/// What a terminal tells the interface.
+pub enum News {
+    Screen(TermEvent),
+    /// A program asks for a notification with this text (#190).
+    Said(String),
+}
+
 /// Hands the reading thread's news to the interface, and wakes it.
 #[derive(Clone)]
 pub struct Listener {
     id: SessionId,
-    tx: mpsc::Sender<(SessionId, TermEvent)>,
+    tx: mpsc::Sender<(SessionId, News)>,
     waker: Option<Waker>,
+}
+
+impl Listener {
+    fn send(&self, news: News) {
+        let _ = self.tx.send((self.id, news));
+        if let Some(wake) = &self.waker {
+            wake();
+        }
+    }
 }
 
 impl EventListener for Listener {
@@ -48,10 +65,7 @@ impl EventListener for Listener {
         if matches!(event, TermEvent::MouseCursorDirty) {
             return;
         }
-        let _ = self.tx.send((self.id, event));
-        if let Some(wake) = &self.waker {
-            wake();
-        }
+        self.send(News::Screen(event));
     }
 }
 
@@ -338,12 +352,13 @@ impl Activity {
         self.poked = Some(now);
     }
 
-    /// The program printed something.
-    pub fn printed(&mut self, now: Instant) {
+    /// The program printed something. True when that counts as work.
+    pub fn printed(&mut self, now: Instant) -> bool {
         if self.poked.is_some_and(|t| now.saturating_duration_since(t) < Self::ECHO) {
-            return;
+            return false;
         }
         self.printed = Some(now);
+        true
     }
 
     pub fn is_recent(&self, now: Instant) -> bool {
@@ -406,6 +421,12 @@ pub struct Session {
     interrupted: Cell<bool>,
     /// What the notification of a finished command goes by (#134).
     pub watch: crate::app::command_watch::CommandWatch,
+    /// What the notification of a program that calls for the user goes by (#190).
+    calls: Cell<CallWatch>,
+    /// A notification was about this terminal, and it was not looked at since.
+    pub has_note: bool,
+    /// It is in a distro or on another computer: what runs there is out of sight.
+    is_elsewhere: bool,
     notifier: Option<Notifier>,
     listener: Listener,
     started_at: Instant,
@@ -424,10 +445,11 @@ fn term_config(cursor: CursorShape) -> Config {
 }
 
 impl Session {
-    pub fn new(id: SessionId, project: Option<ProjectId>, directory: PathBuf, tx: mpsc::Sender<(SessionId, TermEvent)>, waker: Option<Waker>) -> Session {
+    pub fn new(id: SessionId, project: Option<ProjectId>, directory: PathBuf, tx: mpsc::Sender<(SessionId, News)>, waker: Option<Waker>) -> Session {
         let listener = Listener { id, tx, waker };
         let term = Term::new(term_config(CursorShape::Block), &GridSize { columns: 80, lines: 24 }, listener.clone());
         let shell = Shell::for_directory(&directory);
+        let is_elsewhere = crate::core::wsl::location(&directory).is_some() || crate::core::ssh::location(&directory).is_some();
         Session {
             id,
             project,
@@ -458,6 +480,9 @@ impl Session {
             used_since: Cell::new(false),
             interrupted: Cell::new(false),
             watch: Default::default(),
+            calls: Default::default(),
+            has_note: false,
+            is_elsewhere,
             notifier: None,
             listener,
             started_at: Instant::now(),
@@ -489,9 +514,44 @@ impl Session {
 
     /// Output arrived from the program.
     pub fn printed(&self) {
-        let mut activity = self.activity.get();
-        activity.printed(Instant::now());
+        let (mut activity, now) = (self.activity.get(), Instant::now());
+        if activity.printed(now) && self.has_program() {
+            self.calls(|calls| calls.printed(now));
+        }
         self.activity.set(activity);
+    }
+
+    /// Asks or tells the watch of a program that calls for the user.
+    pub fn calls<T>(&self, act: impl FnOnce(&mut CallWatch) -> T) -> T {
+        let mut calls = self.calls.get();
+        let answer = act(&mut calls);
+        self.calls.set(calls);
+        answer
+    }
+
+    /// Something runs in it that may call for the user. In a distro or on another computer that is out of sight: there,
+    /// the shell counts too.
+    pub fn has_program(&self) -> bool {
+        self.is_busy || self.is_elsewhere
+    }
+
+    pub fn is_elsewhere(&self) -> bool {
+        self.is_elsewhere
+    }
+
+    /// The program takes text that is typed or pasted, as agents do and shells at their prompt. A build does not.
+    pub fn takes_text(&self) -> bool {
+        self.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// Something goes on here whose end is waited for.
+    pub fn is_watched(&self) -> bool {
+        self.watch.is_open() || self.calls.get().is_open()
+    }
+
+    /// What a program that calls for the user goes by: the name on the tab, which an agent gives its task.
+    pub fn call_name(&self) -> String {
+        cut(&clean(self.display_title()).unwrap_or_else(|| self.process_name.clone()), 60)
     }
 
     fn poke(&self) {
@@ -526,7 +586,7 @@ impl Session {
             // PowerShell and the command prompt drop the rest of the line at Ctrl+C, the word that the script is over with it.
             return cfg!(windows) && self.shell.kind != ShellKind::Posix && self.interrupted.get() && !self.is_busy;
         }
-        if crate::core::wsl::location(&self.directory).is_some() || crate::core::ssh::location(&self.directory).is_some() {
+        if self.is_elsewhere {
             return !self.used_since.get();
         }
         // The programs of Git Bash and its like (vim, say) are to Windows no children of the shell.
@@ -603,6 +663,8 @@ impl Session {
             Err(e) => return self.could_not_start(&e.to_string()),
         };
         self.pid = pty_pid(&pty);
+        let listener = self.listener.clone();
+        let pty = Listened::new(pty, move |text| listener.send(News::Said(text)));
         match EventLoop::new(self.term.clone(), self.listener.clone(), pty, false, false) {
             Ok(event_loop) => {
                 self.notifier = Some(Notifier(event_loop.channel()));
@@ -673,6 +735,7 @@ impl Session {
         let bytes: Vec<u8> = bytes.into();
         self.used_since.set(self.used_since.get() || self.script_is_over);
         self.interrupted.set(self.interrupted.get() || bytes == [3]);
+        self.calls(|calls| calls.saw(Instant::now()));
         self.write(bytes);
     }
 

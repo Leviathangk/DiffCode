@@ -1103,6 +1103,10 @@ impl Platform for LinuxPlatform {
         self.notes.show(note);
     }
 
+    fn clear_notes(&mut self) {
+        self.notes.clear();
+    }
+
     fn is_maximized(&self) -> bool {
         self.window.is_maximized()
     }

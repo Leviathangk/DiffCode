@@ -480,6 +480,8 @@ pub struct App {
     pub window_active: bool,
     /// Notifications of finished commands on their way to the system (#134).
     pub notes: Vec<crate::platform::Note>,
+    /// What earlier ones told was looked at.
+    pub(crate) clears_notes: bool,
     /// The quit under way is a restart: DiffCode opens again once it has closed.
     pub restarting: bool,
     /// This window lists one folder's repositories alone (#27).
@@ -602,6 +604,7 @@ impl App {
             pending_folders: Vec::new(),
             window_active: true,
             notes: Vec::new(),
+            clears_notes: false,
             restarting: false,
         }
     }

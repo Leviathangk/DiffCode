@@ -103,7 +103,7 @@ impl FileKind {
     }
 }
 
-/// A system notification: a command finished in a terminal while DiffCode was in the background (#134).
+/// A system notification about a terminal nobody looks at: a command finished (#134), a program calls (#190).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
     pub title: String,
@@ -111,6 +111,8 @@ pub struct Note {
     /// The terminal it is about, and that one's project: what a click shows.
     pub terminal: u64,
     pub project: Option<u64>,
+    /// DiffCode was in front, with that terminal out of sight.
+    pub in_front: bool,
 }
 
 pub trait Platform {
@@ -196,11 +198,13 @@ pub trait Platform {
     }
     /// Draws the user's eye to the window when it is behind others (the taskbar button flashes).
     fn request_attention(&mut self) {}
-    /// Shows a system notification, unless a DiffCode window is in front; a click brings the window forward and comes
+    /// Shows a system notification, unless a DiffCode window is in front and the note does not say it is; a click brings the window forward and comes
     /// back through `Program::note_clicked`. Nothing where the system shows none.
     fn notify(&mut self, note: &Note) {
         let _ = note;
     }
+    /// What the notifications showing told was looked at.
+    fn clear_notes(&mut self) {}
     /// The window has no system title bar: the interface draws the caption buttons in its top bar and marks where
     /// the window is dragged from.
     fn caption_buttons(&self) -> bool {
@@ -302,6 +306,8 @@ pub mod desk {
     pub struct Desk {
         pub running: Option<String>,
         pub notes: Vec<Note>,
+        /// How many times what they told was looked at.
+        pub cleared: usize,
     }
 
     impl Clipboard for Desk {
@@ -330,6 +336,9 @@ pub mod desk {
         }
         fn notify(&mut self, note: &Note) {
             self.notes.push(note.clone());
+        }
+        fn clear_notes(&mut self) {
+            self.cleared += 1;
         }
     }
 }

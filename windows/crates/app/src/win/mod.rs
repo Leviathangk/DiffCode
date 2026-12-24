@@ -2076,6 +2076,10 @@ impl Platform for WinPlatform {
         self.notes.show(note, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
     }
 
+    fn clear_notes(&mut self) {
+        self.notes.clear();
+    }
+
     fn memory_mb(&self) -> f64 {
         unsafe {
             // The private working set, as Task Manager's Memory column shows it, where Windows reports it (newer

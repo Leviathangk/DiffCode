@@ -1,4 +1,5 @@
-//! A system notification when a command that ran for a while in a terminal finishes in the background (#134).
+//! System notifications about terminals nobody looks at: a command that ran for a while finished (#134), or a program
+//! calls for the user (#190).
 
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,7 @@ use crate::core::lang::l;
 use crate::core::lf;
 use crate::platform::{Note, Platform};
 use crate::terminal::{Session, SessionId};
+use crate::terminal_calls::CallWatch;
 
 /// How often the terminals are asked what they run while only the notifications want to know.
 pub(super) const POLL_APART: Duration = Duration::from_secs(3);
@@ -119,7 +121,7 @@ impl App {
     /// command there has finished.
     pub(super) fn watches_commands(&self, now: Instant) -> bool {
         let just_left = self.terminals.left_front.is_some_and(|at| now.saturating_duration_since(at) < JUST_LEFT);
-        self.settings.notify_command_end && (self.window_active || just_left || self.terminals.sessions.iter().any(|s| s.watch.is_open()))
+        self.settings.notify_command_end && (self.window_active || just_left || self.terminals.sessions.iter().any(Session::is_watched))
     }
 
     /// The window lost the keyboard: a command that has finished by now did so in front of the user.
@@ -136,44 +138,83 @@ impl App {
     /// Takes a reading of every terminal, and tells of the commands that have finished.
     pub(super) fn read_commands(&mut self, in_front: bool, now: Instant) {
         if !self.settings.notify_command_end {
-            for s in self.terminals.sessions.iter_mut().filter(|s| s.watch.is_open()) {
+            for s in self.terminals.sessions.iter_mut().filter(|s| s.is_watched()) {
                 s.watch = CommandWatch::default();
+                s.calls(|calls| *calls = CallWatch::default());
             }
             return;
         }
-        let mut told = Vec::new();
-        for s in self.terminals.sessions.iter_mut().filter(|s| !s.has_ended) {
+        let ids: Vec<SessionId> = self.terminals.sessions.iter().filter(|s| !s.has_ended).map(|s| s.id).collect();
+        for id in ids {
+            let seen = in_front && self.terminal_in_view(id);
+            if seen {
+                self.looked_at_terminal(id, now);
+            }
+            let Some(s) = self.terminals.session_mut(id) else { continue };
             let running = s.is_busy.then_some(s.process_name.as_str());
-            if let Some(done) = s.watch.read(running, in_front, now) {
-                told.push((s.id, done));
+            if let Some(done) = s.watch.read(running, seen, now) {
+                self.tell_finished(id, &done);
+            }
+            let Some(s) = self.terminals.session_mut(id) else { continue };
+            let waits = s.calls(|calls| calls.is_open()) && s.takes_text();
+            if !s.has_program() {
+                s.calls(CallWatch::forget);
+            } else if let Some(worked) = s.calls(|calls| calls.has_stopped(waits, now)) {
+                s.needs_attention = true;
+                let (name, worked) = (s.call_name(), duration_text(worked));
+                self.tell(id, lf!("{name} worked for {worked} and is waiting for you", "{name} 忙了 {worked}，停下来等你了"));
             }
         }
-        for (id, done) in told {
-            self.tell(id, &done);
+    }
+
+    /// A program asks for the user, with a bell or in words of its own.
+    pub(super) fn program_called(&mut self, id: SessionId, text: Option<String>) {
+        if !self.settings.notify_command_end {
+            return;
         }
+        if self.window_active && self.terminal_in_view(id) {
+            return self.looked_at_terminal(id, Instant::now());
+        }
+        let Some(s) = self.terminals.session(id).filter(|s| s.calls(CallWatch::called)) else { return };
+        let name = s.call_name();
+        self.tell(id, text.unwrap_or_else(|| lf!("{name} rang the bell", "{name} 响铃了")));
+    }
+
+    fn looked_at_terminal(&mut self, id: SessionId, now: Instant) {
+        let Some(s) = self.terminals.session_mut(id) else { return };
+        s.calls(|calls| calls.saw(now));
+        self.clears_notes |= std::mem::take(&mut s.has_note);
     }
 
     /// The shell exited by itself, with what it ran.
     pub(super) fn shell_ended(&mut self, id: SessionId, now: Instant) {
-        let (on, in_front) = (self.settings.notify_command_end, self.window_active);
+        let (on, in_front) = (self.settings.notify_command_end, self.window_active && self.terminal_in_view(id));
         if let Some(done) = self.terminals.session_mut(id).filter(|_| on).and_then(|s| s.watch.ended(in_front, now)) {
-            self.tell(id, &done);
+            self.tell_finished(id, &done);
         }
     }
 
-    fn tell(&mut self, id: SessionId, done: &Finished) {
+    fn tell_finished(&mut self, id: SessionId, done: &Finished) {
         let Some(session) = self.terminals.session(id) else { return };
         let (name, took) = (name_of(done, session), duration_text(done.took));
-        let project = session.project.and_then(|p| self.project(p));
-        self.notes.push(Note {
-            title: project.map_or_else(|| l("Home", "主目录"), |p| p.name.clone()),
-            body: lf!("{name} finished after {took}", "{name} 运行结束，用时 {took}"),
-            terminal: id,
-            project: session.project,
-        });
+        self.tell(id, lf!("{name} finished after {took}", "{name} 运行结束，用时 {took}"));
+    }
+
+    fn tell(&mut self, id: SessionId, body: String) {
+        let Some(project) = self.terminals.session_mut(id).map(|s| {
+            s.has_note = true;
+            s.project
+        }) else {
+            return;
+        };
+        let title = project.and_then(|p| self.project(p)).map_or_else(|| l("Home", "主目录"), |p| p.name.clone());
+        self.notes.push(Note { title, body, terminal: id, project, in_front: self.window_active });
     }
 
     pub(super) fn send_notes(&mut self, platform: &mut dyn Platform) {
+        if std::mem::take(&mut self.clears_notes) {
+            platform.clear_notes();
+        }
         for note in std::mem::take(&mut self.notes) {
             platform.notify(&note);
         }
@@ -214,7 +255,8 @@ impl App {
         self.drain_terminal_events();
         self.poll_terminals(platform);
         self.send_notes(platform);
-        self.watches_commands(Instant::now())
+        // Output that begins later, in a distro or on another computer, is not heard without this either.
+        self.watches_commands(Instant::now()) || self.terminals.sessions.iter().any(|s| s.is_elsewhere() && !s.has_ended)
     }
 }
 
@@ -377,12 +419,194 @@ mod tests {
         assert!(desk.notes.is_empty(), "it ran for a moment only");
 
         // Notes go out without a frame; turned off, a running command is forgotten.
-        app.notes.push(Note { title: "shop".into(), body: "x".into(), terminal: id, project: Some(1) });
+        app.notes.push(Note { title: "shop".into(), body: "x".into(), terminal: id, project: Some(1), in_front: false });
         app.watch_in_background(&mut desk);
         assert_eq!((desk.notes.len(), app.notes.len()), (1, 0));
         app.terminals.session_mut(id).unwrap().watch.read(Some("make"), false, now);
         app.set_notify_command_end(false);
         assert!(!app.terminals.session(id).unwrap().watch.is_open());
+    }
+
+    /// A terminal of `project` in which a program runs that takes text, as agents do.
+    fn agent(app: &mut App, project: u64) -> SessionId {
+        let id = app.open_terminal(project, None).unwrap();
+        let s = app.terminals.session_mut(id).unwrap();
+        (s.is_busy, s.process_name) = (true, "node".into());
+        s.feed(b"\x1b[?2004h");
+        id
+    }
+
+    /// Output for 130 seconds from `start`, and readings for a while after.
+    fn turn(app: &mut App, id: SessionId, start: Instant, in_front: bool) {
+        for second in 0..=130 {
+            app.terminals.session(id).unwrap().calls(|calls| calls.printed(start + Duration::from_secs(second)));
+        }
+        for second in (131..145).step_by(3) {
+            app.read_commands(in_front, start + Duration::from_secs(second));
+        }
+    }
+
+    fn said(app: &App) -> Vec<&str> {
+        app.notes.iter().map(|n| n.body.as_str()).collect()
+    }
+
+    #[test]
+    fn the_notes_of_an_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.window_active = false;
+        app.set_notify_command_end(true);
+        let (id, start) = (agent(&mut app, 1), Instant::now());
+        let show = |app: &mut App, bytes: &str| {
+            app.terminals.session(id).unwrap().feed(bytes.as_bytes());
+            app.drain_terminal_events();
+        };
+        show(&mut app, "\x1b[?2004l\x1b]0;π - shop\x07");
+        turn(&mut app, id, start, false);
+        assert!(app.notes.is_empty(), "it takes no text: no agent");
+        show(&mut app, "\x1b[?2004h");
+        turn(&mut app, id, start + Duration::from_secs(1000), false);
+        assert_eq!(said(&app), ["π - shop worked for 2 min 10 s and is waiting for you"]);
+        assert_eq!((app.notes[0].title.as_str(), app.notes[0].terminal, app.notes[0].project, app.notes[0].in_front), ("shop", id, Some(1), false));
+        assert!(app.terminals.session(id).unwrap().needs_attention);
+        // The bell and the notification of the same moment are one.
+        app.looked_at_terminal(id, start);
+        show(&mut app, "\x07");
+        app.program_called(id, Some("Pi: Ready for input".into()));
+        assert_eq!(said(&app)[1..], ["π - shop rang the bell"]);
+        app.looked_at_terminal(id, start);
+        app.program_called(id, Some("Pi: Ready for input".into()));
+        assert_eq!(said(&app)[2..], ["Pi: Ready for input"]);
+        // Off, nothing is told, and nothing is waited for.
+        app.terminals.session(id).unwrap().calls(|calls| calls.printed(start));
+        assert!(app.terminals.session(id).unwrap().is_watched());
+        app.set_notify_command_end(false);
+        assert!(!app.terminals.session(id).unwrap().is_watched());
+        app.terminals.session_mut(id).unwrap().needs_attention = false;
+        show(&mut app, "\x07");
+        assert_eq!(app.notes.len(), 3);
+        assert!(app.terminals.session(id).unwrap().needs_attention, "the tab is marked all the same");
+    }
+
+    /// With DiffCode in front, only the terminal on screen is looked at.
+    #[test]
+    fn in_front_the_terminal_on_screen_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.set_notify_command_end(true);
+        let (mine, other) = (agent(&mut app, 1), agent(&mut app, 2));
+        app.select(1);
+        app.terminals.visible = true;
+        app.window_active = true;
+        assert!(app.terminal_in_view(mine) && !app.terminal_in_view(other));
+        let start = Instant::now();
+        turn(&mut app, mine, start, true);
+        turn(&mut app, other, start, true);
+        assert_eq!(app.notes.iter().map(|n| (n.terminal, n.in_front)).collect::<Vec<_>>(), [(other, true)]);
+        let mut desk = Desk::default();
+        app.send_notes(&mut desk);
+        assert_eq!((desk.notes.len(), desk.cleared), (1, 0));
+        app.select(2);
+        app.read_commands(true, start + Duration::from_secs(150));
+        app.send_notes(&mut desk);
+        assert_eq!(desk.cleared, 1, "looked at");
+        app.terminals.visible = false;
+        assert!(!app.terminal_in_view(other));
+        // A command's end goes by the same rule.
+        for id in [mine, other] {
+            let s = app.terminals.session_mut(id).unwrap();
+            s.calls(|calls| calls.printed(start + Duration::from_secs(152)));
+            s.is_busy = false;
+        }
+        for second in [153, 156, 159] {
+            app.read_commands(true, start + Duration::from_secs(second));
+        }
+        assert_eq!(said(&app), ["node finished after 22 s", "node finished after 22 s"]);
+        assert!(!app.terminals.sessions.iter().any(Session::is_watched), "a program that is over is not waited for");
+    }
+
+    /// Over SSH what runs is out of sight, and the shell at its prompt takes text too: that it is back counts.
+    #[test]
+    fn on_another_computer_the_shell_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.projects.push(Project::new(3, "ssh://build/srv/shop".into()));
+        app.window_active = false;
+        app.set_notify_command_end(true);
+        let id = agent(&mut app, 3);
+        let s = app.terminals.session_mut(id).unwrap();
+        s.is_busy = false;
+        assert!(s.is_elsewhere() && s.has_program());
+        turn(&mut app, id, Instant::now(), false);
+        assert_eq!(app.notes.len(), 1);
+        assert!(!app.terminals.session(id).unwrap().is_watched());
+        assert!(app.watch_in_background(&mut Desk::default()), "what it prints later is heard");
+    }
+
+    /// A real shell, whose output is read along on its way to the screen.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_says_is_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.window_active = false;
+        app.set_notify_command_end(true);
+        let id = app.open_terminal(1, None).unwrap();
+        let s = app.terminals.session_mut(id).unwrap();
+        s.shell = crate::terminal::Shell::from_command("/bin/sh").unwrap();
+        s.pending_input = "printf '\\033]777;notify;Pi;Ready\\007'; printf 'on the screen'\r".into();
+        s.start(80, 24, (8.0, 16.0));
+        let start = Instant::now();
+        let on_screen = |app: &App| {
+            let term = app.terminals.session(id).unwrap().term.lock();
+            term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().contains("on the screen$")
+                || term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().matches("on the screen").count() > 1
+        };
+        while (app.notes.is_empty() || !on_screen(&app)) && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+            app.drain_terminal_events();
+        }
+        assert_eq!(said(&app), ["Pi: Ready"]);
+        assert!(on_screen(&app));
+        app.terminals.terminate_all();
+    }
+
+    /// Between a program and the terminal, Windows has a console of its own, which hands on only some of what it is sent:
+    /// the notifications, the bell, and that text is taken, on which all of this rests.
+    #[cfg(windows)]
+    #[test]
+    fn windows_hands_on_what_a_program_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        app.window_active = false;
+        app.set_notify_command_end(true);
+        let say = dir.path().join("say.ps1");
+        let text = "$e = [string][char]27; $b = [string][char]7\n\
+            [Console]::Write($e + '[?2004h' + $e + ']777;notify;Pi;Ready' + $b)\n\
+            Start-Sleep -Milliseconds 500\n\
+            [Console]::Write($e + ']9;Done' + $b + 'on the screen')\n\
+            Start-Sleep 60\n";
+        std::fs::write(&say, text).unwrap();
+        let id = app.open_terminal(1, None).unwrap();
+        let s = app.terminals.session_mut(id).unwrap();
+        let mut shell = crate::terminal::Shell::from_command("powershell.exe").unwrap();
+        shell.args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &say.display().to_string()].map(String::from).to_vec();
+        s.shell = shell;
+        s.start(80, 24, (8.0, 16.0));
+        let start = Instant::now();
+        let on_screen = |app: &App| {
+            let term = app.terminals.session(id).unwrap().term.lock();
+            term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().contains("on the screen")
+        };
+        while !on_screen(&app) && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+            app.drain_terminal_events();
+            app.looked_at_terminal(id, Instant::now());
+        }
+        assert!(on_screen(&app));
+        assert!(app.terminals.session(id).unwrap().takes_text());
+        assert_eq!(said(&app), ["Pi: Ready", "Done"]);
+        app.terminals.terminate_all();
     }
 
     #[test]
@@ -393,7 +617,7 @@ mod tests {
         app.open_terminal(2, None).unwrap();
         app.select(1);
         app.terminals.visible = false;
-        let note = |terminal, project| Note { title: String::new(), body: String::new(), terminal, project };
+        let note = |terminal, project| Note { title: String::new(), body: String::new(), terminal, project, in_front: false };
         app.show_noted(&note(first, Some(2)));
         assert_eq!((app.selected, app.terminals.visible, app.shown_terminal()), (Some(2), true, Some(first)));
         app.select(1);
