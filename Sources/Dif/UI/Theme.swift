@@ -208,6 +208,8 @@ struct CanvasTheme {
     let deleted: CGColor, deletedWord: CGColor, deletedMark: CGColor
     // Unified view uses the universal red/green.
     let removedLine: CGColor, removedWord: CGColor, removedMark: CGColor
+    /// What git could not merge, in three panes (#178).
+    let conflict: CGColor
     let selection: CGColor
     let searchMatch: CGColor
     let searchCurrent: CGColor
@@ -240,6 +242,7 @@ struct CanvasTheme {
         removedLine = c(.removedLine)
         removedWord = c(.removedWord)
         removedMark = c(.removedMark)
+        conflict = c(.gitConflicted)
         selection = c(.editorSelection)
         searchMatch = c(.searchMatch)
         searchCurrent = c(.searchCurrent)
@@ -260,6 +263,41 @@ struct CanvasTheme {
         case .deleted: return deleted
         }
     }
+
+    /// The changes of three panes (#178): what is left to do in the colour of a conflict, what was a conflict in grey, and
+    /// what git merged by itself as in any comparison, but paler.
+    func line(_ look: ThreeWayText.Look) -> CGColor {
+        switch look {
+        case .modified: return Self.paler(modified)
+        case .added: return Self.paler(added)
+        case .deleted: return Self.paler(deleted)
+        case .conflict: return Self.with(conflict, isDark ? 0.22 : 0.15)
+        case .settled: return Self.with(text, isDark ? 0.08 : 0.06)
+        }
+    }
+
+    func word(_ look: ThreeWayText.Look) -> CGColor {
+        switch look {
+        case .modified: return Self.paler(modifiedWord)
+        case .added: return Self.paler(addedWord)
+        case .deleted: return Self.paler(deletedWord)
+        case .conflict: return Self.with(conflict, isDark ? 0.34 : 0.24)
+        case .settled: return Self.with(text, isDark ? 0.13 : 0.1)
+        }
+    }
+
+    func mark(_ look: ThreeWayText.Look) -> CGColor {
+        switch look {
+        case .modified: return Self.paler(modifiedMark)
+        case .added: return Self.paler(addedMark)
+        case .deleted: return Self.paler(deletedMark)
+        case .conflict: return Self.with(conflict, 0.9)
+        case .settled: return Self.with(text, 0.35)
+        }
+    }
+
+    private static func with(_ color: CGColor, _ alpha: CGFloat) -> CGColor { color.copy(alpha: alpha) ?? color }
+    private static func paler(_ color: CGColor) -> CGColor { with(color, color.alpha * 0.6) }
 
     func word(_ kind: Hunk.Kind) -> CGColor {
         switch kind {

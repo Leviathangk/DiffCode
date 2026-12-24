@@ -151,7 +151,28 @@ private struct ConflictBar: View {
                 .foregroundStyle(Color.difText)
                 .lineLimit(1)
                 .layoutPriority(1)
-            if request.kind == .conflicted {
+            if store.viewer.offersThreePanes, whole == nil { panesSwitch }
+            if request.kind == .conflicted, store.viewer.threeWay != nil {
+                if store.shownRegions != [.viewer] {
+                    // Three texts beside each other want all the width there is.
+                    IconButton(symbol: "arrow.up.left.and.arrow.down.right",
+                               help: store.tip(L("Give the Viewer the Whole Window", "让查看器占满窗口"), "view.maximize"), size: 11) {
+                        store.toggleMaximizeViewer()
+                    }
+                }
+                Spacer(minLength: 8)
+                if count > 0, hasPicker {
+                    button(L("Take All from Left", "全部采用左侧"), prominent: false,
+                           help: L("Every conflict still open takes the lines of the left side", "还没处理的冲突，全部采用左侧的内容")) {
+                        store.viewer.answerOpenConflicts(.ours)
+                    }
+                    button(L("Take All from Right", "全部采用右侧"), prominent: false,
+                           help: L("Every conflict still open takes the lines of the right side", "还没处理的冲突，全部采用右侧的内容")) {
+                        store.viewer.answerOpenConflicts(.theirs)
+                    }
+                }
+                button(L("Mark as Resolved", "标记为已解决"), prominent: count == 0) { store.markResolved(request.path, in: project) }
+            } else if request.kind == .conflicted {
                 if hasLabel { Text(L("Left:", "左侧：")).font(.ui(size: 11.5)).foregroundStyle(Color.difText3).fixedSize() }
                 if hasPicker {
                     Picker("", selection: Binding(get: { project.conflictBase }, set: { base in
@@ -188,6 +209,20 @@ private struct ConflictBar: View {
         }
     }
 
+    /// Three panes, with the result between the two sides (#178), or two.
+    private var panesSwitch: some View {
+        Picker("", selection: Binding(get: { store.viewer.threeWay != nil }, set: { store.showThreePanes($0) })) {
+            Text(L("3 Panes", "三栏")).tag(true)
+            Text(L("2 Panes", "两栏")).tag(false)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help(L("Three panes: the current branch, the result, and the branch being merged in. Two: one version and the file with git’s markers",
+                "三栏：当前分支、合并结果、合并进来的分支。两栏：一个版本，和带冲突标记的文件"))
+    }
+
     /// What clashed, for a file without conflict markers.
     private func title(_ sides: ConflictSides) -> String {
         switch (sides.ours, sides.theirs) {
@@ -198,7 +233,7 @@ private struct ConflictBar: View {
         }
     }
 
-    private func button(_ title: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+    private func button(_ title: String, prominent: Bool, help: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.ui(size: 11.5, weight: .semibold))
@@ -211,6 +246,7 @@ private struct ConflictBar: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
+        .help(help)
     }
 }
 
@@ -297,7 +333,7 @@ private struct ViewerHeader: View {
                     .lineLimit(1)
                     .fixedSize()
                 }
-                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, shed != .name {
+                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, doc.threeWay == nil, shed != .name {
                     // The diff of text being edited changes in place; this follows it.
                     let _ = viewer.diffRevision
                     StatBadge(additions: doc.additions, deletions: doc.deletions)
@@ -335,7 +371,8 @@ private struct ViewerHeader: View {
                 if viewer.isTextDocument, viewer.document?.isPlainFile == false, shed < .buttons {
                     IconButton(symbol: "arrow.up", help: store.tip(L("Previous Difference", "上一处差异"), "nav.prevDiff")) { viewer.stepDifference(-1) }
                     IconButton(symbol: "arrow.down", help: store.tip(L("Next Difference", "下一处差异"), "nav.nextDiff")) { viewer.stepDifference(1) }
-                    if shed < .toggles, showsCode {
+                    // Three panes (#178) are neither unified nor folded, nor do lines wrap in them.
+                    if shed < .toggles, showsCode, viewer.threeWay == nil {
                         Divider().frame(height: 14)
                         // The view that shows; a click changes to the other (D#156).
                         let unified = store.settings.unified
@@ -350,7 +387,7 @@ private struct ViewerHeader: View {
                     }
                     Divider().frame(height: 14)
                 }
-                if viewer.isTextDocument, shed < .buttons, showsCode {
+                if viewer.isTextDocument, shed < .buttons, showsCode, viewer.threeWay == nil {
                     if viewer.isDiff {
                         IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up",
                                    help: L("Collapse Unchanged Lines", "折叠未变更的行"), isActive: store.settings.foldUnchanged, size: 12.5) {
@@ -361,7 +398,7 @@ private struct ViewerHeader: View {
                         viewer.toggleWrap()
                     }
                 }
-                if viewer.isTextDocument, shed < .buttons, showsCode, store.folders == nil {
+                if viewer.isTextDocument, shed < .buttons, showsCode, store.folders == nil, viewer.threeWay == nil {
                     let available = viewer.annotating || viewer.canAnnotate
                     IconButton(symbol: "person.text.rectangle", help: L("Annotate with Git Blame", "逐行追溯 (Blame)：每行最后由谁在何时修改"),
                                isActive: viewer.annotating, size: 12.5) {
@@ -494,7 +531,7 @@ private struct TabDetailLine: View {
                     .lineLimit(1)
                     .fixedSize()
                 }
-                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile {
+                if let doc = viewer.document, case .text = doc.content, !doc.isPlainFile, doc.threeWay == nil {
                     let _ = viewer.diffRevision
                     StatBadge(additions: doc.additions, deletions: doc.deletions)
                     if viewer.hunkCount > 0 {
@@ -775,8 +812,43 @@ private struct DocumentTitles: View {
 
     var body: some View {
         let _ = store.viewer.diffRevision
-        let titles = store.titlesOnScreen(document)
-        PaneTitles(left: titles.left, right: titles.right, unified: store.settings.unified, dividerX: store.viewer.dividerX)
+        if let threeWay = document.threeWay {
+            let titles = store.mergeTitles(threeWay)
+            ThreePaneTitles(left: titles.left, middle: titles.middle, right: titles.right,
+                            dividerX: store.viewer.dividerX, incomingX: store.viewer.incomingX)
+        } else {
+            let titles = store.titlesOnScreen(document)
+            PaneTitles(left: titles.left, right: titles.right, unified: store.settings.unified, dividerX: store.viewer.dividerX)
+        }
+    }
+}
+
+/// The names above the three panes of a file in conflict (#178): each over its own, wherever the lines between them are.
+private struct ThreePaneTitles: View {
+    var left: String
+    var middle: String
+    var right: String
+    var dividerX: CGFloat?
+    var incomingX: CGFloat?
+
+    var body: some View {
+        GeometryReader { geometry in
+            // Before the canvas has said where they are, thirds.
+            let first = dividerX ?? (geometry.size.width / 3).rounded()
+            let second = max(first + 44, incomingX ?? (geometry.size.width * 2 / 3).rounded())
+            HStack(spacing: 0) {
+                PaneTitles.label(left).frame(width: max(0, first), alignment: .leading)
+                Spacer().frame(width: 44)
+                PaneTitles.label(middle).frame(width: max(0, second - first - 44), alignment: .leading)
+                Spacer().frame(width: 44)
+                PaneTitles.label(right).frame(maxWidth: .infinity, alignment: .leading)
+                Spacer().frame(width: 12)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+        }
+        .frame(height: UI.s(22))
+        .background(Color.difWindow)
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline.opacity(0.6)).frame(height: 1) }
     }
 }
 
@@ -791,17 +863,17 @@ struct PaneTitles: View {
     var body: some View {
         HStack(spacing: 0) {
             if unified {
-                label("\(left) → \(right)")
+                Self.label("\(left) → \(right)")
                 Spacer()
             } else if let dividerX {
-                label(left).frame(width: max(0, dividerX), alignment: .leading)
+                Self.label(left).frame(width: max(0, dividerX), alignment: .leading)
                 Spacer().frame(width: 44)
-                label(right).frame(maxWidth: .infinity, alignment: .leading)
+                Self.label(right).frame(maxWidth: .infinity, alignment: .leading)
                 Spacer().frame(width: 12)
             } else {
-                label(left).frame(maxWidth: .infinity, alignment: .leading)
+                Self.label(left).frame(maxWidth: .infinity, alignment: .leading)
                 Spacer().frame(width: 44)
-                label(right).frame(maxWidth: .infinity, alignment: .leading)
+                Self.label(right).frame(maxWidth: .infinity, alignment: .leading)
                 Spacer().frame(width: 12)
             }
         }
@@ -810,7 +882,7 @@ struct PaneTitles: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline.opacity(0.6)).frame(height: 1) }
     }
 
-    private func label(_ text: String) -> some View {
+    static func label(_ text: String) -> some View {
         Text(text)
             .font(.ui(size: 10.5, weight: .medium))
             .foregroundStyle(Color.difText3)

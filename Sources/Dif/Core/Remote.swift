@@ -293,6 +293,9 @@ enum ConflictSide {
 
     /// The number git's index keeps this side's version under.
     fileprivate var stage: String { self == .ours ? "2" : "3" }
+
+    /// Its version of a file in conflict, for `git cat-file`.
+    var rev: String { ":" + stage }
 }
 
 /// Which sides of a conflict have the file: they can also clash over one that either deleted.

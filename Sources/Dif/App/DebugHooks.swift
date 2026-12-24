@@ -1852,6 +1852,24 @@ enum DebugHooks {
             let bits = argument.split(separator: "|").map(String.init)
             guard bits.count == 2, let index = Int(bits[0]) else { break }
             store.viewer.resolveConflict(index, choice: bits[1] == "ours" ? .ours : bits[1] == "both" ? .both : .theirs)
+        case "threepanes": store.showThreePanes(argument != "off")
+        case "answer":
+            // "answer:0|ours|take", "answer:0|theirs|drop", "answer:all|theirs": the buttons of three panes, as if clicked.
+            let bits = argument.split(separator: "|").map(String.init)
+            guard bits.count > 1 else { break }
+            let side: ConflictSide = bits[1] == "ours" ? .ours : .theirs
+            if let index = Int(bits[0]) { store.viewer.answerConflict(index, side, take: bits.last != "drop") } else { store.viewer.answerOpenConflicts(side) }
+        case "f7": store.viewer.stepDifference(argument == "back" ? -1 : 1)
+        case "mergestate":
+            guard let threeWay = store.viewer.threeWay else {
+                FileHandle.standardError.write(Data("merge: none panes=\(store.viewer.container?.incoming == nil ? 2 : 3) count=\(store.viewer.conflictCount)\n".utf8))
+                break
+            }
+            let conflicts = threeWay.merge.conflicts.map { "\($0.rows) \($0.isOpen ? "open" : "done") \($0.answer(.ours))/\($0.answer(.theirs))" }
+            let bands = threeWay.bands.map { "\($0.rows) \($0.look)" }
+            let caret = store.viewer.container?.canvas.editSelection?.head
+            FileHandle.standardError.write(Data(("merge: open=\(threeWay.merge.openCount) conflicts=\(conflicts) bands=\(bands) caret=\(caret.map { "\($0.row):\($0.column)" } ?? "-") "
+                + "dirty=\(store.viewer.isDirty) panes=\(store.viewer.container?.incoming == nil ? 2 : 3) toast=\(store.toast ?? "-")\n").utf8))
         case "conflictbase":
             guard let project = store.currentProject, let base = ConflictBase(rawValue: argument) else { break }
             project.conflictBase = base

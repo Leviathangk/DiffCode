@@ -49,6 +49,9 @@ protocol CodeCanvasDelegate: AnyObject {
     func canvas(_ canvas: CodeCanvasView, revertHunk index: Int)
     /// A conflict's button was clicked: keep HEAD's lines, the incoming ones, or both.
     func canvas(_ canvas: CodeCanvasView, resolveConflict index: Int, choice: ConflictChoice)
+    /// A button of a file in three panes (#178) was clicked: `side`'s lines of conflict `index` go into the result, or stay
+    /// out of it.
+    func canvas(_ canvas: CodeCanvasView, answerConflict index: Int, side: ConflictSide, take: Bool)
     /// The commit tick of change `index` was clicked.
     func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int)
     /// The text was changed here: typed, pasted, undone… (not while an input method is still composing).
@@ -63,6 +66,17 @@ protocol CodeCanvasDelegate: AnyObject {
     func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?)
     /// ▶ beside the first line of a script was clicked (#121).
     func canvasDidRequestRun(_ canvas: CodeCanvasView)
+}
+
+/// What a canvas shows of a file in conflict in three panes (#178): HEAD's version and the result beside each other, or
+/// right of them the incoming version alone. The left text of that one is the same result, which is not drawn twice.
+struct MergePart {
+    let text: ThreeWayText
+    /// The version this canvas shows.
+    let side: ConflictSide
+
+    /// The pane the result is in; the other one has the version.
+    var resultPane: Side { side == .ours ? .right : .left }
 }
 
 // MARK: - Layers
@@ -222,14 +236,15 @@ private final class Pane {
     init(side: Side) {
         self.side = side
         let band = self.band, text = self.text
-        lines = (0..<3).map { _ in RectGroup(host: band, z: 0) }
+        let looks = ThreeWayText.Look.allCases
+        lines = looks.map { _ in RectGroup(host: band, z: 0) }
         excluded = RectGroup(host: band, z: 0.5)
         foldBars = RectGroup(host: band, z: 0.25)
         hoveredFoldBar = RectGroup(host: band, z: 0.3)
         changeBars = (0..<3).map { _ in RectGroup(host: band, z: 0.25) }
-        marks = (0..<3).map { _ in RectGroup(host: band, z: 1) }
+        marks = looks.map { _ in RectGroup(host: band, z: 1) }
         bars = (0..<2).map { _ in RectGroup(host: band, z: 6) }
-        words = (0..<3).map { _ in RectGroup(host: text, z: 0) }
+        words = looks.map { _ in RectGroup(host: text, z: 0) }
         hits = RectGroup(host: text, z: 1)
         currentHit = RectGroup(host: text, z: 2)
         selection = RectGroup(host: text, z: 3)
@@ -312,13 +327,33 @@ final class CodeCanvasView: NSView {
 
     private(set) var document: DiffDocument?
     private var requestedMode: Mode = .sideBySide
-    weak var delegate: CodeCanvasDelegate?
+    weak var delegate: CodeCanvasDelegate? {
+        didSet { partner?.delegate = delegate }
+    }
     weak var container: CodeScrollContainer?
+    /// What this canvas shows of a file in three panes (#178); nil for anything else.
+    private(set) var merge: MergePart?
+    /// In three panes, the canvas with the incoming version, right of this one: it looks as this one does.
+    weak var partner: CodeCanvasView? {
+        didSet {
+            guard let partner else { return }
+            partner.container = container
+            partner.delegate = delegate
+            partner.codeFont = codeFont
+            partner.prominentScrollbar = prominentScrollbar
+            partner.isCovered = isCovered
+        }
+    }
+    /// In three panes, how wide HEAD's version is: the container shares the room out.
+    var mergePaneWidth: CGFloat = 0 {
+        didSet { if mergePaneWidth != oldValue { invalidate([.geometry, .scroll]) } }
+    }
     /// A popup (the Git Graph, a dialog, Settings…) lies over the canvas: the pointer is the popup's, not a text cursor
     /// (#36). AppKit keeps a view's cursor rectangles active under views drawn over it, so they go while it is covered.
     var isCovered = false {
         didSet {
             guard isCovered != oldValue else { return }
+            partner?.isCovered = isCovered
             container?.invalidateCanvasCursorRects()
             handleMouseMoved(nil)
         }
@@ -327,6 +362,7 @@ final class CodeCanvasView: NSView {
     var codeFont = CodeFont(size: 12) {
         didSet {
             guard codeFont != oldValue else { return }
+            partner?.codeFont = codeFont
             invalidateTextCaches()
             wrapStore.reset()
             wrapStale = true
@@ -337,10 +373,15 @@ final class CodeCanvasView: NSView {
 
     private(set) var theme: CanvasTheme = .placeholder
 
-    /// Long lines break into as many rows as they need to fit the pane, and nothing scrolls sideways.
-    var wrapsLines = false {
+    /// Long lines break into as many rows as they need to fit the pane, and nothing scrolls sideways. Not in three panes
+    /// (#178), which have no folds and no minimap either, whatever is set.
+    var wrapsLines: Bool {
+        get { wantsWrapping && merge == nil }
+        set { wantsWrapping = newValue }
+    }
+    private var wantsWrapping = false {
         didSet {
-            guard wrapsLines != oldValue else { return }
+            guard wantsWrapping != oldValue, merge == nil else { return }
             wrapStore.reset()
             wrapStale = true
             panes.forEach { $0.dropTiles() }
@@ -349,9 +390,13 @@ final class CodeCanvasView: NSView {
         }
     }
     /// The file in miniature beside the ruler (#126).
-    var showsMinimap = false {
+    var showsMinimap: Bool {
+        get { wantsMinimap && merge == nil }
+        set { wantsMinimap = newValue }
+    }
+    private var wantsMinimap = false {
         didSet {
-            guard showsMinimap != oldValue else { return }
+            guard wantsMinimap != oldValue, merge == nil else { return }
             wrapStale = true
             invalidate(.everything)
             container?.updateDocumentSize()
@@ -363,9 +408,13 @@ final class CodeCanvasView: NSView {
     private var wrapStale = true
 
     /// Unchanged code more than `foldContext` lines from a change is folded away behind a bar that unfolds it.
-    var foldsUnchanged = false {
+    var foldsUnchanged: Bool {
+        get { wantsFolds && merge == nil }
+        set { wantsFolds = newValue }
+    }
+    private var wantsFolds = false {
         didSet {
-            guard foldsUnchanged != oldValue else { return }
+            guard wantsFolds != oldValue, merge == nil else { return }
             foldExpansions = []
             foldsChanged()
         }
@@ -373,7 +422,11 @@ final class CodeCanvasView: NSView {
     /// The block on the ruler that shows what is in view, drawn over its whole width and over the change marks, strong
     /// enough to find at a glance, as VS Code draws its scroll bar (Settings → Scroll bars → Prominent).
     var prominentScrollbar = Settings.shared.prominentScrollbars {
-        didSet { if prominentScrollbar != oldValue { invalidate(.scroll) } }
+        didSet {
+            guard prominentScrollbar != oldValue else { return }
+            partner?.prominentScrollbar = prominentScrollbar
+            invalidate(.scroll)
+        }
     }
     /// How many unchanged lines stay in view on each side of a change when unchanged code is folded.
     var foldContext = 3 {
@@ -577,6 +630,20 @@ final class CodeCanvasView: NSView {
     }
     private var pressedConflict: (block: Int, choice: ConflictChoice)?
 
+    /// The buttons of three panes (#178): on a conflict's ribbon, one takes the side's lines and one leaves them out.
+    private struct MergeButton: Equatable {
+        var conflict: Int
+        var takes: Bool
+    }
+    private var mergeLayers: [StillLayer] = []
+    private var mergeHits: [(rect: CGRect, button: MergeButton)] = [] {
+        didSet { if mergeHits.count != oldValue.count || zip(mergeHits, oldValue).contains(where: { $0 != $1 }) { container?.buttonsMoved() } }
+    }
+    private var hoveredMerge: MergeButton? {
+        didSet { if hoveredMerge != oldValue { invalidate(.scroll) } }
+    }
+    private var pressedMerge: MergeButton?
+
     /// Who last changed each line of the right side, in a column before its line numbers (Annotate).
     var annotations: LineAnnotations? {
         didSet {
@@ -614,7 +681,9 @@ final class CodeCanvasView: NSView {
     let textInset: CGFloat = 10
     var bottomPadding: CGFloat { codeFont.lineHeight * 3 }
     /// What is kept at the right edge, beside the code: the ruler, and the minimap when it shows.
-    private var edgeWidth: CGFloat { rulerWidth + minimapWidth }
+    private var edgeWidth: CGFloat { hasRuler ? rulerWidth + minimapWidth : 0 }
+    /// In three panes the ruler is at the right of the last of them.
+    private var hasRuler: Bool { merge?.side != .ours }
     private var minimapWidth: CGFloat {
         guard showsMinimap, bounds.width >= Minimap.leastCanvas, let document, case .text = document.content else { return 0 }
         return Minimap.width
@@ -747,7 +816,7 @@ final class CodeCanvasView: NSView {
 
         connector.anchorPoint = .zero
         connector.masksToBounds = true
-        for _ in 0..<3 {
+        for _ in ThreeWayText.Look.allCases {
             let ribbon = StillShapeLayer()
             ribbon.strokeColor = nil
             connector.addSublayer(ribbon)
@@ -761,7 +830,7 @@ final class CodeCanvasView: NSView {
         ruler.anchorPoint = .zero
         rulerThumb.cornerRadius = 3
         ruler.addSublayer(rulerThumb)
-        for _ in 0..<3 {
+        for _ in ThreeWayText.Look.allCases {
             let mark = StillShapeLayer()
             mark.strokeColor = nil
             ruler.addSublayer(mark)
@@ -816,11 +885,14 @@ final class CodeCanvasView: NSView {
 
     var mode: Mode {
         guard let doc = document else { return .single }
+        if merge != nil { return .sideBySide }
         return doc.isPlainFile ? .single : requestedMode
     }
 
     /// - Parameter keepFolds: the same file again: what was unfolded by hand stays unfolded.
-    func setDocument(_ doc: DiffDocument?, mode: Mode, keepFolds: Bool = false) {
+    /// - Parameter threeWay: the file in three panes whose incoming version this canvas shows, `doc` being the two texts it
+    ///   shows of it.
+    func setDocument(_ doc: DiffDocument?, mode: Mode, keepFolds: Bool = false, incomingOf threeWay: ThreeWayText? = nil) {
         if !keepFolds {
             foldExpansions = []
             foldedBlocks = []
@@ -828,6 +900,8 @@ final class CodeCanvasView: NSView {
         blockCache = [nil, nil]
         hoveredArrow = nil
         document = doc
+        merge = threeWay.map { MergePart(text: $0, side: .theirs) } ?? doc?.threeWay.map { MergePart(text: $0, side: .ours) }
+        hoveredMerge = nil
         hoveredRun = false
         updateRunMark()
         editor = nil
@@ -903,6 +977,14 @@ final class CodeCanvasView: NSView {
         guard let doc = document else { hunkRows = []; return }
         switch mode {
         case .sideBySide:
+            if let merge {
+                // Changes of the two sides that share rows of the result scroll in one step, which is on no single change.
+                let pane = merge.resultPane
+                hunkRows = doc.hunks.map { hunk in
+                    Int(doc.virtualStart(ofRows: pane == .left ? hunk.leftStart..<hunk.leftEnd : hunk.rightStart..<hunk.rightEnd, side: pane))
+                }
+                return
+            }
             var rows = [Int](repeating: 0, count: doc.hunks.count)
             for s in doc.segments where s.hunk >= 0 { rows[s.hunk] = s.virtualStart }
             hunkRows = rows
@@ -1269,7 +1351,9 @@ final class CodeCanvasView: NSView {
     /// The part of a pane's gutter the line numbers take, with a margin on each side.
     private var numbersWidth: CGFloat {
         guard let doc = document else { return 40 }
-        return (CGFloat(digits(max(doc.left.lines.count, doc.right.lines.count))) * codeFont.charWidth).rounded(.up) + 20
+        // The result's numbers are in the canvas beside it.
+        let lines = merge?.side == .theirs ? doc.right.lines.count : max(doc.left.lines.count, doc.right.lines.count)
+        return (CGFloat(digits(lines)) * codeFont.charWidth).rounded(.up) + 20
     }
 
     /// How much wider the gutter is for the fold arrows, beside the margin the numbers have anyway.
@@ -1285,9 +1369,13 @@ final class CodeCanvasView: NSView {
         mode == .sideBySide && pane == .left ? textRect(.left).maxX + 8 : textRect(.right).minX - 7
     }
 
+    /// No pane gets narrower than its line numbers and a few characters.
+    var leastPaneWidth: CGFloat { gutterWidth + 80 }
+
     private var paneWidth: CGFloat {
+        if let merge { return merge.side == .ours ? mergePaneWidth : 0 }
         let room = max(0, bounds.width - edgeWidth - connectorWidth)
-        let least = min(floor(room / 2), gutterWidth + 80)
+        let least = min(floor(room / 2), leastPaneWidth)
         return floor(min(max(room * splitFraction, least), room - least))
     }
 
@@ -1360,8 +1448,9 @@ final class CodeCanvasView: NSView {
         let available: CGFloat
         switch mode {
         case .sideBySide:
-            columns = max(doc.left.maxColumns, doc.right.maxColumns)
-            available = min(textRect(.left).width, textRect(.right).width)
+            // Three panes scroll sideways together.
+            columns = max(doc.left.maxColumns, doc.right.maxColumns, partner?.document?.right.maxColumns ?? 0)
+            available = min(textRect(.left).width, textRect(.right).width, partner?.textRect(.right).width ?? .infinity)
         case .unified:
             columns = max(doc.left.maxColumns, doc.right.maxColumns)
             available = textRect(.right).width
@@ -1400,7 +1489,7 @@ final class CodeCanvasView: NSView {
         let maxScroll = max(0, CGFloat(scrollUnits) * lh + pad - h)
         let y = min(max(scrollOrigin.y, 0), maxScroll)
         let overscroll = pixelRound(scrollOrigin.y - y)
-        let maxX = max(0, (container?.documentWidth ?? bounds.width) - bounds.width)
+        let maxX = container?.sidewaysRoom ?? 0
         let x = pixelRound(min(max(scrollOrigin.x, 0), maxX))
 
         guard mode == .sideBySide, let doc = document else {
@@ -1460,6 +1549,12 @@ final class CodeCanvasView: NSView {
             if end < line { lo = mid + 1 } else { hi = mid }
         }
         return lo
+    }
+
+    /// Which of the colours of changes a change has: by its kind, or in three panes by what became of it.
+    private func lookIndex(_ index: Int, _ hunk: Hunk) -> Int {
+        guard let merge else { return kindIndex(hunk.kind) }
+        return merge.text.look(ofChange: index, on: merge.side, hunk).rawValue
     }
 
     private func kindIndex(_ kind: Hunk.Kind) -> Int {
@@ -1964,6 +2059,8 @@ final class CodeCanvasView: NSView {
             tickLayers.forEach { $0.isHidden = true }
             conflictHits.removeAll()
             conflictLayers.forEach { $0.isHidden = true }
+            mergeHits.removeAll()
+            mergeLayers.forEach { $0.isHidden = true }
             updateCaret()
             return
         }
@@ -1978,7 +2075,7 @@ final class CodeCanvasView: NSView {
         }
         connector.isHidden = currentMode != .sideBySide
         place(connector, CGRect(x: paneWidth, y: 0, width: connectorWidth, height: bounds.height))
-        ruler.isHidden = false
+        ruler.isHidden = !hasRuler
         place(ruler, CGRect(x: bounds.width - rulerWidth, y: 0, width: rulerWidth, height: bounds.height))
         let widest = currentMode == .sideBySide ? max(textRect(.left).width, textRect(.right).width) : textRect(.right).width
         let quantised = max(256, (widest / 64).rounded(.up) * 64)
@@ -1992,7 +2089,7 @@ final class CodeCanvasView: NSView {
         let reselect = redecorate || pending.contains(.selection)
 
         for pane in panes {
-            let active = currentMode == .sideBySide || pane.side == .right
+            let active = pane.side == .right || (currentMode == .sideBySide && merge?.side != .theirs)
             pane.band.isHidden = !active
             pane.text.isHidden = !active
             guard active else {
@@ -2026,6 +2123,7 @@ final class CodeCanvasView: NSView {
         updateSidewaysThumb(scroll)
         updateRevertButtons(doc, scroll)
         updateConflictButtons(doc, scroll)
+        updateMergeButtons(doc, scroll)
         updatePlaceholders(doc)
         updateCaret()
     }
@@ -2420,7 +2518,16 @@ final class CodeCanvasView: NSView {
         editCount += 1
         rebuildHunkRows()
         invalidate([.decor, .selection, .scroll])
+        partner?.mergeChanged()
         container?.updateDocumentSize()
+    }
+
+    /// The changes of a file in three panes, or what was decided about its conflicts, are others than before: the bands,
+    /// the ribbons and the buttons follow.
+    func mergeChanged() {
+        rebuildHunkRows()
+        invalidate([.decor, .selection, .scroll])
+        partner?.mergeChanged()
     }
 
     /// A range of lines of a side, after an edit of them.
@@ -2507,6 +2614,7 @@ final class CodeCanvasView: NSView {
         }
         if let caret { selection = TextSelection(pane: editSide, anchor: rowPosition(caret.anchor), head: rowPosition(caret.head)) }
         invalidate([.decor, .selection, .scroll])
+        partner?.mergeChanged()
         container?.updateDocumentSize()
         for _ in 0..<4 {
             let after = editLineY(anchorLine)
@@ -2580,14 +2688,16 @@ final class CodeCanvasView: NSView {
     private func rebuildDecor(_ pane: Pane, _ doc: DiffDocument, rows: Range<Int>) {
         let lh = codeFont.lineHeight
         let bandWidth = pane.band.bounds.width
-        var lines = [[CGRect]](repeating: [], count: 3)
+        // By `ThreeWayText.Look`, whose first three are the kinds of change any comparison has.
+        let looks = ThreeWayText.Look.allCases
+        var lines = [[CGRect]](repeating: [], count: looks.count)
         var marks = lines, words = lines
         var bars: [[CGRect]] = [[], []]
         var excluded: [CGRect] = []
         let ticks = commitTicks
-        var lineColors = Self.kinds.map { theme.line($0) }
-        let markColors = Self.kinds.map { theme.mark($0) }
-        var wordColors = Self.kinds.map { theme.word($0) }
+        var lineColors = merge == nil ? Self.kinds.map { theme.line($0) } : looks.map { theme.line($0) }
+        let markColors = merge == nil ? Self.kinds.map { theme.mark($0) } : looks.map { theme.mark($0) }
+        var wordColors = merge == nil ? Self.kinds.map { theme.word($0) } : looks.map { theme.word($0) }
         var barColors = [theme.accent, theme.removedMark]
 
         // Folded rows show nothing of their own: a fold's bar stands in for them, in the colour of a change it hides.
@@ -2595,13 +2705,28 @@ final class CodeCanvasView: NSView {
         switch mode {
         case .sideBySide:
             let side = pane.side
+            if let merge, side == merge.resultPane {
+                // The result shows the changes of both sides; which words changed, the sides' own texts do.
+                for band in merge.text.bands where band.rows.upperBound >= rows.lowerBound && band.rows.lowerBound <= rows.upperBound {
+                    let k = band.look.rawValue
+                    if band.rows.isEmpty {
+                        marks[k].append(CGRect(x: 0, y: rowY(side, band.rows.lowerBound) - 1, width: bandWidth, height: 2))
+                        continue
+                    }
+                    let shown = band.rows.clamped(to: rows)
+                    guard !shown.isEmpty else { continue }
+                    let top = rowY(side, shown.lowerBound)
+                    lines[k].append(CGRect(x: 0, y: top, width: bandWidth, height: rowY(side, shown.upperBound) - top))
+                }
+                break
+            }
             var index = firstHunk(doc, side: side, endingAtOrAfter: rows.lowerBound)
             while index < doc.hunks.count {
                 let hunk = doc.hunks[index]
                 let start = side == .left ? hunk.leftStart : hunk.rightStart
                 let n = side == .left ? hunk.leftCount : hunk.rightCount
                 if start > rows.upperBound { break }
-                let k = kindIndex(hunk.kind)
+                let k = lookIndex(index, hunk)
                 if n == 0 {
                     if !hidesBoundary(layout, side, start) {
                         marks[k].append(CGRect(x: 0, y: rowY(side, start) - 1, width: bandWidth, height: 2))
@@ -2734,7 +2859,11 @@ final class CodeCanvasView: NSView {
             pane.focus.isHidden = true
         }
 
-        for k in 0..<3 {
+        for k in looks.indices {
+            guard k < lineColors.count else {
+                [pane.lines[k], pane.marks[k], pane.words[k]].forEach { $0.clear() }
+                continue
+            }
             pane.lines[k].set(lines[k], color: lineColors[k])
             pane.marks[k].set(marks[k], color: markColors[k])
             pane.words[k].set(words[k], color: wordColors[k], radius: 2.5)
@@ -2795,7 +2924,7 @@ final class CodeCanvasView: NSView {
     /// A side's blocks of code, found once for its text as it is.
     private func codeBlocks(_ side: Side) -> [CodeBlock] {
         if let cached = blockCache[side.rawValue] { return cached }
-        guard let doc = document, case .text = doc.content else { return [] }
+        guard let doc = document, case .text = doc.content, merge == nil else { return [] }
         let blocks = CodeBlock.find(doc.buffer(side).lines)
         blockCache[side.rawValue] = blocks
         return blocks
@@ -3139,7 +3268,8 @@ final class CodeCanvasView: NSView {
         let firstLeft = max(0, rowAt(.left, y: scroll.left)), firstRight = max(0, rowAt(.right, y: scroll.right))
         var index = min(firstHunk(doc, side: .left, endingAtOrAfter: firstLeft),
                         firstHunk(doc, side: .right, endingAtOrAfter: firstRight))
-        let fills = [CGMutablePath(), CGMutablePath(), CGMutablePath()]
+        let looks = ThreeWayText.Look.allCases
+        let fills = looks.map { _ in CGMutablePath() }
         var outline: CGPath?
         var outlineColor: CGColor?
         let layout = wrap
@@ -3166,7 +3296,7 @@ final class CodeCanvasView: NSView {
                 path.addLine(to: CGPoint(x: x1, y: r1))
                 path.addCurve(to: CGPoint(x: 0, y: l1), control1: CGPoint(x: x1 - bend, y: r1), control2: CGPoint(x: bend, y: l1))
                 path.closeSubpath()
-                fills[kindIndex(hunk.kind)].addPath(path)
+                fills[lookIndex(index, hunk)].addPath(path)
                 if focusedHunk == index {
                     // Only the two curved edges: a closed outline reads as a box on one-line changes.
                     let edges = CGMutablePath()
@@ -3181,9 +3311,9 @@ final class CodeCanvasView: NSView {
             index += 1
         }
         let scale = backingScale
-        for k in 0..<3 {
+        for k in looks.indices {
             ribbons[k].contentsScale = scale
-            ribbons[k].fillColor = theme.line(Self.kinds[k])
+            ribbons[k].fillColor = merge == nil && k < Self.kinds.count ? theme.line(Self.kinds[k]) : theme.line(looks[k])
             ribbons[k].path = fills[k].isEmpty ? nil : fills[k]
         }
         ribbonOutline.contentsScale = scale
@@ -3456,12 +3586,101 @@ final class CodeCanvasView: NSView {
         conflictHits.first { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }.map { ($0.block, $0.choice) }
     }
 
+    // MARK: Buttons of three panes (#178)
+
+    /// On the ribbon of every conflict a side has yet to be decided about: one button takes its lines into the result, beside
+    /// the result, and one leaves them out, beside the side's own text.
+    private func updateMergeButtons(_ doc: DiffDocument, _ scroll: Scroll) {
+        guard let merge, editsMerge else {
+            if !mergeHits.isEmpty { mergeHits = [] }
+            mergeLayers.forEach { $0.isHidden = true }
+            hoveredMerge = nil
+            return
+        }
+        var hits: [(rect: CGRect, button: MergeButton)] = []
+        let ours = merge.side == .ours
+        let conflicts = merge.text.merge.conflicts
+        let lh = codeFont.lineHeight, h = bounds.height, size = revertSize, scale = backingScale
+        // From the side's text to the result: × and » left of it, « and × right of it.
+        let near = pixelRound(paneWidth + 4), far = pixelRound(paneWidth + connectorWidth - size - 4)
+        var used = 0
+        for (index, conflict) in merge.text.conflicts(ofChangesOn: merge.side).sorted(by: { $0.key < $1.key }) {
+            guard doc.hunks.indices.contains(index), conflicts.indices.contains(conflict), conflicts[conflict].answer(merge.side) == .open
+            else { continue }
+            let hunk = doc.hunks[index]
+            let l0 = rowY(.left, hunk.leftStart) - scroll.left, r0 = rowY(.right, hunk.rightStart) - scroll.right
+            let l1 = rowY(.left, hunk.leftEnd) - scroll.left, r1 = rowY(.right, hunk.rightEnd) - scroll.right
+            guard min(l0, r0) <= h, max(l1, r1) >= 0 else { continue }
+            let isOpen = conflicts[conflict].isOpen, below = conflicts[conflict].addsBelow(merge.side)
+            for takes in [true, false] {
+                let button = MergeButton(conflict: conflict, takes: takes)
+                // In the first line of its end of the ribbon, and in sight for as long as any of that end is. How far down
+                // or up the ribbon is there: its curve is an eighth of the way under the first of the two buttons.
+                let way: CGFloat = takes == ours ? 0.87 : 0.13
+                func along(_ left: CGFloat, _ right: CGFloat) -> CGFloat { left + (right - left) * way }
+                let line = along(hunk.leftCount > 0 ? lh / 2 : 0, hunk.rightCount > 0 ? lh / 2 : 0)
+                let y = pixelRound(max(along(l0, r0) + line - size / 2, min(3, along(l1, r1) - size - 3)))
+                let rect = CGRect(x: takes == ours ? far : near, y: y, width: size, height: size)
+                if used == mergeLayers.count {
+                    let layer = StillLayer()
+                    layer.anchorPoint = .zero
+                    layer.cornerRadius = 4
+                    layer.contentsGravity = .center
+                    root.addSublayer(layer)
+                    mergeLayers.append(layer)
+                }
+                let layer = mergeLayers[used]
+                used += 1
+                let hot = hoveredMerge == button
+                let symbol = !takes ? "xmark" : below ? (ours ? "arrow.turn.right.down" : "arrow.turn.left.down")
+                                                      : (ours ? "chevron.right.2" : "chevron.left.2")
+                place(layer, rect)
+                layer.contentsScale = scale
+                layer.contents = buttonGlyph(symbol, ink: hot ? theme.onAccent : takes && isOpen ? theme.accent : theme.gutterTextStrong)
+                layer.backgroundColor = hot ? theme.accent : nil
+                layer.isHidden = false
+                hits.append((rect, button))
+            }
+        }
+        mergeHits = hits
+        for layer in mergeLayers[used...] { layer.isHidden = true }
+        if let hovered = hoveredMerge, !mergeHits.contains(where: { $0.button == hovered }) { hoveredMerge = nil }
+    }
+
+    /// The result can be typed in: the canvas that has it has the session.
+    private var editsMerge: Bool { (merge?.side == .theirs ? container?.canvas.editor : editor) != nil }
+
+    private func mergeHit(at point: CGPoint) -> MergeButton? {
+        mergeHits.first { $0.rect.insetBy(dx: -3, dy: -3).contains(point) }?.button
+    }
+
+    /// The buttons in view, in the canvas's coordinates.
+    var mergeButtonRects: [CGRect] { mergeHits.map(\.rect) }
+
+    /// What the button under a point does; nil where there is none.
+    func mergeHint(at point: CGPoint) -> String? {
+        guard let merge, let button = mergeHit(at: point), merge.text.merge.conflicts.indices.contains(button.conflict) else { return nil }
+        if !button.takes { return L("Leave these lines out", "不要这一侧的内容") }
+        return merge.text.merge.conflicts[button.conflict].addsBelow(merge.side)
+            ? L("Add these lines below the other side’s", "加到另一侧内容的下面") : L("Take these lines", "采用这一侧的内容")
+    }
+
+    /// Where the button that takes a side's lines, or leaves them out, is in view, in the canvas's coordinates.
+    func mergeButtonRect(_ conflict: Int, takes: Bool) -> CGRect? {
+        mergeHits.first { $0.button == MergeButton(conflict: conflict, takes: takes) }?.rect
+    }
+
     private func revertGlyph(hot: Bool) -> CGImage? {
+        buttonGlyph("arrow.uturn.backward", ink: hot ? theme.onAccent : theme.gutterTextStrong)
+    }
+
+    /// A symbol for a button between the sides.
+    private func buttonGlyph(_ name: String, ink: CGColor) -> CGImage? {
         let scale = backingScale, size = revertSize
-        let key = "\(hot)|\(theme.isDark)|\(scale)|\(size)"
+        let key = "\(name)|\(ink.components ?? [])|\(scale)|\(size)"
         if let cached = revertGlyphs[key] { return cached }
         let configuration = NSImage.SymbolConfiguration(pointSize: size * 0.62, weight: .bold)
-        guard let symbol = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)?
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration) else { return nil }
         let rect = CGRect(origin: .zero, size: symbol.size)
         guard let context = CGContext(data: nil, width: Int(ceil(rect.width * scale)), height: Int(ceil(rect.height * scale)),
@@ -3474,7 +3693,7 @@ final class CodeCanvasView: NSView {
         NSGraphicsContext.restoreGraphicsState()
         // Keep the symbol's shape, replace its colour.
         context.setBlendMode(.sourceIn)
-        context.setFillColor(hot ? theme.onAccent : theme.gutterTextStrong)
+        context.setFillColor(ink)
         context.fill(rect)
         let image = context.makeImage()
         revertGlyphs[key] = image
@@ -3557,8 +3776,20 @@ final class CodeCanvasView: NSView {
         guard let doc = document, case .text = doc.content, point.x < bounds.width - edgeWidth else { return nil }
         let side = pane(at: point)
         guard let position = position(at: point, pane: side), let src = source(pane: side, row: position.row) else { return nil }
-        if src.side == .right { return (src.line + 1, position.column + 1) }
-        return (doc.rightLine(forLine: src.line, side: .left) + 1, 1)
+        return fileLocation(src, column: position.column, doc)
+    }
+
+    /// Where a line of either side is in the file, 1-based: one of the left side stands for its place on the right.
+    private func fileLocation(_ src: (side: Side, line: Int), column: Int, _ doc: DiffDocument) -> (line: Int, column: Int) {
+        guard let merge else {
+            if src.side == .right { return (src.line + 1, column + 1) }
+            return (doc.rightLine(forLine: src.line, side: .left) + 1, 1)
+        }
+        // In three panes (#178) the file has git's markers where the result still has a conflict.
+        let isResult = src.side == merge.resultPane
+        let row = isResult ? src.line : merge.side == .ours ? doc.rightLine(forLine: src.line, side: .left) : doc.leftLine(forLine: src.line)
+        let isAsTyped = isResult && !merge.text.merge.conflicts.contains { $0.isOpen && $0.rows.contains(row) }
+        return (merge.text.merge.fileLine(ofRow: row) + 1, isAsTyped ? column + 1 : 1)
     }
 
     /// What each visible commit tick shows, top to bottom, for the debug hooks: "0:on 1:mixed".
@@ -3578,6 +3809,8 @@ final class CodeCanvasView: NSView {
         if tick != hoveredTick { hoveredTick = tick }
         let conflict = point.flatMap(conflictHit(at:))
         if conflict?.block != hoveredConflict?.block || conflict?.choice != hoveredConflict?.choice { hoveredConflict = conflict }
+        let answer = point.flatMap(mergeHit(at:))
+        if answer != hoveredMerge { hoveredMerge = answer }
         let gutter = point.flatMap(gutterPane(at:))
         if gutter != gutterHover { gutterHover = gutter }
         let arrow = hit == nil && tick == nil && conflict == nil ? point.flatMap(arrowHit(at:)) : nil
@@ -3597,7 +3830,7 @@ final class CodeCanvasView: NSView {
             if NSCursor.current === NSCursor.iBeam || NSCursor.current === NSCursor.pointingHand { NSCursor.arrow.set() }
             return
         }
-        if hit != nil || tick != nil || conflict != nil || inSidewaysBar(point) || overMinimap {
+        if hit != nil || tick != nil || conflict != nil || answer != nil || inSidewaysBar(point) || overMinimap {
             NSCursor.arrow.set()
         } else if fold != nil || arrow != nil || run {
             NSCursor.pointingHand.set()
@@ -3635,6 +3868,8 @@ final class CodeCanvasView: NSView {
 
     /// The thumb and the track along the bottom it moves in, nil when nothing runs past the side.
     private func sidewaysThumbRect() -> (thumb: CGRect, track: CGRect)? {
+        // Three panes have one bar, under the first two.
+        guard merge?.side != .theirs else { return nil }
         let range = sidewaysRange
         guard range.max > 0.5 else { return nil }
         let h = Self.sidewaysBarHeight
@@ -3678,8 +3913,8 @@ final class CodeCanvasView: NSView {
 
     /// Overview of every change in the file, plus the viewport position.
     private func updateRuler(_ doc: DiffDocument, _ scroll: Scroll, marks: Bool) {
-        ruler.isHidden = rowCount == 0
-        guard rowCount > 0 else { return }
+        ruler.isHidden = rowCount == 0 || !hasRuler
+        guard rowCount > 0, hasRuler else { return }
         let total = scrollUnits
         let lh = codeFont.lineHeight
         let h = bounds.height
@@ -3697,18 +3932,25 @@ final class CodeCanvasView: NSView {
                                       height: max(strong ? 20 : 12, h / lh * scale))
         }
         guard marks else { return }
-        let paths = [CGMutablePath(), CGMutablePath(), CGMutablePath()]
+        let looks = ThreeWayText.Look.allCases
+        let paths = looks.map { _ in CGMutablePath() }
         let wrap = self.wrap
-        for (index, hunk) in doc.hunks.enumerated() where index < hunkRows.count {
+        for band in merge?.text.bands ?? [] {
+            let start = doc.virtualStart(ofRows: band.rows, side: .left)
+            let end = band.rows.isEmpty ? start : doc.virtualPosition(of: band.rows.upperBound, side: .left)
+            paths[band.look.rawValue].addRect(CGRect(x: 3, y: CGFloat(start) * scale, width: rulerWidth - 6,
+                                                     height: max(2, CGFloat(end - start) * scale)))
+        }
+        for (index, hunk) in doc.hunks.enumerated() where merge == nil && index < hunkRows.count {
             var start = hunkRows[index]
             var span = mode == .unified ? hunk.leftCount + hunk.rightCount : max(hunk.leftCount, hunk.rightCount)
             if let wrap { (start, span) = wrap.hunkUnits(index, row: start, doc) }
             paths[kindIndex(hunk.kind)].addRect(CGRect(x: 3, y: CGFloat(start) * scale,
                                                        width: rulerWidth - 6, height: max(2, CGFloat(span) * scale)))
         }
-        for k in 0..<3 {
+        for k in looks.indices {
             rulerMarks[k].contentsScale = backingScale
-            rulerMarks[k].fillColor = theme.mark(Self.kinds[k])
+            rulerMarks[k].fillColor = merge == nil && k < Self.kinds.count ? theme.mark(Self.kinds[k]) : theme.mark(looks[k])
             rulerMarks[k].path = paths[k].isEmpty ? nil : paths[k]
         }
     }
@@ -3868,7 +4110,7 @@ final class CodeCanvasView: NSView {
     }
 
     private func pane(at point: CGPoint) -> Side {
-        guard mode == .sideBySide else { return .right }
+        guard mode == .sideBySide, merge?.side != .theirs else { return .right }
         return point.x < paneWidth + connectorWidth / 2 ? .left : .right
     }
 
@@ -3933,7 +4175,11 @@ final class CodeCanvasView: NSView {
             dragSideways(to: point.x, grab: grab)
             return
         }
-        if point.x >= bounds.width - rulerWidth {
+        // One pane at a time has something selected: another of the three gives it up. The caret stays in the result.
+        if let first = container?.canvas, let partner = first.partner {
+            if first !== self { if first.selection?.pane == .left { first.selection = nil } } else { partner.selection = nil }
+        }
+        if hasRuler, point.x >= bounds.width - rulerWidth {
             draggingRuler = true
             scrollRuler(to: point)
             return
@@ -3954,10 +4200,16 @@ final class CodeCanvasView: NSView {
             pressedConflict = hit
             return
         }
+        if let button = mergeHit(at: point) {
+            pressedMerge = button
+            return
+        }
         if let divider = dividerRect, divider.contains(point) {
             // The strip between the sides moves the line between them; a double click puts it back in the middle.
-            if !editsBothSides { selection = nil }
-            if event.clickCount == 2 {
+            if !editsBothSides, merge == nil { selection = nil }
+            if merge != nil, event.clickCount == 2 {
+                container?.evenPanes()
+            } else if event.clickCount == 2 {
                 splitFraction = 0.5
                 delegate?.canvas(self, didMoveDividerTo: nil)
             } else {
@@ -4025,11 +4277,16 @@ final class CodeCanvasView: NSView {
             return
         }
         if let grab = draggingDivider {
-            splitFraction = splitFraction(endingLeftAt: point.x - grab)
+            if merge != nil {
+                container?.moveBorder(of: self, to: point.x - grab)
+            } else {
+                splitFraction = splitFraction(endingLeftAt: point.x - grab)
+            }
             ResizeAxis.columns.cursor.set()
             return
         }
-        guard pressedRevert == nil, pressedTick == nil, pressedConflict == nil, !pressedRun, dragSelecting, let current = selection else { return }
+        guard pressedRevert == nil, pressedTick == nil, pressedConflict == nil, pressedMerge == nil, !pressedRun, dragSelecting,
+              let current = selection else { return }
         if point.y < 0 {
             container?.scrollBy(dx: 0, dy: max(-60, point.y))
         } else if point.y > bounds.height {
@@ -4055,7 +4312,8 @@ final class CodeCanvasView: NSView {
         dragSelecting = false
         if draggingDivider != nil {
             draggingDivider = nil
-            delegate?.canvas(self, didMoveDividerTo: splitFraction)
+            // How three panes share the room is kept only as long as the window.
+            if merge == nil { delegate?.canvas(self, didMoveDividerTo: splitFraction) }
             return
         }
         if let pressed = pressedTick {
@@ -4082,6 +4340,13 @@ final class CodeCanvasView: NSView {
             pressedConflict = nil
             if let hit = conflictHit(at: convert(event.locationInWindow, from: nil)), hit.block == pressed.block, hit.choice == pressed.choice {
                 delegate?.canvas(self, resolveConflict: pressed.block, choice: pressed.choice)
+            }
+            return
+        }
+        if let pressed = pressedMerge {
+            pressedMerge = nil
+            if mergeHit(at: convert(event.locationInWindow, from: nil)) == pressed, let merge {
+                delegate?.canvas(self, answerConflict: pressed.conflict, side: merge.side, take: pressed.takes)
             }
             return
         }
@@ -4142,17 +4407,23 @@ final class CodeCanvasView: NSView {
         return 1
     }
 
+    /// The same, as the file itself counts its lines: in three panes (#178) it has git's markers where the result still has
+    /// a conflict.
+    func currentFileLine() -> Int {
+        merge == nil ? currentLineNumber() : editorLocation().line
+    }
+
     /// Where F4 opens the file, 1-based: the caret's line and column on the right side; a line of the left side
     /// stands for its place on the right. Without a caret, the line in view, as for Copy Path with Line Number.
     func editorLocation() -> (line: Int, column: Int) {
         guard let doc = document, case .text = doc.content else { return (1, 1) }
         if let sel = selection, let src = source(pane: sel.pane, row: sel.head.row) {
-            if src.side == .right { return (src.line + 1, sel.head.column + 1) }
-            return (doc.rightLine(forLine: src.line, side: .left) + 1, 1)
+            return fileLocation(src, column: sel.head.column, doc)
         }
         let scroll = resolveScroll()
         let row = max(0, rowAt(.right, y: scroll.right + bounds.height * 0.3))
         guard let src = source(pane: .right, row: min(row, max(0, paneRowCount(.right) - 1))) else { return (1, 1) }
+        if merge != nil { return fileLocation(src, column: 0, doc) }
         return (doc.rightLine(forLine: src.line, side: src.side) + 1, 1)
     }
 
@@ -4203,8 +4474,10 @@ final class CodeCanvasView: NSView {
         var first: Int?, last: Int?
         for row in sel.lower.row...sel.upper.row {
             guard let src = source(pane: sel.pane, row: row) else { continue }
-            if first == nil { first = src.line + 1 }
-            last = src.line + 1
+            // The result's lines as the file has them, with git's markers for a conflict still open (#178).
+            let line = merge.map { src.side == $0.resultPane ? $0.text.merge.fileLine(ofRow: src.line) : src.line } ?? src.line
+            if first == nil { first = line + 1 }
+            last = line + 1
         }
         guard let first, let last else { return nil }
         return first...last
@@ -4303,16 +4576,25 @@ final class CodeCanvasView: NSView {
 // MARK: - Scroll container
 
 /// The transparent scroll view's document. It has no content of its own; it only gives the
-/// scroll view something to scroll and forwards mouse input to the canvas underneath.
+/// scroll view something to scroll and forwards mouse input to the canvas underneath: one of two, with three panes (#178).
 private final class ForwardingDocumentView: NSView {
-    weak var canvas: CodeCanvasView?
+    weak var container: CodeScrollContainer?
+    /// The canvas the button went down on: the drag and the release are its, too, wherever the pointer goes.
+    private weak var pressed: CodeCanvasView?
+    /// The canvas the pointer was last over.
+    private weak var hovered: CodeCanvasView?
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { canvas?.handleMouseDown(event) }
-    override func mouseDragged(with event: NSEvent) { canvas?.handleMouseDragged(event) }
-    override func mouseUp(with event: NSEvent) { canvas?.handleMouseUp(event) }
+    override func mouseDown(with event: NSEvent) {
+        pressed = container?.canvas(at: event.locationInWindow)
+        pressed?.handleMouseDown(event)
+    }
+    override func mouseDragged(with event: NSEvent) { (pressed ?? container?.canvas)?.handleMouseDragged(event) }
+    override func mouseUp(with event: NSEvent) { (pressed ?? container?.canvas)?.handleMouseUp(event) }
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let canvas else { return nil }
+        guard let container else { return nil }
+        let canvas = container.canvas(at: event.locationInWindow)
+        container.menuCanvas = canvas
         canvas.noteContextMenu(event)
         return canvas.delegate?.canvasContextMenu(canvas)
     }
@@ -4324,39 +4606,53 @@ private final class ForwardingDocumentView: NSView {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
-    override func mouseMoved(with event: NSEvent) { canvas?.handleMouseMoved(event) }
+    override func mouseMoved(with event: NSEvent) {
+        let canvas = container?.canvas(at: event.locationInWindow)
+        if canvas !== hovered { hovered?.handleMouseMoved(nil) }
+        hovered = canvas
+        canvas?.handleMouseMoved(event)
+    }
     override func mouseExited(with event: NSEvent) {
         // AppKit reports leaving by where the real pointer is, which a test run's queued moves never take there.
         if CodeCanvasView.keepsHoverOnExit { return }
-        canvas?.handleMouseMoved(nil)
+        (hovered ?? container?.canvas)?.handleMouseMoved(nil)
+        hovered = nil
     }
     override func magnify(with event: NSEvent) {
-        guard let canvas else { return }
+        guard let canvas = container?.canvas else { return }
         canvas.delegate?.canvasDidMagnify(canvas, by: event.magnification)
     }
     override func resetCursorRects() {
-        if canvas?.isCovered == true { return }
+        guard let container, !container.canvas.isCovered else { return }
         // Stops short of the edges: the dividers around the viewer reach a few points over it,
         // and there the resize pointer has to win over the I-beam.
         let text = visibleRect.insetBy(dx: DividerGrip.grabWidth / 2 + 1, dy: DividerGrip.grabWidth / 2 + 1)
         // Out of sight (the viewer hidden, #43) or too small, nothing of it can be pointed at.
         guard !text.isNull, !text.isEmpty else { return }
-        guard let strip = canvas?.dividerRect?.offsetBy(dx: visibleRect.minX, dy: visibleRect.minY) else {
-            addCursorRect(text, cursor: .iBeam)
-            return
+        // Side by side, a strip between the sides drags the line between them.
+        var rest = text
+        for strip in container.strips {
+            let (left, after) = rest.divided(atDistance: max(0, visibleRect.minX + strip.minX - rest.minX), from: .minXEdge)
+            let (middle, right) = after.divided(atDistance: strip.width, from: .minXEdge)
+            addCursorRect(left, cursor: .iBeam)
+            addCursorRect(middle, cursor: ResizeAxis.columns.cursor)
+            rest = right
         }
-        // Side by side, the strip between the sides drags the line between them.
-        let (left, rest) = text.divided(atDistance: max(0, strip.minX - text.minX), from: .minXEdge)
-        let (middle, right) = rest.divided(atDistance: strip.width, from: .minXEdge)
-        addCursorRect(left, cursor: .iBeam)
-        addCursorRect(middle, cursor: ResizeAxis.columns.cursor)
-        addCursorRect(right, cursor: .iBeam)
+        addCursorRect(rest, cursor: .iBeam)
     }
 }
 
 /// Hosts the canvas and supplies native scrolling (momentum, rubber-banding, scrollers).
 final class CodeScrollContainer: NSView {
     let canvas = CodeCanvasView()
+    /// The third pane of a file in conflict (#178), the incoming version: a canvas right of `canvas`, under the same scroll
+    /// view. Nil for anything else.
+    private(set) var incoming: CodeCanvasView?
+    /// How much of the room HEAD's version and the incoming one take in three panes; the result has the rest.
+    private var paneShares = CodeScrollContainer.evenShares
+    private static let evenShares: (ours: CGFloat, theirs: CGFloat) = (1 / 3, 1 / 3)
+    /// The canvas a context menu was last asked for on.
+    fileprivate(set) weak var menuCanvas: CodeCanvasView?
     let scrollView = OverscrollScrollView()
     private let spacer = ForwardingDocumentView()
     private let overscrollBar = OverscrollBar()
@@ -4372,6 +4668,8 @@ final class CodeScrollContainer: NSView {
     var onScrolled: (() -> Void)?
     /// Where the left side now ends (nil unless side by side), for the titles above the sides to follow.
     var onDividerPlaced: ((CGFloat?) -> Void)?
+    /// Where the result now ends in three panes (nil otherwise), for the titles too.
+    var onIncomingPlaced: ((CGFloat?) -> Void)?
     /// The path of the file Next (1) or Previous (-1) File would show; nil at that end of the list.
     var neighbourFile: ((Int) -> String?)?
     /// Held past an end long enough: moves to the file beyond it (1 next, -1 previous).
@@ -4397,7 +4695,7 @@ final class CodeScrollContainer: NSView {
         scrollView.verticalScrollElasticity = .allowed
         scrollView.horizontalScrollElasticity = .none
         scrollView.usesPredominantAxisScrolling = true
-        spacer.canvas = canvas
+        spacer.container = self
         scrollView.documentView = spacer
         scrollView.wheelHandler = { [weak self] event, forward in
             guard let self else { return forward() }
@@ -4417,6 +4715,31 @@ final class CodeScrollContainer: NSView {
 
     deinit { NotificationCenter.default.removeObserver(self) }
 
+    /// What each button of three panes (#178) does, as its tooltip: put where the buttons are once they have stood still.
+    private var hintTimer: Timer?
+
+    fileprivate func buttonsMoved() {
+        hintTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.placeHints() } }
+        RunLoop.main.add(timer, forMode: .common)
+        hintTimer = timer
+    }
+
+    func placeHints() {
+        spacer.removeAllToolTips()
+        let origin = scrollView.contentView.bounds.origin
+        for canvas in [canvas, incoming].compactMap({ $0 }) {
+            for rect in canvas.mergeButtonRects {
+                spacer.addToolTip(rect.offsetBy(dx: canvas.frame.minX + origin.x, dy: origin.y), owner: self, userData: nil)
+            }
+        }
+    }
+
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        let place = view.convert(point, to: nil), canvas = canvas(at: place)
+        return canvas.mergeHint(at: canvas.convert(place, from: nil)) ?? ""
+    }
+
     private var laidOutActions: [() -> Void] = []
 
     /// Runs `action` once the view has a real size (immediately if it already does).
@@ -4427,7 +4750,7 @@ final class CodeScrollContainer: NSView {
 
     override func layout() {
         super.layout()
-        canvas.frame = bounds
+        placeCanvases()
         scrollView.frame = bounds
         updateDocumentSize()
         placeOverscrollBar()
@@ -4438,20 +4761,117 @@ final class CodeScrollContainer: NSView {
         }
     }
 
-    var documentWidth: CGFloat { spacer.frame.width }
+    /// How far the text can scroll sideways.
+    var sidewaysRoom: CGFloat { max(0, spacer.frame.width - bounds.width) }
 
     /// The line between the sides moved, or there is a document or mode with or without one: the pointer over it changes.
     func dividerMoved() {
         window?.invalidateCursorRects(for: spacer)
         onDividerPlaced?(canvas.dividerRect?.minX)
+        onIncomingPlaced?(incoming?.frame.minX)
     }
+
+    // MARK: Three panes (#178)
+
+    /// The canvas under a point of the window.
+    func canvas(at locationInWindow: CGPoint) -> CodeCanvasView {
+        guard let incoming, convert(locationInWindow, from: nil).x >= incoming.frame.minX else { return canvas }
+        return incoming
+    }
+
+    /// The canvas with the keyboard, else the first one.
+    var activeCanvas: CodeCanvasView {
+        if let incoming, window?.firstResponder === incoming { return incoming }
+        return canvas
+    }
+
+    /// The strips between the panes, which drag the lines between them.
+    var strips: [CGRect] {
+        [canvas, incoming].compactMap { canvas in canvas?.dividerRect.map { $0.offsetBy(dx: canvas!.frame.minX, dy: 0) } }
+    }
+
+    /// Whether three panes have room for some code each. Not known before the view has a size: then they have.
+    var fitsThreePanes: Bool {
+        guard bounds.width > 1 else { return true }
+        let width = canvas.codeFont.charWidth
+        return bounds.width >= 3 * (4 * width + 30 + 24 * width) + canvas.connectorWidth * 2 + canvas.rulerWidth
+    }
+
+    /// Shows the incoming version beside the other two, or takes it away.
+    private func showIncoming(_ threeWay: ThreeWayText?) {
+        guard let threeWay else {
+            guard let incoming else { return }
+            let hadKeyboard = window?.firstResponder === incoming
+            canvas.partner = nil
+            self.incoming = nil
+            incoming.removeFromSuperview()
+            if hadKeyboard { window?.makeFirstResponder(canvas) }
+            return
+        }
+        let incoming = self.incoming ?? {
+            let made = CodeCanvasView()
+            addSubview(made, positioned: .above, relativeTo: canvas)
+            self.incoming = made
+            canvas.partner = made
+            return made
+        }()
+        incoming.setDocument(threeWay.incoming, mode: .sideBySide, incomingOf: threeWay)
+    }
+
+    /// The canvas has the whole view, or shares it with the incoming version: that one's canvas starts where the result
+    /// ends, with the strip between them, and has the ruler at its right.
+    private func placeCanvases() {
+        guard let incoming else {
+            if canvas.frame != bounds { canvas.frame = bounds }
+            return
+        }
+        let room = paneRoom, least = leastPane
+        let ours = min(max((room * paneShares.ours).rounded(), least), room - least * 2)
+        let theirs = min(max((room * paneShares.theirs).rounded(), least), room - ours - least)
+        let resultEnd = max(0, bounds.width - canvas.rulerWidth - canvas.connectorWidth - theirs)
+        canvas.mergePaneWidth = ours
+        let first = CGRect(x: 0, y: 0, width: resultEnd, height: bounds.height)
+        let second = CGRect(x: resultEnd, y: 0, width: bounds.width - resultEnd, height: bounds.height)
+        if canvas.frame != first { canvas.frame = first }
+        if incoming.frame != second { incoming.frame = second }
+    }
+
+    /// What three panes share.
+    private var paneRoom: CGFloat { max(0, bounds.width - canvas.rulerWidth - canvas.connectorWidth * 2) }
+    private var leastPane: CGFloat { min(floor(paneRoom / 3), max(canvas.leastPaneWidth, incoming?.leastPaneWidth ?? 0)) }
+
+    /// A strip was dragged: `x` is where the pane left of it ends, in the canvas the strip is in. The pane beyond the result
+    /// keeps its width.
+    fileprivate func moveBorder(of strip: CodeCanvasView, to x: CGFloat) {
+        let room = paneRoom, least = leastPane
+        guard let incoming, room > 0 else { return }
+        if strip === canvas {
+            let theirs = incoming.frame.width - canvas.rulerWidth - canvas.connectorWidth
+            paneShares.ours = min(max(x, least), room - theirs - least) / room
+        } else {
+            let theirs = incoming.frame.width - canvas.rulerWidth - canvas.connectorWidth - x
+            paneShares.theirs = min(max(theirs, least), room - canvas.mergePaneWidth - least) / room
+        }
+        updateDocumentSize()
+        dividerMoved()
+    }
+
+    /// A double click on a strip: the three share the room evenly again.
+    fileprivate func evenPanes() {
+        paneShares = Self.evenShares
+        updateDocumentSize()
+        dividerMoved()
+    }
+
     var scrollY: CGFloat { scrollView.contentView.bounds.origin.y }
     private var maxScrollY: CGFloat { max(0, spacer.frame.height - scrollView.contentView.bounds.height) }
     private var maxScrollX: CGFloat { max(0, spacer.frame.width - scrollView.contentView.bounds.width) }
 
     func updateDocumentSize() {
         // The font or the document may have changed how much room a side keeps for itself.
+        placeCanvases()
         onDividerPlaced?(canvas.dividerRect?.minX)
+        onIncomingPlaced?(incoming?.frame.minX)
         let size = canvas.documentSize(viewport: bounds.size)
         if spacer.frame.size != size {
             spacer.setFrameSize(size)
@@ -4463,7 +4883,7 @@ final class CodeScrollContainer: NSView {
     }
 
     @objc private func clipBoundsChanged() {
-        canvas.scrollOrigin = scrollView.contentView.bounds.origin
+        moveCanvases()
         placeOverscrollBar()
         onScrolled?()
     }
@@ -4477,7 +4897,12 @@ final class CodeScrollContainer: NSView {
     private func setOrigin(_ point: CGPoint) {
         scrollView.contentView.scroll(to: point)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        moveCanvases()
+    }
+
+    private func moveCanvases() {
         canvas.scrollOrigin = scrollView.contentView.bounds.origin
+        incoming?.scrollOrigin = canvas.scrollOrigin
     }
 
     /// Ends any hold at an end of the diff and takes the bar away.
@@ -4491,6 +4916,7 @@ final class CodeScrollContainer: NSView {
         animationTimer?.invalidate()
         stopOverscroll()
         let origin = scrollView.contentView.bounds.origin
+        showIncoming(doc?.threeWay)
         canvas.setDocument(doc, mode: mode, keepFolds: preserveScroll)
         updateDocumentSize()
         if preserveScroll {

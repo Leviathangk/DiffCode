@@ -21,6 +21,26 @@ extension AppStore {
         return titles
     }
 
+    /// The names of the three panes of a file in conflict (#178): the sides as git's marker lines call them, HEAD with the
+    /// branch it is on.
+    func mergeTitles(_ threeWay: ThreeWayText) -> (left: String, middle: String, right: String) {
+        let branch = viewer.request.flatMap { request in projects.first { $0.url == request.root } }?.status.branch
+        let ours = threeWay.names.ours.isEmpty ? "HEAD" : threeWay.names.ours
+        return (ours == "HEAD" ? branch.map { "HEAD · \($0)" } ?? ours : ours, L("Result · editable", "合并结果 · 可编辑"),
+                threeWay.names.theirs.isEmpty ? L("Incoming", "传入") : L("Incoming · \(threeWay.names.theirs)", "传入 · \(threeWay.names.theirs)"))
+    }
+
+    /// The switch over a file in conflict was set to three panes or two. Three need room: where the viewer is narrow, it
+    /// takes the window, as ⇧⌘F12 does.
+    func showThreePanes(_ on: Bool) {
+        if on, viewer.container?.fitsThreePanes == false, shownRegions != [.viewer] {
+            showAlone(.viewer)
+            let keys = shortcutLabel("view.maximize")
+            if !keys.isEmpty { showToast(L("The viewer has the window now · \(keys) brings the rest back", "已让查看器占满窗口 · 按 \(keys) 恢复")) }
+        }
+        viewer.setThreePanes(on)
+    }
+
     /// How many lines git says were added to and removed from the working tree's file on screen, against the version it is
     /// shown with. Nil while the diff leaves out spaces, which git's count does not.
     var countedOnScreen: (additions: Int, deletions: Int)? {

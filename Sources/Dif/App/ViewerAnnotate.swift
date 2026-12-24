@@ -32,7 +32,9 @@ extension ViewerModel {
 
     /// What `git blame` reads for the document on screen: the file in the working tree (rev nil) or in a commit.
     private func blameTarget() -> (path: String, rev: String?)? {
-        guard let request, !isStandalone, let doc = document, case .text = doc.content, !doc.isSubmodule, !isLoading else { return nil }
+        // In three panes (#178) the result's lines are not those of the file, which has git's markers.
+        guard let request, !isStandalone, let doc = document, case .text = doc.content, !doc.isSubmodule, doc.threeWay == nil,
+              !isLoading else { return nil }
         switch request.source {
         case .file:
             return (request.path, nil)

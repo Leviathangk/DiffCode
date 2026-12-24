@@ -292,6 +292,19 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         replaceText(from, to, with: text, kind: .other, caret: caret)
     }
 
+    /// Several of them as one undo step, each given in the text as it stands after the ones before it.
+    func applyCommandEdits(_ edits: [(from: TextPosition, to: TextPosition, text: String)], caret: TextPosition) {
+        guard let editor, let first = edits.last else { return }
+        commitComposition()
+        if editSelection == nil { setCaret(first.from) }
+        guard let before = editSelection else { return }
+        performEdit(anchorLine: first.from.row) { editor.replace(edits, selection: before, after: (caret, caret)) }
+        setCaret(caret)
+        goalX = nil
+        revealCaret()
+        delegate?.canvasDidEdit(self)
+    }
+
     /// Replaces the whole text of a side of two texts (#135), as one step ⌘Z takes back there, coloured as `language`
     /// from then on (nil keeps what it was coloured as); the caret goes to its start.
     func replaceSide(_ side: Side, with text: String, language: LanguageSpec? = nil) {

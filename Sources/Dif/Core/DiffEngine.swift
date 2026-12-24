@@ -107,15 +107,26 @@ struct Hunk: Equatable {
 /// A run of lines that scrolls as a unit. Unchanged runs have equal counts on both sides;
 /// a hunk occupies `max(leftCount, rightCount)` virtual lines so the shorter side scrolls
 /// proportionally slower and the two panes stay aligned without padding.
-struct Segment {
+struct Segment: Equatable {
     var virtualStart: Int
     var leftStart: Int
     var leftCount: Int
     var rightStart: Int
     var rightCount: Int
     var hunk: Int // -1 for unchanged runs
+    /// How many virtual lines it takes up: as many as the longer side has. With a third text beside these two (#178) that
+    /// one's count, too.
+    var span: Int
 
-    var span: Int { max(leftCount, rightCount) }
+    init(virtualStart: Int, leftStart: Int, leftCount: Int, rightStart: Int, rightCount: Int, hunk: Int, span: Int? = nil) {
+        self.virtualStart = virtualStart
+        self.leftStart = leftStart
+        self.leftCount = leftCount
+        self.rightStart = rightStart
+        self.rightCount = rightCount
+        self.hunk = hunk
+        self.span = span ?? max(leftCount, rightCount)
+    }
 }
 
 struct UnifiedRow {
@@ -176,6 +187,8 @@ final class DiffDocument {
     var isSubmodule = false
     /// Git or the disk failed at it, so there is only a message: worth asking for again (#172).
     var isUnread = false
+    /// A file in conflict shown in three panes (#178): what stands beside these two.
+    var threeWay: ThreeWayText?
     /// The files the two sides of a comparison were read from, as "Copy This Change" names them (#115).
     var leftFile = SideFile(), rightFile = SideFile()
 
@@ -227,6 +240,20 @@ final class DiffDocument {
     func setHunks(_ hunks: [Hunk]) {
         (self.hunks, segments, virtualLineCount) = Self.layout(hunks, leftCount: left.lines.count, rightCount: right.lines.count)
         unifiedCache = nil
+    }
+
+    /// New hunks laid out along with a third text (#178): `segments` cover both sides from the first line to the last.
+    func setHunks(_ hunks: [Hunk], segments: [Segment]) {
+        self.hunks = hunks
+        self.segments = segments
+        virtualLineCount = segments.last.map { $0.virtualStart + $0.span } ?? 0
+        unifiedCache = nil
+    }
+
+    /// The right side was edited: the changes move along until the real ones come back.
+    func followEdit(_ change: LineEdit) {
+        if let threeWay { return threeWay.follow(change, in: self) }
+        setHunks(TextEditing.adjust(hunks, for: change))
     }
 
     /// One side has no text at all.
@@ -344,6 +371,31 @@ final class DiffDocument {
         let offset = line - s.leftStart
         if s.rightCount == 0 { return min(s.rightStart, last) }
         return min(s.rightStart + min(offset, s.rightCount - 1), last)
+    }
+
+    /// The other way: the line of the left side that stands for `line` of the right one.
+    func leftLine(forLine line: Int) -> Int {
+        let last = max(0, left.lines.count - 1)
+        guard let s = segments.last(where: { $0.rightCount > 0 && $0.rightStart <= line }) else { return 0 }
+        if s.leftCount == 0 { return min(s.leftStart, last) }
+        return min(s.leftStart + min(line - s.rightStart, s.leftCount - 1), last)
+    }
+
+    /// The virtual line at which `rows` of a side start; for none, where the lines the other side has there begin.
+    func virtualStart(ofRows rows: Range<Int>, side: Side) -> Double {
+        if rows.isEmpty {
+            // Of the steps that begin at a line, one with nothing on this side is the first.
+            var lo = 0, hi = segments.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if (side == .left ? segments[mid].leftStart : segments[mid].rightStart) < rows.lowerBound { lo = mid + 1 } else { hi = mid }
+            }
+            if lo < segments.count {
+                let s = segments[lo], (start, count) = side == .left ? (s.leftStart, s.leftCount) : (s.rightStart, s.rightCount)
+                if start == rows.lowerBound, count == 0 { return Double(s.virtualStart) }
+            }
+        }
+        return virtualPosition(of: rows.lowerBound, side: side)
     }
 
     func virtualStart(ofHunk index: Int) -> Int {
@@ -759,9 +811,11 @@ enum DiffLoader {
         try? FileManager.default.removeItem(at: scratch)
     }
 
-    static func load(_ request: DiffRequest) async -> DiffDocument {
+    /// `threePanes`: a file in conflict as three texts beside each other (#178), HEAD's version, the result and the
+    /// incoming one. Where there are no three, or the file cannot be typed in, it comes as two, as it does without.
+    static func load(_ request: DiffRequest, threePanes: Bool = false) async -> DiffDocument {
         let started = DispatchTime.now()
-        let doc = await build(request)
+        let doc = await build(request, threePanes: threePanes)
         doc.loadMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
         return doc
     }
@@ -781,7 +835,7 @@ enum DiffLoader {
         return try? Data(contentsOf: URL(fileURLWithPath: file), options: .mappedIfSafe)
     }
 
-    private static func build(_ request: DiffRequest) async -> DiffDocument {
+    private static func build(_ request: DiffRequest, threePanes: Bool) async -> DiffDocument {
         let root = request.root
         let language = LanguageSpec.detect(path: request.path)
         let ext = (request.path as NSString).pathExtension.lowercased()
@@ -833,6 +887,9 @@ enum DiffLoader {
             return doc
 
         case .worktree(let base):
+            if threePanes {
+                do { if let doc = try await threeWay(request, language) { return doc } } catch { return unread(error) }
+            }
             let hasOld = request.kind != .added && request.kind != .untracked
             let hasNew = request.kind != .deleted
             async let old: Data? = hasOld ? Git.readBlob(rev: base, path: request.oldPath ?? request.path, in: root) : nil
@@ -997,7 +1054,7 @@ enum DiffLoader {
 
     /// The working tree side of a document: decoded so that it can be written back where that is possible,
     /// and highlighted keeping the lexer states that editing needs. Otherwise read as any other side, with the reason.
-    private static func makeWorktreeSide(_ data: Data, _ language: LanguageSpec, url: URL, base: Data?) async -> (TextBuffer, EditInfo?) {
+    static func makeWorktreeSide(_ data: Data, _ language: LanguageSpec, url: URL, base: Data?) async -> (TextBuffer, EditInfo?) {
         var info = EditInfo()
         // On another computer (#13) asked there; the file is written there in place, as here.
         let remote = url.isSSH ? await HostFiles.info(url) : nil
@@ -1033,7 +1090,7 @@ enum DiffLoader {
         return (await makeBuffer(data, language), info)
     }
 
-    private static func makeBuffer(_ data: Data?, _ language: LanguageSpec) async -> TextBuffer {
+    static func makeBuffer(_ data: Data?, _ language: LanguageSpec) async -> TextBuffer {
         guard let data else { return .empty }
         let buffer = TextBuffer(lines: TextCodec.splitLines(TextCodec.decode(data)))
         if data.count <= 4 * 1024 * 1024 {

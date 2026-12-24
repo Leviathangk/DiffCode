@@ -15,6 +15,8 @@ final class ViewerModel: CodeCanvasDelegate {
     var document: DiffDocument?
     /// Where the left side ends in the canvas, side by side (nil otherwise): the titles above the sides follow it.
     var dividerX: CGFloat?
+    /// In three panes (#178), where the result ends.
+    var incomingX: CGFloat?
     var isLoading = false
     var hunkCount = 0
     var focusedHunk: Int?
@@ -72,6 +74,11 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Typing that could not be written when its file was left (the disk full, say), kept until the file is opened again.
     /// `announced`: the file was left with them (and told so), rather than read again.
     @ObservationIgnored var unsavedTexts: [(key: String, name: String, unsaved: EditorSession.Unsaved, announced: Bool)] = []
+    /// The file changed on disk under typing in three panes (#178): it is read again, and the typing comes back over it as a
+    /// step ⌘Z takes back, rather than being written first.
+    @ObservationIgnored private(set) var keepsTyping = false
+    /// Three panes, or two, were just asked for with the switch over this file, which is being read for it.
+    @ObservationIgnored var panesAskedFor: (key: String, three: Bool)?
     /// The base the document on screen was loaded against.
     @ObservationIgnored var loadedStamp: String?
     @ObservationIgnored var onFileWritten: ((URL) -> Void)?
@@ -147,6 +154,12 @@ final class ViewerModel: CodeCanvasDelegate {
         return false
     }
 
+    /// A file in conflict on screen in three panes (#178).
+    var threeWay: ThreeWayText? { document?.threeWay }
+
+    /// How many differences the document on screen has to go through.
+    var differenceCount: Int { document.map { $0.threeWay?.bands.count ?? $0.hunks.count } ?? 0 }
+
     /// A text document with two sides to compare (not a file shown on its own), where unchanged code can fold.
     var isDiff: Bool { isTextDocument && document?.isPlainFile == false }
 
@@ -161,7 +174,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Change `index` of the diff on screen as `git diff -U0` writes it (#115), typing not yet written included:
     /// "Copy This Change". Any comparison: a local change, a staged one, a commit's, one with another branch.
     func changeText(_ index: Int) -> String? {
-        guard let request, let document, !isLoading else { return nil }
+        guard let request, let document, !isLoading, document.threeWay == nil else { return nil }
         let typed = editor.flatMap { $0.document === document ? $0.format.finalNewline : nil }
         return document.changeText(index, request: request, rightFinalNewline: typed)
     }
@@ -169,7 +182,8 @@ final class ViewerModel: CodeCanvasDelegate {
     /// The file on the right side when ▶ may run it (#121): as the working tree has it, in a project scripts run in. Not a
     /// deleted file, one as a commit or the index has it, or one open on its own.
     private var runnablePath: String? {
-        guard let request, request.kind != .deleted, !isStandalone, canRunFiles?(request.root) == true else { return nil }
+        guard let request, request.kind != .deleted, !isStandalone, document?.threeWay == nil, canRunFiles?(request.root) == true
+        else { return nil }
         switch request.source {
         case .worktree, .file: return request.path
         case .staged, .commit, .revision, .folders: return nil
@@ -196,6 +210,9 @@ final class ViewerModel: CodeCanvasDelegate {
         container.onDividerPlaced = { [weak self] x in
             if let self, self.dividerX != x { self.dividerX = x }
         }
+        container.onIncomingPlaced = { [weak self] x in
+            if let self, self.incomingX != x { self.incomingX = x }
+        }
         container.canvas.runnablePath = runnablePath
         container.show(document, mode: canvasMode, preserveScroll: false)
         container.canvas.showsRevertButtons = canRevertHunks
@@ -217,7 +234,9 @@ final class ViewerModel: CodeCanvasDelegate {
             return
         }
         isStandalone = false
-        if let current = self.request, let editor, editor.hasEdits, !isLoading,
+        // Resolved, or in conflict again: three panes give way to two, or two to three (#178).
+        let changesPanes = (self.request?.kind == .conflicted) != (request.kind == .conflicted) && (threeWay != nil || showsThreePanes(request))
+        if let current = self.request, let editor, editor.hasEdits, !isLoading, !changesPanes,
            current.root == request.root, current.path == request.path {
             // The file being edited, asked for again because the typing changed its status: it left the list,
             // or came back. The text on screen is still right, and reloading it would only make it jump.
@@ -249,6 +268,16 @@ final class ViewerModel: CodeCanvasDelegate {
     func reload() {
         guard let request else { return }
         load(request, line: nil, preserveScroll: true)
+    }
+
+    /// The switch over a file in conflict: three panes or two (#178), here and for every file from now on. The place in the
+    /// file stays in view.
+    func setThreePanes(_ on: Bool) {
+        settings.threePaneMerge = on
+        settings.save()
+        guard let request, (threeWay != nil) != on, saveEdits() else { return }
+        panesAskedFor = (Self.historyKey(request.root, request.path), on)
+        load(request, line: container?.canvas.editorLocation().line, preserveScroll: false)
     }
 
     /// Reloads when the file on disk (or the base revision) changed since it was loaded.
@@ -353,9 +382,18 @@ final class ViewerModel: CodeCanvasDelegate {
         if !isLoading { refreshConflicts() }
     }
 
+    /// The file on screen is read again without writing what was typed first: that comes back over it (see `keepsTyping`).
+    func reloadKeepingTyping() {
+        guard let request else { return }
+        keepsTyping = true
+        load(request, line: nil, preserveScroll: true)
+    }
+
     private func load(_ request: DiffRequest, line: Int?, preserveScroll: Bool) {
+        let threePanes = showsThreePanes(request)
         // Leaving the text, or reading it again: what was typed goes to the file first.
-        saveEdits()
+        if keepsTyping, request != self.request { keepsTyping = false }
+        if !keepsTyping { saveEdits() }
         if let leaving = self.request, leaving != request, document != nil, !isLoading, let container {
             onLeave?(leaving, container.scrollOrigin)
         }
@@ -370,7 +408,7 @@ final class ViewerModel: CodeCanvasDelegate {
         // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
         let signature = Self.signature(for: request, base: stamp)
         loadTask = Task { @MainActor [weak self] in
-            let doc = await DiffLoader.load(request)
+            let doc = await DiffLoader.load(request, threePanes: threePanes)
             guard let self, !Task.isCancelled, self.request == request else { return }
             if doc.isUnread { self.askAgainLater() } else { self.unreadTries = 0 }
             if doc.isUnread, showsIt {
@@ -405,7 +443,7 @@ final class ViewerModel: CodeCanvasDelegate {
         var caret: EditorSession.Selection?
         if let previous = editor, let request {
             let sameFile = previous.root == request.root && previous.path == request.path
-            if previous.isDirty {
+            if previous.isDirty, !keepsTyping {
                 let saved = saveEdits()
                 if saved, sameFile {
                     // What was just read is older than what is on screen: read it again.
@@ -416,9 +454,13 @@ final class ViewerModel: CodeCanvasDelegate {
             if sameFile, preserveScroll { caret = container?.canvas.editSelection }
         }
         endEditing()
+        if panesAskedFor?.three == true, doc.threeWay == nil, !doc.isUnread {
+            onToast?(L("This file cannot be shown in three panes", "这个文件没法用三栏显示"))
+        }
+        panesAskedFor = nil
         document = doc
         isLoading = false
-        hunkCount = doc.hunks.count
+        hunkCount = differenceCount
         loadMilliseconds = doc.loadMilliseconds
         let previousFocus = focusedHunk
         focusedHunk = nil
@@ -427,6 +469,7 @@ final class ViewerModel: CodeCanvasDelegate {
         container?.show(doc, mode: canvasMode, preserveScroll: preserveScroll)
         container?.canvas.showsRevertButtons = canRevertHunks
         beginEditing(doc, caret: caret)
+        keepsTyping = false
         refreshMarkdown()
         refreshConflicts()
         annotationHover = nil
@@ -457,6 +500,15 @@ final class ViewerModel: CodeCanvasDelegate {
             } else if let line = self.pendingLine {
                 self.pendingLine = nil
                 self.reveal(line: line)
+            } else if let threeWay = doc.threeWay {
+                // The first conflict still open, or the first change.
+                if let stop = self.landOnLastHunk ? threeWay.stops.last : threeWay.stops.first {
+                    container.canvas.placeCaret(line: stop.rows.lowerBound)
+                    let row = Int(doc.virtualStart(ofRows: stop.rows, side: .right))
+                    if row > container.visibleRowCount / 3 { container.scroll(toRow: row, fraction: 0.2, animated: false) }
+                } else if container.canvas.editSelection == nil {
+                    container.canvas.placeCaret(line: 0)
+                }
             } else if !doc.hunks.isEmpty, case .text = doc.content, !doc.isPlainFile {
                 let index = self.landOnLastHunk ? doc.hunks.count - 1 : 0
                 self.focusedHunk = index
@@ -480,14 +532,16 @@ final class ViewerModel: CodeCanvasDelegate {
 
     // MARK: Navigation
 
-    /// Scrolls to a 1-based line of the new side and tints it.
-    func reveal(line: Int) {
+    /// Scrolls to a 1-based line of the new side and tints it. `asShown`: the line with that number on screen, rather than in
+    /// the file, which in three panes (#178) has git's markers for the conflicts still open.
+    func reveal(line: Int, asShown: Bool = false) {
         guard let container, let doc = document, case .text = doc.content else { return }
         // The new side, but for two texts (#135): there, the one being typed in.
         let side = container.canvas.editSide
         let count = doc.buffer(side).lines.count
         guard count > 0 else { return }
-        let index = max(0, min(line - 1, count - 1))
+        let row = asShown ? line - 1 : doc.threeWay?.merge.row(ofFileLine: line - 1) ?? line - 1
+        let index = max(0, min(row, count - 1))
         // A line folded away comes out of its fold, caret or not (a file that cannot be edited has none).
         container.canvas.unfold(line: index, side: side)
         container.canvas.placeCaret(line: index)
@@ -498,6 +552,7 @@ final class ViewerModel: CodeCanvasDelegate {
     }
 
     func stepDifference(_ delta: Int) {
+        if let threeWay, let container { return stepConflict(delta, threeWay, in: container) }
         guard let container, let doc = document, case .text = doc.content, !doc.hunks.isEmpty else {
             stepFileWithConfirmation(delta)
             return
@@ -539,9 +594,36 @@ final class ViewerModel: CodeCanvasDelegate {
         container.scroll(toRow: container.canvas.hunkRow(index), fraction: 0.25, animated: animated)
     }
 
+    /// F7 in three panes (#178): from the caret, or from what is in view after scrolling by hand, to the next conflict
+    /// still open, and once none is, to the next change.
+    private func stepConflict(_ delta: Int, _ threeWay: ThreeWayText, in container: CodeScrollContainer) {
+        guard let doc = document else { return }
+        let canvas = container.canvas, stops = threeWay.stops
+        func top(_ stop: ThreeWayText.Stop) -> Int { Int(doc.virtualStart(ofRows: stop.rows, side: .right)) }
+        var target: Int?
+        var isHere = false
+        if !detachedFromFocus, let caret = canvas.editSelection?.head.row {
+            target = delta > 0 ? stops.firstIndex { $0.rows.lowerBound > caret } : stops.lastIndex { $0.rows.lowerBound < caret }
+            isHere = stops.contains { $0.rows.lowerBound == caret || $0.rows.contains(caret) }
+        } else if delta > 0 {
+            target = stops.firstIndex { top($0) > container.topRow }
+        } else {
+            let limit = container.topRow + container.visibleRowCount / 4
+            target = stops.lastIndex { top($0) < limit }
+        }
+        // One left behind further up comes before the next file.
+        if target == nil, !isHere, threeWay.merge.openCount > 0 { target = delta > 0 ? 0 : stops.count - 1 }
+        guard let target else { return stepFileWithConfirmation(delta) }
+        armed = nil
+        detachedFromFocus = false
+        canvas.placeCaret(line: stops[target].rows.lowerBound)
+        container.scroll(toRow: top(stops[target]), fraction: 0.25, animated: true)
+    }
+
     /// At the last change the first press only hints; a second press moves to the next file.
     private func stepFileWithConfirmation(_ delta: Int) {
         if texts != nil { return stepRoundTexts(delta) }
+        let left = threeWay?.merge.openCount ?? 0
         if hunkCount == 0 || (armed?.delta == delta && Date().timeIntervalSince(armed!.at) < 3) {
             armed = nil
             landOnLastHunk = delta < 0
@@ -551,7 +633,10 @@ final class ViewerModel: CodeCanvasDelegate {
             }
         } else {
             armed = (delta, Date())
-            onToast?(delta > 0
+            onToast?(left > 0
+                ? delta > 0 ? L("Last conflict · press F7 again for the next file", "已是最后一处冲突 · 再按 F7 进入下一个文件")
+                            : L("First conflict · press ⇧F7 again for the previous file", "已是第一处冲突 · 再按 ⇧F7 回到上一个文件")
+                : delta > 0
                 ? L("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 : L("First change · press ⇧F7 again for the previous file", "已是第一处变更 · 再按 ⇧F7 回到上一个文件"))
         }
@@ -717,7 +802,7 @@ final class ViewerModel: CodeCanvasDelegate {
 
     func showFind() {
         guard isTextDocument else { return }
-        if let selected = container?.canvas.selectedText(), !selected.isEmpty, !selected.contains("\n") {
+        if let selected = container?.activeCanvas.selectedText(), !selected.isEmpty, !selected.contains("\n") {
             findQuery = selected
         }
         findVisible = true
@@ -730,6 +815,7 @@ final class ViewerModel: CodeCanvasDelegate {
         findCount = 0
         findIndex = 0
         container?.canvas.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
+        container?.incoming?.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
         showMarkdownMatches([], current: -1, reveal: false)
         focusCanvas()
     }
@@ -739,6 +825,7 @@ final class ViewerModel: CodeCanvasDelegate {
             findCount = 0
             findIndex = 0
             container?.canvas.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
+            container?.incoming?.setHighlightedRanges([[:], [:]], navigation: [], current: -1)
             showMarkdownMatches([], current: -1, reveal: false)
             return
         }
@@ -748,6 +835,20 @@ final class ViewerModel: CodeCanvasDelegate {
         let queryBytes = query.utf8.count
         var bySide: [[Int: [Range<Int>]]] = [[:], [:]]
         var navigation: [(key: Double, match: SearchMatch)] = []
+        func found(in line: String) -> [Range<Int>] {
+            guard line.utf8.count >= queryBytes else { return [] }
+            let text = line as NSString
+            var ranges: [Range<Int>] = []
+            var search = NSRange(location: 0, length: text.length)
+            while search.length > 0 {
+                let found = text.range(of: query, options: options, range: search)
+                if found.location == NSNotFound { break }
+                ranges.append(found.location..<(found.location + found.length))
+                let next = found.location + max(1, found.length)
+                search = NSRange(location: next, length: max(0, text.length - next))
+            }
+            return ranges
+        }
 
         for side in [Side.left, Side.right] {
             if side == .left, doc.isPlainFile { continue }
@@ -755,17 +856,8 @@ final class ViewerModel: CodeCanvasDelegate {
             // The left side repeats every unchanged line; only its changed lines are navigation stops (all of them while a
             // text to compare it with has yet to be pasted, #135).
             var hunkIndex = 0
-            for (index, line) in lines.enumerated() where line.utf8.count >= queryBytes {
-                let text = line as NSString
-                var ranges: [Range<Int>] = []
-                var search = NSRange(location: 0, length: text.length)
-                while search.length > 0 {
-                    let found = text.range(of: query, options: options, range: search)
-                    if found.location == NSNotFound { break }
-                    ranges.append(found.location..<(found.location + found.length))
-                    let next = found.location + max(1, found.length)
-                    search = NSRange(location: next, length: max(0, text.length - next))
-                }
+            for (index, line) in lines.enumerated() {
+                let ranges = found(in: line)
                 guard !ranges.isEmpty else { continue }
                 bySide[side.rawValue][index] = ranges
                 var isStop = side == .right || (texts != nil && doc.right.isBlank)
@@ -787,6 +879,15 @@ final class ViewerModel: CodeCanvasDelegate {
         let top = container.topRow
         if let ahead = list.firstIndex(where: { container.canvas.row(forLine: $0.line, side: $0.side) >= top }) { current = ahead }
         container.canvas.setHighlightedRanges(bySide, navigation: list, current: current)
+        if let incoming = container.incoming, let lines = doc.threeWay?.incoming.right.lines {
+            // The incoming version is lit up as well; what it has beyond the result is no stop.
+            var ranges: [Int: [Range<Int>]] = [:]
+            for (index, line) in lines.enumerated() {
+                let found = found(in: line)
+                if !found.isEmpty { ranges[index] = found }
+            }
+            incoming.setHighlightedRanges([[:], ranges], navigation: [], current: -1)
+        }
         findCount = list.count
         findIndex = current + 1
         showMarkdownMatches(list, current: current, reveal: reveal)
@@ -823,6 +924,11 @@ final class ViewerModel: CodeCanvasDelegate {
 
     func canvas(_ canvas: CodeCanvasView, resolveConflict index: Int, choice: ConflictChoice) {
         resolveConflict(index, choice: choice)
+    }
+
+    func canvas(_ canvas: CodeCanvasView, answerConflict index: Int, side: ConflictSide, take: Bool) {
+        answerConflict(index, side, take: take)
+        focusCanvas()
     }
 
     func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int) {

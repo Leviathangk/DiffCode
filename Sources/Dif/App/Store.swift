@@ -1770,7 +1770,7 @@ final class AppStore {
 
     func showFindInPath() {
         guard currentProject != nil else { return }
-        let selected = viewer.container?.canvas.selectedText()
+        let selected = viewer.container?.activeCanvas.selectedText()
         finder.prepare(seed: selected.flatMap { $0.contains("\n") || $0.isEmpty ? nil : $0 })
         present(.findInPath)
     }
@@ -1810,7 +1810,7 @@ final class AppStore {
     func copyPath(withLine: Bool = false) {
         guard let request = viewer.request else { return }
         var text = request.path
-        if withLine, let line = viewer.container?.canvas.currentLineNumber() { text += ":\(line)" }
+        if withLine, let line = viewer.container?.activeCanvas.currentFileLine() { text += ":\(line)" }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         showToast(L("Copied \(text)", "已复制 \(text)"))
@@ -1850,7 +1850,7 @@ final class AppStore {
     func insertReferenceInTerminal() {
         guard let project = currentProject, let request = viewer.request, request.root == project.url else { return }
         var text = Shell.quote(request.path)
-        if let lines = viewer.container?.canvas.selectedLineRange() {
+        if let lines = viewer.container?.activeCanvas.selectedLineRange() {
             text += lines.count > 1 ? ":\(lines.lowerBound)-\(lines.upperBound)" : ":\(lines.lowerBound)"
         }
         terminals.type(text + " ", in: project)
@@ -1865,15 +1865,17 @@ final class AppStore {
             return annotationMenu(line: canvas.contextAnnotationLine, in: canvas.annotations)
         }
         let menu = NSMenu()
-        if let canvas = viewer.container?.canvas, canvas.editSelection != nil {
+        // The incoming version of a file in three panes (#178) is a canvas of its own, and not one to type in.
+        let asked = viewer.container?.menuCanvas ?? viewer.container?.canvas
+        if let canvas = asked, canvas.editSelection != nil {
             menu.addItem(ClosureMenuItem(L("Cut", "剪切")) { [weak canvas] in canvas?.cut(nil) })
             menu.addItem(ClosureMenuItem(L("Copy", "复制")) { [weak canvas] in canvas?.copy(nil) })
             if NSPasteboard.general.availableType(from: [.string]) != nil {
                 menu.addItem(ClosureMenuItem(L("Paste", "粘贴")) { [weak canvas] in canvas?.paste(nil) })
             }
             menu.addItem(.separator())
-        } else if viewer.container?.canvas.selectedText() != nil {
-            menu.addItem(ClosureMenuItem(L("Copy", "复制")) { [weak self] in self?.viewer.container?.canvas.copy(nil) })
+        } else if asked?.selectedText() != nil {
+            menu.addItem(ClosureMenuItem(L("Copy", "复制")) { [weak asked] in asked?.copy(nil) })
             menu.addItem(.separator())
         }
         // The change under the pointer, as `git diff` writes it (#115): from any comparison, a commit's as well.
@@ -1902,7 +1904,7 @@ final class AppStore {
         }
         if let project = currentProject { addHistoryItems(to: menu, project: project) }
         if AppEnvironment.canOpenEditors, let request = viewer.request {
-            let place = viewer.container?.canvas.contextEditorLocation ?? viewer.container?.canvas.editorLocation() ?? (line: 1, column: 1)
+            let place = asked?.contextEditorLocation ?? viewer.container?.canvas.editorLocation() ?? (line: 1, column: 1)
             menu.addItem(ClosureMenuItem(openInEditorTitle) { [weak self] in
                 self?.openInEditor(root: request.root, path: request.path, line: place.line, column: place.column)
             })

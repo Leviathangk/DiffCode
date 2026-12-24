@@ -29,6 +29,9 @@ final class EditorSession {
         /// Whether the last line ended with a line break before and after, when the group changed that.
         var finalNewline: (before: Bool, after: Bool)?
         var time: TimeInterval
+        /// Of a file in three panes (#178), what was decided about its conflicts before the group, or, while the group is
+        /// undone, after it.
+        var merge: ThreeWayMerge?
     }
 
     /// What an edit did to the lines, for redrawing them.
@@ -139,8 +142,9 @@ final class EditorSession {
         let lines = buffer.lines
         let a = TextEditing.clamp(min(from, to), in: lines), b = TextEditing.clamp(max(from, to), in: lines)
         let removed = TextEditing.text(lines, from: a, to: b)
+        let merge = document.threeWay?.merge
         let outcome = apply(from: a, to: b, text: text)
-        record(Change(from: a, removedEnd: b, insertedEnd: outcome.end, removed: removed, inserted: text),
+        record(merge, Change(from: a, removedEnd: b, insertedEnd: outcome.end, removed: removed, inserted: text),
                kind: kind, before: selection, after: (outcome.end, outcome.end))
         return outcome
     }
@@ -148,6 +152,7 @@ final class EditorSession {
     /// Several replacements as one undo step, each given in the text as it stands after the ones before it.
     func replace(_ edits: [(from: TextPosition, to: TextPosition, text: String)], selection: Selection, after: Selection) -> [Outcome] {
         guard !edits.isEmpty else { return [] }
+        let merge = document.threeWay?.merge
         var changes: [Change] = []
         var outcomes: [Outcome] = []
         for edit in edits {
@@ -159,8 +164,25 @@ final class EditorSession {
             outcomes.append(outcome)
         }
         closeGroup()
-        push(Group(changes: changes, kind: .other, selectionBefore: selection, selectionAfter: after, time: Self.now))
+        push(Group(changes: changes, kind: .other, selectionBefore: selection, selectionAfter: after, time: Self.now, merge: merge))
         return outcomes
+    }
+
+    /// Something was decided about a conflict of a file in three panes (#178) without a change of the text, as one undo
+    /// step: what the file holds may be another now. `before`: how the conflicts were.
+    func decided(from before: ThreeWayMerge, selection: Selection) {
+        closeGroup()
+        push(Group(changes: [], kind: .other, selectionBefore: selection, selectionAfter: selection, time: Self.now, merge: before))
+        version += 1
+    }
+
+    /// What was decided about the conflicts before the group, or after it, comes back with the group undone or made again.
+    /// `now`: how it was when that began.
+    private func exchangeMerge(_ group: inout Group, now: ThreeWayMerge?) {
+        guard let threeWay = document.threeWay, let other = group.merge else { return }
+        group.merge = now
+        threeWay.restore(other, in: document)
+        version += 1
     }
 
     /// Whether the file ends with a line break, as part of the last undo step (a rollback at the end of the file needs it).
@@ -177,26 +199,30 @@ final class EditorSession {
 
     @discardableResult
     func undo() -> (outcomes: [Outcome], selection: Selection)? {
-        guard marked == nil, let group = undoStack.popLast() else { return nil }
+        guard marked == nil, var group = undoStack.popLast() else { return nil }
         closeGroup()
+        let merge = document.threeWay?.merge
         var outcomes: [Outcome] = []
         for change in group.changes.reversed() {
             outcomes.append(apply(from: change.from, to: change.insertedEnd, text: change.removed))
         }
         if let finalNewline = group.finalNewline { format.finalNewline = finalNewline.before }
+        exchangeMerge(&group, now: merge)
         redoStack.append(group)
         return (outcomes, group.selectionBefore)
     }
 
     @discardableResult
     func redo() -> (outcomes: [Outcome], selection: Selection)? {
-        guard marked == nil, let group = redoStack.popLast() else { return nil }
+        guard marked == nil, var group = redoStack.popLast() else { return nil }
         closeGroup()
+        let merge = document.threeWay?.merge
         var outcomes: [Outcome] = []
         for change in group.changes {
             outcomes.append(apply(from: change.from, to: change.removedEnd, text: change.inserted))
         }
         if let finalNewline = group.finalNewline { format.finalNewline = finalNewline.after }
+        exchangeMerge(&group, now: merge)
         undoStack.append(group)
         return (outcomes, group.selectionAfter)
     }
@@ -239,18 +265,25 @@ final class EditorSession {
         fileprivate var redo: [Group]
         /// The bytes the history ends with.
         let fingerprint: Data
+        /// In three panes (#178) the lines it ends with, what was merged, and what was decided about the conflicts.
+        fileprivate var threeWay: (lines: [String], versions: ThreeWayMerge.Versions, merge: ThreeWayMerge)?
     }
 
     /// The history, while what is on screen is exactly what the file holds.
     var history: History? {
         guard hasEdits, !isDirty, marked == nil else { return nil }
-        return History(undo: undoStack, redo: redoStack, fingerprint: diskFingerprint)
+        return History(undo: undoStack, redo: redoStack, fingerprint: diskFingerprint,
+                       threeWay: document.threeWay.map { (buffer.lines, $0.versions, $0.merge) })
     }
 
     /// Takes up a history that ends with exactly this session's text. Returns whether it did.
     @discardableResult
     func adopt(_ history: History) -> Bool {
         guard !hasEdits, history.fingerprint == diskFingerprint else { return false }
+        // The history of the text with git's markers in it is none of the text without them, nor is one of another merge.
+        guard history.threeWay?.lines == document.threeWay.map({ _ in buffer.lines }),
+              history.threeWay?.versions == document.threeWay?.versions else { return false }
+        if let merge = history.threeWay?.merge { document.threeWay?.restore(merge, in: document) }
         undoStack = history.undo
         redoStack = history.redo
         hasEdits = true
@@ -266,16 +299,31 @@ final class EditorSession {
         fileprivate let redo: [Group]
         /// What the file held when it was last read or written.
         fileprivate let fingerprint: Data
+        /// Of a file in three panes (#178), what was merged there and what was decided about the conflicts in it.
+        fileprivate let threeWay: (versions: ThreeWayMerge.Versions, merge: ThreeWayMerge)?
+        /// Typed with a file in conflict in three panes: it is no text to go on with in two, nor the other way.
+        var isThreeWay: Bool { threeWay != nil }
+
+        /// Whether it can go on in a document as it is: the two are texts of the same kind, out of the same merge.
+        func fits(_ document: DiffDocument) -> Bool { threeWay?.versions == document.threeWay?.versions }
+
+        /// The same typing with git's markers for the conflicts still open in it, as the file would have them.
+        var asInFile: Unsaved {
+            guard let threeWay else { return self }
+            let file = threeWay.merge.file(lines, crlf: crlf)
+            return Unsaved(lines: file.lines, format: format, crlf: file.crlf, undo: [], redo: [], fingerprint: fingerprint, threeWay: nil)
+        }
 
         /// The same typing, over a file that held `fingerprint` (a write sent there was not answered yes).
         func over(_ fingerprint: Data) -> Unsaved {
-            Unsaved(lines: lines, format: format, crlf: crlf, undo: undo, redo: redo, fingerprint: fingerprint)
+            Unsaved(lines: lines, format: format, crlf: crlf, undo: undo, redo: redo, fingerprint: fingerprint, threeWay: threeWay)
         }
     }
 
     var unsaved: Unsaved? {
         guard isDirty, marked == nil else { return nil }
-        return Unsaved(lines: buffer.lines, format: format, crlf: crlf, undo: undoStack, redo: redoStack, fingerprint: diskFingerprint)
+        return Unsaved(lines: buffer.lines, format: format, crlf: crlf, undo: undoStack, redo: redoStack, fingerprint: diskFingerprint,
+                       threeWay: document.threeWay.map { ($0.versions, $0.merge) })
     }
 
     /// Carries on with typing that could not be written. Over the text it was typed over, it simply comes back,
@@ -284,7 +332,9 @@ final class EditorSession {
     @discardableResult
     func resume(_ unsaved: Unsaved, selection: Selection) -> (outcomes: [Outcome], changedSince: Bool) {
         guard !hasEdits, marked == nil else { return ([], false) }
-        let disk = (lines: buffer.lines, format: format, crlf: crlf)
+        // Typed with the file in three panes, and it shows in two now: as the file would have it, without the steps before.
+        let unsaved = document.threeWay == nil ? unsaved.asInFile : unsaved
+        let disk = (lines: buffer.lines, format: format, crlf: crlf, merge: document.threeWay?.merge)
         var outcomes = [apply(from: TextPosition(row: 0, column: 0), to: endOfText, text: unsaved.lines.joined(separator: "\n"))]
         format = unsaved.format
         crlf = unsaved.crlf
@@ -292,12 +342,14 @@ final class EditorSession {
         redoStack = unsaved.redo
         groupOpen = false
         hasEdits = true
+        if let merge = unsaved.threeWay?.merge { document.threeWay?.restore(merge, in: document) }
         guard unsaved.fingerprint != diskFingerprint else { return (outcomes, false) }
         outcomes.append(replace(from: TextPosition(row: 0, column: 0), to: endOfText, with: disk.lines.joined(separator: "\n"),
                                 kind: .other, selection: selection))
         closeGroup()
         format = disk.format
         crlf = disk.crlf
+        if let merge = disk.merge { document.threeWay?.restore(merge, in: document) }
         savedVersion = version
         return (outcomes, true)
     }
@@ -345,6 +397,11 @@ final class EditorSession {
     /// or if the text cannot be put in the file's encoding.
     func encoded() -> Data? {
         guard marked == nil else { return nil }
+        if let merge = document.threeWay?.merge {
+            // A conflict that is still open is in the file as git wrote it.
+            let file = merge.file(buffer.lines, crlf: crlf)
+            return TextCodec.encode(file.lines, format: format, crlf: file.crlf)
+        }
         return TextCodec.encode(buffer.lines, format: format, crlf: crlf)
     }
 
@@ -458,14 +515,14 @@ final class EditorSession {
             // The same, seen from the other side.
             document.setHunks(TextEditing.adjust(document.hunks.map(\.mirrored), for: result.change).map(\.mirrored))
         } else if !document.isPlainFile {
-            document.setHunks(TextEditing.adjust(document.hunks, for: result.change))
+            document.followEdit(result.change)
         }
         version += 1
         validStarts = min(validStarts, raw.start + 1)
         return Outcome(raw: raw, change: result.change, recoloured: recoloured, end: result.end)
     }
 
-    private func record(_ change: Change, kind: Kind, before: Selection, after: Selection) {
+    private func record(_ merge: ThreeWayMerge?, _ change: Change, kind: Kind, before: Selection, after: Selection) {
         let now = Self.now
         if groupOpen, kind != .other, var last = undoStack.last, last.kind == kind, now - last.time < 4,
            let previous = last.changes.last, continues(previous, change, kind) {
@@ -476,7 +533,7 @@ final class EditorSession {
             redoStack.removeAll()
             hasEdits = true
         } else {
-            push(Group(changes: [change], kind: kind, selectionBefore: before, selectionAfter: after, time: now))
+            push(Group(changes: [change], kind: kind, selectionBefore: before, selectionAfter: after, time: now, merge: merge))
         }
         groupOpen = kind != .other
     }

@@ -676,8 +676,11 @@ extension AppStore {
         let ask = { [weak self] in
             var request = DialogRequest(style: .caution, symbol: "exclamationmark.triangle",
                                         title: L("\((path as NSString).lastPathComponent) still has conflict markers", "\((path as NSString).lastPathComponent) 里还有冲突标记"),
-                                        message: L("Lines starting with <<<<<<< or >>>>>>> are still in the file. Mark it as resolved anyway?",
-                                                   "文件里还有以 <<<<<<< 或 >>>>>>> 开头的行。仍然标记为已解决？"),
+                                        message: self?.viewer.threeWay == nil
+                                            ? L("Lines starting with <<<<<<< or >>>>>>> are still in the file. Mark it as resolved anyway?",
+                                                "文件里还有以 <<<<<<< 或 >>>>>>> 开头的行。仍然标记为已解决？")
+                                            : L("A conflict that is still open stays in the file with git’s marker lines, <<<<<<< and >>>>>>>. Mark it as resolved anyway?",
+                                                "还没处理的冲突，会连同 git 的 <<<<<<< 和 >>>>>>> 标记留在文件里。仍然标记为已解决？"),
                                         confirmTitle: L("Mark as Resolved", "标记为已解决"))
             request.onConfirm = { resolve() }
             self?.ask(request)

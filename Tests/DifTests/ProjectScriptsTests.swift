@@ -334,6 +334,7 @@ final class ProjectScriptsTests: XCTestCase {
         func canvasDidMagnify(_ canvas: CodeCanvasView, by delta: CGFloat) {}
         func canvas(_ canvas: CodeCanvasView, revertHunk index: Int) {}
         func canvas(_ canvas: CodeCanvasView, resolveConflict index: Int, choice: ConflictChoice) {}
+        func canvas(_ canvas: CodeCanvasView, answerConflict index: Int, side: ConflictSide, take: Bool) {}
         func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int) {}
         func canvasDidEdit(_ canvas: CodeCanvasView) {}
         func canvas(_ canvas: CodeCanvasView, hoverAnnotation entry: LineAnnotations.Entry?, anchor: CGPoint) {}

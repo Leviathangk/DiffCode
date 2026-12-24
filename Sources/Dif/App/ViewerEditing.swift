@@ -18,6 +18,7 @@ extension ViewerModel {
         if readOnlyReason != reason { readOnlyReason = reason }
         guard let request, let canvas = container?.canvas else { return }
         let key = Self.historyKey(request.root, request.path)
+        let steps = Self.historyKey(request.root, request.path, threeWay: doc.threeWay != nil)
         guard let session = EditorSession(document: doc, root: request.root, path: request.path,
                                           ignoreWhitespace: request.ignoreWhitespace) else {
             if let reason, unsavedTexts.contains(where: { $0.key == key }) {
@@ -26,7 +27,7 @@ extension ViewerModel {
             }
             return
         }
-        if let index = histories.lastIndex(where: { $0.key == key }) {
+        if let index = histories.lastIndex(where: { $0.key == steps }) {
             session.adopt(histories[index].history)
             histories.remove(at: index)
         }
@@ -34,6 +35,11 @@ extension ViewerModel {
         canvas.editor = session
         if let caret { canvas.setSelection(caret) }
         if let index = unsavedTexts.lastIndex(where: { $0.key == key }) {
+            // Typed in two panes, or in three over another merge: it comes back in two, git's markers and all.
+            if doc.threeWay != nil, !unsavedTexts[index].unsaved.fits(doc) {
+                unsavedTexts[index].unsaved = unsavedTexts[index].unsaved.asInFile
+                return reload()
+            }
             let entry = unsavedTexts.remove(at: index)
             resume(entry.unsaved, in: session, canvas: canvas, announce: entry.announced)
         }
@@ -51,7 +57,10 @@ extension ViewerModel {
         }
         canvas.setSelection(caret)
         canvasDidEdit(canvas)
-        if changedSince {
+        if changedSince, keepsTyping {
+            onToast?(L("Changed by another program · its version is loaded; ⌘Z brings yours back",
+                       "文件被其他程序改了，已载入新版本；⌘Z 找回你的修改"))
+        } else if changedSince {
             onToast?(L("Changed by another program after your changes could not be saved · its version is loaded; ⌘Z brings yours back",
                        "修改没保存成功之后，文件被其他程序改了，已载入新版本；⌘Z 找回你的修改"))
         } else if announce {
@@ -72,8 +81,9 @@ extension ViewerModel {
             container?.canvas.commitComposition()
             let key = Self.historyKey(editor.root, editor.path)
             if let history = editor.history {
-                histories.removeAll { $0.key == key }
-                histories.append((key, history))
+                let steps = Self.historyKey(editor.root, editor.path, threeWay: editor.document.threeWay != nil)
+                histories.removeAll { $0.key == steps }
+                histories.append((steps, history))
                 if histories.count > Self.historyLimit { histories.removeFirst(histories.count - Self.historyLimit) }
             } else if let unsaved = editor.unsaved {
                 // Writing it failed (what went wrong was shown): it is kept, not thrown away with the session.
@@ -92,7 +102,10 @@ extension ViewerModel {
         if isDirty { isDirty = false }
     }
 
-    static func historyKey(_ root: URL, _ path: String) -> String { root.projectKey + "\u{0}" + path }
+    /// `threeWay`: the steps taken in a file while it showed in three panes (#178), which are none of its text in two.
+    static func historyKey(_ root: URL, _ path: String, threeWay: Bool = false) -> String {
+        root.projectKey + "\u{0}" + path + (threeWay ? "\u{0}3" : "")
+    }
 
     /// Whether the viewer is editing `path` of the repository at `root` and has changed it since it was opened.
     func isEditing(root: URL, path: String) -> Bool {
@@ -115,7 +128,7 @@ extension ViewerModel {
         syncMarkdown(takingCaret: true)
         updateDirty()
         refreshConflicts()
-        if let doc = document, hunkCount != doc.hunks.count { hunkCount = doc.hunks.count }
+        if hunkCount != differenceCount { hunkCount = differenceCount }
         if let focused = focusedHunk, focused >= hunkCount { focusedHunk = nil }
         scheduleSave()
         scheduleDiff()
@@ -236,7 +249,7 @@ extension ViewerModel {
             // The file is off screen by now: the typing is kept, for when it is opened again.
             guard let typing else { return }
             let key = Self.historyKey(editor.root, editor.path)
-            histories.removeAll { $0.key == key }
+            histories.removeAll { $0.key == Self.historyKey(editor.root, editor.path, threeWay: editor.document.threeWay != nil) }
             unsavedTexts.removeAll { $0.key == key }
             unsavedTexts.append((key, name, confirmed.map { typing.over($0.fingerprint) } ?? typing, true))
             onToast?(L("Changes to \(name) could not be saved · they are kept and come back when you open it again",
@@ -273,6 +286,7 @@ extension ViewerModel {
     /// The file changed underneath unsaved typing: its version replaces the text, as a step ⌘Z takes back.
     func takeDiskVersion(_ data: Data) {
         guard let editor, let canvas = container?.canvas else { return }
+        if threeWay != nil { return reloadKeepingTyping() }
         guard data.count <= TextEditing.maxEditableBytes, let text = TextCodec.decodeForEditing(data),
               !text.lines.contains(where: { $0.utf8.count > TextEditing.maxLineBytes }) else {
             // It became something that cannot be edited here; show it as it is now.
@@ -332,6 +346,7 @@ extension ViewerModel {
             scheduleDiff()
             return
         }
+        if let threeWay = doc.threeWay { return compareAgain(threeWay, in: doc, editor) }
         guard let data = editor.encoded() else { return }
         let version = editor.version
         let base = editor.base
@@ -365,6 +380,74 @@ extension ViewerModel {
         }
     }
 
+    // MARK: Three panes (#178)
+
+    /// Whether a file asked for shows in three panes: one in conflict, while that is what the user wants and there is room
+    /// for them. One on screen stays as it is, however narrow the view becomes.
+    func showsThreePanes(_ request: DiffRequest) -> Bool {
+        guard request.kind == .conflicted, case .worktree = request.source else { return false }
+        if let typed = unsavedTexts.last(where: { $0.key == Self.historyKey(request.root, request.path) }) { return typed.unsaved.isThreeWay }
+        if let asked = panesAskedFor, asked.key == Self.historyKey(request.root, request.path) { return asked.three }
+        if let shown = self.request, shown.root == request.root, shown.path == request.path, shown.kind == .conflicted,
+           let document, !document.isUnread { return document.threeWay != nil }
+        return settings.threePaneMerge && container?.fitsThreePanes ?? true
+    }
+
+    /// Whether the file in conflict on screen can be switched between three panes and two: texts, and one to type in.
+    var offersThreePanes: Bool {
+        guard let request, request.kind == .conflicted, case .worktree = request.source else { return false }
+        return threeWay != nil || editor != nil
+    }
+
+    /// Both comparisons of a file in three panes, made again for the result as it reads now.
+    private func compareAgain(_ threeWay: ThreeWayText, in doc: DiffDocument, _ editor: EditorSession) {
+        let version = editor.version, result = doc.right.lines, versions = threeWay.versions, merge = threeWay.merge
+        diffTask?.cancel()
+        diffTask = Task { @MainActor [weak self] in
+            let changes = await ThreeWayText.changes(versions, result: result, merge: merge)
+            guard let self, !Task.isCancelled, let changes, let editor = self.editor, editor.version == version, editor.document === doc
+            else { return }
+            self.container?.canvas.hunksDidChange { threeWay.place(changes, in: doc) }
+            if self.hunkCount != self.differenceCount { self.hunkCount = self.differenceCount }
+            self.diffRevision += 1
+            self.onDocumentChanged?()
+            if self.findVisible, !self.findQuery.isEmpty { self.runFind(reveal: false) }
+        }
+    }
+
+    /// A button beside a conflict: a side's lines go into the result, in the place of what is there, or below the other
+    /// side's when those are in it already; or they stay out of it. One step of ⌘Z, and the file is written at once.
+    func answerConflict(_ index: Int, _ side: ConflictSide, take: Bool) {
+        answerConflicts([index], side, take: take)
+    }
+
+    /// The same for every conflict still open, as one step.
+    func answerOpenConflicts(_ side: ConflictSide) {
+        guard let merge = threeWay?.merge else { return }
+        answerConflicts(merge.conflicts.indices.filter { merge.conflicts[$0].isOpen }, side, take: true)
+    }
+
+    private func answerConflicts(_ indices: [Int], _ side: ConflictSide, take: Bool) {
+        guard let editor, let canvas = container?.canvas, let doc = document, doc === editor.document, let threeWay = doc.threeWay else { return }
+        canvas.commitComposition()
+        let before = threeWay.merge
+        guard let decision = threeWay.decide(indices, side, take: take, result: doc.right.lines) else { return }
+        let caret = TextPosition(row: decision.row, column: 0)
+        if decision.edits.isEmpty {
+            // The lines are what was there, or stay out: only what the file has between its markers may be another now.
+            editor.decided(from: before, selection: canvas.editSelection ?? (caret, caret))
+            canvas.setCaret(caret)
+        } else {
+            canvas.applyCommandEdits(decision.edits, caret: caret)
+        }
+        threeWay.restore(decision.merge, in: doc)
+        if let endsLine = decision.endsLine { editor.setFinalNewline(endsLine) }
+        updateDirty()
+        refreshConflicts()
+        scheduleDiff()
+        saveEdits()
+    }
+
     // MARK: Conflicts
 
     /// A file git is merging, shown against one of its versions: its conflict markers get buttons. One that was
@@ -380,6 +463,15 @@ extension ViewerModel {
 
     /// Finds the conflicts in the text on screen again (after it loaded, or was edited, or a merge began or ended).
     func refreshConflicts() {
+        if let threeWay {
+            // They are not in the text here, and what was decided about them may be all that changed.
+            let count = threeWay.merge.openCount
+            if conflictCount != count { conflictCount = count }
+            container?.canvas.conflicts = []
+            container?.canvas.showsRevertButtons = false
+            container?.canvas.mergeChanged()
+            return
+        }
         var blocks: [ConflictBlock] = []
         if let request, let document, !document.isPlainFile, case .text = document.content {
             var looks = isMerging && (request.isAgainstHead || request.isStaged)
@@ -430,32 +522,10 @@ extension ViewerModel {
               doc.hunks.indices.contains(index) else { return false }
         canvas.commitComposition()
         let hunk = doc.hunks[index]
-        let left = Array(doc.left.lines[hunk.leftStart..<(hunk.leftStart + hunk.leftCount)])
         let right = doc.right.lines
-        let lastRow = right.count - 1
-        func end(_ row: Int) -> TextPosition { TextPosition(row: row, column: right[row].utf16.count) }
-        let from: TextPosition, to: TextPosition, text: String
-        if hunk.rightCount > 0 {
-            let first = hunk.rightStart, last = hunk.rightStart + hunk.rightCount - 1
-            if hunk.leftCount > 0 {
-                (from, to, text) = (TextPosition(row: first, column: 0), end(last), left.joined(separator: "\n"))
-            } else if last < lastRow {
-                (from, to, text) = (TextPosition(row: first, column: 0), TextPosition(row: last + 1, column: 0), "")
-            } else if first > 0 {
-                (from, to, text) = (end(first - 1), end(last), "")
-            } else {
-                (from, to, text) = (TextPosition(row: 0, column: 0), end(last), "")
-            }
-        } else if right.count == 1, right[0].isEmpty {
-            // Everything was deleted: the file's one empty line becomes the old lines.
-            (from, to, text) = (TextPosition(row: 0, column: 0), TextPosition(row: 0, column: 0), left.joined(separator: "\n"))
-        } else if hunk.rightStart <= lastRow {
-            let at = TextPosition(row: hunk.rightStart, column: 0)
-            (from, to, text) = (at, at, left.joined(separator: "\n") + "\n")
-        } else {
-            (from, to, text) = (end(lastRow), end(lastRow), "\n" + left.joined(separator: "\n"))
-        }
-        canvas.applyCommandEdit(from: from, to: to, text: text, caret: from)
+        guard let edit = TextEditing.edit(right, rows: hunk.rightStart..<hunk.rightEnd, to: doc.left.lines[hunk.leftStart..<hunk.leftEnd])
+        else { return false }
+        canvas.applyCommandEdit(from: edit.from, to: edit.to, text: edit.text, caret: edit.from)
         // At the end of the file, whether it ends with a line break is part of the change too.
         if hunk.rightStart + hunk.rightCount >= right.count || hunk.leftStart + hunk.leftCount >= doc.left.lines.count,
            let base = editor.base {

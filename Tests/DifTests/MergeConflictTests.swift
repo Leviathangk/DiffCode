@@ -2,10 +2,10 @@ import XCTest
 @testable import DifKit
 
 /// DiffCode with the repository in `root`, and what shows its files.
-@MainActor private func open(_ root: URL, staging: Bool, for test: XCTestCase) -> (AppStore, Project, CodeScrollContainer) {
+@MainActor func openMerge(_ root: URL, staging: Bool = false, width: CGFloat = 900, for test: XCTestCase) -> (AppStore, Project, CodeScrollContainer) {
     let store = AppStore(single: SingleRepository(folder: root, roots: [], inRepository: true))
     let project = Project(url: root)
-    let container = CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+    let container = CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: width, height: 400))
     store.viewer.attach(container)
     store.addInstalled(project)
     project.usesStagingArea = staging
@@ -15,7 +15,7 @@ import XCTest
 }
 
 /// Reads the repository and shows its file, until `condition` holds.
-@MainActor private func settle(_ store: AppStore, _ project: Project, line: UInt = #line, _ condition: () -> Bool) async throws {
+@MainActor func settleMerge(_ store: AppStore, _ project: Project, line: UInt = #line, _ condition: () -> Bool) async throws {
     for _ in 0..<500 {
         if project.hasLoaded, !project.isRefreshing, !store.isApplyingEdit {
             store.syncViewer()
@@ -64,13 +64,13 @@ final class MergeConflictTests: XCTestCase {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
-        process.waitUntilExit()
+        process.waitToEnd()
         // A merge that stops at a conflict says so with its status.
         XCTAssertEqual(process.terminationStatus, arguments == ["merge", "-q", "other"] ? 1 : 0, "git \(arguments.joined(separator: " "))")
     }
 
     @MainActor private func open(staging: Bool = false) -> (AppStore, Project, CodeScrollContainer) {
-        DifTests.open(root, staging: staging, for: self)
+        openMerge(root, staging: staging, for: self)
     }
 
     @MainActor func testAFileAddedWithItsMarkersKeepsTheButtons() async throws {
@@ -78,7 +78,7 @@ final class MergeConflictTests: XCTestCase {
         try git("reset", "-q", "--", "story.txt")
         let (store, project, container) = open()
         let viewer = store.viewer
-        try await settle(store, project) { viewer.conflictCount == 2 }
+        try await settleMerge(store, project) { viewer.conflictCount == 2 }
         XCTAssertEqual(viewer.request?.kind, .modified, "resolved, as far as git knows")
         XCTAssertTrue(viewer.showsConflicts)
         XCTAssertFalse(viewer.showsStagedConflicts)
@@ -93,7 +93,7 @@ final class MergeConflictTests: XCTestCase {
         XCTAssertFalse(viewer.showsConflicts, "nothing left to say")
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("story.txt"), encoding: .utf8),
                        "one\ntwo of theirs\nthree\nfour\nfive\nsix\nseven\neight of ours\neight of theirs\nnine\n")
-        try await settle(store, project) { viewer.canRevertHunks && container.canvas.showsRevertButtons }
+        try await settleMerge(store, project) { viewer.canRevertHunks && container.canvas.showsRevertButtons }
 
         // Taken back in the editor, the last one is there again.
         container.canvas.undoTyping()
@@ -105,11 +105,11 @@ final class MergeConflictTests: XCTestCase {
         try git("add", "story.txt")
         let (store, project, container) = open()
         let viewer = store.viewer
-        try await settle(store, project) { viewer.showsConflicts }
+        try await settleMerge(store, project) { viewer.showsConflicts }
         // The merge ends with the file on screen, its markers still in it.
         try git("merge", "--quit")
         project.refresh()
-        try await settle(store, project) { !viewer.isMerging }
+        try await settleMerge(store, project) { !viewer.isMerging }
         XCTAssertFalse(viewer.showsConflicts)
         XCTAssertTrue(container.canvas.conflicts.isEmpty)
         XCTAssertTrue(viewer.canRevertHunks)
@@ -120,12 +120,12 @@ final class MergeConflictTests: XCTestCase {
         try git("add", "story.txt")
         let (store, project, container) = open(staging: true)
         let viewer = store.viewer
-        try await settle(store, project) { viewer.request?.isStaged == true && viewer.conflictCount == 2 }
+        try await settleMerge(store, project) { viewer.request?.isStaged == true && viewer.conflictCount == 2 }
         XCTAssertTrue(viewer.showsStagedConflicts)
         XCTAssertFalse(viewer.showsConflicts)
         XCTAssertTrue(container.canvas.conflicts.isEmpty, "no buttons where nothing can be changed")
         store.unstageToResolve("story.txt", in: project)
-        try await settle(store, project) { viewer.showsConflicts }
+        try await settleMerge(store, project) { viewer.showsConflicts }
         XCTAssertEqual(viewer.request?.path, "story.txt")
         XCTAssertEqual(viewer.conflictCount, 2)
         XCTAssertFalse(viewer.showsStagedConflicts)
@@ -134,9 +134,12 @@ final class MergeConflictTests: XCTestCase {
 
     /// One git still holds as a conflict is as it was: also with none of its markers left.
     @MainActor func testAConflictStaysOneUntilItIsMarkedAsResolved() async throws {
+        let three = Settings.shared.threePaneMerge
+        Settings.shared.threePaneMerge = false
+        defer { Settings.shared.threePaneMerge = three }
         let (store, project, container) = open()
         let viewer = store.viewer
-        try await settle(store, project) { viewer.conflictCount == 2 }
+        try await settleMerge(store, project) { viewer.conflictCount == 2 }
         XCTAssertEqual(viewer.request?.kind, .conflicted)
         XCTAssertEqual(container.canvas.conflicts.count, 2)
         viewer.resolveConflict(0, choice: .ours)
@@ -202,7 +205,7 @@ final class ConflictSideTests: XCTestCase {
         process.standardError = FileHandle.nullDevice
         try process.run()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitToEnd()
         if process.terminationStatus != 0 { throw WorkingTree.Failure(message: "git \(arguments.joined(separator: " "))") }
         return String(decoding: output, as: UTF8.self)
     }
@@ -228,12 +231,12 @@ final class ConflictSideTests: XCTestCase {
     /// The bar over a file without markers says how the sides differ, never that nothing is left to do.
     @MainActor func testOneWithoutMarkersIsTakenWhole() async throws {
         try clash(binary: true)
-        let (store, project, _) = open(root, staging: false, for: self)
+        let (store, project, _) = openMerge(root, for: self)
         let viewer = store.viewer
         for (path, conflicts, whole) in [("both.txt", 1, nil), ("gone here.txt", 0, ConflictSides(theirs: true)), ("gone there.txt", 0, ConflictSides(ours: true)),
                                          ("lamp.bin", 0, ConflictSides(ours: true, theirs: true))] {
             project.selectedChangeID = ChangeRow.fileID(path)
-            try await settle(store, project) { viewer.request?.path == path }
+            try await settleMerge(store, project) { viewer.request?.path == path }
             XCTAssertEqual(viewer.conflictCount, conflicts, path)
             XCTAssertEqual(store.wholeConflict(try XCTUnwrap(viewer.request), in: project), whole, path)
         }

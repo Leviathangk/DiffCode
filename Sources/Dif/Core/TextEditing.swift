@@ -48,6 +48,24 @@ enum TextEditing {
         return TextPosition(row: position.row, column: min(max(0, position.column), lines[position.row].utf16.count))
     }
 
+    /// The edit that puts the lines `new` in the place of the lines `rows`; nil when that would change nothing.
+    static func edit(_ lines: [String], rows: Range<Int>, to new: ArraySlice<String>) -> (from: TextPosition, to: TextPosition, text: String)? {
+        let lastRow = lines.count - 1, text = new.joined(separator: "\n")
+        func start(_ row: Int) -> TextPosition { TextPosition(row: row, column: 0) }
+        func end(_ row: Int) -> TextPosition { TextPosition(row: row, column: lines[row].utf16.count) }
+        guard !rows.isEmpty else {
+            if new.isEmpty { return nil }
+            // Everything was deleted: the one empty line that is left becomes the new ones.
+            if lines.count == 1, lines[0].isEmpty { return (start(0), start(0), text) }
+            if rows.lowerBound <= lastRow { return (start(rows.lowerBound), start(rows.lowerBound), text + "\n") }
+            return (end(lastRow), end(lastRow), "\n" + text)
+        }
+        let last = rows.upperBound - 1
+        if !new.isEmpty { return (start(rows.lowerBound), end(last), text) }
+        if last < lastRow { return (start(rows.lowerBound), start(last + 1), "") }
+        return (rows.lowerBound > 0 ? end(rows.lowerBound - 1) : start(0), end(last), "")
+    }
+
     /// The text between two positions, lines joined with "\n".
     static func text(_ lines: [String], from: TextPosition, to: TextPosition) -> String {
         guard !lines.isEmpty else { return "" }

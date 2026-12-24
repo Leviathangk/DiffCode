@@ -316,7 +316,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// another view of the same text: with the keyboard there, undo is still the diff's.
     private var editingCanvas: CodeCanvasView? {
         guard let canvas = store.viewer.container?.canvas, canvas.editor != nil, let responder = store.window?.firstResponder else { return nil }
-        guard responder === canvas || responder === store.viewer.markdownView?.textView || responder is MarkdownCellEditor else { return nil }
+        // From the incoming version of a file in three panes (#178), undo is the result's.
+        guard responder === canvas || responder === store.viewer.container?.incoming || responder === store.viewer.markdownView?.textView
+            || responder is MarkdownCellEditor else { return nil }
         return canvas
     }
 
