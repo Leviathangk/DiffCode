@@ -767,15 +767,25 @@ pub fn parse_worktrees(text: &str, path: impl Fn(&str) -> PathBuf) -> Vec<Worktr
 pub const DISCOVERY_LIMIT: usize = 300;
 
 /// The repository a folder the user chose stands for: the one it is in. Not a folder inside one that holds
-/// repositories of its own (#111), as a folder in a home kept in git holds a workspace: that one stands for those, as
-/// a plain folder does, and None says so. None for a plain folder too. On another computer, the one it is in.
+/// repositories of its own (#111), as a folder in a home kept in git holds a workspace, or work trees of others
+/// (#121): that one stands for those, as a plain folder does, and None says so. None for a plain folder too. On
+/// another computer, the one it is in.
 pub fn chosen_repository(directory: &Path, max_depth: usize) -> Option<PathBuf> {
     let root = repository_root(directory)?;
     if ssh::is_remote(directory) || directory.join(".git").exists() {
         return Some(root);
     }
-    let own = nested_repositories(directory, max_depth).into_iter().any(|r| is_independent_repository(&r));
+    let own = nested_repositories(directory, max_depth).iter().any(|r| stands_alone(r, &root));
     (!own).then_some(root)
+}
+
+/// The repositories in a folder that stands for those (`chosen_repository` is None), `max_depth` levels down: in one
+/// inside a repository, not that one's own work trees.
+pub fn repositories_held(directory: &Path, max_depth: usize) -> Vec<PathBuf> {
+    let around = repository_root(directory);
+    let mut found = nested_repositories(directory, max_depth);
+    found.retain(|r| around.as_ref().is_none_or(|around| stands_alone(r, around)));
+    found
 }
 
 /// The repositories a folder the user chose stands for: the one it is in (`chosen_repository`), or those inside a
@@ -819,12 +829,8 @@ fn discover_up_to(directory: &Path, max_depth: usize, most: usize) -> (Vec<PathB
     match chosen_repository(directory, max_depth) {
         Some(root) => add(root, &mut found, &mut cut, most),
         None => {
-            // A folder inside a repository (#111): the linked work trees in it belong to that one.
-            let inside = repository_root(directory).is_some();
-            for repository in nested_repositories(directory, max_depth) {
-                if !inside || is_independent_repository(&repository) {
-                    add(repository, &mut found, &mut cut, most);
-                }
+            for repository in repositories_held(directory, max_depth) {
+                add(repository, &mut found, &mut cut, most);
             }
         }
     }
@@ -909,6 +915,32 @@ pub fn is_independent_repository(folder: &Path) -> bool {
         return true;
     }
     std::fs::read_to_string(&dot_git).map(|text| !text.replace('\\', "/").contains("/worktrees/")).unwrap_or(false)
+}
+
+/// Whether a repository found in a folder inside another one (`around`) stands for itself there: one of its own, or a
+/// work tree linked to one elsewhere, as a folder in a workspace holds a work tree of each service (#121). The work
+/// trees of `around` belong to it.
+fn stands_alone(folder: &Path, around: &Path) -> bool {
+    is_independent_repository(folder)
+        || common_git_dir(folder).is_some_and(|own| common_git_dir(around).is_some_and(|its| own != its))
+}
+
+/// The directory a repository and its linked work trees share, by what the folder's `.git` says; None when that is
+/// not there.
+fn common_git_dir(folder: &Path) -> Option<PathBuf> {
+    let dot_git = folder.join(".git");
+    let own = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        resolved_path_from_git(folder, text.strip_prefix("gitdir:")?.trim())
+    };
+    // A work tree's own directory names the shared one, from there: "../..".
+    let shared = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(text) => resolved_path_from_git(&own, text.trim()),
+        Err(_) => own,
+    };
+    shared.canonicalize().ok()
 }
 
 /// Repositories directly inside a plain folder (handy for multi-repo workspaces).
@@ -2146,7 +2178,6 @@ worktree /w/gone\nHEAD 4d15\ndetached\nprunable gitdir file points to non-existe
         }
     }
 
-    /// Issue #111: a folder inside a repository, not its top, that holds repositories of its own stands for those, as
     /// A folder with more repositories than one adds (#113): the first ones, in name order, and word that some were
     /// left out; none is said to be when they all fit.
     #[test]
@@ -2169,6 +2200,7 @@ worktree /w/gone\nHEAD 4d15\ndetached\nprunable gitdir file points to non-existe
         assert_eq!(discover(&base, 2), (all, false));
     }
 
+    /// Issue #111: a folder inside a repository, not its top, that holds repositories of its own stands for those, as
     /// a plain folder does; one that holds none, and the repository's top, stand for the repository.
     #[test]
     fn a_folder_inside_a_repository_stands_for_the_repositories_it_holds() {
@@ -2204,6 +2236,67 @@ worktree /w/gone\nHEAD 4d15\ndetached\nprunable gitdir file points to non-existe
         };
         assert_eq!(names(repositories_for(&workspace, 3)), ["home/code/workspace/api", "home/code/workspace/web"]);
         assert_eq!(names(repositories_for(&home.join("code").join("notes"), 3))[0], "home");
+    }
+
+    /// #121: a folder in a repository holding work trees of others, one of each service, stands for those, as it does
+    /// for clones; the repository's own work trees belong to it, also where it is a linked work tree itself.
+    #[test]
+    fn a_folder_inside_a_repository_stands_for_the_work_trees_of_others() {
+        if !is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        // From the folder above, by a relative path: a full one on Windows is `\\?\C:\…`, which git may not take.
+        let git = |at: &Path, args: &[&str]| {
+            let identity = ["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+            cmd(at, identity.iter().chain(args).copied()).run().unwrap();
+        };
+        let repository = |name: &str| {
+            let at = base.join(name);
+            std::fs::create_dir_all(&at).unwrap();
+            git(&at, &["init", "-q", "-b", "main"]);
+            git(&at, &["commit", "-q", "--allow-empty", "-m", "First"]);
+            at
+        };
+        let (outer, api, web) = (repository("outer"), repository("api"), repository("web"));
+        git(&api, &["worktree", "add", "-q", "../outer/groups/feature/api", "-b", "feature"]);
+        git(&web, &["worktree", "add", "-q", "../outer/groups/feature/web", "-b", "feature"]);
+        git(&outer, &["worktree", "add", "-q", "groups/own/hotfix", "-b", "hotfix"]);
+        let names = |found: Vec<PathBuf>| -> Vec<String> {
+            found
+                .iter()
+                .map(|p| p.canonicalize().unwrap().strip_prefix(&base).unwrap().to_string_lossy().replace('\\', "/"))
+                .collect()
+        };
+        let groups = outer.join("groups");
+        let (feature, own) = (groups.join("feature"), groups.join("own"));
+        assert_eq!(chosen_repository(&feature, 3), None);
+        assert_eq!(names(repositories_for(&feature, 3)), ["outer/groups/feature/api", "outer/groups/feature/web"]);
+        // The repository's own work tree beside them is not taken along, and alone it stands for the repository.
+        assert_eq!(names(repositories_for(&groups, 3)), ["outer/groups/feature/api", "outer/groups/feature/web"]);
+        assert_eq!(names(chosen_repository(&own, 3).into_iter().collect()), ["outer"]);
+        assert_eq!(names(chosen_repository(&outer, 3).into_iter().collect()), ["outer"]);
+        assert_eq!(names(chosen_repository(&feature.join("api"), 3).into_iter().collect()), ["outer/groups/feature/api"]);
+
+        // In a linked work tree of the outer one: its repository's work trees belong there, those of others do not.
+        let hotfix = own.join("hotfix");
+        git(&outer, &["worktree", "add", "-q", "groups/own/hotfix/near/second", "-b", "second"]);
+        assert_eq!(names(chosen_repository(&hotfix.join("near"), 3).into_iter().collect()), ["outer/groups/own/hotfix"]);
+        git(&api, &["worktree", "add", "-q", "../outer/groups/own/hotfix/near/api", "-b", "near"]);
+        assert_eq!(names(repositories_for(&hotfix.join("near"), 3)), ["outer/groups/own/hotfix/near/api"]);
+
+        // Git can be told to write these paths relative to the work tree (`worktree.useRelativePaths`).
+        std::fs::write(feature.join("api").join(".git"), "gitdir: ../../../../api/.git/worktrees/api\n").unwrap();
+        std::fs::remove_dir_all(feature.join("web")).unwrap();
+        assert_eq!(names(repositories_for(&feature, 3)), ["outer/groups/feature/api"]);
+        // One whose repository is gone is nothing to open.
+        std::fs::write(feature.join("api").join(".git"), "gitdir: ../../../../gone/.git/worktrees/api\n").unwrap();
+        assert_eq!(names(chosen_repository(&feature, 3).into_iter().collect()), ["outer"]);
+
+        // A plain folder lists the work trees in it as before, beside the repositories.
+        git(&api, &["worktree", "add", "-q", "../api-hotfix", "-b", "hotfix"]);
+        assert_eq!(names(repositories_for(&base, 1)), ["api", "api-hotfix", "outer", "web"]);
     }
 
     /// Issue #110: a repository's submodules that are checked out are found inside it; one not checked out is not.

@@ -473,12 +473,20 @@ enum Git {
     static let discoveryLimit = 300
 
     /// The repository a folder the user chose stands for: the one it is in. Not a folder inside one that holds
-    /// repositories of its own (#111), as a workspace in a home folder kept in git does: that one stands for those, as a
-    /// plain folder does, `depth` levels down. Nil for a plain folder. On another computer, the one it is in, as before.
+    /// repositories of its own (#111), as a workspace in a home folder kept in git does, or work trees of others (#121):
+    /// that one stands for those, as a plain folder does, `depth` levels down. Nil for a plain folder. On another
+    /// computer, the one it is in, as before.
     static func chosenRepository(for directory: URL, depth: Int = Settings.defaultScanDepth) async -> URL? {
         guard let root = await repositoryRoot(for: directory) else { return nil }
         if directory.isSSH || FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) { return root }
-        return nestedRepositories(in: directory, maxDepth: depth).contains(where: isIndependentRepository) ? nil : root
+        return nestedRepositories(in: directory, maxDepth: depth).contains { standsAlone($0, in: root) } ? nil : root
+    }
+
+    /// The repositories in a folder that stands for those (`chosenRepository` is nil), `depth` levels down: in one inside
+    /// a repository, not that one's own work trees.
+    static func repositoriesHeld(in directory: URL, depth: Int = Settings.defaultScanDepth) async -> [URL] {
+        let around = await repositoryRoot(for: directory)
+        return nestedRepositories(in: directory, maxDepth: depth).filter { found in around.map { standsAlone(found, in: $0) } ?? true }
     }
 
     /// The repositories a folder the user chose stands for: the one it is in, or those inside a plain folder
@@ -513,11 +521,7 @@ enum Git {
         } else if let root = await chosenRepository(for: directory, depth: depth) {
             await add(root)
         } else {
-            // A folder inside a repository (#111): the linked work trees in it belong to that one.
-            let inside = await repositoryRoot(for: directory) != nil
-            for repository in nestedRepositories(in: directory, maxDepth: depth) where !inside || isIndependentRepository(repository) {
-                await add(repository)
-            }
+            for repository in await repositoriesHeld(in: directory, depth: depth) { await add(repository) }
         }
         return (found, cut)
     }
@@ -571,6 +575,35 @@ enum Git {
         if isDirectory.boolValue { return true }
         guard let text = try? String(contentsOf: dotGit, encoding: .utf8) else { return false }
         return !text.replacingOccurrences(of: "\\", with: "/").contains("/worktrees/")
+    }
+
+    /// Whether a repository found in a folder inside another one (`around`) stands for itself there: one of its own, or a
+    /// work tree linked to one elsewhere, as a folder in a workspace holds a work tree of each service (#121). The work
+    /// trees of `around` belong to it.
+    private static func standsAlone(_ folder: URL, in around: URL) -> Bool {
+        if isIndependentRepository(folder) { return true }
+        guard let own = commonGitDirectory(of: folder), let its = commonGitDirectory(of: around) else { return false }
+        return own != its
+    }
+
+    /// The directory a repository and its linked work trees share, by what the folder's `.git` says; nil when that is not
+    /// there.
+    private static func commonGitDirectory(of folder: URL) -> String? {
+        func named(_ text: String, from base: URL) -> URL {
+            let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)
+        }
+        let dotGit = folder.appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
+        var shared = dotGit
+        if !isDirectory.boolValue {
+            guard let text = try? String(contentsOf: dotGit, encoding: .utf8), text.hasPrefix("gitdir:") else { return nil }
+            shared = named(String(text.dropFirst("gitdir:".count)), from: folder)
+        }
+        // A work tree's own directory names the shared one, from there: "../..".
+        if let text = try? String(contentsOf: shared.appendingPathComponent("commondir"), encoding: .utf8) { shared = named(text, from: shared) }
+        return (try? shared.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath
     }
 
     /// Repositories directly inside a plain folder (handy for multi-repo workspaces).

@@ -63,13 +63,7 @@ impl SingleRepository {
         // A folder inside a repository that holds repositories of its own stands for those (#111).
         let (roots, in_repository) = match git::chosen_repository(&folder, depth) {
             Some(root) => (vec![root], true),
-            None => {
-                // Inside a repository, only the repositories of their own: its linked work trees belong to it.
-                let inside = git::repository_root(&folder).is_some();
-                let mut roots = git::nested_repositories(&folder, depth);
-                roots.retain(|r| !inside || git::is_independent_repository(r));
-                (roots, false)
-            }
+            None => (git::repositories_held(&folder, depth), false),
         };
         (!roots.is_empty()).then_some(SingleRepository { folder, roots, in_repository })
     }

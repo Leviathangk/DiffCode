@@ -22,9 +22,7 @@ struct SingleRepository: Equatable {
         if let root = await Git.chosenRepository(for: folder, depth: depth) {
             return SingleRepository(folder: folder, roots: [root], inRepository: true)
         }
-        // Inside a repository (#111), only the repositories of their own: its linked work trees belong to it.
-        let inside = await Git.repositoryRoot(for: folder) != nil
-        let roots = Git.nestedRepositories(in: folder, maxDepth: depth).filter { !inside || Git.isIndependentRepository($0) }
+        let roots = await Git.repositoriesHeld(in: folder, depth: depth)
         return roots.isEmpty ? nil : SingleRepository(folder: folder, roots: roots, inRepository: false)
     }
 

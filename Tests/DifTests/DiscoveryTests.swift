@@ -88,6 +88,66 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(own.map { names([$0]) }, ["workspace"])
     }
 
+    /// #121: a folder in a repository holding work trees of others, one of each service, stands for those, as it does
+    /// for clones; the repository's own work trees belong to it, also where it is a linked work tree itself.
+    func testAFolderInsideTheRepositoryWithWorkTreesOfOthersStandsForThose() async throws {
+        func made(_ name: String) throws -> URL {
+            let url = base.appendingPathComponent("trees/" + name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try git(url, "init", "-q", "-b", "main")
+            try git(url, "commit", "-q", "--allow-empty", "-m", "First")
+            return url
+        }
+        func chosen(_ folder: URL) async -> [String] { names(await Git.chosenRepository(for: folder, depth: 3).map { [$0] } ?? []) }
+        let (outer, api, web) = (try made("outer"), try made("api"), try made("web"))
+        try git(api, "worktree", "add", "-q", "../outer/groups/feature/api", "-b", "feature")
+        try git(web, "worktree", "add", "-q", "../outer/groups/feature/web", "-b", "feature")
+        try git(outer, "worktree", "add", "-q", "groups/own/hotfix", "-b", "hotfix")
+        let groups = outer.appendingPathComponent("groups")
+        let feature = groups.appendingPathComponent("feature"), own = groups.appendingPathComponent("own")
+        let both = ["trees/outer/groups/feature/api", "trees/outer/groups/feature/web"]
+        var found = await Git.repositories(for: feature)
+        XCTAssertEqual(names(found), both)
+        var one = await chosen(feature)
+        XCTAssertEqual(one, [])
+        // A window of the folder lists the same.
+        let window = await SingleRepository.find(feature, depth: 3)
+        XCTAssertEqual(names(window?.roots ?? []), both)
+        XCTAssertEqual(window?.inRepository, false)
+        // The repository's own work tree beside them is not taken along, and alone it stands for the repository.
+        found = await Git.repositories(for: groups, depth: 3)
+        XCTAssertEqual(names(found), both)
+        one = await chosen(own)
+        XCTAssertEqual(one, ["trees/outer"])
+        one = await chosen(feature.appendingPathComponent("api"))
+        XCTAssertEqual(one, ["trees/outer/groups/feature/api"])
+
+        // In a linked work tree of the outer one: its repository's work trees belong there, those of others do not.
+        let near = own.appendingPathComponent("hotfix/near")
+        try git(outer, "worktree", "add", "-q", "groups/own/hotfix/near/second", "-b", "second")
+        one = await chosen(near)
+        XCTAssertEqual(one, ["trees/outer/groups/own/hotfix"])
+        try git(api, "worktree", "add", "-q", "../outer/groups/own/hotfix/near/api", "-b", "near")
+        found = await Git.repositories(for: near)
+        XCTAssertEqual(names(found), ["trees/outer/groups/own/hotfix/near/api"])
+
+        // Git can be told to write these paths relative to the work tree (`worktree.useRelativePaths`).
+        let dotGit = feature.appendingPathComponent("api/.git")
+        try Data("gitdir: ../../../../api/.git/worktrees/api\n".utf8).write(to: dotGit)
+        try FileManager.default.removeItem(at: feature.appendingPathComponent("web"))
+        found = await Git.repositories(for: feature)
+        XCTAssertEqual(names(found), ["trees/outer/groups/feature/api"])
+        // One whose repository is gone is nothing to open.
+        try Data("gitdir: ../../../../gone/.git/worktrees/api\n".utf8).write(to: dotGit)
+        one = await chosen(feature)
+        XCTAssertEqual(one, ["trees/outer"])
+
+        // A plain folder lists the work trees in it as before, beside the repositories.
+        try git(api, "worktree", "add", "-q", "../api-hotfix", "-b", "hotfix")
+        found = await Git.repositories(for: base.appendingPathComponent("trees"), depth: 1)
+        XCTAssertEqual(names(found), ["trees/api", "trees/api-hotfix", "trees/outer", "trees/web"])
+    }
+
     /// #110: a repository's submodules, once checked out, are listed under it like the repositories inside it; one
     /// not checked out is not.
     func testSubmodulesAreFound() async throws {
