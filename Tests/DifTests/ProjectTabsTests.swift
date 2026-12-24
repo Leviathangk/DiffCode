@@ -125,6 +125,75 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(ProjectAvatar.initials(of: "web-shop", 1), "W")
     }
 
+    @MainActor func testTheLessUsedUnfoldInTheColumnOfPictures() throws {
+        let store = AppStore()
+        let place = store.settings.projectPlace
+        defer { store.settings.projectPlace = place }
+        store.settings.projectPlace = .rail
+        store.projects = try ["shop", "billing", "mobile", "mobile/plugins/maps", "archive", "tools/cli"].map { name in
+            let url = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return Project(url: url)
+        }
+        let projects = store.projects
+        store.projectGroups = [path("tools")]
+        store.setAsideProjects = [path("mobile"), path("archive"), path("tools")]
+        store.railLessUsed = false
+        func shown() -> String { store.shownTabs.map { ($0.key as NSString).lastPathComponent }.joined(separator: " ") }
+        store.select(projects[0])
+        XCTAssertEqual(shown(), "shop billing", "folded away until asked for")
+        store.toggleRailLessUsed()
+        XCTAssertEqual(shown(), "shop billing mobile archive tools")
+        // The keys go through them all, as they show.
+        store.selectTab(offset: -1)
+        XCTAssertEqual(store.groupInView, path("tools"))
+        store.select(projects[0])
+        store.toggleRailLessUsed()
+        // The one on screen set aside goes there at once, and shows there while it is on screen.
+        store.setAside(path("shop"), true)
+        XCTAssertEqual(shown(), "billing shop")
+        XCTAssertFalse(store.railLessUsed, "it was not picked from there")
+        // Picked in it, what is in it shows, and the rest stays folded away.
+        store.selectedProjectID = projects[2].id
+        store.select(projects[3])
+        XCTAssertFalse(store.railLessUsed)
+        // Picked from elsewhere, one of them comes with the others, and is still there once another is picked.
+        store.select(projects[1])
+        store.select(projects[4])
+        XCTAssertTrue(store.railLessUsed)
+        store.select(projects[1])
+        XCTAssertTrue(shown().contains("archive"))
+        store.toggleRailLessUsed()
+        store.selectGroup(path("tools"))
+        XCTAssertTrue(store.railLessUsed, "a group too")
+        // The one selected when DiffCode was last closed, listed only later, unfolds nothing.
+        store.select(projects[1])
+        store.toggleRailLessUsed()
+        store.awaitWorktree(projects[3].key)
+        store.select(projects[3])
+        XCTAssertFalse(store.railLessUsed)
+        // The tabs along the top keep them behind their button.
+        store.settings.projectPlace = .tabs
+        store.railLessUsed = true
+        store.select(projects[0])
+        XCTAssertEqual(shown(), "billing shop")
+    }
+
+    func testBothPartsOfTheColumnShowWholeWhenTheyFitAndShareItWhenTheyDoNot() {
+        func heights(_ room: CGFloat, _ kept: CGFloat, _ aside: CGFloat) -> [CGFloat] {
+            let parts = ProjectRail.heights(room: room, kept: kept, aside: aside)
+            return [parts.kept, parts.aside]
+        }
+        XCTAssertEqual(heights(600, 200, 100), [500, 100], "the less used at the bottom, the rest above")
+        XCTAssertEqual(heights(600, 200, 0), [600, 0])
+        // Too many of the less used: they scroll in what the others leave.
+        XCTAssertEqual(heights(600, 200, 900), [200, 400])
+        // Too many of both: at most their share, and no more than they need.
+        XCTAssertEqual(heights(600, 900, 900), [330, 270])
+        XCTAssertEqual(heights(600, 900, 80), [520, 80])
+        XCTAssertEqual(heights(0, 900, 80), [0, 0], "a window hardly there")
+    }
+
     @MainActor func testTheOldTabsSettingIsKeptAndAWindowOfOneFolderKeepsItsList() throws {
         let defaults = ownDefaults()
         XCTAssertEqual(Settings(defaults: defaults).projectPlace, .list)

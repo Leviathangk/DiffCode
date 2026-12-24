@@ -100,10 +100,11 @@ extension AppStore {
         return currentProject.flatMap(tabKey(of:))
     }
 
-    /// The tabs in the row, in its order: those not set aside, and the one on screen if it is.
+    /// The tabs in the row, in its order: those not set aside, and the one on screen if it is. The column of pictures
+    /// shows all of the less used while it has them unfolded (#177).
     var shownTabs: [TopTab] {
-        let active = activeTab
-        return projectTabs.filter { !$0.aside || $0.key == active }
+        let active = activeTab, unfolded = usesRail && railLessUsed
+        return projectTabs.filter { !$0.aside || unfolded || $0.key == active }
     }
 
     /// The tab beside the one on screen, as a browser's ⌥⌘→ and ⌥⌘← go: from the last round to the first.

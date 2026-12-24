@@ -79,6 +79,8 @@ pub struct TabDrag {
 pub struct TabsState {
     /// How far the row is scrolled when the tabs do not fit.
     pub scroll: f32,
+    /// The same of the less used, unfolded at the bottom of the column of pictures (#177).
+    pub aside_scroll: f32,
     pub drag: Option<TabDrag>,
     /// Every project, searched, dropped down from the button at the row's end: the button's place while open.
     pub list: Option<Rect>,
@@ -112,6 +114,7 @@ impl App {
         self.settings.project_place = place;
         self.settings.save();
         self.tabs.scroll = 0.0;
+        self.tabs.aside_scroll = 0.0;
         self.tabs.list = None;
         self.tabs.drag = None;
         self.tabs.revealed = None;
@@ -159,10 +162,28 @@ impl App {
         self.selected.and_then(|id| self.tab_key_of(id))
     }
 
-    /// The tabs in the row, in its order: those not set aside, and the one on screen if it is.
+    /// The tabs in the row, in its order: those not set aside, and the one on screen if it is. The column of pictures
+    /// shows all of the less used while it has them unfolded (#177).
     pub fn shown_tabs(&self) -> Vec<Tab> {
         let active = self.active_tab();
-        self.project_tabs().into_iter().filter(|t| !t.aside || Some(&t.key) == active.as_ref()).collect()
+        let unfolded = self.uses_rail() && self.settings.rail_less_used;
+        self.project_tabs().into_iter().filter(|t| !t.aside || unfolded || Some(&t.key) == active.as_ref()).collect()
+    }
+
+    /// Unfolds the less used at the bottom of the column of pictures, or folds them away (#177).
+    pub fn toggle_rail_less_used(&mut self) {
+        self.settings.rail_less_used = !self.settings.rail_less_used;
+        self.settings.save();
+        self.tabs.aside_scroll = 0.0;
+        self.tabs.revealed = None;
+    }
+
+    /// A project or group picked that is not in the tab on screen: one of the less used comes with the others beside
+    /// it, as in the list, so that it is still there once something else is picked (#177).
+    pub(super) fn unfold_rail_for(&mut self, key: &str) {
+        if self.uses_rail() && !self.settings.rail_less_used && self.active_tab().as_deref() != Some(key) && self.is_key_set_aside(key) {
+            self.settings.rail_less_used = true;
+        }
     }
 
     /// The tab beside the one on screen, as a browser's Ctrl+PgDn and Ctrl+PgUp go: from the last round to the first.
@@ -404,6 +425,55 @@ mod tests {
         app.select(4);
         app.select_tab_offset(1);
         assert_eq!(name(&app).as_deref(), Some("shop"));
+    }
+
+    #[test]
+    fn the_less_used_unfold_in_the_column_of_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut app = app_with(base, &["shop", "billing", "mobile", "mobile/plugins/maps", "archive", "tools/cli"]);
+        app.settings.groups = vec![base.join("tools")];
+        app.settings.inactive = vec![base.join("mobile"), base.join("archive"), base.join("tools")];
+        let names = |app: &App| app.shown_tabs().iter().map(|t| t.path.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        app.select(1);
+        app.set_project_place(ProjectPlace::Rail);
+        assert_eq!(names(&app), "shop billing", "folded away until asked for");
+        app.toggle_rail_less_used();
+        assert_eq!(names(&app), "shop billing mobile archive tools");
+        // The keys go through them all, as they show.
+        app.select_tab_offset(-1);
+        assert!(app.group_in_view().is_some_and(|g| g.ends_with("tools")));
+        app.select(1);
+        app.toggle_rail_less_used();
+        // The one on screen set aside goes there at once, and shows there while it is on screen.
+        app.set_aside(base.join("shop"), true);
+        assert_eq!(names(&app), "billing shop");
+        assert!(!app.settings.rail_less_used, "it was not picked from there");
+        // Picked in it, what is in it shows, and the rest stays folded away.
+        app.settings.inactive.push(base.join("mobile"));
+        app.selected = Some(3);
+        app.select(4);
+        assert!(!app.settings.rail_less_used);
+        // Picked from elsewhere, one of them comes with the others, and is still there once another is picked.
+        app.select(2);
+        app.select(5);
+        assert!(app.settings.rail_less_used);
+        app.select(2);
+        assert!(names(&app).contains("archive"));
+        app.toggle_rail_less_used();
+        app.select_group(base.join("tools"));
+        assert!(app.settings.rail_less_used, "a group too");
+        // The one selected when DiffCode was last closed, listed only later, unfolds nothing.
+        app.select(2);
+        app.toggle_rail_less_used();
+        app.awaited_selection = Some(app.projects[3].url.clone());
+        app.select(4);
+        assert!(!app.settings.rail_less_used);
+        // The tabs along the top keep them behind their button.
+        app.set_project_place(ProjectPlace::Tabs);
+        app.settings.rail_less_used = true;
+        app.select(1);
+        assert_eq!(names(&app), "billing shop");
     }
 
     #[test]

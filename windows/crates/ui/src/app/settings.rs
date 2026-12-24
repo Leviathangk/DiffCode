@@ -568,6 +568,8 @@ pub struct Settings {
     /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
     pub inactive: Vec<PathBuf>,
     pub inactive_folded: bool,
+    /// Whether the column of pictures shows them too (#177): its own, folded away until asked for.
+    pub rail_less_used: bool,
     /// Where the projects show: the sidebar's list, tabs (#64) or pictures at the left edge (#148).
     pub project_place: ProjectPlace,
     /// The projects as the user dragged them, or the one changed last first (#142).
@@ -656,7 +658,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 11] = [
+const MAIN_WINDOW_KEYS: [&str; 12] = [
     "project",
     "selectedProject",
     "collapsed",
@@ -664,6 +666,7 @@ const MAIN_WINDOW_KEYS: [&str; 11] = [
     "removed",
     "inactive",
     "inactiveFolded",
+    "railLessUsed",
     "window",
     "terminalTab",
     "terminalTabsSaved",
@@ -774,6 +777,7 @@ impl Default for Settings {
             terminal_tabs: None,
             inactive: Vec::new(),
             inactive_folded: false,
+            rail_less_used: false,
             project_place: ProjectPlace::List,
             project_order: ProjectOrder::Manual,
             project_changes: BTreeMap::new(),
@@ -998,6 +1002,7 @@ impl Settings {
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
+        s.rail_less_used = b("railLessUsed").unwrap_or(false);
         // Before 0.54 there were only the list and the tabs.
         let tabs = if b("projectTabs").unwrap_or(false) { ProjectPlace::Tabs } else { ProjectPlace::List };
         s.project_place = map.get("projectPlace").and_then(|v| ProjectPlace::from_key(v)).unwrap_or(tabs);
@@ -1236,6 +1241,7 @@ impl Settings {
             put("inactive", p.display().to_string());
         }
         put("inactiveFolded", self.inactive_folded.to_string());
+        put("railLessUsed", self.rail_less_used.to_string());
         put("projectPlace", self.project_place.key().to_string());
         put("projectTabs", (self.project_place == ProjectPlace::Tabs).to_string());
         put("projectOrder", self.project_order.key().to_string());

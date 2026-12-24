@@ -47,6 +47,20 @@ extension AppStore {
         persistProjects()
     }
 
+    /// Unfolds the less used at the bottom of the column of pictures, or folds them away (#177).
+    func toggleRailLessUsed() {
+        railLessUsed.toggle()
+        persistProjects()
+    }
+
+    /// A project or group picked that is not in the tab on screen: one of the less used comes with the others beside it,
+    /// as in the list, so that it is still there once something else is picked (#177).
+    func unfoldRail(for key: String) {
+        guard usesRail, !railLessUsed, setAsideProjects.contains(key), activeTab != key else { return }
+        railLessUsed = true
+        persistProjects()
+    }
+
     /// The changes in the projects below the divider, counted on it while they are folded away.
     var setAsideChanges: Int {
         var ids = Set<UUID>()

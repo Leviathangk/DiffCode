@@ -69,6 +69,8 @@ final class AppStore {
     @ObservationIgnored var reorderTask: Task<Void, Never>?
     @ObservationIgnored var reorderEnd = Date.distantPast
     var setAsideFolded = false
+    /// Whether the column of pictures shows them too (#177): its own, folded away until asked for.
+    var railLessUsed = false
     /// What the projects are searched for; nil while there is no search field. In the store, so that typing in the list
     /// opens it (#132).
     var projectSearch: String? {
@@ -306,6 +308,7 @@ final class AppStore {
         removedProjects = Set(defaults.stringArray(forKey: "removedProjects") ?? [])
         setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
         setAsideFolded = defaults.bool(forKey: "setAsideFolded")
+        railLessUsed = defaults.bool(forKey: "railLessUsed")
         projectChanges = defaults.dictionary(forKey: "projectChanges") as? [String: TimeInterval] ?? [:]
         let last = defaults.string(forKey: "selectedProject")
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
@@ -465,6 +468,7 @@ final class AppStore {
         setAsideProjects.removeAll { !paths.contains($0) && !projectGroups.contains($0) }
         defaults.set(setAsideProjects, forKey: "setAsideProjects")
         defaults.set(setAsideFolded, forKey: "setAsideFolded")
+        defaults.set(railLessUsed, forKey: "railLessUsed")
     }
 
     var isWindowVisible: Bool {
@@ -1035,6 +1039,7 @@ final class AppStore {
 
     func select(_ project: Project) {
         // Picked while the work tree selected last time was still to be listed (#166): this one stays.
+        let awaited = awaitedSelection
         awaitedSelection = nil
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
@@ -1045,10 +1050,13 @@ final class AppStore {
             if let group { folded.append(projectGroups[group]) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
             // Below a folded divider (#64): it unfolds.
-            if setAsideFolded, setAsideProjects.contains(group.map { projectGroups[$0] } ?? projects[top].key) {
+            let key = group.map { projectGroups[$0] } ?? projects[top].key
+            if setAsideFolded, setAsideProjects.contains(key) {
                 setAsideFolded = false
                 persistProjects()
             }
+            // In the column of pictures too, unless it is only the one selected last time coming back.
+            if awaited != project.key { unfoldRail(for: key) }
         }
         selectedGroup = nil
         projectPicks.clear()

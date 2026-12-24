@@ -148,6 +148,7 @@ extension AppStore {
         let members = groupProjects(folder)
         guard !members.isEmpty else { return }
         projectPicks.clear()
+        unfoldRail(for: folder)
         if selectedGroup != folder {
             selectedGroup = folder
             groupSelection = nil

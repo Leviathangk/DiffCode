@@ -17,7 +17,7 @@ struct ProjectRailColumn: NSViewRepresentable {
 
 /// The projects as pictures in a narrow column at the window's left edge (#148): the tabs of `ProjectTabBar`, upright and
 /// without their names, which the tooltips have. Under them a dashed + adds a project; at the bottom are the less used,
-/// and every project, searched.
+/// which unfold there in a box over their button (#177), and every project, searched.
 struct ProjectRail: View {
     @Environment(AppStore.self) private var store
     @State private var drag: RailDrag?
@@ -28,52 +28,62 @@ struct ProjectRail: View {
     var body: some View {
         let tabs = store.projectTabs
         let active = store.activeTab
-        let shown = tabs.filter { !$0.aside || $0.key == active }
+        let kept = tabs.filter { !$0.aside }
         let aside = tabs.filter(\.aside)
-        let target = drag.map { dropTarget(for: $0, shown: shown) }
+        let unfolded = store.railLessUsed && !aside.isEmpty
+        // Of the less used all while unfolded, else the one on screen.
+        let below = aside.filter { unfolded || $0.key == active }
+        let target = drag.map { dropTarget(for: $0, kept: kept, below: below, unfolded: unfolded) }
         VStack(spacing: 0) {
             // The traffic lights' row.
             WindowDragArea().frame(height: store.isFullScreen ? 8 : store.titlebarHeight)
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: UI.s(6)) {
-                        ForEach(shown) { tab in
-                            ProjectRailItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key)
-                                .id(tab.key)
-                                .background(GeometryReader { proxy in
-                                    Color.clear
-                                        .onAppear { frames.tabs[tab.key] = proxy.frame(in: .named(Self.space)) }
-                                        .onChange(of: proxy.frame(in: .named(Self.space))) { _, frame in frames.tabs[tab.key] = frame }
-                                })
-                                // Pulled along the column, it moves there, or among the less used.
-                                .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.space))
-                                    .onChanged { value in
-                                        if drag == nil { drag = RailDrag(key: tab.key, roots: tab.roots, aside: tab.aside, point: value.location) }
-                                        drag?.point = value.location
-                                    }
-                                    .onEnded { _ in endDrag(shown: shown) })
-                        }
-                        if !shown.isEmpty {
+            GeometryReader { proxy in
+                let hasButton = !aside.isEmpty || drag != nil
+                let button = hasButton ? UI.s(Self.buttonHeight) + UI.s(2) + (below.isEmpty ? 0 : UI.s(1 + 6)) : 0
+                let heights = Self.heights(room: proxy.size.height - button, kept: Self.height(of: kept.count, adds: true),
+                                           aside: Self.height(of: below.count, adds: false))
+                VStack(spacing: 0) {
+                    pictures(kept, active: active, unfolded: unfolded) {
+                        if !kept.isEmpty {
                             Rectangle().fill(Color.difHairline).frame(width: UI.s(24), height: 1).padding(.vertical, UI.s(2))
                         }
                         AddProjectTile()
                     }
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity)
-                }
-                .onChange(of: active) { _, key in
-                    guard let key else { return }
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(key) }
-                }
-            }
-            VStack(spacing: UI.s(4)) {
-                if !aside.isEmpty || drag != nil { lessUsed(aside, targeted: target?.aside == true) }
-                IconButton(symbol: "magnifyingglass", help: L("All Projects", "所有项目"), isActive: store.allProjectsShown, size: 12) { store.allProjectsShown.toggle() }
-                    .popover(isPresented: Bindable(store).allProjectsShown, arrowEdge: .trailing) {
-                        AllProjectsList { store.allProjectsShown = false }.environment(store)
+                    .frame(height: heights.kept)
+                    if hasButton {
+                        VStack(spacing: 0) {
+                            if !below.isEmpty {
+                                pictures(below, active: active, unfolded: unfolded) { EmptyView() }
+                                    .frame(height: heights.aside)
+                                    .padding(.top, UI.s(1))
+                            }
+                            lessUsed(aside, unfolded: unfolded, targeted: target?.aside == true && below.isEmpty)
+                                .frame(height: UI.s(Self.buttonHeight))
+                        }
+                        .padding(.bottom, UI.s(2))
+                        .frame(width: UI.s(46))
+                        .background {
+                            if !below.isEmpty {
+                                RoundedRectangle(cornerRadius: UI.s(12), style: .continuous)
+                                    .fill(target?.aside == true ? Color.difAccent.opacity(0.18) : Color.difText.opacity(0.05))
+                            }
+                        }
+                        .background(GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { frames.aside = proxy.frame(in: .named(Self.space)) }
+                                .onChange(of: proxy.frame(in: .named(Self.space))) { _, frame in frames.aside = frame }
+                                .onDisappear { frames.aside = nil }
+                        })
+                        .padding(.top, below.isEmpty ? 0 : UI.s(6))
                     }
+                }
+                .frame(maxWidth: .infinity)
             }
-            .padding(.vertical, 6)
+            IconButton(symbol: "magnifyingglass", help: L("All Projects", "所有项目"), isActive: store.allProjectsShown, size: 12) { store.allProjectsShown.toggle() }
+                .popover(isPresented: Bindable(store).allProjectsShown, arrowEdge: .trailing) {
+                    AllProjectsList { store.allProjectsShown = false }.environment(store)
+                }
+                .padding(.vertical, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.difSidebar)
@@ -94,55 +104,100 @@ struct ProjectRail: View {
         .coordinateSpace(name: Self.space)
     }
 
-    /// The less used, to open one, and to take them all back; a picture dropped on it is set aside.
-    private func lessUsed(_ aside: [TopTab], targeted: Bool) -> some View {
-        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.changedFiles.count }
-        var help = aside.isEmpty ? L("Less used projects", "不常用的项目") : L("Less used projects · \(aside.count)", "不常用的项目 · \(aside.count) 个")
-        help += "\n" + L("Drag an icon here to set it aside", "把图标拖到这里即可放进不常用")
-        if changes > 0 { help += "\n" + L("\(changes) changes in them", "其中共有 \(changes) 处改动") }
-        return Menu {
-            ForEach(aside) { tab in
-                let count = tab.projects.reduce(0) { $0 + $1.changedFiles.count }
-                Button(count > 0 ? "\(store.tabTitle(tab))    \(count)" : store.tabTitle(tab)) { store.pickTab(tab.key) }
+    private static let buttonHeight: CGFloat = 26
+
+    /// How tall so many pictures are, with a margin above and below; in the upper part the line and the add button follow.
+    private static func height(of count: Int, adds: Bool) -> CGFloat {
+        let pictures = CGFloat(count) * UI.s(38) + CGFloat(max(0, count - 1)) * UI.s(6)
+        let after = adds ? (count > 0 ? UI.s(6) + 1 + UI.s(4) + UI.s(6) : 0) + UI.s(28) : 0
+        return (count > 0 || adds ? 8 : 0) + pictures + after
+    }
+
+    /// The heights of the two parts of the column, the pictures in use and the less used, given the room for both and
+    /// what each would fill: when it is too little, both scroll, the less used in less than half of it.
+    nonisolated static func heights(room: CGFloat, kept: CGFloat, aside: CGFloat) -> (kept: CGFloat, aside: CGFloat) {
+        let aside = max(0, min(aside, max(room * 0.45, room - kept)))
+        return (max(0, room - aside), aside)
+    }
+
+    /// The pictures of one part, scrolled when they do not fit.
+    private func pictures(_ tabs: [TopTab], active: String?, unfolded: Bool, @ViewBuilder after: () -> some View) -> some View {
+        let after = after()
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: UI.s(6)) {
+                    ForEach(tabs) { tab in
+                        ProjectRailItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key)
+                            .id(tab.key)
+                            .background(GeometryReader { proxy in
+                                Color.clear
+                                    .onAppear { frames.tabs[tab.key] = proxy.frame(in: .named(Self.space)) }
+                                    .onChange(of: proxy.frame(in: .named(Self.space))) { _, frame in frames.tabs[tab.key] = frame }
+                            })
+                            // Pulled along the column, it moves there, or among the less used and out of them.
+                            .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.space))
+                                .onChanged { value in
+                                    if drag == nil { drag = RailDrag(key: tab.key, roots: tab.roots, aside: tab.aside, point: value.location) }
+                                    drag?.point = value.location
+                                }
+                                .onEnded { _ in endDrag() })
+                    }
+                    after
+                }
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
             }
-            Divider()
-            Button(L("Move All Out of Less Used", "全部移出不常用")) { store.bringAllBack() }
-        } label: {
-            Image(systemName: "archivebox").font(.ui(size: 12, weight: .medium)).foregroundStyle(targeted ? Color.difAccent : Color.difText2)
+            .onAppear { if let active { proxy.scrollTo(active) } }
+            .onChange(of: active) { _, key in
+                guard let key else { return }
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(key) }
+            }
+            // Unfolded, the others come in around the one on screen.
+            .onChange(of: unfolded) { _, _ in if let active { proxy.scrollTo(active) } }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .frame(width: UI.s(32), height: UI.s(26))
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(targeted ? Color.difAccent.opacity(0.18) : Color.clear))
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { frames.aside = proxy.frame(in: .named(Self.space)) }
-                .onChange(of: proxy.frame(in: .named(Self.space))) { _, frame in frames.aside = frame }
-        })
-        .help(help)
     }
 
-    /// Where a dragged picture would go: before the one whose middle is past the pointer, or onto the less used.
-    private func dropTarget(for drag: RailDrag, shown: [TopTab]) -> (before: UUID?, y: CGFloat?, aside: Bool) {
-        if frames.aside.insetBy(dx: -10, dy: -4).contains(drag.point) { return (nil, nil, true) }
-        let kept = shown.filter { !$0.aside }
-        let next = kept.first { tab in (frames.tabs[tab.key]?.midY ?? .infinity) > drag.point.y }
+    /// The button of the less used: a click unfolds them over it or folds them away; a picture dropped on it is set
+    /// aside.
+    private func lessUsed(_ aside: [TopTab], unfolded: Bool, targeted: Bool) -> some View {
+        let changes = aside.flatMap(\.projects).reduce(0) { $0 + $1.changedFiles.count }
+        var help = aside.isEmpty ? L("Less used projects", "不常用的项目")
+            : unfolded ? L("Fold the less used projects away · \(aside.count)", "收起不常用的项目 · \(aside.count) 个")
+            : L("Show the less used projects · \(aside.count)", "展开不常用的项目 · \(aside.count) 个")
+        help += "\n" + L("Drag icons here to set them aside, and back up to take them out", "把图标拖到这里就移到不常用，拖回上面就移出")
+        if changes > 0 { help += "\n" + L("\(changes) changes in them", "其中共有 \(changes) 处改动") }
+        return IconButton(symbol: "archivebox", help: help, isActive: targeted, size: 12) { if !aside.isEmpty { store.toggleRailLessUsed() } }
+            .contextMenu {
+                if !aside.isEmpty {
+                    Button(unfolded ? L("Collapse", "收起") : L("Expand", "展开")) { store.toggleRailLessUsed() }
+                    Button(L("Move All Out of Less Used", "全部移出不常用")) { store.bringAllBack() }
+                }
+            }
+    }
+
+    /// Where a dragged picture would go: past the top of the less used (their box, or only their button) among them, else
+    /// above; there before the one whose middle is past the pointer. Folded, the less used have no order to put it in.
+    private func dropTarget(for drag: RailDrag, kept: [TopTab], below: [TopTab], unfolded: Bool) -> (before: UUID?, y: CGFloat?, aside: Bool, ordered: Bool) {
+        let box = frames.aside
+        let aside = box.map { drag.point.y >= $0.minY - 4 } ?? false
+        if aside, !unfolded { return (nil, nil, true, false) }
+        let part = aside ? below : kept
+        let next = part.first { tab in (frames.tabs[tab.key]?.midY ?? .infinity) > drag.point.y }
         let gap = UI.s(3)
-        let y = next.flatMap { frames.tabs[$0.key].map { $0.minY - gap } } ?? kept.last.flatMap { frames.tabs[$0.key].map { $0.maxY + gap } }
-        return (next?.roots.first, y, false)
+        var y = next.flatMap { frames.tabs[$0.key].map { $0.minY - gap } } ?? part.last.flatMap { frames.tabs[$0.key].map { $0.maxY + gap } }
+        // Scrolled, the picture may begin outside its part.
+        if let at = y, let box { y = aside ? max(at, box.minY + 1) : min(at, box.minY - 2) }
+        return (next?.roots.first, y, aside, true)
     }
 
-    private func endDrag(shown: [TopTab]) {
+    private func endDrag() {
         guard let drag else { return }
-        let target = dropTarget(for: drag, shown: shown)
+        let tabs = store.projectTabs, active = store.activeTab
+        let unfolded = store.railLessUsed && tabs.contains(where: \.aside)
+        let target = dropTarget(for: drag, kept: tabs.filter { !$0.aside }, below: tabs.filter { $0.aside && (unfolded || $0.key == active) }, unfolded: unfolded)
         self.drag = nil
-        if target.aside {
-            if !drag.aside { store.setAside(drag.key, true) }
-        } else {
-            if drag.aside { store.setAside(drag.key, false) }
-            if store.ordersProjectsByHand { store.moveProjects(drag.roots, before: target.before) }
-        }
+        if drag.aside != target.aside { store.setAside(drag.key, target.aside) }
+        if target.ordered, store.ordersProjectsByHand { store.moveProjects(drag.roots, before: target.before) }
     }
 }
 
@@ -154,10 +209,11 @@ private struct RailDrag {
     var point: CGPoint
 }
 
-/// Where the pictures and the less used button are in the column: read during a drag, kept out of SwiftUI's sight.
+/// Where the pictures and the less used are in the column: read during a drag, kept out of SwiftUI's sight.
 private final class RailFrames {
     var tabs: [String: CGRect] = [:]
-    var aside: CGRect = .zero
+    /// Their box, or only their button; nil while there is neither.
+    var aside: CGRect?
 }
 
 /// One project or group: its picture, with a line around the one on screen, its number of changes in the corner.
@@ -223,6 +279,8 @@ private struct ProjectRailItem: View {
             .frame(minWidth: UI.s(14), minHeight: UI.s(13))
             .background(Capsule().fill(isActive ? Color.difAccent : Color.difChip))
             .background(Capsule().fill(Color.difSidebar))
+            // Set off from the picture by what is around it: the box of the less used is a shade darker.
+            .background(Capsule().stroke(Color.difText.opacity(tab.aside ? 0.05 : 0), lineWidth: 2.5))
             .background(Capsule().stroke(Color.difSidebar, lineWidth: 2.5))
             .fixedSize()
             .offset(x: UI.s(3), y: UI.s(2))

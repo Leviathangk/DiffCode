@@ -209,6 +209,7 @@ impl App {
             return;
         }
         self.project_picks.clear();
+        self.unfold_rail_for(&project_tree::key(&folder));
         if self.selected_group.as_ref().map(|g| project_tree::key(g)) != Some(project_tree::key(&folder)) {
             self.selected_group = Some(folder);
             self.group_selection = None;

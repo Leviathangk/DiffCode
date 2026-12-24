@@ -1401,7 +1401,6 @@ impl App {
                     let awaited = app.awaited_selection.as_ref().is_some_and(|a| same_path(a, &path));
                     let worktree = app.install_dormant(path, id);
                     if awaited {
-                        app.awaited_selection = None;
                         app.select(worktree);
                     }
                 }
@@ -1531,7 +1530,10 @@ impl App {
     }
 
     pub fn is_set_aside(&self, path: &Path) -> bool {
-        let key = project_tree::key(path);
+        self.is_key_set_aside(&project_tree::key(path))
+    }
+
+    pub fn is_key_set_aside(&self, key: &str) -> bool {
         self.settings.inactive.iter().any(|p| project_tree::key(p) == key)
     }
 
@@ -1556,6 +1558,10 @@ impl App {
         self.settings.inactive.retain(|p| project_tree::key(p) != key);
         if aside {
             self.settings.inactive.push(path);
+        }
+        if self.active_tab().as_deref() == Some(key.as_str()) {
+            // On screen: its picture comes into sight where it is now (#177).
+            self.tabs.revealed = None;
         }
         self.settings.save();
         self.update_dormancy();
@@ -1888,7 +1894,7 @@ impl App {
 
     pub fn select(&mut self, id: ProjectId) {
         // Picked while the work tree selected last time was still to be listed (#166): this one stays.
-        self.awaited_selection = None;
+        let awaited = self.awaited_selection.take();
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
         if let Some(index) = self.projects.iter().position(|p| p.id == id) {
             let keys = self.project_keys();
@@ -1902,8 +1908,12 @@ impl App {
             self.settings.collapsed.retain(|c| !above.contains(&project_tree::key(c)));
             // Below a folded divider (#64): it unfolds.
             let top_key = project_tree::group_of(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone());
-            if self.settings.inactive_folded && self.settings.inactive.iter().any(|p| project_tree::key(p) == top_key) {
+            if self.settings.inactive_folded && self.is_key_set_aside(&top_key) {
                 self.settings.inactive_folded = false;
+            }
+            // In the column of pictures too, unless it is only the one selected last time coming back.
+            if awaited.is_none_or(|a| !same_path(&a, &self.projects[index].url)) {
+                self.unfold_rail_for(&top_key);
             }
         }
         self.selected_group = None;
