@@ -110,7 +110,7 @@ final class TreeSelectionTests: XCTestCase {
         try await waitUntil { store.canUndoEdit }
         XCTAssertEqual(["order/old", "a.txt", "new.txt", "b.txt"].map(has), [false, false, false, true])
         store.undoEdit()
-        try await waitUntil { !store.canUndoEdit && has("new.txt") && has("a.txt") && has("order/old/Second.kt") }
+        try await waitUntil { !store.isApplyingEdit && has("new.txt") && has("a.txt") && has("order/old/Second.kt") }
         XCTAssertEqual(try git(["status", "--porcelain"]), "?? new.txt\n")
     }
 
@@ -134,7 +134,8 @@ final class TreeSelectionTests: XCTestCase {
         XCTAssertTrue(has("cart/a.txt") && has("cart/old/First.kt") && has("cart/new.txt") && !has("a.txt") && !has("order/old"))
         XCTAssertEqual(project.treeSelectedIDs, ["f:cart/a.txt", "d:cart/old", "f:cart/new.txt"], "still picked where they are now")
         store.undoEdit()
-        try await waitUntil { !store.canUndoEdit && has("a.txt") && has("new.txt") && has("order/old/First.kt") }
+        // The files are back before git's index is.
+        try await waitUntil { !store.isApplyingEdit && has("a.txt") && has("new.txt") && has("order/old/First.kt") }
         XCTAssertEqual(try git(["status", "--porcelain"]), "?? new.txt\n")
     }
 }
