@@ -3,10 +3,20 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use crate::core::fuzzy::Ranked;
 use crate::core::git::FileChange;
 use crate::core::util::natural_cmp;
+
+/// A file's size, when it was last written, and when Git last committed it: what the tree shows beside the name
+/// while File Details is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeDetail {
+    pub size: u64,
+    pub modified: SystemTime,
+    pub committed: Option<SystemTime>,
+}
 
 /// One visible row of the project file tree.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,6 +35,8 @@ pub struct TreeRow {
     pub positions: Vec<usize>,
     /// Left out by `.gitignore` (shown only with Show Ignored Files on).
     pub ignored: bool,
+    /// Size, write time and last commit, shown beside the name while File Details is on.
+    pub detail: Option<TreeDetail>,
 }
 
 impl TreeRow {
@@ -349,6 +361,7 @@ fn emit(
             change: None,
             positions: Vec::new(),
             ignored,
+            detail: None,
         });
         if open {
             emit(index, node, depth + 1, expanded, changes, below, out);
@@ -368,6 +381,7 @@ fn emit(
             changed_below: 0,
             positions: Vec::new(),
             ignored: index.is_ignored_index(f),
+            detail: None,
         });
     }
 }
@@ -388,6 +402,7 @@ pub fn match_rows(matches: &[Ranked], changes: &[FileChange], ignored: impl Fn(&
             changed_below: 0,
             positions: m.positions.clone(),
             ignored: ignored(&m.path),
+            detail: None,
         })
         .collect()
 }

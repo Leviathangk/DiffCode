@@ -440,6 +440,8 @@ pub struct Project {
     pub needs_refresh_when_visible: bool,
     /// The tree lists ignored files too (Show Ignored Files).
     pub shows_ignored: bool,
+    /// The tree shows each file's size, write time and last commit beside its name.
+    pub shows_file_details: bool,
 }
 
 /// What `find_last_change` gives: when the commit checked out was made (by its hash), and the project's last change.
@@ -586,6 +588,7 @@ impl Project {
             tree_stamp: None,
             tree_force_reload: false,
             shows_ignored: false,
+            shows_file_details: false,
             tree_filter_generation: 0,
             needs_refresh_when_visible: false,
         }
@@ -1595,20 +1598,66 @@ impl Project {
     }
 
     /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
-    pub fn tree_rows_key(&self) -> [u64; 6] {
+    pub fn tree_rows_key(&self) -> [u64; 8] {
         let filtering = !self.tree_filter.text.trim().is_empty();
-        let versions = [self.tree_index.version(), self.tree_expanded.version(), self.tree_matches.version(), self.status.version()];
-        [versions[0], versions[1], versions[2], versions[3], self.narrowed_version(), filtering.into()]
+        // The details switch shows or hides the columns, and the commit times arrive after the rows were built.
+        [
+            self.tree_index.version(),
+            self.tree_expanded.version(),
+            self.tree_matches.version(),
+            self.status.version(),
+            self.narrowed_version(),
+            filtering.into(),
+            self.shows_file_details.into(),
+            crate::app::file_details::version(),
+        ]
     }
 
     /// The rows the tree shows right now: the fuzzy matches while filtering, otherwise the open directories, from the
     /// folder the project is narrowed to if it is.
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(index) = self.tree_index() else { return Vec::new() };
-        if !self.tree_filter.text.trim().is_empty() {
-            return file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path));
+        let rows = if !self.tree_filter.text.trim().is_empty() {
+            file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path))
+        } else {
+            file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, self.changed_files())
+        };
+        if self.shows_file_details {
+            self.rows_with_details(rows)
+        } else {
+            rows
         }
-        file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, self.changed_files())
+    }
+
+    /// The same rows, each file with what has already been read of its size, write time and last commit; whatever is
+    /// missing is asked for on a thread of its own and shows up on a later draw. Nothing here reads the disk or git.
+    fn rows_with_details(&self, rows: Vec<TreeRow>) -> Vec<TreeRow> {
+        use crate::app::file_details;
+        let dates = file_details::commit_dates(&self.url);
+        let mut unread: Vec<PathBuf> = Vec::new();
+        let rows: Vec<TreeRow> = rows
+            .into_iter()
+            .map(|row| {
+                if row.is_directory {
+                    return row;
+                }
+                let path = self.url.join(&row.path);
+                match file_details::known_facts(&path) {
+                    Some((size, modified)) => TreeRow {
+                        detail: Some(file_tree::TreeDetail { size, modified, committed: dates.as_ref().and_then(|d| d.get(&row.path).copied()) }),
+                        ..row
+                    },
+                    None => {
+                        unread.push(path);
+                        row
+                    }
+                }
+            })
+            .collect();
+        if !unread.is_empty() || dates.is_none() {
+            file_details::request(unread, &self.url);
+        }
+        rows
     }
 
     pub fn update_tree_filter(&mut self) {

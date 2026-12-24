@@ -15,6 +15,7 @@ pub mod commit_actions;
 pub mod dialog;
 pub mod editor_actions;
 pub mod edits;
+pub mod file_details;
 pub mod file_tree;
 pub mod git_flow;
 pub mod git_graph;
@@ -810,6 +811,7 @@ impl App {
             project.jobs.set_waker(waker);
         }
         project.shows_ignored = self.settings.show_ignored_files;
+        project.shows_file_details = self.settings.tree_file_details;
         project.uses_staging_area = self.settings.use_staging_area;
         project.tracks_last_change = !self.orders_projects_by_hand();
         self.apply_display_name(&mut project);
@@ -1435,6 +1437,8 @@ impl App {
             project.jobs.set_waker(waker);
         }
         project.shows_ignored = self.settings.show_ignored_files;
+        project.shows_file_details = self.settings.tree_file_details;
+        project.shows_file_details = self.settings.tree_file_details;
         project.uses_staging_area = self.settings.use_staging_area;
         project.tracks_last_change = !self.orders_projects_by_hand();
         project.worktree_of = Some(owner);
@@ -2322,6 +2326,16 @@ impl App {
         }
     }
 
+    /// File Details on or off: the tree's rows gain a file's size, write time and last commit, or lose them.
+    pub fn toggle_tree_details(&mut self) {
+        self.settings.tree_file_details = !self.settings.tree_file_details;
+        self.settings.save();
+        let on = self.settings.tree_file_details;
+        for p in &mut self.projects {
+            p.shows_file_details = on;
+        }
+    }
+
     /// Alt+F1: select the file on screen in the tree, with its folders opened and scrolled into view.
     pub fn locate_in_tree(&mut self) {
         let Some(id) = self.selected else { return };
@@ -3044,6 +3058,7 @@ impl App {
         self.requests.push(PlatformRequest::Copy(texts.join("\n")));
         self.show_toast(toast);
     }
+
 
     /// The path of the file on screen in its repository, with the line at the caret if asked.
     pub fn copy_path(&mut self, with_line: bool) {
@@ -3867,7 +3882,7 @@ mod tests {
         fn row(path: &str, is_directory: bool) -> TreeRow {
             let id = if is_directory { TreeRow::directory_id(path) } else { TreeRow::file_id(path) };
             let name = path.rsplit('/').next().unwrap().to_string();
-            TreeRow { id, path: path.into(), name, depth: 0, is_directory, expanded: false, change: None, changed_below: 0, positions: Vec::new(), ignored: false }
+            TreeRow { id, path: path.into(), name, depth: 0, is_directory, expanded: false, change: None, changed_below: 0, positions: Vec::new(), ignored: false, detail: None }
         }
         let ids = |rows: &[&str]| rows.iter().map(|r| r.to_string()).collect::<HashSet<String>>();
         let paths = |rows: Vec<TreeRow>| rows.into_iter().map(|r| r.path).collect::<Vec<_>>();

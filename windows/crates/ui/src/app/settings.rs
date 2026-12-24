@@ -543,6 +543,8 @@ pub struct Settings {
     pub follow_file: bool,
     /// The file tree lists files `.gitignore` leaves out as well (#24, #34).
     pub show_ignored_files: bool,
+    /// The file tree shows each file's size, write time and last commit beside its name.
+    pub tree_file_details: bool,
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
@@ -781,6 +783,7 @@ impl Default for Settings {
             diff_split: None,
             follow_file: false,
             show_ignored_files: false,
+            tree_file_details: false,
             use_staging_area: false,
             confirm_commit_push: true,
             commit_then_push: false,
@@ -1023,6 +1026,7 @@ impl Settings {
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
+        s.tree_file_details = b("treeFileDetails").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
         s.commit_then_push = b("commitThenPush").unwrap_or(false);
@@ -1215,6 +1219,7 @@ impl Settings {
         }
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
+        put("treeFileDetails", self.tree_file_details.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
         put("confirmCommitPush", self.confirm_commit_push.to_string());
         put("commitThenPush", self.commit_then_push.to_string());
