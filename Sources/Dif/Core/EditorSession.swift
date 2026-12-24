@@ -374,7 +374,7 @@ final class EditorSession {
             start = TextEditing.clamp(position, in: buffer.lines)
             end = start
         }
-        let outcome = apply(from: start, to: end, text: flat)
+        let outcome = apply(from: start, to: end, text: flat, isComposed: true)
         let length = (flat as NSString).length
         marked = length > 0 ? (start.row, start.column..<(start.column + length)) : nil
         return outcome
@@ -386,7 +386,7 @@ final class EditorSession {
         let start = TextPosition(row: marked.row, column: marked.range.lowerBound)
         let end = TextPosition(row: marked.row, column: marked.range.upperBound)
         let text = TextEditing.text(buffer.lines, from: start, to: end)
-        let outcome = apply(from: start, to: end, text: "")
+        let outcome = apply(from: start, to: end, text: "", isComposed: true)
         self.marked = nil
         return (text, start, outcome)
     }
@@ -492,7 +492,7 @@ final class EditorSession {
 
     /// Changes the text without recording it, keeping everything that follows from the text in step:
     /// colours, line endings, the diff's hunks (moved until the real diff is back), the offsets.
-    private func apply(from: TextPosition, to: TextPosition, text: String) -> Outcome {
+    private func apply(from: TextPosition, to: TextPosition, text: String, isComposed: Bool = false) -> Outcome {
         // Texts compared with each other have no differences worth moving along until both are there.
         let nothingToMove = isLooseText && document.hasBlankSide
         let result = buffer.replace(from: from, to: to, with: text)
@@ -515,7 +515,7 @@ final class EditorSession {
             // The same, seen from the other side.
             document.setHunks(TextEditing.adjust(document.hunks.map(\.mirrored), for: result.change).map(\.mirrored))
         } else if !document.isPlainFile {
-            document.followEdit(result.change)
+            document.followEdit(result.change, isComposed: isComposed)
         }
         version += 1
         validStarts = min(validStarts, raw.start + 1)

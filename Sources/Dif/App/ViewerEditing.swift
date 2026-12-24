@@ -182,6 +182,7 @@ extension ViewerModel {
             // Typed and undone back to what the file holds.
             editor.markSaved()
             updateDirty()
+            if annotating { scheduleAnnotations() }
             return true
         }
         if editor.root.isSSH {
@@ -388,7 +389,7 @@ extension ViewerModel {
         guard request.kind == .conflicted, case .worktree = request.source else { return false }
         if let typed = unsavedTexts.last(where: { $0.key == Self.historyKey(request.root, request.path) }) { return typed.unsaved.isThreeWay }
         if let asked = panesAskedFor, asked.key == Self.historyKey(request.root, request.path) { return asked.three }
-        if let shown = self.request, shown.root == request.root, shown.path == request.path, shown.kind == .conflicted,
+        if let shown = documentRequest, shown.root == request.root, shown.path == request.path, shown.kind == .conflicted,
            let document, !document.isUnread { return document.threeWay != nil }
         return settings.threePaneMerge && container?.fitsThreePanes ?? true
     }

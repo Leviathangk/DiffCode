@@ -158,11 +158,14 @@ impl ThreeWayText {
         self.bands.iter().map(|b| Stop { rows: b.rows.clone(), conflict: None }).collect()
     }
 
-    /// Takes a side's lines into the result, which reads `result`, for each of the conflicts, or leaves them out of it. None
-    /// when all of it was decided before.
+    /// Takes a side's lines into the result, which reads `result`, for each of the conflicts, also where they were left out
+    /// before, or leaves them out of it. None when all of it was decided before.
     pub fn decide(&self, indices: &[usize], side: ConflictSide, take: bool, result: &[String]) -> Option<Decision> {
         let conflicts = &self.merge.conflicts;
-        let is_undecided = |index: usize| conflicts.get(index).is_some_and(|c| c.answer(side) == Answer::Open);
+        let is_undecided = |index: usize| {
+            let answer = conflicts.get(index).map(|c| c.answer(side));
+            answer == Some(Answer::Open) || (take && answer == Some(Answer::Dropped))
+        };
         let mut undecided: Vec<usize> = indices.iter().copied().filter(|&index| is_undecided(index)).collect();
         undecided.sort_unstable();
         undecided.dedup();
@@ -175,10 +178,15 @@ impl ThreeWayText {
         }
         let mut lines = result.to_vec();
         for &index in undecided.iter().rev() {
-            let Some(rows) = decision.merge.place(index, side) else { continue };
             let own = conflicts[index].lines(side);
+            let is_nothing = matches!(lines.as_slice(), [only] if only.is_empty());
+            if is_nothing && !own.is_empty() {
+                // Everything was deleted: the empty line that is left makes way for the lines, whichever conflict it counts for.
+                decision.merge.leave_no_rows();
+            }
+            let Some(rows) = decision.merge.place(index, side) else { continue };
             let is_last = index == conflicts.len() - 1 && own.end >= text.len();
-            if is_last && (rows.end >= lines.len() || matches!(lines.as_slice(), [only] if only.is_empty())) {
+            if is_last && (rows.end >= lines.len() || is_nothing) {
                 decision.ends_line = Some(if side == ConflictSide::Ours { self.ends_lines.0 } else { self.ends_lines.1 });
             }
             if let Some((from, to, new)) = text_editing::edit_of_rows(&lines, rows.clone(), &text[own.clone()]) {
@@ -376,9 +384,13 @@ impl DiffDocument {
     }
 
     /// The result was edited: the conflicts and the changes on both sides move along until they are compared again.
-    pub(crate) fn follow_merge(&mut self, change: LineEdit) {
+    /// `is_composed`: by an input method, which has not typed it yet or takes it out again. That stays within a line, and
+    /// decides nothing about a conflict.
+    pub(crate) fn follow_merge(&mut self, change: LineEdit, is_composed: bool) {
         let (Some(three), Some(incoming)) = (&mut self.three_way, &self.incoming) else { return };
-        three.merge.follow(change);
+        if !is_composed {
+            three.merge.follow(change);
+        }
         // The same, seen from the other side.
         let theirs: Vec<Hunk> = incoming.hunks().iter().map(Hunk::mirrored).collect();
         let theirs = text_editing::adjust(&theirs, change).iter().map(Hunk::mirrored).collect();

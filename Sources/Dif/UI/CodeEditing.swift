@@ -198,6 +198,7 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
 
     func setSelection(_ sel: EditorSession.Selection) {
         let a = TextEditing.clamp(sel.anchor, in: lines), b = TextEditing.clamp(sel.head, in: lines)
+        takeKeyboard()
         selection = TextSelection(pane: editSide, anchor: rowPosition(a), head: rowPosition(b))
     }
 
@@ -593,6 +594,7 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
         let text = Self.plainString(string)
         if let taken = removeComposition() {
             setCaret(taken.at)
+            if text.isEmpty { delegate?.canvasDidEdit(self) }
         } else if replacementRange.location != NSNotFound {
             setSelection((editor.position(ofOffset: replacementRange.location), editor.position(ofOffset: NSMaxRange(replacementRange))))
         }
@@ -621,6 +623,8 @@ extension CodeCanvasView: @preconcurrency NSTextInputClient {
             setCaret(TextPosition(row: marked.row, column: column))
         } else {
             setCaret(start)
+            // Given up: the line is as it was, and no change any more.
+            delegate?.canvasDidEdit(self)
         }
         revealCaret()
     }

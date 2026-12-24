@@ -251,8 +251,8 @@ final class DiffDocument {
     }
 
     /// The right side was edited: the changes move along until the real ones come back.
-    func followEdit(_ change: LineEdit) {
-        if let threeWay { return threeWay.follow(change, in: self) }
+    func followEdit(_ change: LineEdit, isComposed: Bool = false) {
+        if let threeWay { return threeWay.follow(change, in: self, isComposed: isComposed) }
         setHunks(TextEditing.adjust(hunks, for: change))
     }
 

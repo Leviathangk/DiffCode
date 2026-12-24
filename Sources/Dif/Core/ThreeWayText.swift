@@ -90,8 +90,10 @@ final class ThreeWayText {
     }
 
     /// The result was edited: the conflicts and the changes on both sides move along until they are compared again.
-    func follow(_ change: LineEdit, in document: DiffDocument) {
-        merge.follow(change)
+    /// `isComposed`: by an input method, which has not typed it yet or takes it out again. That stays within a line, and
+    /// decides nothing about a conflict.
+    func follow(_ change: LineEdit, in document: DiffDocument, isComposed: Bool) {
+        if !isComposed { merge.follow(change) }
         placeMoved(Changes(ours: TextEditing.adjust(document.hunks, for: change),
                            theirs: TextEditing.adjust(incoming.hunks.map(\.mirrored), for: change).map(\.mirrored)), in: document)
     }
@@ -174,11 +176,15 @@ final class ThreeWayText {
         var endsLine: Bool?
     }
 
-    /// Takes a side's lines into the result, which reads `result`, for each of the conflicts, or leaves them out of it. Nil
-    /// when all of it was decided before.
+    /// Takes a side's lines into the result, which reads `result`, for each of the conflicts, also where they were left out
+    /// before, or leaves them out of it. Nil when all of it was decided before.
     func decide(_ indices: [Int], _ side: ConflictSide, take: Bool, result: [String]) -> Decision? {
         let text = side == .ours ? versions.ours : versions.theirs
-        let undecided = indices.filter { merge.conflicts.indices.contains($0) && merge.conflicts[$0].answer(side) == .open }.sorted()
+        let undecided = indices.filter {
+            guard merge.conflicts.indices.contains($0) else { return false }
+            let answer = merge.conflicts[$0].answer(side)
+            return take ? answer != .taken : answer == .open
+        }.sorted()
         guard let first = undecided.first else { return nil }
         var decision = Decision(merge: merge, row: merge.conflicts[first].rows.lowerBound)
         var lines = result
@@ -187,8 +193,10 @@ final class ThreeWayText {
                 decision.merge.drop(index, side)
                 continue
             }
-            guard let rows = decision.merge.place(index, side) else { continue }
             let own = merge.conflicts[index].lines(side)
+            // Everything was deleted: the empty line that is left makes way for the lines, whichever conflict it counts for.
+            if lines == [""], !own.isEmpty { decision.merge.leaveNoRows() }
+            guard let rows = decision.merge.place(index, side) else { continue }
             if rows.upperBound >= lines.count || lines == [""], own.upperBound >= text.count, index == merge.conflicts.count - 1 {
                 decision.endsLine = side == .ours ? endsLines.ours : endsLines.theirs
             }

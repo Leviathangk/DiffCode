@@ -1902,7 +1902,7 @@ final class AppStore {
         } else if copiable != nil {
             menu.addItem(.separator())
         }
-        if let project = currentProject { addHistoryItems(to: menu, project: project) }
+        if let project = currentProject { addHistoryItems(to: menu, project: project, on: asked) }
         if AppEnvironment.canOpenEditors, let request = viewer.request {
             let place = asked?.contextEditorLocation ?? viewer.container?.canvas.editorLocation() ?? (line: 1, column: 1)
             menu.addItem(ClosureMenuItem(openInEditorTitle) { [weak self] in

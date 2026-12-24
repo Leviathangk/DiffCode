@@ -21,8 +21,8 @@ extension ViewerModel {
 
     /// Whether the text on screen has the keyboard: in the code view or, for Markdown, in the rendered one.
     var hasKeyboard: Bool {
-        guard let responder = container?.window?.firstResponder else { return false }
-        return responder === container?.activeCanvas || responder === markdownView?.textView
+        guard let container, let responder = container.window?.firstResponder else { return false }
+        return responder === container.canvas || responder === container.incoming || responder === markdownView?.textView
     }
 
     /// Decides how the document now on screen is shown, and shows it.

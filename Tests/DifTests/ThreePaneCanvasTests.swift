@@ -232,6 +232,34 @@ import XCTest
         XCTAssertNil(h.button(0, .theirs, takes: true))
     }
 
+    /// What is typed goes into the result, unless text of the incoming version was clicked last.
+    func testTheKeyboardStaysWithTheResult() async throws {
+        let h = try await Harness()
+        func press(_ point: CGPoint, to: CGPoint? = nil) { h.drag(from: point, to: to ?? point) }
+        let second = CGPoint(x: h.container.strips[1].midX, y: 300), text = CGPoint(x: h.container.strips[1].maxX + 70, y: 300)
+        for side in [ConflictSide.ours, .theirs] {
+            h.window.makeFirstResponder(nil)
+            press(try XCTUnwrap(h.button(0, side, takes: true)))
+            XCTAssertTrue(h.window.firstResponder === h.canvas, "\(side)")
+        }
+        h.window.makeFirstResponder(nil)
+        press(second, to: CGPoint(x: second.x + 20, y: 300))
+        XCTAssertTrue(h.window.firstResponder === h.canvas, "a line dragged")
+        // In the incoming version until something is done to the result.
+        press(text)
+        XCTAssertTrue(h.window.firstResponder === h.incoming)
+        press(try XCTUnwrap(h.button(0, .theirs, takes: true)))
+        XCTAssertTrue(h.window.firstResponder === h.incoming)
+        h.canvas.setCaret(TextPosition(row: 4, column: 0))
+        XCTAssertTrue(h.window.firstResponder === h.canvas)
+        // A press on a button ends a composition, too.
+        h.canvas.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertNotNil(h.canvas.editor?.marked)
+        press(try XCTUnwrap(h.button(1, .theirs, takes: true)))
+        XCTAssertNil(h.canvas.editor?.marked)
+        XCTAssertEqual(h.document.right.lines[4], "niline 4")
+    }
+
     /// The incoming version is a canvas of its own; to the user it is a pane like the others.
     func testSelectingInEachPane() async throws {
         let h = try await Harness()
@@ -255,6 +283,13 @@ import XCTest
         h.canvas.placeCaret(line: 9, column: 2)
         select(1, from: strips[1].maxX + 70)
         XCTAssertEqual(h.canvas.editSelection?.head, TextPosition(row: 9, column: 2))
+        // Of a selection there, that is all that is left.
+        select(8, from: strips[0].maxX + 70)
+        XCTAssertNotNil(h.canvas.selectedText())
+        let caret = try XCTUnwrap(h.canvas.editSelection?.head)
+        select(1, from: strips[1].maxX + 70)
+        XCTAssertNil(h.canvas.selectedText())
+        XCTAssertEqual(h.canvas.editSelection?.head, caret)
         // Away with the pane goes its keyboard.
         h.document.threeWay = nil
         h.container.show(h.document, mode: .sideBySide, preserveScroll: true)

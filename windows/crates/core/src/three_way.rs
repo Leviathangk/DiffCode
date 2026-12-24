@@ -285,6 +285,13 @@ impl Merge {
         conflict.set_answer(side, Answer::Taken);
     }
 
+    /// The result has nothing in it: no conflict has a row of it, and all of them are where it starts.
+    pub fn leave_no_rows(&mut self) {
+        for conflict in &mut self.conflicts {
+            conflict.rows = 0..0;
+        }
+    }
+
     /// A side stays out of the result. With both of them out it is resolved, as the common ancestor has it.
     pub fn drop_side(&mut self, index: usize, side: ConflictSide) {
         if let Some(conflict) = self.conflicts.get_mut(index) {
@@ -455,6 +462,14 @@ pub fn pinned_hunks(left: &[String], right: &[String], pins: &[(Range<usize>, Ra
         out.extend_from_slice(&text[next..]);
         (out, at)
     }
+    // Clamped as `DiffDocument` does it with changes.
+    let mut end = (0, 0);
+    let fitting = |pin: &Range<usize>, end: &mut usize, count: usize| {
+        let start = pin.start.clamp(*end, count);
+        *end = pin.end.clamp(start, count);
+        start..*end
+    };
+    let pins: Vec<_> = pins.iter().map(|p| (fitting(&p.0, &mut end.0, left.len()), fitting(&p.1, &mut end.1, right.len()))).collect();
     let (left_text, left_at) = with_stand_ins(left, pins.iter().map(|p| &p.0));
     let (right_text, right_at) = with_stand_ins(right, pins.iter().map(|p| &p.1));
     let hunks = compare(&left_text, &right_text)?;
@@ -799,6 +814,9 @@ pub(crate) mod tests {
         // One that is empty on both sides is there all the same.
         let found = pinned_hunks(&lines("a b"), &lines("a b"), &[(1..1, 1..1)], &compare).unwrap();
         assert_eq!((found.hunks, found.conflicts), (vec![Hunk::lines(1, 0, 1, 0)], vec![0]));
+        // Rows a text does not have, and rows two of them claim, are no reason to fail.
+        let beyond = pinned_hunks(&lines("a b"), &lines("a"), &[(1..3, 1..4), (0..2, 5..6)], &compare).unwrap();
+        assert_eq!(beyond.hunks, [Hunk::lines(1, 1, 1, 0), Hunk::lines(2, 0, 1, 0)]);
     }
 
     #[test]

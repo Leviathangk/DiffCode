@@ -171,6 +171,9 @@ final class ThreeWayTests: XCTestCase {
         // One that is empty on both sides is there all the same.
         let empty = await Merge.pinnedHunks(["a", "b"], ["a", "b"], pins: [(1..<1, 1..<1)], compare: Self.compare)
         XCTAssertEqual(empty, Merge.Pinned(hunks: [Hunk(leftStart: 1, leftCount: 0, rightStart: 1, rightCount: 0)], conflicts: [0]))
+        // Rows a text does not have, and rows two of them claim, are no reason to fail.
+        let beyond = await Merge.pinnedHunks(["a", "b"], ["a"], pins: [(1..<3, 1..<4), (0..<2, 5..<6)], compare: Self.compare)
+        XCTAssertEqual(beyond?.hunks.map { [$0.leftStart, $0.leftCount, $0.rightStart, $0.rightCount] }, [[1, 1, 1, 0], [2, 0, 1, 0]])
     }
 
     func testTheResultScrollsTheSameBesideBothSides() {

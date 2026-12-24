@@ -51,7 +51,8 @@ mod tests {
     use crate::core::text_editing::{TextPosition, MAX_LINE_BYTES};
     use crate::core::three_way::Answer;
     use crate::core::three_way_text::{self, Look};
-    use crate::geom::{Rect, Size};
+    use crate::geom::{Point, Rect, Size};
+    use crate::input::{Event, Key, Modifiers, MouseButton};
     use crate::ui::{Ui, UiState};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -85,6 +86,16 @@ mod tests {
 
     /// Stopped at the conflicts of `story.txt`, whose three versions are given; `also` are other files of the same.
     fn merge(base: Option<&str>, ours: &str, theirs: &str, also: &[&str]) -> Option<Merge> {
+        merge_with("false", base, ours, theirs, also)
+    }
+
+    /// The same with git's `core.autocrlf` as given.
+    fn merge_with(autocrlf: &str, base: Option<&str>, ours: &str, theirs: &str, also: &[&str]) -> Option<Merge> {
+        merge_beside(&[], autocrlf, base, ours, theirs, also)
+    }
+
+    /// The same with files beside it that both sides have.
+    fn merge_beside(beside: &[(&str, &str)], autocrlf: &str, base: Option<&str>, ours: &str, theirs: &str, also: &[&str]) -> Option<Merge> {
         if !git::is_available() {
             return None;
         }
@@ -105,9 +116,12 @@ mod tests {
             ("user.email", "test@example.com"),
             ("commit.gpgsign", "false"),
             ("merge.conflictStyle", "merge"),
-            ("core.autocrlf", "false"),
+            ("core.autocrlf", autocrlf),
         ] {
             run(&["config", key, value]);
+        }
+        for (path, text) in beside {
+            std::fs::write(root.join(path), text).unwrap();
         }
         commit(base, "Start");
         run(&["checkout", "-q", "-b", "other"]);
@@ -190,11 +204,21 @@ mod tests {
 
         /// A frame of the window, as far as the text is concerned.
         fn frame(&mut self) {
+            self.event(None);
+        }
+
+        /// The same with something that happens to the text, which has the keyboard.
+        fn event(&mut self, event: Option<Event>) {
+            if let Some(event) = &event {
+                self.state.observe(event);
+            }
             let theme = crate::theme::Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
             let size = Size::new(self.width, 500.0);
             let mut painter = crate::markdown::export::NoPainter;
-            let mut ui = Ui::begin(&mut self.state, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, None, size);
+            let mut ui = Ui::begin(&mut self.state, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, event, size);
+            ui.focus(ids::canvas());
             self.app.viewer.text_width = self.width;
+            self.app.viewer.canvas.handle_input(&mut ui, &mut Board(String::new()));
             let actions = self.app.viewer.canvas.show(&mut ui, ids::canvas(), Rect::new(0.0, 0.0, size.w, size.h), true);
             ui.finish();
             self.app.viewer.handle_canvas_actions(actions, &mut 13.0);
@@ -226,6 +250,25 @@ mod tests {
                 canvas.commit_text(text);
             }
             self.told();
+        }
+
+        /// What an input method shows so far; nothing ends it.
+        fn compose(&mut self, text: &str) {
+            self.event(Some(Event::Preedit { text: text.to_string(), caret: (!text.is_empty()).then_some(text.len()) }));
+        }
+
+        /// Deletes all there is.
+        fn empty(&mut self) {
+            self.app.viewer.canvas.select_all();
+            self.event(Some(Event::Key { key: Key::Backspace, mods: Modifiers::NONE, repeat: false }));
+            assert_eq!(self.result(), [""]);
+        }
+
+        /// The comparison that follows a change, as after a pause in the typing.
+        fn compare(&mut self) {
+            let three = self.app.viewer.three_way().unwrap();
+            let changes = three_way_text::changes(&three.versions, &self.result(), three.merge(), &self.root).unwrap();
+            self.app.viewer.canvas.place_changes(changes);
         }
 
         fn undo(&mut self) {
@@ -366,6 +409,46 @@ mod tests {
         assert_eq!(m.app.viewer.canvas.conflicts.len(), 2, "with the buttons two panes have");
     }
 
+    /// Asked for again while it is still being read, or left for it: until then another file is on screen.
+    #[test]
+    fn a_file_asked_for_again_while_it_is_read() {
+        let Some(mut m) = at_two(&["zebra.txt"]) else { return };
+        std::fs::write(m.root.join("another.txt"), "line 1\n").unwrap();
+        m.open();
+        let ask = |m: &mut Merge, path: &str| {
+            m.app.projects[0].selected_change_id = Some(ChangeRow::file_id(path));
+            m.app.projects[0].selected_change_ids = [ChangeRow::file_id(path)].into_iter().collect();
+            m.app.change_selection_changed(1);
+            m.app.sync_viewer();
+            assert!(m.app.viewer.is_loading && m.app.viewer.request.as_ref().unwrap().path == path);
+        };
+        m.pick("another.txt");
+        assert!(m.app.viewer.three_way().is_none());
+        ask(&mut m, "story.txt");
+        m.app.viewer.reload();
+        m.pick("story.txt");
+        assert!(m.app.viewer.three_way().is_some());
+
+        // The switch was over a file that is left before it was read again: nothing is said over the next one.
+        m.app.show_three_panes(false);
+        m.settle("two", |app| app.viewer.three_way().is_none());
+        m.app.show_three_panes(true);
+        assert!(m.app.viewer.is_loading && m.app.toast.is_none());
+        ask(&mut m, "another.txt");
+        m.pick("another.txt");
+        m.app.drain_events();
+        assert!(m.app.toast.is_none());
+        // One that cannot be shown in three says so.
+        m.pick("story.txt");
+        m.app.show_three_panes(false);
+        m.settle("two again", |app| app.viewer.three_way().is_none());
+        std::fs::write(m.story(), format!("{}{}\n", m.file(), "x".repeat(MAX_LINE_BYTES + 1))).unwrap();
+        m.app.show_three_panes(true);
+        m.settle("told", |app| app.toast.is_some());
+        assert!(m.app.viewer.three_way().is_none());
+        assert_eq!(m.app.toast.as_ref().unwrap().text, l("This file cannot be shown in three panes", "这个文件没法用三栏显示"));
+    }
+
     // MARK: Deciding
 
     #[test]
@@ -427,9 +510,7 @@ mod tests {
         };
         let check = |m: &mut Merge, step: &str| {
             let at_once = shown(m);
-            let three = m.app.viewer.three_way().unwrap();
-            let changes = three_way_text::changes(&three.versions, &m.result(), three.merge(), &m.root).unwrap();
-            m.app.viewer.canvas.place_changes(changes);
+            m.compare();
             assert_eq!(at_once, shown(m), "{step}");
         };
         for (index, side) in [(0, THEIRS), (0, OURS), (1, OURS), (1, THEIRS)] {
@@ -446,6 +527,35 @@ mod tests {
         check(&mut m, "typed");
         m.type_at(3, 0, "another\n");
         check(&mut m, "a line below");
+    }
+
+    /// With everything deleted, what is taken is all there is.
+    #[test]
+    fn a_side_taken_into_an_emptied_result() {
+        let Some(mut m) = at_two(&[]) else { return };
+        m.open();
+        let as_merged = m.file();
+        m.empty();
+        m.answer(1, THEIRS, true);
+        assert_eq!(m.file(), "seventeen of theirs\n");
+        assert_eq!(m.conflict_rows(), [0..0, 0..1]);
+        m.compare();
+        m.answer(0, THEIRS, true);
+        assert_eq!(m.file(), "three of theirs\nand more\nseventeen of theirs\n");
+        assert_eq!(m.conflict_rows(), [0..2, 2..3]);
+        m.compare();
+        // Emptied again, the other side of one whose lines were in it.
+        m.empty();
+        m.answer(0, OURS, true);
+        assert_eq!(m.file(), "three of ours\n");
+        assert_eq!(m.conflict_rows(), [0..1, 1..1]);
+        m.compare();
+        while m.app.viewer.canvas.can_undo() {
+            m.undo();
+        }
+        m.app.viewer.save_now();
+        assert_eq!(m.file(), as_merged);
+        assert_eq!(m.conflict_rows(), [2..3, 17..18]);
     }
 
     #[test]
@@ -487,6 +597,19 @@ mod tests {
         m.answer(1, THEIRS, true);
         m.answer_open(OURS);
         assert_eq!(m.file(), text(&resolved(&["three of ours"], &["seventeen of theirs"])));
+        m.undo();
+        m.undo();
+        // One whose lines were left out is still open: now they are wanted.
+        m.answer(0, THEIRS, false);
+        m.answer_open(THEIRS);
+        assert_eq!(m.file(), text(&resolved(&["three of theirs", "and more"], &["seventeen of theirs"])));
+        assert_eq!(m.left(), 0);
+        m.undo();
+        assert_eq!(m.answer_of(0, THEIRS), Answer::Dropped);
+        // The one that is left is no other case.
+        m.answer(1, OURS, true);
+        m.answer_open(THEIRS);
+        assert_eq!(m.file(), text(&resolved(&["three of theirs", "and more"], &[])));
     }
 
     #[test]
@@ -511,6 +634,183 @@ mod tests {
         assert_eq!((m.result()[3].as_str(), m.left()), ("line and 3", 1));
         m.undo();
         assert_eq!(m.left(), 2);
+    }
+
+    /// What an input method shows while it composes is not typed yet: it decides nothing, and leaves nothing behind.
+    #[test]
+    fn composing_in_a_conflict_decides_nothing() {
+        let Some(mut m) = at_two(&[]) else { return };
+        m.open();
+        let as_merged = m.file();
+        let looks = |m: &Merge| m.app.viewer.three_way().unwrap().bands().iter().map(|b| (b.rows.clone(), b.look)).collect::<Vec<_>>();
+        let bands = looks(&m);
+        m.app.viewer.canvas.place_caret(2, 4);
+        m.compose("n");
+        m.compose("ni");
+        assert_eq!((m.result()[2].as_str(), m.left()), ("lineni 3", 2));
+        assert_eq!(looks(&m), bands);
+        m.compose("");
+        assert_eq!(m.left(), 2);
+        m.app.viewer.save_now();
+        assert_eq!(m.file(), as_merged);
+        assert!(!m.app.viewer.canvas.can_undo());
+        // What comes of it is typed, and resolves the conflict.
+        m.compose("ni");
+        m.event(Some(Event::Text("你".into())));
+        assert_eq!((m.result()[2].as_str(), m.left()), ("line你 3", 1));
+        m.app.viewer.save_now();
+        assert_eq!(m.file(), text(&resolved(&["line你 3"], SECOND_OPEN)));
+        m.undo();
+        assert_eq!(m.left(), 2);
+        m.app.viewer.save_now();
+        assert_eq!(m.file(), as_merged);
+        // A button takes in what was being composed first, as a click anywhere does.
+        m.compose("ni");
+        m.answer(0, OURS, true);
+        assert_eq!(m.result()[2], "three of ours");
+        m.undo();
+        assert_eq!((m.result()[2].as_str(), m.left()), ("lineni 3", 1));
+        m.undo();
+        assert_eq!(m.left(), 2);
+    }
+
+    /// A composition that is given up is no change, nothing to save, and the line is still from the commit it was from.
+    #[test]
+    fn a_composition_given_up_leaves_no_trace() {
+        let Some(mut m) = merge_beside(&[("west.txt", "one\ntwo\nthree\n")], "false", Some(&text(&changed(&[]))), &text(&ours()), &text(&theirs()), &[])
+        else {
+            return;
+        };
+        std::fs::write(m.root.join("west.txt"), "one\ntwo\nthree of mine\n").unwrap();
+        m.open();
+        let looks = |app: &App| app.viewer.three_way().unwrap().bands().iter().map(|b| (b.rows.clone(), b.look)).collect::<Vec<_>>();
+        let is_clean = |app: &App| !app.viewer.canvas.editor.as_ref().unwrap().is_dirty();
+        let bands = looks(&m.app);
+        m.app.viewer.canvas.place_caret(0, 0);
+        m.compose("ni");
+        assert_ne!(looks(&m.app), bands);
+        m.compose("");
+        m.settle("as it was", |app| looks(app) == bands && is_clean(app));
+        // In two panes as well.
+        m.pick("west.txt");
+        m.app.viewer.toggle_annotate();
+        let commits = |app: &App| app.viewer.canvas.annotations().map(|a| a.lines.clone());
+        m.settle("annotated", |app| commits(app).is_some());
+        let before = commits(&m.app);
+        m.app.viewer.canvas.place_caret(0, 0);
+        m.compose("ni");
+        assert_eq!(m.app.viewer.document().unwrap().hunks().len(), 2);
+        assert_ne!(commits(&m.app), before);
+        m.compose("");
+        m.settle("as it was", |app| app.viewer.document().unwrap().hunks().len() == 1 && commits(app) == before && is_clean(app));
+    }
+
+    /// Whatever is clicked, typed, composed and taken back, in whichever order: the conflicts keep their places in the text, the
+    /// file has git's markers for those still open and for no other, and with every step taken back it is as git left it.
+    #[test]
+    fn any_order_of_clicks_and_typing() {
+        let six = "one\ntwo\nthree\nfour\nfive\n";
+        let versions = [
+            (Some(text(&changed(&[]))), text(&ours()), text(&theirs())),
+            (None, "ours\n".into(), "theirs\nand more\n".into()),
+            (Some("one\n".into()), String::new(), "theirs\nand more\n".into()),
+            (Some(format!("{six}six\n")), format!("zero\n{six}six of ours"), format!("nought\n{six}six of theirs\n")),
+        ];
+        for (index, (base, ours, theirs)) in versions.into_iter().enumerate() {
+            let Some(mut m) = merge(base.as_deref(), &ours, &theirs, &[]) else { return };
+            m.open();
+            let as_merged = m.file();
+            let merge_of = |m: &Merge| m.app.viewer.three_way().unwrap().merge().clone();
+            let opened = merge_of(&m);
+            let mut seed = 178 + index as u64;
+            let mut random = |n: usize| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) as usize % n
+            };
+            let place = |m: &Merge, random: &mut dyn FnMut(usize) -> usize| {
+                let lines = m.result();
+                let row = random(lines.len());
+                TextPosition::new(row, crate::core::text_editing::floor_boundary(&lines[row], random(lines[row].len() + 1)))
+            };
+            let mut steps: Vec<String> = Vec::new();
+            for _ in 0..80 {
+                let step = random(12);
+                steps.push(match step {
+                    0..=3 => {
+                        let (conflict, side, take) = (random(opened.conflicts.len()), if random(2) == 0 { OURS } else { THEIRS }, random(3) > 0);
+                        m.answer(conflict, side, take);
+                        format!("{side:?} of {conflict} {}", if take { "taken" } else { "left out" })
+                    }
+                    4 => {
+                        let side = if random(2) == 0 { OURS } else { THEIRS };
+                        m.answer_open(side);
+                        format!("all from {side:?}")
+                    }
+                    5 | 6 => {
+                        let at = place(&m, &mut random);
+                        let typed = ["x", "\n", "a line\nand another\n"][random(3)];
+                        m.type_at(at.row, at.column, typed);
+                        format!("typed {typed:?}")
+                    }
+                    7 => {
+                        let (from, to) = (place(&m, &mut random), place(&m, &mut random));
+                        m.app.viewer.canvas.set_selection(from, to);
+                        m.event(Some(Event::Key { key: Key::Backspace, mods: Modifiers::NONE, repeat: false }));
+                        "deleted".into()
+                    }
+                    8 => {
+                        m.empty();
+                        "all deleted".into()
+                    }
+                    9 => {
+                        let before = (merge_of(&m), m.result());
+                        let at = place(&m, &mut random);
+                        m.app.viewer.canvas.set_caret(at);
+                        m.compose("n");
+                        m.compose("ni");
+                        assert_eq!(merge_of(&m), before.0);
+                        if random(2) == 0 {
+                            m.event(Some(Event::Text("你".into())));
+                            "composed".into()
+                        } else {
+                            m.compose("");
+                            assert_eq!((merge_of(&m), m.result()), before);
+                            "composed and given up".into()
+                        }
+                    }
+                    10 => {
+                        m.undo();
+                        "undone".into()
+                    }
+                    _ => {
+                        m.redo();
+                        "redone".into()
+                    }
+                });
+                let told = format!("{index}: {:?}", &steps[steps.len().saturating_sub(4)..]);
+                let rows = m.conflict_rows();
+                assert!(rows.windows(2).all(|r| r[0].end <= r[1].start), "{told} {rows:?}");
+                assert!(rows.last().unwrap().end <= m.result().len(), "{told} {rows:?}");
+                assert_eq!(m.left(), merge_of(&m).open_count(), "{told}");
+                m.app.viewer.save_now();
+                assert!(!m.app.viewer.is_dirty, "{told}");
+                assert_eq!(m.file().matches("<<<<<<< ").count(), m.left(), "{told}");
+                m.compare();
+            }
+            let last = (m.result(), merge_of(&m), m.file());
+            let mut taken = 0;
+            while m.app.viewer.canvas.can_undo() {
+                m.undo();
+                taken += 1;
+            }
+            m.app.viewer.save_now();
+            assert_eq!((m.file(), merge_of(&m)), (as_merged, opened), "{index}");
+            for _ in 0..taken {
+                m.redo();
+            }
+            m.app.viewer.save_now();
+            assert_eq!((m.result(), merge_of(&m), m.file()), last, "{index}");
+        }
     }
 
     /// At the end of the file, whether it ends with a line break goes with the lines.
@@ -559,6 +859,26 @@ mod tests {
         m.answer_open(THEIRS);
         assert_eq!(m.file(), crlf(resolved(&["three of theirs", "and more"], &["seventeen of theirs"])));
         m.undo();
+        m.app.viewer.save_now();
+        assert_eq!(m.file(), as_merged);
+    }
+
+    /// As git sets it up on Windows: the versions have plain line feeds, the file on disk does not.
+    #[test]
+    fn lines_end_as_on_disk_not_as_in_the_repository() {
+        let crlf = |lines: Vec<String>| text(&lines).replace('\n', "\r\n");
+        let Some(mut m) = merge_with("true", Some(&crlf(changed(&[]))), &crlf(ours()), &crlf(theirs()), &[]) else { return };
+        assert!(m.file().contains("\r\n<<<<<<< HEAD\r\n"), "{}", m.file());
+        m.open();
+        let as_merged = m.file();
+        assert!(m.app.viewer.three_way().unwrap().bands().iter().all(|b| b.rows.len() < 3), "how lines end makes no difference");
+        m.answer(0, THEIRS, true);
+        m.answer(0, OURS, true);
+        m.answer_open(THEIRS);
+        assert_eq!(m.file(), crlf(resolved(&["three of theirs", "and more", "three of ours"], &["seventeen of theirs"])));
+        for _ in 0..3 {
+            m.undo();
+        }
         m.app.viewer.save_now();
         assert_eq!(m.file(), as_merged);
     }
@@ -736,9 +1056,31 @@ mod tests {
         m.settle("three panes", |app| app.viewer.three_way().is_some());
         m.app.viewer.canvas.set_selection(TextPosition::new(15, 0), TextPosition::new(16, 2));
         assert_eq!(m.result()[15..17], ["line 15", "line 16"]);
+        let has_entry = |m: &mut Merge| {
+            let mut items = Vec::new();
+            m.app.add_history_items(&mut items, 1);
+            items.iter().any(|item| item.title == l("Show History for Selection", "查看所选内容的历史"))
+        };
+        assert!(has_entry(&mut m));
         m.app.show_history_for_selection();
         let filter = m.app.projects[0].history.clone().expect("a history");
         assert_eq!((filter.lines, filter.rev.as_str()), (Some((15, 16)), "HEAD"));
+
+        // Lines of the incoming version are in no commit of this branch: the file's history it is.
+        m.app.projects[0].show_tab(crate::app::project::ProjectTab::Changes);
+        m.settle("back at the file", |app| app.viewer.three_way().is_some());
+        m.app.viewer.canvas.set_selection(TextPosition::new(15, 0), TextPosition::new(16, 2));
+        let (from, to) = (Point::new(m.width - 60.0, 10.0), Point::new(m.width - 60.0, 50.0));
+        m.event(Some(Event::MouseMove(from)));
+        m.event(Some(Event::MouseDown { pos: from, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        m.event(Some(Event::MouseMove(to)));
+        m.event(Some(Event::MouseUp { pos: to, button: MouseButton::Left, mods: Modifiers::NONE }));
+        assert!(m.app.viewer.canvas.reads_incoming() && m.app.viewer.canvas.selected_text().is_some());
+        let there = m.app.viewer.canvas.edit_selection().unwrap();
+        assert_eq!(there.anchor, there.head, "one pane has something selected");
+        assert!(!has_entry(&mut m));
+        m.app.show_history_for_selection();
+        assert_eq!(m.app.projects[0].history.clone().expect("a history").lines, None);
     }
 
     #[test]

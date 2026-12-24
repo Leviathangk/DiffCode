@@ -72,10 +72,17 @@ extension AppStore {
         showHistory(filter, in: project)
     }
 
+    /// The lines selected in the file on screen, or the one with the caret. None in the incoming version of three panes
+    /// (#178): those are in no commit of this branch to start from.
+    private var selectedLinesInViewer: (side: Side, range: ClosedRange<Int>)? {
+        guard let container = viewer.container, container.activeCanvas === container.canvas else { return nil }
+        return container.canvas.selectedLines()
+    }
+
     /// The history of the selected lines of the file on screen, or of the line with the caret.
     func showHistoryForSelection() {
-        guard let project = currentProject, let request = viewerRequest(in: project), let canvas = viewer.container?.canvas else { return }
-        guard let selected = canvas.selectedLines() else {
+        guard let project = currentProject, let request = viewerRequest(in: project), viewer.container != nil else { return }
+        guard let selected = selectedLinesInViewer else {
             showHistoryForCurrentFile()
             return
         }
@@ -451,7 +458,7 @@ extension AppStore {
     }
 
     /// History, Annotate and comparison items for the viewer's right-click menu.
-    func addHistoryItems(to menu: NSMenu, project: Project) {
+    func addHistoryItems(to menu: NSMenu, project: Project, on canvas: CodeCanvasView?) {
         guard let request = viewerRequest(in: project) else { return }
         let annotate = ClosureMenuItem(L("Annotate with Git Blame", "逐行追溯 (Blame)")) { [weak self] in self?.viewer.toggleAnnotate() }
         annotate.state = viewer.annotating ? .on : .off
@@ -460,7 +467,7 @@ extension AppStore {
         let file = ClosureMenuItem(L("Show History", "查看历史")) { [weak self] in self?.showHistoryForCurrentFile() }
         file.isAvailable = historyFilter(for: request, lines: nil, in: project) != nil
         menu.addItem(file)
-        if let canvas = viewer.container?.canvas, let lines = canvas.selectedLines(), canvas.selectedText() != nil {
+        if let canvas, canvas === viewer.container?.canvas, let lines = canvas.selectedLines(), canvas.selectedText() != nil {
             let selection = ClosureMenuItem(L("Show History for Selection", "查看所选内容的历史")) { [weak self] in
                 self?.showHistoryForSelection()
             }

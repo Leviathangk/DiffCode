@@ -563,7 +563,7 @@ impl EditorSession {
                 (p, p)
             }
         };
-        let outcome = self.apply(doc, start, end, &flat);
+        let outcome = self.change(doc, start, end, &flat, true);
         self.marked = (!flat.is_empty()).then(|| (start.row, start.column..start.column + flat.len()));
         outcome
     }
@@ -574,7 +574,7 @@ impl EditorSession {
         let start = TextPosition::new(row, range.start);
         let end = TextPosition::new(row, range.end);
         let text = text_editing::text(self.lines(doc), start, end);
-        let outcome = self.apply(doc, start, end, "");
+        let outcome = self.change(doc, start, end, "", true);
         self.marked = None;
         Some((text, start, outcome))
     }
@@ -669,6 +669,11 @@ impl EditorSession {
     /// Changes the text without recording it, keeping everything that follows from the text in step:
     /// colours, line endings, the diff's hunks (moved until the real diff is back).
     fn apply(&mut self, doc: &mut DiffDocument, from: TextPosition, to: TextPosition, text: &str) -> Outcome {
+        self.change(doc, from, to, text, false)
+    }
+
+    /// `is_composed`: by an input method, which has not typed it yet or takes it out again.
+    fn change(&mut self, doc: &mut DiffDocument, from: TextPosition, to: TextPosition, text: &str, is_composed: bool) -> Outcome {
         // Texts compared with each other have no differences worth moving along until both are there.
         let nothing_to_move = self.is_loose_text && doc.has_blank_side();
         let result = doc.buffer_mut(self.side).replace(from, to, text);
@@ -693,7 +698,7 @@ impl EditorSession {
             if nothing_to_move || (self.is_loose_text && doc.has_blank_side()) {
                 doc.set_hunks(Vec::new());
             } else if self.side == Side::Right {
-                doc.follow_edit(result.change);
+                doc.follow_edit(result.change, is_composed);
             } else {
                 // The same, seen from the other side.
                 let mirrored: Vec<Hunk> = doc.hunks().iter().map(Hunk::mirrored).collect();

@@ -236,12 +236,7 @@ impl CodeCanvas {
         let Some(rect) = self.three.incoming.as_ref().map(|c| c.bounds) else { return };
         let r = ui.interact(id.with("incoming"), rect);
         if r.pressed {
-            // A click ends whatever an input method was composing, wherever it goes.
-            self.commit_composition();
-            if let Some(e) = self.editor.as_mut() {
-                e.close_group();
-            }
-            self.goal_x = None;
+            self.end_typing();
         }
         self.with_incoming(|canvas| canvas.handle_mouse(ui, id, &r, focused));
         let Some(canvas) = self.three.incoming.as_deref_mut() else { return };
@@ -252,14 +247,21 @@ impl CodeCanvas {
         if std::mem::take(&mut canvas.three.is_active) {
             self.three.is_active = true;
             // One pane at a time has something selected. The caret stays in the result.
-            if self.selection.is_some_and(|s| s.pane == Side::Left) {
-                self.selection = None;
-            }
+            self.selection = self.selection.filter(|s| s.pane == Side::Right).map(|s| TextSel::caret(s.pane, s.head));
         }
         let second = canvas.three.border.take();
         let first = self.three.border.take();
         self.move_borders(first, second);
         self.press_buttons(ui, id);
+    }
+
+    /// A click ends whatever an input method was composing, wherever it goes.
+    fn end_typing(&mut self) {
+        self.commit_composition();
+        if let Some(e) = self.editor.as_mut() {
+            e.close_group();
+        }
+        self.goal_x = None;
     }
 
     /// Text of this canvas was clicked, or the caret moved in it: what is selected in the other one is not any more, and the
@@ -329,6 +331,7 @@ impl CodeCanvas {
                 let r = ui.clipped(bounds, |ui| ui.interact(id.with(("answer", is_ours, button.conflict, button.takes)), area));
                 if r.pressed {
                     ui.focus(id);
+                    self.end_typing();
                 }
                 if r.clicked {
                     self.actions.push(CanvasAction::AnswerConflict { index: button.conflict, side, take: button.takes });
@@ -896,6 +899,32 @@ mod tests {
         assert_eq!((h.button(0, OURS, true), h.button(0, THEIRS, true)), (None, None));
     }
 
+    /// What is typed goes into the result, unless text of the incoming version was clicked last.
+    #[test]
+    fn the_keyboard_stays_with_the_result() {
+        let Some(mut h) = Harness::new(1002.0, true) else { return };
+        for side in [OURS, THEIRS] {
+            h.click(0, side, true);
+            assert!(!h.canvas.reads_incoming(), "{side:?}");
+        }
+        let (second, text) = (Point::new(h.strips()[1].center().x, 300.0), Point::new(h.strips()[1].right() + 70.0, 300.0));
+        h.drag(second, Point::new(second.x + 20.0, 300.0), 1);
+        assert!(!h.canvas.reads_incoming(), "a line dragged");
+        // In the incoming version until something is done to the result.
+        h.drag(text, text, 1);
+        assert!(h.canvas.reads_incoming());
+        h.click(0, THEIRS, true);
+        assert!(h.canvas.reads_incoming());
+        h.canvas.set_caret(TextPosition::new(4, 0));
+        assert!(!h.canvas.reads_incoming());
+        // A press on a button ends a composition, too.
+        h.frame(Some(Event::Preedit { text: "ni".into(), caret: Some(2) }));
+        assert!(h.canvas.has_composition());
+        h.click(1, THEIRS, true);
+        assert!(!h.canvas.has_composition());
+        assert_eq!(h.canvas.document().unwrap().right.lines()[4], "niline 4");
+    }
+
     /// The incoming version is a canvas of its own; to the user it is a pane like the others.
     #[test]
     fn selecting_in_each_pane() {
@@ -941,6 +970,12 @@ mod tests {
         assert!(h.canvas.reads_incoming());
         select(&mut h, 8, middle);
         assert!(!h.canvas.reads_incoming());
+        // Of a selection there, that is all that is left.
+        let there = h.canvas.edit_selection().unwrap();
+        assert_ne!(there.anchor, there.head);
+        select(&mut h, 1, right);
+        assert_eq!(h.canvas.edit_selection().map(|s| (s.anchor, s.head)), Some((there.head, there.head)));
+        select(&mut h, 8, middle);
         h.key(Key::Backspace, Modifiers::NONE);
         assert_ne!(text(&h), before);
         // Undone from the incoming version as well.

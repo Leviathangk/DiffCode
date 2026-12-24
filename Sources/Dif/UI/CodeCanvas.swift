@@ -4162,11 +4162,14 @@ final class CodeCanvasView: NSView {
     }
 
     func handleMouseDown(_ event: NSEvent) {
-        window?.makeFirstResponder(self)
+        // The result is what is typed in: of three panes (#178) the incoming version has the keyboard only once its text is
+        // clicked, and keeps it whatever else is pressed.
+        let first = container?.canvas ?? self
+        if first.partner == nil || window?.firstResponder !== first.partner { window?.makeFirstResponder(first) }
         // A click ends whatever an input method was composing, the way it does in any text view.
-        commitComposition()
-        editor?.closeGroup()
-        goalX = nil
+        first.commitComposition()
+        first.editor?.closeGroup()
+        first.goalX = nil
         let point = convert(event.locationInWindow, from: nil)
         if inSidewaysBar(point), let (thumb, _) = sidewaysThumbRect() {
             // On the thumb it moves from where it was taken; beside it, it jumps there first.
@@ -4174,10 +4177,6 @@ final class CodeCanvasView: NSView {
             draggingSideways = grab
             dragSideways(to: point.x, grab: grab)
             return
-        }
-        // One pane at a time has something selected: another of the three gives it up. The caret stays in the result.
-        if let first = container?.canvas, let partner = first.partner {
-            if first !== self { if first.selection?.pane == .left { first.selection = nil } } else { partner.selection = nil }
         }
         if hasRuler, point.x >= bounds.width - rulerWidth {
             draggingRuler = true
@@ -4241,6 +4240,7 @@ final class CodeCanvasView: NSView {
             return
         }
         let side = pane(at: point)
+        takeKeyboard()
         // Of two texts, the one clicked takes the typing.
         takeSide(side)
         guard let pos = position(at: point, pane: side) else { selection = nil; return }
@@ -4259,6 +4259,20 @@ final class CodeCanvasView: NSView {
                 selection = TextSelection(pane: side, anchor: pos, head: pos)
             }
             dragSelecting = true
+        }
+    }
+
+    /// In three panes (#178), text of this canvas was clicked, or the caret moved in it: the keyboard is here, and nothing is
+    /// selected in the others any more. The caret stays in the result.
+    func takeKeyboard() {
+        if let partner {
+            partner.selection = nil
+            if window?.firstResponder === partner { window?.makeFirstResponder(self) }
+        } else if let first = container?.canvas, first.partner === self {
+            window?.makeFirstResponder(self)
+            if let there = first.selection {
+                first.selection = there.pane == .left ? nil : TextSelection(pane: there.pane, anchor: there.head, head: there.head)
+            }
         }
     }
 
@@ -4779,9 +4793,9 @@ final class CodeScrollContainer: NSView {
         return incoming
     }
 
-    /// The canvas with the keyboard, else the first one.
+    /// The canvas whose text was clicked last, or the caret moved in: with three panes the incoming version has its own.
     var activeCanvas: CodeCanvasView {
-        if let incoming, window?.firstResponder === incoming { return incoming }
+        if let incoming, incoming.selection != nil || window?.firstResponder === incoming { return incoming }
         return canvas
     }
 

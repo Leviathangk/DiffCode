@@ -301,6 +301,9 @@ impl CodeCanvas {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
         if let Some((_, at)) = self.remove_composition() {
             self.set_caret(at);
+            if text.is_empty() {
+                self.actions.push(CanvasAction::Edited);
+            }
         }
         if text.is_empty() || self.edit_selection().is_none() {
             return self.edit_selection().is_some();
@@ -338,7 +341,11 @@ impl CodeCanvas {
                 let column = text_editing::floor_boundary(self.line(row), range.start + offset);
                 self.set_caret(TextPosition::new(row, column));
             }
-            None => self.set_caret(start),
+            None => {
+                self.set_caret(start);
+                // Given up: the line is as it was, and no change any more. (Or typed, which arrives right after.)
+                self.actions.push(CanvasAction::Edited);
+            }
         }
         self.reveal_pending = true;
         true

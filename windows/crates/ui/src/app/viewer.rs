@@ -135,6 +135,8 @@ pub struct Viewer {
     base_stamp: Option<String>,
     /// The base the document on screen was loaded against.
     loaded_stamp: Option<String>,
+    /// What the document on screen was loaded for: `request` is the next file's from the moment that is asked for.
+    document_request: Option<DiffRequest>,
     is_merging: bool,
 
     // Editing.
@@ -213,6 +215,7 @@ impl Default for Viewer {
             signature: None,
             base_stamp: None,
             loaded_stamp: None,
+            document_request: None,
             is_merging: false,
             is_dirty: false,
             read_only_reason: None,
@@ -562,6 +565,7 @@ impl Viewer {
         self.end_editing();
         self.is_loading = false;
         self.canvas.set_runnable(None);
+        self.document_request = None;
         self.canvas.set_document(None, self.mode(), false);
         self.canvas.shows_revert_buttons = false;
         self.canvas.conflicts.clear();
@@ -661,7 +665,8 @@ impl Viewer {
             }
         }
         self.end_editing();
-        let asked_for_three = self.panes_asked_for.take().is_some_and(|(_, three)| three);
+        let is_shown = |key: &str| self.request.as_ref().is_some_and(|r| history_key(&r.root, &r.path) == key);
+        let asked_for_three = self.panes_asked_for.take().is_some_and(|(key, three)| three && is_shown(&key));
         if self.brings_typing_back_in_two_panes(&doc) {
             if let Some(request) = self.request.clone() {
                 let line = self.pending_line;
@@ -676,6 +681,7 @@ impl Viewer {
         self.load_milliseconds = doc.load_milliseconds;
         self.is_loading = false;
         self.armed = None;
+        self.document_request = self.request.clone();
         self.canvas.set_document(Some(doc), self.mode(), preserve_scroll);
         let runnable = self.runnable();
         self.canvas.set_runnable(runnable);
@@ -1440,6 +1446,9 @@ impl Viewer {
                 e.mark_saved();
             }
             self.update_dirty();
+            if self.annotating {
+                self.blame_at = Some(Instant::now() + BLAME_DELAY);
+            }
             return true;
         }
         if crate::core::ssh::is_remote(&editor.root) {
@@ -1683,7 +1692,7 @@ impl Viewer {
         if let Some((_, three)) = self.panes_asked_for.as_ref().filter(|(asked, _)| *asked == key) {
             return *three;
         }
-        let shown = self.request.as_ref().filter(|r| r.root == request.root && r.path == request.path && r.kind == request.kind);
+        let shown = self.document_request.as_ref().filter(|r| r.root == request.root && r.path == request.path && r.kind == request.kind);
         if let Some(doc) = self.document().filter(|d| shown.is_some() && !d.is_unread) {
             return doc.three_way.is_some();
         }

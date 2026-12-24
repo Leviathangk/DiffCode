@@ -41,14 +41,14 @@ import XCTest
     private var file: String { (try? String(contentsOf: root.appendingPathComponent("story.txt"), encoding: .utf8)) ?? "gone" }
 
     /// A repository stopped at the conflicts of `story.txt`, whose three versions are given; `also` are other files of the same.
-    private func merge(_ base: String?, _ ours: String, _ theirs: String, also: [String] = []) throws {
+    private func merge(_ base: String?, _ ours: String, _ theirs: String, also: [String] = [], autocrlf: Bool = false) throws {
         func commit(_ text: String?, _ message: String) throws {
             if let text { for path in ["story.txt"] + also { try write(text, to: path) } }
             try git("add", "-A")
             try git("commit", "-q", "--allow-empty", "-m", message)
         }
         try git("init", "-q", "-b", "main")
-        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("merge.conflictStyle", "merge"), ("core.autocrlf", "false")] {
+        for (key, value) in [("user.name", "Test Author"), ("user.email", "test@example.com"), ("merge.conflictStyle", "merge"), ("core.autocrlf", "\(autocrlf)")] {
             try git("config", key, value)
         }
         try commit(base, "Start")
@@ -166,6 +166,45 @@ import XCTest
         XCTAssertEqual(container.canvas.conflicts.count, 2, "with the buttons two panes have")
     }
 
+    /// Asked for again while it is still being read, or left for it: until then another file is on screen.
+    func testAFileAskedForAgainWhileItIsRead() async throws {
+        try stopAtTwo(also: ["zebra.txt"])
+        try write("line 1\n", to: "another.txt")
+        let (store, project, _) = try await open()
+        let viewer = store.viewer
+        pick("another.txt", store, project)
+        try await settleMerge(store, project) { viewer.request?.path == "another.txt" }
+        XCTAssertNil(viewer.threeWay)
+        pick("story.txt", store, project)
+        store.syncViewer()
+        XCTAssertTrue(viewer.isLoading)
+        XCTAssertEqual(viewer.request?.path, "story.txt")
+        viewer.reload()
+        try await settleMerge(store, project) { viewer.request?.path == "story.txt" }
+        XCTAssertNotNil(viewer.threeWay)
+
+        // The switch was over a file that is left before it was read again: nothing is said over the next one.
+        store.showThreePanes(false)
+        try await settleMerge(store, project) { viewer.threeWay == nil }
+        store.showThreePanes(true)
+        XCTAssertTrue(viewer.isLoading)
+        pick("another.txt", store, project)
+        store.syncViewer()
+        XCTAssertEqual(viewer.request?.path, "another.txt")
+        try await settleMerge(store, project) { viewer.request?.path == "another.txt" }
+        XCTAssertNil(store.toast)
+        // One that cannot be shown in three says so.
+        pick("story.txt", store, project)
+        try await settleMerge(store, project) { viewer.threeWay != nil }
+        store.showThreePanes(false)
+        try await settleMerge(store, project) { viewer.threeWay == nil }
+        try write(file + String(repeating: "x", count: TextEditing.maxLineBytes + 1) + "\n")
+        store.showThreePanes(true)
+        try await settleMerge(store, project) { store.toast != nil }
+        XCTAssertNil(viewer.threeWay)
+        XCTAssertEqual(store.toast, L("This file cannot be shown in three panes", "这个文件没法用三栏显示"))
+    }
+
     // MARK: Deciding
 
     func testASideTakenGoesIntoTheResultAndTheFile() async throws {
@@ -242,6 +281,44 @@ import XCTest
         try await check("a line below")
     }
 
+    /// With everything deleted, what is taken is all there is.
+    func testASideTakenIntoAnEmptiedResult() async throws {
+        try stopAtTwo()
+        let asMerged = file
+        let (store, _, container) = try await open()
+        let viewer = store.viewer, canvas = container.canvas, threeWay = try threeWay(store), document = try XCTUnwrap(viewer.document)
+        func rows() -> [Range<Int>] { threeWay.merge.conflicts.map(\.rows) }
+        /// The comparison that follows, as after a pause in the typing.
+        func compare(line: UInt = #line) async throws {
+            let changes = await ThreeWayText.changes(threeWay.versions, result: document.right.lines, merge: threeWay.merge)
+            threeWay.place(try XCTUnwrap(changes, line: line), in: document)
+        }
+        func empty(line: UInt = #line) {
+            canvas.selectAll(nil)
+            canvas.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+            XCTAssertEqual(document.right.lines, [""], line: line)
+        }
+        empty()
+        viewer.answerConflict(1, .theirs, take: true)
+        XCTAssertEqual(file, "seventeen of theirs\n")
+        XCTAssertEqual(rows(), [0..<0, 0..<1])
+        try await compare()
+        viewer.answerConflict(0, .theirs, take: true)
+        XCTAssertEqual(file, "three of theirs\nand more\nseventeen of theirs\n")
+        XCTAssertEqual(rows(), [0..<2, 2..<3])
+        try await compare()
+        // Emptied again, the other side of one whose lines were in it.
+        empty()
+        viewer.answerConflict(0, .ours, take: true)
+        XCTAssertEqual(file, "three of ours\n")
+        XCTAssertEqual(rows(), [0..<1, 1..<1])
+        try await compare()
+        while viewer.editor?.canUndo == true { canvas.undoTyping() }
+        viewer.saveNow()
+        XCTAssertEqual(file, asMerged)
+        XCTAssertEqual(rows(), [2..<3, 17..<18])
+    }
+
     private func canvasType(_ text: String, at line: Int, in canvas: CodeCanvasView) {
         canvas.placeCaret(line: line)
         canvas.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -286,6 +363,18 @@ import XCTest
         viewer.answerConflict(1, .theirs, take: true)
         viewer.answerOpenConflicts(.ours)
         XCTAssertEqual(file, text(resolved(["three of ours"], ["seventeen of theirs"])))
+        for _ in 0..<2 { container.canvas.undoTyping() }
+        // One whose lines were left out is still open: now they are wanted.
+        viewer.answerConflict(0, .theirs, take: false)
+        viewer.answerOpenConflicts(.theirs)
+        XCTAssertEqual(file, text(resolved(["three of theirs", "and more"], ["seventeen of theirs"])))
+        XCTAssertEqual(viewer.conflictCount, 0)
+        container.canvas.undoTyping()
+        XCTAssertEqual(try threeWay(store).merge.conflicts[0].answer(.theirs), .dropped)
+        // The one that is left is no other case.
+        viewer.answerConflict(1, .ours, take: true)
+        viewer.answerOpenConflicts(.theirs)
+        XCTAssertEqual(file, text(resolved(["three of theirs", "and more"], [])))
     }
 
     func testTypingIntoAConflictResolvesIt() async throws {
@@ -313,6 +402,179 @@ import XCTest
         XCTAssertEqual(viewer.conflictCount, 1)
         canvas.undoTyping()
         XCTAssertEqual(viewer.conflictCount, 2)
+    }
+
+    /// What an input method shows while it composes is not typed yet: it decides nothing, and leaves nothing behind.
+    func testComposingInAConflictDecidesNothing() async throws {
+        try stopAtTwo()
+        let asMerged = file
+        let (store, _, container) = try await open()
+        let viewer = store.viewer, canvas = container.canvas, threeWay = try threeWay(store), none = NSRange(location: NSNotFound, length: 0)
+        func compose(_ text: String) { canvas.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0), replacementRange: none) }
+        let bands = threeWay.bands
+        canvas.placeCaret(line: 2, column: 4)
+        compose("n")
+        compose("ni")
+        XCTAssertEqual(viewer.document?.right.lines[2], "lineni 3")
+        XCTAssertEqual(viewer.conflictCount, 2)
+        XCTAssertEqual(threeWay.bands, bands)
+        compose("")
+        XCTAssertEqual(viewer.conflictCount, 2)
+        viewer.saveNow()
+        XCTAssertEqual(file, asMerged)
+        XCTAssertEqual(viewer.editor?.canUndo, false)
+        // What comes of it is typed, and resolves the conflict.
+        compose("ni")
+        canvas.insertText("你", replacementRange: none)
+        XCTAssertEqual(viewer.document?.right.lines[2], "line你 3")
+        XCTAssertEqual(viewer.conflictCount, 1)
+        viewer.saveNow()
+        XCTAssertEqual(file, text(resolved(["line你 3"], ["<<<<<<< HEAD", "=======", "seventeen of theirs", ">>>>>>> other"])))
+        canvas.undoTyping()
+        XCTAssertEqual(viewer.conflictCount, 2)
+        viewer.saveNow()
+        XCTAssertEqual(file, asMerged)
+        // A button takes in what was being composed first, as a click anywhere does.
+        compose("ni")
+        viewer.answerConflict(0, .ours, take: true)
+        XCTAssertEqual(viewer.document?.right.lines[2], "three of ours")
+        canvas.undoTyping()
+        XCTAssertEqual(viewer.document?.right.lines[2], "lineni 3")
+        XCTAssertEqual(viewer.conflictCount, 1)
+        canvas.undoTyping()
+        XCTAssertEqual(viewer.conflictCount, 2)
+    }
+
+    /// A composition that is given up is no change, nothing to save, and the line is still from the commit it was from.
+    func testACompositionGivenUpLeavesNoTrace() async throws {
+        try write("one\ntwo\nthree\n", to: "west.txt")
+        try stopAtTwo()
+        try write("one\ntwo\nthree of mine\n", to: "west.txt")
+        let (store, project, container) = try await open()
+        let viewer = store.viewer, canvas = container.canvas, threeWay = try threeWay(store), none = NSRange(location: NSNotFound, length: 0)
+        func compose(_ text: String) { canvas.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0), replacementRange: none) }
+        let bands = threeWay.bands
+        canvas.placeCaret(line: 0)
+        compose("ni")
+        XCTAssertNotEqual(threeWay.bands, bands)
+        compose("")
+        try await settleMerge(store, project) { threeWay.bands == bands && viewer.editor?.isDirty == false }
+        // In two panes as well.
+        pick("west.txt", store, project)
+        try await settleMerge(store, project) { viewer.request?.path == "west.txt" }
+        viewer.toggleAnnotate()
+        try await settleMerge(store, project) { canvas.annotations != nil }
+        let commits = canvas.annotations?.lines
+        for end in [{ compose("") }, { canvas.insertText("", replacementRange: none) }] {
+            canvas.placeCaret(line: 0)
+            compose("ni")
+            XCTAssertEqual(viewer.document?.hunks.count, 2)
+            XCTAssertNotEqual(canvas.annotations?.lines, commits)
+            end()
+            try await settleMerge(store, project) { viewer.document?.hunks.count == 1 && canvas.annotations?.lines == commits && viewer.editor?.isDirty == false }
+        }
+    }
+
+    /// Whatever is clicked, typed, composed and taken back, in whichever order: the conflicts keep their places in the text, the
+    /// file has git's markers for those still open and for no other, and with every step taken back it is as git left it.
+    func testAnyOrderOfClicksAndTyping() async throws {
+        let six = "one\ntwo\nthree\nfour\nfive\n"
+        let versions: [(String?, String, String)] = [
+            (text(Self.base), text(Self.ours), text(Self.theirs)),
+            (nil, "ours\n", "theirs\nand more\n"),
+            ("one\n", "", "theirs\nand more\n"),
+            (six + "six\n", "zero\n" + six + "six of ours", "nought\n" + six + "six of theirs\n"),
+        ]
+        for (index, version) in versions.enumerated() {
+            root.appendPathComponent("\(index)")
+            defer { root.deleteLastPathComponent() }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try merge(version.0, version.1, version.2)
+            let asMerged = file
+            let (store, _, container) = try await open()
+            let viewer = store.viewer, canvas = container.canvas, none = NSRange(location: NSNotFound, length: 0)
+            let threeWay = try threeWay(store), document = try XCTUnwrap(viewer.document), editor = try XCTUnwrap(viewer.editor)
+            let opened = threeWay.merge
+            var seed: UInt64 = 178 + UInt64(index)
+            func random(_ n: Int) -> Int {
+                seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return Int(seed >> 33) % n
+            }
+            func place() -> TextPosition {
+                let row = random(document.right.lines.count)
+                return TextPosition(row: row, column: random(document.right.lines[row].utf16.count + 1))
+            }
+            func step() -> String {
+                switch random(12) {
+                case 0...3:
+                    let conflict = random(opened.conflicts.count), side: ConflictSide = random(2) == 0 ? .ours : .theirs, take = random(3) > 0
+                    viewer.answerConflict(conflict, side, take: take)
+                    return "\(side) of \(conflict) \(take ? "taken" : "left out")"
+                case 4:
+                    let side: ConflictSide = random(2) == 0 ? .ours : .theirs
+                    viewer.answerOpenConflicts(side)
+                    return "all from \(side)"
+                case 5, 6:
+                    canvas.setCaret(place())
+                    let typed = ["x", "\n", "a line\nand another\n"][random(3)]
+                    canvas.insertText(typed, replacementRange: none)
+                    return "typed \(typed.debugDescription)"
+                case 7:
+                    canvas.setSelection((place(), place()))
+                    canvas.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                    return "deleted"
+                case 8:
+                    canvas.selectAll(nil)
+                    canvas.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                    return "all deleted"
+                case 9:
+                    let before = (threeWay.merge, document.right.lines)
+                    canvas.setCaret(place())
+                    canvas.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+                    canvas.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
+                    XCTAssertEqual(threeWay.merge, before.0)
+                    let ends = random(2) == 0
+                    if ends { canvas.insertText("你", replacementRange: none) } else { canvas.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none) }
+                    if !ends {
+                        XCTAssertEqual(threeWay.merge, before.0)
+                        XCTAssertEqual(document.right.lines, before.1)
+                    }
+                    return ends ? "composed" : "composed and given up"
+                case 10:
+                    canvas.undoTyping()
+                    return "undone"
+                default:
+                    canvas.redoTyping()
+                    return "redone"
+                }
+            }
+            var steps: [String] = []
+            for _ in 0..<80 {
+                steps.append(step())
+                let told = "\(index): \(steps.suffix(4))", lines = document.right.lines, conflicts = threeWay.merge.conflicts
+                XCTAssertTrue(zip(conflicts, conflicts.dropFirst()).allSatisfy { $0.rows.upperBound <= $1.rows.lowerBound }, told)
+                XCTAssertLessThanOrEqual(try XCTUnwrap(conflicts.last).rows.upperBound, lines.count, told)
+                XCTAssertEqual(viewer.conflictCount, threeWay.merge.openCount, told)
+                viewer.saveNow()
+                XCTAssertFalse(viewer.isDirty, told)
+                XCTAssertEqual(file.components(separatedBy: "<<<<<<< ").count - 1, viewer.conflictCount, told)
+                let compared = await ThreeWayText.changes(threeWay.versions, result: lines, merge: threeWay.merge)
+                threeWay.place(try XCTUnwrap(compared, told), in: document)
+                if testRun?.failureCount ?? 0 > 0 { return }
+            }
+            let last = (document.right.lines, threeWay.merge, file)
+            var taken = 0
+            while editor.canUndo { canvas.undoTyping(); taken += 1 }
+            viewer.saveNow()
+            XCTAssertEqual(file, asMerged, "\(index)")
+            XCTAssertEqual(threeWay.merge, opened, "\(index)")
+            for _ in 0..<taken { canvas.redoTyping() }
+            viewer.saveNow()
+            XCTAssertEqual(document.right.lines, last.0, "\(index)")
+            XCTAssertEqual(threeWay.merge, last.1, "\(index)")
+            XCTAssertEqual(file, last.2, "\(index)")
+            store.closeDown()
+        }
     }
 
     /// At the end of the file, whether it ends with a line break goes with the lines.
@@ -362,6 +624,24 @@ import XCTest
         store.viewer.answerOpenConflicts(.theirs)
         XCTAssertEqual(file, crlf(resolved(["three of theirs", "and more"], ["seventeen of theirs"])))
         container.canvas.undoTyping()
+        store.viewer.saveNow()
+        XCTAssertEqual(file, asMerged)
+    }
+
+    /// As git sets it up on Windows: the versions have plain line feeds, the file on disk does not.
+    func testLinesEndAsOnDiskNotAsInTheRepository() async throws {
+        func crlf(_ lines: [String]) -> String { lines.map { $0 + "\r\n" }.joined() }
+        try merge(crlf(Self.base), crlf(Self.ours), crlf(Self.theirs), autocrlf: true)
+        XCTAssertTrue(file.contains("\r\n<<<<<<< HEAD\r\n"), file)
+        let asMerged = file
+        let (store, _, container) = try await open()
+        XCTAssertEqual(store.viewer.document?.right.lines, Self.result)
+        XCTAssertTrue(try threeWay(store).bands.allSatisfy { $0.rows.count < 3 }, "how lines end makes no difference")
+        store.viewer.answerConflict(0, .theirs, take: true)
+        store.viewer.answerConflict(0, .ours, take: true)
+        store.viewer.answerOpenConflicts(.theirs)
+        XCTAssertEqual(file, crlf(resolved(["three of theirs", "and more", "three of ours"], ["seventeen of theirs"])))
+        for _ in 0..<3 { container.canvas.undoTyping() }
         store.viewer.saveNow()
         XCTAssertEqual(file, asMerged)
     }
@@ -545,6 +825,39 @@ import XCTest
         store.showHistoryForSelection()
         XCTAssertEqual(project.history?.lines, 15...16)
         XCTAssertEqual(project.history?.rev, "HEAD")
+
+        // Lines of the incoming version are in no commit of this branch: the file's history it is.
+        let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = container
+        container.layoutSubtreeIfNeeded()
+        let incoming = try XCTUnwrap(container.incoming), line = incoming.codeFont.lineHeight
+        func mouse(_ type: NSEvent.EventType, row: CGFloat) -> NSEvent {
+            let point = container.convert(CGPoint(x: incoming.frame.minX + container.canvas.connectorWidth + 60, y: (row + 0.5) * line), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        /// The menu's entry for the selected lines, asked for over the incoming version or over the result.
+        func item(incoming isIncoming: Bool) -> NSMenuItem? {
+            let events = container.subviews.lazy.compactMap { ($0 as? NSScrollView)?.documentView }.first
+            let x = isIncoming ? incoming.frame.minX + container.canvas.connectorWidth + 60 : container.strips[0].maxX + 60
+            let event = NSEvent.mouseEvent(with: .rightMouseDown, location: container.convert(CGPoint(x: x, y: line / 2), to: nil), modifierFlags: [],
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            let menu = events?.menu(for: event)
+            XCTAssertNotNil(menu)
+            return menu?.items.first { $0.title == L("Show History for Selection", "查看所选内容的历史") }
+        }
+        XCTAssertNotNil(item(incoming: false))
+        incoming.handleMouseDown(mouse(.leftMouseDown, row: 0))
+        incoming.handleMouseDragged(mouse(.leftMouseDragged, row: 2))
+        incoming.handleMouseUp(mouse(.leftMouseUp, row: 2))
+        XCTAssertNotNil(incoming.selectedText())
+        XCTAssertNil(container.canvas.selectedText(), "one pane has something selected")
+        store.showHistoryForSelection()
+        XCTAssertNotNil(project.history)
+        XCTAssertNil(project.history?.lines)
+        XCTAssertNil(item(incoming: true))
     }
 
     // MARK: Nothing typed is lost

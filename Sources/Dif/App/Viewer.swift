@@ -79,6 +79,8 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored private(set) var keepsTyping = false
     /// Three panes, or two, were just asked for with the switch over this file, which is being read for it.
     @ObservationIgnored var panesAskedFor: (key: String, three: Bool)?
+    /// What the document on screen was loaded for: `request` is the next file's from the moment that is asked for.
+    @ObservationIgnored private(set) var documentRequest: DiffRequest?
     /// The base the document on screen was loaded against.
     @ObservationIgnored var loadedStamp: String?
     @ObservationIgnored var onFileWritten: ((URL) -> Void)?
@@ -357,6 +359,7 @@ final class ViewerModel: CodeCanvasDelegate {
         request = nil
         endEditing()
         document = nil
+        documentRequest = nil
         isLoading = false
         hunkCount = 0
         focusedHunk = nil
@@ -454,11 +457,13 @@ final class ViewerModel: CodeCanvasDelegate {
             if sameFile, preserveScroll { caret = container?.canvas.editSelection }
         }
         endEditing()
-        if panesAskedFor?.three == true, doc.threeWay == nil, !doc.isUnread {
+        if let asked = panesAskedFor, asked.three, let request, asked.key == Self.historyKey(request.root, request.path),
+           doc.threeWay == nil, !doc.isUnread {
             onToast?(L("This file cannot be shown in three panes", "这个文件没法用三栏显示"))
         }
         panesAskedFor = nil
         document = doc
+        documentRequest = request
         isLoading = false
         hunkCount = differenceCount
         loadMilliseconds = doc.loadMilliseconds
@@ -797,7 +802,7 @@ final class ViewerModel: CodeCanvasDelegate {
         if markdownMode == .rendered, let text = markdownView?.textView, text.window != nil {
             text.window?.makeFirstResponder(text)
         } else {
-            container.window?.makeFirstResponder(container.canvas)
+            container.window?.makeFirstResponder(container.activeCanvas)
         }
     }
 

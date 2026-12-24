@@ -460,9 +460,9 @@ impl DiffDocument {
     }
 
     /// The right side was edited: the changes move along until the real ones come back.
-    pub fn follow_edit(&mut self, change: LineEdit) {
+    pub fn follow_edit(&mut self, change: LineEdit, is_composed: bool) {
         if self.three_way.is_some() {
-            self.follow_merge(change);
+            self.follow_merge(change, is_composed);
         } else {
             self.set_hunks(text_editing::adjust(&self.hunks, change));
         }

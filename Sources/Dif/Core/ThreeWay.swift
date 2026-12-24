@@ -194,6 +194,11 @@ struct ThreeWayMerge: Equatable, Sendable {
         conflicts[index].setAnswer(side, .taken)
     }
 
+    /// The result has nothing in it: no conflict has a row of it, and all of them are where it starts.
+    mutating func leaveNoRows() {
+        for index in conflicts.indices { conflicts[index].rows = 0..<0 }
+    }
+
     /// A side stays out of the result. With both of them out it is resolved, as the common ancestor has it.
     mutating func drop(_ index: Int, _ side: ConflictSide) {
         guard conflicts.indices.contains(index), conflicts[index].answer(side) == .open else { return }
@@ -311,6 +316,13 @@ extension ThreeWayMerge {
     /// `pins` are their rows on the left and on the right, in order.
     static func pinnedHunks(_ left: [String], _ right: [String], pins: [(left: Range<Int>, right: Range<Int>)],
                             compare: Compare) async -> Pinned? {
+        // Clamped as `DiffDocument` does it with changes.
+        var end = (left: 0, right: 0)
+        let pins = pins.map { pin in
+            let fitting = (left: pin.left.clamped(to: end.left..<left.count), right: pin.right.clamped(to: end.right..<right.count))
+            end = (fitting.left.upperBound, fitting.right.upperBound)
+            return fitting
+        }
         // A line of its own stands for each conflict, the same on both sides: the lines around it are matched around it.
         func withStandIns(_ text: [String], _ pins: [Range<Int>]) -> (text: [String], at: [Int]) {
             var out: [String] = [], at: [Int] = [], next = 0
