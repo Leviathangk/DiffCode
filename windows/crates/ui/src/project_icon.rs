@@ -273,7 +273,8 @@ fn declared(root: &Path, finder: &mut Finder) -> Vec<String> {
         }
     }
     let dotnet = regex_lite::Regex::new(r"(?i)<ApplicationIcon>\s*([^<]+?)\s*</ApplicationIcon>").unwrap();
-    for file in finder.files("*.csproj").into_iter().chain(finder.files("*/*.csproj")) {
+    // At the root, in folders of their own there, or in those of a solution's src/ (#183).
+    for file in ["*.csproj", "*/*.csproj", "src/*/*.csproj"].iter().flat_map(|pattern| finder.files(pattern)) {
         if let Some(icon) = text(root, &file).and_then(|t| dotnet.captures(&t).map(|c| c[1].replace('\\', "/"))) {
             paths.extend(resolved(root, &icon, directory(&file)));
         }
@@ -582,6 +583,17 @@ mod tests {
         png(&root, "icons/i128.png", 128, 128);
         // Equally good: in the order the files that name them are read.
         assert_eq!(found(&root)[..3], ["icons/i128.png", "game/art/icon.svg", "Weather/Assets/weather.ico"]);
+    }
+
+    /// A solution with its projects in src/ (#183): the one that names an icon, not the library or the tests beside it.
+    #[test]
+    fn a_dotnet_solution_with_its_projects_in_src() {
+        let (_dir, root) = repo();
+        write(&root, "Weather.sln", b"");
+        write(&root, "src/Weather.Core/Weather.Core.csproj", b"<Project><PropertyGroup /></Project>");
+        write(&root, "src/Weather/Weather.csproj", br"<Project><PropertyGroup><ApplicationIcon>Resources\sun.ico</ApplicationIcon></PropertyGroup></Project>");
+        write(&root, "src/Weather/Resources/sun.ico", &[0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0]);
+        assert_eq!(found(&root), ["src/Weather/Resources/sun.ico"]);
     }
 
     #[test]

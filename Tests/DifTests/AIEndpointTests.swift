@@ -265,7 +265,8 @@ final class AIEndpointTests: XCTestCase {
             (settings.aiCommand, settings.aiEndpoint, settings.aiUsesEndpoint, settings.aiHasKey) = (command, nil, false, false)
             if let saved { UserDefaults.standard.setPersistentDomain(saved, forName: domain) } else { UserDefaults.standard.removePersistentDomain(forName: domain) }
         }
-        settings.aiCommand = nil
+        // Nothing set up, whatever an earlier run that broke off left there.
+        (settings.aiCommand, settings.aiEndpoint, settings.aiUsesEndpoint, settings.aiHasKey) = (nil, nil, false, false)
         let store = AppStore(single: SingleRepository(folder: root, roots: [], inRepository: true))
         let keys = MemoryKeys()
         store.aiKeys = keys
@@ -285,10 +286,11 @@ final class AIEndpointTests: XCTestCase {
         store.answerDialog(confirmed: true, text: address, secondText: "small-1", moreTexts: ["sk-test-right"])
         try await waitUntil { project.commitMessage == "Add search ✓\n\n搜索" }
         XCTAssertEqual(service.received.count, 1)
-        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: service.received[0].body) as? [String: Any])
+        let request = try XCTUnwrap(service.received.first)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
         let prompt = (sent["messages"] as? [[String: String]])?.first?["content"] ?? ""
         XCTAssertTrue(prompt.hasPrefix("Write a git commit message") && prompt.contains("- Light the first lantern") && prompt.contains("+two"), prompt)
-        XCTAssertEqual(service.received[0].headers["authorization"], "Bearer sk-test-right")
+        XCTAssertEqual(request.headers["authorization"], "Bearer sk-test-right")
 
         // The key is in the store alone.
         let account = "http://127.0.0.1:\(service.port)"

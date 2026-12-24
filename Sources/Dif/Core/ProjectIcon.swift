@@ -210,7 +210,8 @@ enum ProjectIcon {
             guard let text = text(root, file), let icon = firstMatch(#"config/icon\s*=\s*"res://([^"]+)""#, in: text) else { continue }
             paths += resolved(icon, from: directory(of: file), in: root)
         }
-        for file in finder.files(matching: "*.csproj") + finder.files(matching: "*/*.csproj") {
+        // At the root, in folders of their own there, or in those of a solution's src/ (#183).
+        for file in ["*.csproj", "*/*.csproj", "src/*/*.csproj"].flatMap({ finder.files(matching: $0) }) {
             guard let text = text(root, file), let icon = firstMatch(#"<ApplicationIcon>\s*([^<]+?)\s*</ApplicationIcon>"#, in: text) else { continue }
             paths += resolved(icon.replacingOccurrences(of: "\\", with: "/"), from: directory(of: file), in: root)
         }

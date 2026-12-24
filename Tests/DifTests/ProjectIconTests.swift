@@ -76,6 +76,15 @@ final class ProjectIconTests: XCTestCase {
         XCTAssertEqual(Array(found.prefix(3)), ["icons/i128.png", "game/art/icon.svg", "Weather/Assets/weather.ico"])
     }
 
+    /// A solution with its projects in src/ (#183): the one that names an icon, not the library or the tests beside it.
+    func testADotNetSolutionWithItsProjectsInSrc() throws {
+        try write("Weather.sln", "")
+        try write("src/Weather.Core/Weather.Core.csproj", "<Project><PropertyGroup /></Project>")
+        try write("src/Weather/Weather.csproj", "<Project><PropertyGroup><ApplicationIcon>Resources\\sun.ico</ApplicationIcon></PropertyGroup></Project>")
+        try write("src/Weather/Resources/sun.ico", Data([0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0]))
+        XCTAssertEqual(found, ["src/Weather/Resources/sun.ico"])
+    }
+
     func testASitesIconAsItsPageLinksIt() throws {
         try write("index.html", #"<html><head><link rel="icon" type="image/svg+xml" href="/brand.svg?v=2"><link rel="stylesheet" href="/x.css"></head></html>"#)
         try write("public/brand.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
