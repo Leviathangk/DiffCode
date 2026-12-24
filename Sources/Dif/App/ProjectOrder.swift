@@ -60,7 +60,7 @@ extension AppStore {
     var projectsAsListed: [Project] {
         guard let order = projectReadingOrder else { return projects }
         let rows = ProjectTree.rows(paths: projects.map(\.key), owners: projectOwners, order: order)
-        return ProjectTree.lines(rows: rows, paths: projects.map(\.key), groups: projectGroups).compactMap { line in
+        return ProjectTree.lines(rows: rows, paths: projects.map(\.key), groups: groups).compactMap { line in
             if case .project(let row) = line { return projects[row.index] }
             return nil
         }

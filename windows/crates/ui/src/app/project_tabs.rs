@@ -3,7 +3,7 @@
 //! under it (repositories inside it, linked work trees, a group's repositories) shows at the top of the sidebar. All
 //! keep the same list: its order, its groups and what is set aside as less used.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use super::project::ProjectId;
@@ -17,7 +17,8 @@ use crate::geom::Rect;
 #[derive(Clone, Debug)]
 pub enum TabKind {
     Project(ProjectId),
-    /// A plain folder the user added, and the projects at its top level (indices, as in `project_tree::Line`).
+    /// A group (its folder, or what stands for one of the user's own), and the projects in it that are under no other
+    /// one (indices, as in `project_tree::Line`).
     Group(PathBuf, Vec<usize>),
 }
 
@@ -150,8 +151,7 @@ impl App {
         let index = self.projects.iter().position(|p| p.id == id)?;
         let keys = self.project_keys();
         let top = project_tree::ancestors(index, &self.project_parents()).last().copied().unwrap_or(index);
-        let groups = self.group_keys();
-        Some(project_tree::group_of(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone()))
+        Some(self.groups().key_of(&keys[top]).unwrap_or_else(|| keys[top].clone()))
     }
 
     /// The tab on screen: the group whose changes show, or the current project's.
@@ -264,13 +264,12 @@ impl App {
                 } else {
                     None
                 };
-                // Their names in DiffCode (#127) go with them, and come back with the Undo.
-                let names: Vec<(String, String)> = tab
-                    .projects
-                    .iter()
-                    .filter_map(|id| self.project(*id))
-                    .filter_map(|p| p.display_name.clone().map(|name| (project_tree::key(&p.url), name)))
-                    .collect();
+                // Their names in DiffCode (#127) go with them, and where the user put them (#180); both come back with the Undo.
+                let keys: Vec<String> = tab.projects.iter().filter_map(|id| self.project(*id)).map(|p| project_tree::key(&p.url)).collect();
+                let kept = |all: &BTreeMap<String, String>| -> Vec<(String, String)> {
+                    keys.iter().filter_map(|k| all.get(k).map(|v| (k.clone(), v.clone()))).collect()
+                };
+                let (names, groups) = (kept(&self.settings.project_names), kept(&self.settings.project_groups));
                 for (_, _, id) in &gone {
                     self.remove_project(*id);
                 }
@@ -286,15 +285,19 @@ impl App {
                     lf!("Removed {name} and the {inside} {repositories} in it from DiffCode", "已从 DiffCode 中移除 {name} 和里面的 {inside} {repositories}")
                 };
                 let places: Vec<(PathBuf, usize)> = gone.into_iter().map(|(i, url, _)| (url, i)).collect();
-                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url, names));
+                self.show_toast_action(message, l("Undo", "撤销"), move |app| app.restore_projects(places, root_url, names, groups));
             }
         }
     }
 
-    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names they had.
-    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, names: Vec<(String, String)>) {
+    /// Projects removed by a tab's ×, back in the list where each was, `root` on screen, with the names they had and in the
+    /// groups they were in.
+    pub fn restore_projects(&mut self, mut places: Vec<(PathBuf, usize)>, root: PathBuf, names: Vec<(String, String)>, groups: Vec<(String, String)>) {
         for (key, name) in names {
             self.settings.project_names.entry(key).or_insert(name);
+        }
+        for (key, group) in groups {
+            self.settings.project_groups.entry(key).or_insert(group);
         }
         places.sort_by_key(|(_, index)| *index);
         let mut back = Vec::new();

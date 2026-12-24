@@ -43,7 +43,7 @@ pub(super) struct Look {
 pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
     let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();
     let waiting = tab.projects.iter().any(|id| app.terminals.needs_attention(*id));
-    let mut tip = crate::core::ssh::display(&tab.path);
+    let mut tip = if matches!(tab.kind, TabKind::Group(..)) { app.group_tip(&tab.path) } else { crate::core::ssh::display(&tab.path) };
     match &tab.kind {
         TabKind::Group(folder, _) => {
             let n = tab.projects.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
@@ -52,7 +52,7 @@ pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
             if changes > 0 {
                 tip.push_str(&lf!(" · {changes} changes", " · 共 {changes} 处改动"));
             }
-            Look { name: crate::app::group_name(folder), icon: None, group: true, changes, extras: String::new(), error: None, waiting, tip }
+            Look { name: app.group_name(folder), icon: None, group: true, changes, extras: String::new(), error: None, waiting, tip }
         }
         TabKind::Project(id) => {
             let thumbnailer = app.icon_thumbnailer.clone().flatten();
@@ -416,7 +416,7 @@ pub(super) fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for tab in aside {
         let name = match &tab.kind {
-            TabKind::Group(folder, _) => crate::app::group_name(folder),
+            TabKind::Group(folder, _) => app.group_name(folder),
             TabKind::Project(id) => app.project(*id).map(|p| p.name.clone()).unwrap_or_default(),
         };
         let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();

@@ -34,6 +34,8 @@ struct ProjectRail: View {
         // Of the less used all while unfolded, else the one on screen.
         let below = aside.filter { unfolded || $0.key == active }
         let target = drag.map { dropTarget(for: $0, kept: kept, below: below, unfolded: unfolded) }
+        // The same for every picture's menu (#180).
+        let offers = store.groupOffers
         VStack(spacing: 0) {
             // The traffic lights' row.
             WindowDragArea().frame(height: store.isFullScreen ? 8 : store.titlebarHeight)
@@ -43,7 +45,7 @@ struct ProjectRail: View {
                 let heights = Self.heights(room: proxy.size.height - button, kept: Self.height(of: kept.count, adds: true),
                                            aside: Self.height(of: below.count, adds: false))
                 VStack(spacing: 0) {
-                    pictures(kept, active: active, unfolded: unfolded) {
+                    pictures(kept, active: active, unfolded: unfolded, offers: offers) {
                         if !kept.isEmpty {
                             Rectangle().fill(Color.difHairline).frame(width: UI.s(24), height: 1).padding(.vertical, UI.s(2))
                         }
@@ -53,7 +55,7 @@ struct ProjectRail: View {
                     if hasButton {
                         VStack(spacing: 0) {
                             if !below.isEmpty {
-                                pictures(below, active: active, unfolded: unfolded) { EmptyView() }
+                                pictures(below, active: active, unfolded: unfolded, offers: offers) { EmptyView() }
                                     .frame(height: heights.aside)
                                     .padding(.top, UI.s(1))
                             }
@@ -121,13 +123,14 @@ struct ProjectRail: View {
     }
 
     /// The pictures of one part, scrolled when they do not fit.
-    private func pictures(_ tabs: [TopTab], active: String?, unfolded: Bool, @ViewBuilder after: () -> some View) -> some View {
+    private func pictures(_ tabs: [TopTab], active: String?, unfolded: Bool, offers: AppStore.GroupOffers,
+                          @ViewBuilder after: () -> some View) -> some View {
         let after = after()
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: UI.s(6)) {
                     ForEach(tabs) { tab in
-                        ProjectRailItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key)
+                        ProjectRailItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key, offers: offers)
                             .id(tab.key)
                             .background(GeometryReader { proxy in
                                 Color.clear
@@ -221,6 +224,7 @@ private struct ProjectRailItem: View {
     let tab: TopTab
     let isActive: Bool
     let isDragged: Bool
+    let offers: AppStore.GroupOffers
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -250,7 +254,7 @@ private struct ProjectRailItem: View {
         .onHover { hovering = $0 }
         .help(store.tabTip(tab, named: true))
         .accessibilityLabel(store.tabTitle(tab))
-        .contextMenu { ProjectTabMenu(tab: tab) }
+        .contextMenu { ProjectTabMenu(tab: tab, offers: offers) }
     }
 
     @ViewBuilder private var picture: some View {
@@ -267,7 +271,15 @@ private struct ProjectRailItem: View {
             RoundedRectangle(cornerRadius: UI.s(28) * 0.28, style: .continuous)
                 .fill(Color.difChip)
                 .frame(width: UI.s(28), height: UI.s(28))
-                .overlay(Image(systemName: "folder").font(.ui(size: 13, weight: .medium)).foregroundStyle(Color.difText2))
+                .overlay {
+                    if ProjectTree.isOwnGroup(tab.key) {
+                        // Groups of the user's own (#180) are told apart by their names' letters.
+                        Text(ProjectAvatar.initials(of: store.tabTitle(tab), 2)).font(.ui(size: 11, weight: .semibold, design: .rounded))
+                    } else {
+                        Image(systemName: "folder").font(.ui(size: 13, weight: .medium))
+                    }
+                }
+                .foregroundStyle(Color.difText2)
         }
     }
 

@@ -134,38 +134,6 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertTrue(store.projectSections(store.projectLines).aside.isEmpty)
     }
 
-    /// A drop goes before the block whose middle is past the pointer, on its side of the divider; onto a folded divider
-    /// it goes first among the less used.
-    func testADropGoesBeforeTheRowWhoseMiddleIsPast() {
-        let ids = (0..<4).map { _ in UUID() }
-        let row = SidebarView.rowHeight, step = row + SidebarView.rowSpacing
-        var layout = ListLayout(folded: false, firstAside: ids[2])
-        layout.slots = [.init(top: 0, aside: false, root: ids[0]), .init(top: step, aside: false, root: ids[1])]
-        layout.dividerTop = step * 2
-        let below = step * 2 + SidebarView.dividerHeight + SidebarView.rowSpacing
-        layout.slots += [.init(top: below, aside: true, root: ids[2]), .init(top: below + step, aside: true, root: nil),
-                         .init(top: below + step * 2, aside: true, root: ids[3])]
-        layout.end = below + step * 3
-        XCTAssertEqual(SidebarView.dropTarget(at: 5, in: layout).before, ids[0])
-        XCTAssertEqual(SidebarView.dropTarget(at: row * 0.6, in: layout).before, ids[1])
-        let end = SidebarView.dropTarget(at: step * 2 - 1, in: layout)
-        XCTAssertNil(end.before, "the end of the part above")
-        XCTAssertFalse(end.aside)
-        XCTAssertEqual(end.lineY, step * 2 - SidebarView.rowSpacing / 2)
-        let first = SidebarView.dropTarget(at: below + 2, in: layout)
-        XCTAssertEqual(first.before, ids[2])
-        XCTAssertTrue(first.aside)
-        // A line under another is no place to drop: past it comes the next top-level one.
-        XCTAssertEqual(SidebarView.dropTarget(at: below + step + row * 0.6, in: layout).before, ids[3])
-        XCTAssertNil(SidebarView.dropTarget(at: below + step * 2 + row * 0.6, in: layout).before)
-
-        layout.folded = true
-        layout.slots.removeLast(3)
-        layout.end = below
-        let onto = SidebarView.dropTarget(at: step * 2 + 4, in: layout)
-        XCTAssertEqual(onto, DropTarget(before: ids[2], aside: true, lineY: nil, onDivider: true))
-    }
-
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;
     /// a repository inside another stays under that one.
     func testAGroupHoldsTheRepositoriesInItsFolder() {
@@ -173,7 +141,7 @@ final class ProjectTreeTests: XCTestCase {
         let groups = ["/g", "/mono/pkgs", "/empty"]
         func shown(_ collapsed: Set<String> = []) -> [String] {
             let rows = ProjectTree.rows(paths: paths, collapsed: collapsed)
-            return ProjectTree.lines(rows: rows, paths: paths, groups: groups, collapsed: collapsed).map { line in
+            return ProjectTree.lines(rows: rows, paths: paths, groups: ProjectTree.Groups(groups), collapsed: collapsed).map { line in
                 switch line {
                 case .group(let index, let members): return "[\(groups[index])] \(members)"
                 case .project(let row): return String(repeating: "  ", count: row.depth) + paths[row.index]
@@ -183,7 +151,30 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(shown(), ["[/g] [0, 2]", "  /g/app", "    /g/app/plugin", "  /g/svc/user", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
         XCTAssertEqual(shown(["/g"]), ["[/g] [0, 2]", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
         XCTAssertEqual(shown(["/g/app"]), ["[/g] [0, 2]", "  /g/app", "  /g/svc/user", "/solo", "/g-2/x", "/mono", "  /mono/pkgs/a"])
-        XCTAssertEqual(ProjectTree.group(of: "/g/svc/user", in: ["/g", "/g/svc"]), 1, "the nearest folder")
-        XCTAssertNil(ProjectTree.group(of: "/g-2/x", in: groups))
+        XCTAssertEqual(ProjectTree.Groups(["/g", "/g/svc"]).of("/g/svc/user"), 1, "the nearest folder")
+        XCTAssertNil(ProjectTree.Groups(groups).of("/g-2/x"))
+    }
+
+    /// Where the user put a project (#180) goes before its folder; put in a group that is gone, it is where its folder is.
+    func testAProjectIsInTheGroupTheUserPutItIn() {
+        let own = "own:1"
+        XCTAssertTrue(ProjectTree.isOwnGroup(own))
+        XCTAssertFalse(ProjectTree.isOwnGroup("/own:1"))
+        let groups = ProjectTree.Groups(["/g", own], chosen: ["/solo": own, "/g/app": own, "/g/out": "", "/g/lost": "own:2", "/lost": "own:2"])
+        XCTAssertEqual(groups.key(of: "/solo"), own)
+        XCTAssertEqual(groups.key(of: "/g/app"), own)
+        XCTAssertNil(groups.of("/g/out"))
+        XCTAssertEqual(groups.folder(of: "/g/out"), 0, "the group it can go back to")
+        XCTAssertEqual(groups.key(of: "/g/lost"), "/g")
+        XCTAssertNil(groups.of("/lost"))
+
+        let paths = ["/g/app", "/solo", "/g/svc", "/g/app/plugin"]
+        let lines = ProjectTree.lines(rows: ProjectTree.rows(paths: paths), paths: paths, groups: groups).map { line in
+            switch line {
+            case .group(let index, let members): return "[\(groups.keys[index])] \(members)"
+            case .project(let row): return String(repeating: "  ", count: row.depth) + paths[row.index]
+            }
+        }
+        XCTAssertEqual(lines, ["[own:1] [0, 1]", "  /g/app", "    /g/app/plugin", "  /solo", "[/g] [2]", "  /g/svc"])
     }
 }

@@ -20,7 +20,7 @@ impl App {
             self.project_lines_matching_folded(&self.project_matches(&self.project_query()), &[])
         } else {
             let rows = project_tree::rows(&self.project_keys(), &self.project_owners(), &[]);
-            project_tree::lines(&rows, &self.project_keys(), &self.group_keys(), &[])
+            project_tree::lines(&rows, &self.project_keys(), &self.groups(), &[])
         };
         project_tree::foldable_keys(&lines, &self.project_keys(), &self.group_keys())
     }

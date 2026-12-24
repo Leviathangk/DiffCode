@@ -75,7 +75,7 @@ struct GroupPanel: View {
     private func tabs(total: Int) -> some View {
         HStack(spacing: 4) {
             TabButton(title: L("Changes", "变更"), count: total, shortcut: store.shortcutLabel("view.changes"), isSelected: true) { store.focusList() }
-            Text((folder as NSString).lastPathComponent)
+            Text(store.groupName(folder))
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
                 .lineLimit(1)

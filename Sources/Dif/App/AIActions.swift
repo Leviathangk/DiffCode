@@ -66,7 +66,7 @@ extension AppStore {
     private func owner(of target: MessageGeneration.Target) -> String? {
         guard target != messageTarget else { return nil }
         switch target {
-        case .group(let folder): return (folder as NSString).lastPathComponent
+        case .group(let folder): return groupName(folder)
         case .project(let id): return project(id)?.name
         }
     }

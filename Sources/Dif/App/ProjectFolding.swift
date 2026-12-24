@@ -21,7 +21,7 @@ extension AppStore {
         let found = isSearchingProjects ? projectMatches(projectSearchQuery) : nil
         let lines = found.map { projectLines(matching: $0, collapsed: []) }
             ?? ProjectTree.lines(rows: ProjectTree.rows(paths: projects.map(\.key), owners: projectOwners),
-                                 paths: projects.map(\.key), groups: projectGroups)
+                                 paths: projects.map(\.key), groups: groups)
         return ProjectTree.foldableKeys(lines, paths: projects.map(\.key), groups: projectGroups)
     }
 

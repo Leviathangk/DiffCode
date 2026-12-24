@@ -160,8 +160,10 @@ struct SidebarView: View {
         }
         // What the lines' places are in, held for the rows: SwiftUI can draw a row once more as its list goes away, when the
         // store has fewer projects than that already (#159).
-        let (everyProject, everyGroup) = (store.projects, store.projectGroups)
+        let (everyProject, groups) = (store.projects, store.groups)
         let paths = everyProject.map(\.key)
+        // The same for every row's menu (#180).
+        let offers = store.groupOffers
         // SwiftUI builds menus as rows come into view, so share these bounds across every row, even during a search.
         let siblings = store.projectSiblingGroups
         let firstSiblings = Set(siblings.compactMap(\.first))
@@ -171,46 +173,56 @@ struct SidebarView: View {
         let parts = tab == nil ? store.projectSections(lines) : (kept: lines, aside: [])
         let asideCount = parts.aside.filter(ProjectTree.isTopLevel).count
         let folded = store.setAsideFolded && !searching
-        var entries = parts.kept.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: false) }
+        var entries = parts.kept.map { ListEntry.line(ProjectLineItem(line: $0, store: store, groups: groups), aside: false) }
         if !parts.aside.isEmpty || drag != nil { entries.append(.divider) }
-        if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: true) } }
+        if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store, groups: groups), aside: true) } }
         // The rows picked with ⌘ or ⇧ (#121), of those shown.
         let shown = entries.compactMap { entry -> String? in if case .line(let item, _) = entry { return store.lineKey(item.line) } else { return nil } }
         let picked = store.projectPicks.picked(in: shown)
-        let layout = listLayout(entries, folded: folded, firstAside: parts.aside.first.flatMap { store.blockRoots($0).first })
-        let target = drag.map { Self.dropTarget(at: $0.pointer.y + listScroll.offset, in: layout) }
+        let layout = Self.listLayout(entries, folded: folded, firstAside: parts.aside.first.flatMap { store.blockRoots($0).first })
+        let target = drag.map { drag in
+            layout.drop(at: drag.pointer.y + listScroll.offset) { store.takes(drag.dragged, group: $0) }
+        }
+        // The group a drop goes in shows it: always, where its projects are not in the user's order; else where no line can.
+        let lit = target.flatMap { $0.line == nil || !store.ordersProjectsByHand ? $0.group : nil }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
                     ForEach(entries) { entry in
                         switch entry {
                         case .divider:
-                            SetAsideDivider(count: asideCount, folded: folded, dropHere: target?.onDivider == true, canFold: !searching)
+                            SetAsideDivider(count: asideCount, folded: folded, dropHere: target?.isOnDivider == true, canFold: !searching)
                                 .frame(height: Self.dividerHeight)
                                 .id(entry.id)
                         case .line(let item, _):
                             switch item.line {
                             case .group(let index, let members):
                                 // While searching it folds for the search only (#132); it is there for the projects found in it.
-                                GroupRow(folder: everyGroup[index], members: members, query: query,
-                                         focusesList: tab == nil, shown: shown, picked: picked)
+                                GroupRow(folder: groups.keys[index], members: members, query: query,
+                                         focusesList: tab == nil, shown: shown, picked: picked, offers: offers)
                                     .frame(height: Self.rowHeight)
+                                    .overlay {
+                                        if lit == index {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.difAccent.opacity(0.12))
+                                                .strokeBorder(Color.difAccent, lineWidth: 1.5)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
                                     .opacity(query.isEmpty ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
                                     .id(item.id)
                             case .project(let row):
                                 let project = everyProject[row.index]
-                                let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: everyGroup) : nil
                                 // While searching the arrows fold for the search only (#132); a project shown only because
                                 // one found is inside it is dimmed, and what was found is marked in the names.
                                 ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
                                            depth: row.depth, hasChildren: row.hasChildren, nested: nested, query: query,
                                            focusesList: tab == nil,
                                            parent: row.parent.map { everyProject[$0] },
-                                           groupFolder: group.map { everyGroup[$0] },
+                                           groupFolder: row.parent == nil ? groups.key(of: paths[row.index]) : nil,
                                            canMoveUp: store.ordersProjectsByHand && !firstSiblings.contains(row.index),
                                            canMoveDown: store.ordersProjectsByHand && !lastSiblings.contains(row.index),
-                                           shown: shown, picked: picked)
+                                           shown: shown, picked: picked, offers: offers)
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty || found.contains(row.index) ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
@@ -220,20 +232,22 @@ struct SidebarView: View {
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    // Where a drop would go.
-                    if let y = target?.lineY, store.ordersProjectsByHand {
+                    // Where a drop would go; one step in for a place in a group (#180).
+                    if let target, let y = target.line, store.ordersProjectsByHand {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(Color.difAccent)
                             .frame(height: 2)
-                            .padding(.horizontal, 2)
-                            .offset(y: y - 1)
+                            .padding(.leading, target.group == nil ? 2 : UI.s(22))
+                            .padding(.trailing, 2)
+                            .offset(y: max(0, y - 1))
                             .allowsHitTesting(false)
                     }
                 }
                 .background(alignment: .topLeading) {
                     ScrollProbeView { listScroll.probe = $0 }.frame(width: 1, height: 1)
                 }
-                // A top-level row pulled along moves it: up or down among the others, and across the divider.
+                // A row pulled along moves it, but for one under a project: up or down among the others, into a group or out
+                // of one (#180), and across the divider.
                 .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.listSpace))
                     .onChanged { value in dragChanged(value, entries: entries, layout: layout, searching: searching || tab != nil) }
                     .onEnded { _ in dragEnded(layout: layout) })
@@ -264,44 +278,27 @@ struct SidebarView: View {
     }
 
     /// Each entry's place in the list, top to bottom, for working out where a drop goes.
-    private func listLayout(_ entries: [ListEntry], folded: Bool, firstAside: UUID?) -> ListLayout {
-        var layout = ListLayout(folded: folded, firstAside: firstAside)
+    private static func listLayout(_ entries: [ListEntry], folded: Bool, firstAside: UUID?) -> ProjectDrop.Rows {
+        var layout = ProjectDrop.Rows(height: rowHeight, spacing: rowSpacing, folded: folded, firstAside: firstAside)
         var y: CGFloat = 0
         for entry in entries {
             switch entry {
             case .divider:
-                layout.dividerTop = y
-                y += Self.dividerHeight + Self.rowSpacing
+                layout.divider = y
+                y += dividerHeight + rowSpacing
             case .line(let item, let aside):
-                let root = ProjectTree.isTopLevel(item.line) ? store.blockRoots(item.line).first : nil
-                layout.slots.append(.init(top: y, aside: aside, root: root))
-                y += Self.rowHeight + Self.rowSpacing
+                layout.slots.append(.init(top: y, aside: aside, spot: item.spot))
+                y += rowHeight + rowSpacing
             }
         }
         layout.end = y
         return layout
     }
 
-    /// Where a drop at `y` (in the list's content) goes: below the divider or above it, before the block whose middle
-    /// is past the pointer; onto a folded divider, before the first of the less used.
-    static func dropTarget(at y: CGFloat, in layout: ListLayout) -> DropTarget {
-        let below = layout.dividerTop.map { y >= $0 } ?? false
-        if below && layout.folded {
-            return DropTarget(before: layout.firstAside, aside: true, lineY: nil, onDivider: true)
-        }
-        let slots = layout.slots.filter { $0.aside == below && $0.root != nil }
-        let next = slots.first { $0.top + rowHeight / 2 > y }
-        if below && slots.isEmpty {
-            return DropTarget(before: nil, aside: true, lineY: nil, onDivider: true)
-        }
-        let end = below ? layout.end : (layout.dividerTop ?? layout.end)
-        return DropTarget(before: next?.root, aside: below, lineY: (next?.top ?? end) - rowSpacing / 2, onDivider: false)
-    }
-
-    private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], layout: ListLayout, searching: Bool) {
+    private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], layout: ProjectDrop.Rows, searching: Bool) {
         if drag == nil {
             guard !ignoringDrag else { return }
-            // Only a top-level row, and not while searching.
+            // Not a row under a project, and not while searching.
             let y = value.startLocation.y + listScroll.offset
             var top: CGFloat = 0
             var pressed: ListEntry?
@@ -310,26 +307,23 @@ struct SidebarView: View {
                 if y >= top && y < top + height { pressed = entry }
                 top += height + Self.rowSpacing
             }
-            guard !searching, let pressed, case .line(let item, _) = pressed, ProjectTree.isTopLevel(item.line) else {
+            guard !searching, let pressed, case .line(let item, _) = pressed, let dragged = item.dragged else {
                 ignoringDrag = true
                 return
             }
-            drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: store.lineKey(item.line), pointer: value.location)
+            drag = ListDrag(entryID: pressed.id, dragged: dragged, pointer: value.location)
             startAutoScroll()
         }
         drag?.pointer = value.location
     }
 
-    private func dragEnded(layout: ListLayout) {
+    private func dragEnded(layout: ProjectDrop.Rows) {
         ignoringDrag = false
         listScroll.timer?.invalidate()
         listScroll.timer = nil
         guard let drag else { return }
         self.drag = nil
-        let target = Self.dropTarget(at: drag.pointer.y + listScroll.offset, in: layout)
-        if store.isSetAside(drag.key) != target.aside { store.setAside(drag.key, target.aside) }
-        // Ordered by the last change (#142), a drag only takes a project across the divider.
-        if store.ordersProjectsByHand { store.moveProjects(drag.roots, before: target.before) }
+        store.drop(drag.dragged, at: layout.drop(at: drag.pointer.y + listScroll.offset) { store.takes(drag.dragged, group: $0) })
     }
 
     /// Near the list's top or bottom edge during a drag, the list scrolls along.
@@ -545,16 +539,32 @@ private struct BranchLabel: View {
     }
 }
 
-/// A line of the projects' list, known by its project (or its group's folder) whatever its place.
+/// A line of the projects' list, known by its project (or its group) whatever its place.
 private struct ProjectLineItem: Identifiable {
     let line: ProjectTree.Line
     let id: String
+    /// What the line is to a drop.
+    let spot: ProjectDrop.Spot
+    /// What a drag of it moves; nil for one under a project, which goes where that one is.
+    let dragged: AppStore.DraggedProject?
 
-    @MainActor init(line: ProjectTree.Line, store: AppStore) {
+    @MainActor init(line: ProjectTree.Line, store: AppStore, groups: ProjectTree.Groups) {
         self.line = line
         switch line {
-        case .group(let index, _): id = "group:" + store.projectGroups[index]
-        case .project(let row): id = store.projects[row.index].id.uuidString
+        case .group(let index, let members):
+            id = "group:" + groups.keys[index]
+            let roots = members.map { store.projects[$0].id }
+            spot = roots.first.map { .group(index, first: $0) } ?? .under
+            dragged = AppStore.DraggedProject(roots: roots, key: groups.keys[index], isGroup: true)
+        case .project(let row):
+            let project = store.projects[row.index]
+            id = project.id.uuidString
+            guard row.parent == nil else {
+                (spot, dragged) = (.under, nil)
+                return
+            }
+            spot = .project(project.id, group: groups.of(project.key))
+            dragged = AppStore.DraggedProject(roots: [project.id], key: project.key, isGroup: false)
         }
     }
 }
@@ -572,45 +582,15 @@ private enum ListEntry: Identifiable {
     }
 }
 
-/// A top-level project or group dragged in the list (#64).
+/// A project or a group dragged in the list (#64).
 private struct ListDrag {
     /// The entry dragged, dimmed meanwhile.
     var entryID: String
-    /// What a drop moves: the project, or the group's top-level projects, in order.
-    var roots: [UUID]
-    /// What is set aside for it: its path, or the group's folder.
-    var key: String
+    var dragged: AppStore.DraggedProject
     /// The pointer, in the list's visible part.
     var pointer: CGPoint
     /// Bumped as the list scrolls along under a still pointer.
     var tick = 0
-}
-
-/// The entries' places in the list's content, for working out where a drop goes.
-struct ListLayout {
-    struct Slot {
-        var top: CGFloat
-        var aside: Bool
-        /// For a top-level line, the first project its block moves with; nil for a line under another.
-        var root: UUID?
-    }
-
-    var folded: Bool
-    /// The first project below the divider, where a drop onto a folded divider goes.
-    var firstAside: UUID?
-    var slots: [Slot] = []
-    var dividerTop: CGFloat?
-    /// Below the last entry.
-    var end: CGFloat = 0
-}
-
-/// Where a drop goes: before `before` (nil: the end of its part), below the divider or not; shown as a line at `lineY`
-/// in the list's content, or by lighting the divider.
-struct DropTarget: Equatable {
-    var before: UUID?
-    var aside: Bool
-    var lineY: CGFloat?
-    var onDivider: Bool
 }
 
 /// What a drag in the projects' list reads as it goes, without making the list draw again.
@@ -705,7 +685,8 @@ private struct SetAsideDivider: View {
     }
 }
 
-/// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
+/// A plain folder the user added, with its repositories under it (#32), or a group of the user's own (#180): it folds them
+/// away, and counts their changes.
 private struct GroupRow: View {
     let folder: String
     let members: [Int]
@@ -716,6 +697,7 @@ private struct GroupRow: View {
     /// Every row of the list (their keys), and those picked together (#121).
     var shown: [String] = []
     var picked: Set<String> = []
+    var offers = AppStore.GroupOffers()
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -744,7 +726,7 @@ private struct GroupRow: View {
                 .frame(width: UI.s(24), height: UI.s(24))
                 .overlay(Image(systemName: collapsed ? "folder.fill" : "folder").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
             VStack(alignment: .leading, spacing: 1) {
-                Text(ProjectSearchHighlight.text((folder as NSString).lastPathComponent, query: query))
+                Text(ProjectSearchHighlight.text(store.groupName(folder), query: query))
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
@@ -775,10 +757,10 @@ private struct GroupRow: View {
             if focusesList { store.focusProjects() }
         }
         .onHover { hovering = $0 }
-        .help(folder)
+        .help(store.groupTip(folder))
         .contextMenu {
             if picked.contains(folder), !store.removableProjects(picked).isEmpty {
-                RemovePickedButton(picked: picked)
+                PickedMenuItems(picked: picked, offers: offers)
             } else {
                 menu(collapsed: collapsed)
             }
@@ -789,13 +771,12 @@ private struct GroupRow: View {
     @ViewBuilder private func menu(collapsed: Bool) -> some View {
         Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
         Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
-        Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-        Button(L("Copy Path", "复制路径")) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(folder, forType: .string)
-        }
+        // One of the user's own (#180) has no folder to show or to open a terminal in.
+        let own = ProjectTree.isOwnGroup(folder)
+        if !own { GroupFolderItems(folder: folder) }
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
-        if AppEnvironment.hasTerminal {
+        Button(L("Rename…", "重命名…")) { store.askGroupName(folder) }
+        if AppEnvironment.hasTerminal, !own {
             Divider()
             Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
         }
@@ -806,13 +787,52 @@ private struct GroupRow: View {
     }
 }
 
-/// All a right-click inside several picked rows offers (#121).
-private struct RemovePickedButton: View {
-    let picked: Set<String>
+/// Where the folder of a group is, in its right-click menus.
+struct GroupFolderItems: View {
+    let folder: String
+
+    var body: some View {
+        Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+        Button(L("Copy Path", "复制路径")) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(folder, forType: .string)
+        }
+    }
+}
+
+/// Into a group, a new one, or out of theirs (#180), in the right-click menus of projects.
+struct GroupMenuItems: View {
+    let menu: AppStore.GroupMenu
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        let count = store.removableProjects(picked).count
+        if menu.choices.isEmpty {
+            Button(L("Move to New Group…", "移到新分组…")) { store.askNewGroup(menu.projects) }
+        } else {
+            Menu(L("Move to Group", "移到分组")) {
+                ForEach(menu.choices) { choice in
+                    Toggle(choice.name, isOn: Binding(get: { menu.current == choice.id }, set: { _ in store.moveToGroup(menu.projects, choice.id) }))
+                }
+                Divider()
+                Button(L("New Group…", "新分组…")) { store.askNewGroup(menu.projects) }
+                if menu.canLeave { Button(L("Take Out of Group", "移出分组")) { store.takeOutOfGroups(menu.projects) } }
+            }
+        }
+    }
+}
+
+/// All a right-click inside several picked rows offers (#121).
+private struct PickedMenuItems: View {
+    let picked: Set<String>
+    let offers: AppStore.GroupOffers
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let projects = store.removableProjects(picked), count = projects.count
+        if let menu = offers.menu(for: projects.map(\.id)) {
+            GroupMenuItems(menu: menu)
+            Divider()
+        }
         Button(count == 1 ? L("Remove 1 Project from \(appName)…", "从 \(appName) 中移除 1 个项目…")
                : L("Remove \(count) Projects from \(appName)…", "从 \(appName) 中移除 \(count) 个项目…"), role: .destructive) {
             store.removePickedProjects(picked)
@@ -889,13 +909,14 @@ private struct ProjectRow: View {
     /// A click gives the projects' list the keyboard (#132): not in a tab's list, which has none.
     var focusesList = false
     var parent: Project?
-    /// The group's folder, for a project at the top of a group.
+    /// The group's key, for a project at the top of a group.
     var groupFolder: String?
     let canMoveUp: Bool
     let canMoveDown: Bool
     /// Every row of the list (their keys), and those picked together (#121).
     var shown: [String] = []
     var picked: Set<String> = []
+    var offers = AppStore.GroupOffers()
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -997,7 +1018,7 @@ private struct ProjectRow: View {
               : (project.worktreeOf != nil ? L("Worktree", "Worktree") + " · " + project.url.displayPath : project.url.displayPath))
         .contextMenu {
             if picked.contains(project.key), !store.removableProjects(picked).isEmpty {
-                RemovePickedButton(picked: picked)
+                PickedMenuItems(picked: picked, offers: offers)
             } else {
                 menu(collapsed: collapsed)
             }
@@ -1042,6 +1063,7 @@ private struct ProjectRow: View {
         if !project.isDerived {
             Button(L("Move Up", "上移")) { store.move(project, by: -1) }.disabled(!canMoveUp)
             Button(L("Move Down", "下移")) { store.move(project, by: 1) }.disabled(!canMoveDown)
+            if let menu = offers.menu(for: [project.id]) { GroupMenuItems(menu: menu) }
             // A top-level project, not one in a group: the group is set aside as a whole.
             if depth == 0 { setAsideButton(store: store, key: project.key) }
             Divider()

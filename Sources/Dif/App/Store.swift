@@ -57,6 +57,11 @@ final class AppStore {
     /// Plain folders the user added (not repositories themselves), by path: the repositories in each are listed
     /// under it as a group (#32).
     var projectGroups: [String] = []
+    /// What the user calls groups (#180), by their keys: every one of the user's own, which `projectGroups` has as "own:"
+    /// and something unique, and folders with a name given in DiffCode.
+    var groupNames: [String: String] = [:]
+    /// Projects put in a group by the user, or out of the one their folder is in (`ProjectTree.Groups.chosen`).
+    var projectChoices: [String: String] = [:]
     /// Repositories taken out of the list that are inside a project or a group still there, by path: a refresh, which
     /// lists what it finds in it, leaves these out (#121). Adding one again takes it off this list.
     @ObservationIgnored var removedProjects: Set<String> = []
@@ -306,6 +311,8 @@ final class AppStore {
         }
         collapsedProjects = Set(defaults.stringArray(forKey: "collapsedProjects") ?? [])
         projectGroups = defaults.stringArray(forKey: "projectGroups") ?? []
+        groupNames = defaults.dictionary(forKey: "groupNames") as? [String: String] ?? [:]
+        projectChoices = defaults.dictionary(forKey: "projectGroupChoices") as? [String: String] ?? [:]
         removedProjects = Set(defaults.stringArray(forKey: "removedProjects") ?? [])
         setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
         setAsideFolded = defaults.bool(forKey: "setAsideFolded")
@@ -457,10 +464,11 @@ final class AppStore {
         // Work trees listed by git are not the user's list: they come back from git.
         defaults.set(projects.filter { !$0.isDerived }.map(\.key), forKey: "projects")
         defaults.set(currentProject?.key, forKey: "selectedProject")
-        // A group whose repositories have all been removed goes with the last of them.
         let paths = projects.map(\.key)
-        projectGroups.removeAll { folder in !paths.contains { $0.hasPrefix(folder + "/") } }
+        forgetGoneGroups(paths)
         defaults.set(projectGroups, forKey: "projectGroups")
+        defaults.set(groupNames, forKey: "groupNames")
+        defaults.set(projectChoices, forKey: "projectGroupChoices")
         // With the folder it was found in gone too, nothing would bring it back.
         removedProjects = removedProjects.filter { key in (paths + projectGroups).contains { key.hasPrefix($0 + "/") } }
         defaults.set(removedProjects.sorted(), forKey: "removedProjects")
@@ -721,7 +729,10 @@ final class AppStore {
         if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
-        if isMainWindow { forgetDisplayName(of: project) }
+        if isMainWindow {
+            forgetDisplayName(of: project)
+            projectChoices[project.key] = nil
+        }
         // The main window's list decides what folders stay open to the sandbox; another window's leaves them.
         if isMainWindow, !project.isRemote { FolderAccess.shared.release(project.url.path, keepingFor: projects.map(\.url.path)) }
         if selectedProjectID == project.id {
@@ -749,25 +760,25 @@ final class AppStore {
 
     /// The sidebar's lines: the rows, with the groups of plain folders among them.
     var projectLines: [ProjectTree.Line] {
-        ProjectTree.lines(rows: projectRows, paths: projects.map(\.key), groups: projectGroups, collapsed: collapsedProjects)
+        ProjectTree.lines(rows: projectRows, paths: projects.map(\.key), groups: groups, collapsed: collapsedProjects)
     }
 
     /// The projects a search for `query` finds (indices): those whose name has it. A repository inside another one
     /// also goes by its path from there ("services/core"), as its row shows it, and one in a group by its path
-    /// from the group's folder.
+    /// from the group's folder, and by the group's name.
     func projectMatches(_ query: String) -> Set<Int> {
         let paths = projects.map(\.key)
         let parents = projectParents
+        let groups = self.groups
         return Set(projects.indices.filter { index in
             var names = [projects[index].name]
             // Named in DiffCode (#127): found by its folder's name too.
             if projects[index].displayName != nil { names.append(projects[index].folderName) }
             if projects[index].worktreeOf == nil, let parent = parents[index], paths[index].hasPrefix(paths[parent] + "/") {
                 names.append(String(paths[index].dropFirst(paths[parent].count + 1)))
-            } else if parents[index] == nil, let group = ProjectTree.group(of: paths[index], in: projectGroups) {
-                let folder = projectGroups[group]
-                names.append(String(paths[index].dropFirst(folder.count + 1)))
-                names.append((folder as NSString).lastPathComponent)
+            } else if parents[index] == nil, let folder = groups.key(of: paths[index]) {
+                if paths[index].hasPrefix(folder + "/") { names.append(String(paths[index].dropFirst(folder.count + 1))) }
+                names.append(groupName(folder))
             }
             return ProjectTree.matches(names, query: query)
         })
@@ -785,7 +796,7 @@ final class AppStore {
     func projectLines(matching found: Set<Int>, collapsed: Set<String>? = nil) -> [ProjectTree.Line] {
         let collapsed = collapsed ?? searchCollapsed
         return ProjectTree.lines(rows: projectRows(matching: found, collapsed: collapsed), paths: projects.map(\.key),
-                                 groups: projectGroups, collapsed: collapsed)
+                                 groups: groups, collapsed: collapsed)
     }
 
     // MARK: Groups
@@ -812,7 +823,9 @@ final class AppStore {
     /// added to it.
     func refreshAndDiscover(group folder: String) {
         let paths = projects.map(\.key)
-        for project in projects where project.key.hasPrefix(folder + "/") { project.refresh() }
+        for project in groupProjects(folder) { project.refresh() }
+        // One of the user's own (#180) has no folder to look in.
+        if ProjectTree.isOwnGroup(folder) { return }
         Task { @MainActor in
             // A folder on another computer (#13) is kept by its address.
             let found = await Git.repositories(for: URL(projectKey: folder), depth: self.settings.scanDepth)
@@ -839,6 +852,7 @@ final class AppStore {
         if selectedGroup == folder { selectedGroup = nil }
         projectGroups.removeAll { $0 == folder }
         collapsedProjects.remove(folder)
+        projectChoices = projectChoices.filter { $0.value != folder }
         updateDormancy()
         persistProjects()
     }
@@ -846,7 +860,7 @@ final class AppStore {
     /// Takes the group and its repositories out of the list, once confirmed. Nothing on disk changes.
     func removeGroup(_ folder: String, members: [Int]) {
         let inside = projects(inGroup: members)
-        let name = (folder as NSString).lastPathComponent
+        let name = groupName(folder)
         var request = DialogRequest(style: .destructive, symbol: "folder",
                                     title: L("Remove “\(name)” and its \(inside.count) projects from \(appName)?",
                                              "从 \(appName) 中移除“\(name)”及其中的 \(inside.count) 个项目？"),
@@ -867,9 +881,10 @@ final class AppStore {
     var projectSiblingGroups: [[Int]] {
         let paths = projects.map(\.key)
         let parents = projectParents
+        let groups = self.groups
         // At the top level, those on the same side of the divider (#64).
-        return ProjectTree.siblingGroups(paths: paths, parents: parents, groups: projectGroups).flatMap { level -> [[Int]] in
-            guard let first = level.first, parents[first] == nil, ProjectTree.group(of: paths[first], in: projectGroups) == nil
+        return ProjectTree.siblingGroups(paths: paths, parents: parents, groups: groups).flatMap { level -> [[Int]] in
+            guard let first = level.first, parents[first] == nil, groups.of(paths[first]) == nil
             else { return [level] }
             let aside = Set(setAsideProjects)
             return [level.filter { !aside.contains(paths[$0]) }, level.filter { aside.contains(paths[$0]) }].filter { !$0.isEmpty }
@@ -1047,11 +1062,11 @@ final class AppStore {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
             var folded = ancestors.map { projects[$0].key }
             let top = ancestors.last ?? index
-            let group = ProjectTree.group(of: projects[top].key, in: projectGroups)
-            if let group { folded.append(projectGroups[group]) }
+            let group = groups.key(of: projects[top].key)
+            if let group { folded.append(group) }
             if !collapsedProjects.isDisjoint(with: folded) { collapsedProjects.subtract(folded) }
             // Below a folded divider (#64): it unfolds.
-            let key = group.map { projectGroups[$0] } ?? projects[top].key
+            let key = group ?? projects[top].key
             if setAsideFolded, setAsideProjects.contains(key) {
                 setAsideFolded = false
                 persistProjects()

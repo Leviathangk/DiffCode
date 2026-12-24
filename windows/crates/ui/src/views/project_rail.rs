@@ -5,7 +5,7 @@
 use super::components;
 use super::project_tabs::{all_projects_button, look, tab_menu, Look};
 use crate::app::project_tabs::{initials, Tab, TabDrag};
-use crate::app::{App, MenuItem};
+use crate::app::{project_tree, App, MenuItem};
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::geom::{Color, Point, Rect, Size};
@@ -246,7 +246,12 @@ fn draw(ui: &mut Ui, tab: &Tab, look: &Look, place: Rect, active: bool, under: C
     let picture = place.centered(Size::new(t.s(PICTURE), t.s(PICTURE)));
     if look.group {
         ui.round(picture, picture.w * 0.28, t.chip);
-        ui.icon(Icon::Folder, picture.inset(t.s(6.5)), t.text2);
+        if project_tree::is_own_group(&tab.key) {
+            // Groups of the user's own (#180) are told apart by their names' letters.
+            ui.label_with(picture, &initials(&look.name), t.font_w(11.0, Weight::Semibold), t.text2, Align::Center, Overflow::Clip);
+        } else {
+            ui.icon(Icon::Folder, picture.inset(t.s(6.5)), t.text2);
+        }
     } else if let Some((image, size)) = &look.icon {
         components::project_icon(ui, picture, image, *size);
     } else {
@@ -273,7 +278,8 @@ fn draw(ui: &mut Ui, tab: &Tab, look: &Look, place: Rect, active: bool, under: C
         ui.painter.fill_ellipse(at, r + 1.0, r + 1.0, under);
         ui.painter.fill_ellipse(at, r, r, Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 }));
     }
-    let mut tip = format!("{}\n{}", look.name, look.tip);
+    // That of a group of the user's own starts with its name.
+    let mut tip = if project_tree::is_own_group(&tab.key) { look.tip.clone() } else { format!("{}\n{}", look.name, look.tip) };
     if let Some(message) = &look.error {
         tip = format!("{tip}\n{message}");
     }

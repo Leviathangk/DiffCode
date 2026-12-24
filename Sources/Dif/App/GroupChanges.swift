@@ -97,10 +97,10 @@ extension AppStore {
         let paths = projects.map(\.key)
         let parents = projectParents
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
+        let groups = self.groups
         return ProjectTree.rows(paths: paths, owners: owners, order: projectReadingOrder).compactMap { row in
             let top = ProjectTree.ancestors(of: row.index, parents: parents).last ?? row.index
-            guard let group = ProjectTree.group(of: paths[top], in: projectGroups), projectGroups[group] == folder else { return nil }
-            return projects[row.index]
+            return groups.key(of: paths[top]) == folder ? projects[row.index] : nil
         }
     }
 

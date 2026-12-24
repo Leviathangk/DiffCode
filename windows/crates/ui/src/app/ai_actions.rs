@@ -146,7 +146,7 @@ impl App {
             return None;
         }
         match target {
-            MessageTarget::Group(folder) => Some(super::group_name(folder)),
+            MessageTarget::Group(folder) => Some(self.group_name(folder)),
             MessageTarget::Project(id) => self.project(*id).map(|p| p.name.clone()),
         }
     }

@@ -39,14 +39,16 @@ struct ProjectTabBar: View {
         let shown = tabs.filter { !$0.aside || $0.key == active }
         let aside = tabs.filter(\.aside)
         let target = drag.map { dropTarget(for: $0, shown: shown) }
+        // The same for every tab's menu (#180).
+        let offers = store.groupOffers
         HStack(spacing: 6) {
             // Clear of the traffic lights, and like the rest of the row, it moves the window.
             WindowDragArea().frame(width: store.isFullScreen ? 2 : 72)
             ScrollViewReader { proxy in
                 // When they fit, the rest of the row is free to move the window by; else they scroll sideways.
                 ViewThatFits(in: .horizontal) {
-                    row(shown, active: active).fixedSize()
-                    ScrollView(.horizontal, showsIndicators: false) { row(shown, active: active) }
+                    row(shown, active: active, offers: offers).fixedSize()
+                    ScrollView(.horizontal, showsIndicators: false) { row(shown, active: active, offers: offers) }
                 }
                 .onChange(of: active) { _, key in
                     guard let key else { return }
@@ -81,10 +83,10 @@ struct ProjectTabBar: View {
         .coordinateSpace(name: Self.space)
     }
 
-    private func row(_ shown: [TopTab], active: String?) -> some View {
+    private func row(_ shown: [TopTab], active: String?, offers: AppStore.GroupOffers) -> some View {
         HStack(spacing: 4) {
             ForEach(shown) { tab in
-                ProjectTabItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key)
+                ProjectTabItem(tab: tab, isActive: tab.key == active, isDragged: drag?.key == tab.key, offers: offers)
                     .id(tab.key)
                     .background(GeometryReader { proxy in
                         Color.clear
@@ -179,10 +181,10 @@ private final class TabFrames {
 }
 
 extension AppStore {
-    /// What a tab is called: its project's name, or its group's folder's.
+    /// What a tab is called: its project's name, or its group's.
     func tabTitle(_ tab: TopTab) -> String {
         switch tab.kind {
-        case .group(let folder, _): return (folder as NSString).lastPathComponent
+        case .group(let folder, _): return groupName(folder)
         case .project(let id): return projects.first { $0.id == id }?.name ?? ""
         }
     }
@@ -192,6 +194,7 @@ struct ProjectTabItem: View {
     let tab: TopTab
     let isActive: Bool
     let isDragged: Bool
+    var offers = AppStore.GroupOffers()
     @Environment(AppStore.self) private var store
     @State private var hovering = false
     @State private var closeHovering = false
@@ -221,7 +224,7 @@ struct ProjectTabItem: View {
         .opacity(isDragged ? 0.45 : 1)
         .onHover { hovering = $0 }
         .help(store.tabTip(tab))
-        .contextMenu { ProjectTabMenu(tab: tab) }
+        .contextMenu { ProjectTabMenu(tab: tab, offers: offers) }
     }
 
     private func sized(_ content: some View) -> some View {
@@ -315,7 +318,8 @@ extension AppStore {
         var project: Project?
         if case .project(let id) = tab.kind { project = projects.first { $0.id == id } }
         var lines = named ? [tabTitle(tab)] : []
-        lines.append(project?.url.displayPath ?? tab.key)
+        // A group of the user's own (#180) is no folder.
+        if let place = project?.url.displayPath { lines.append(place) } else if !named || !ProjectTree.isOwnGroup(tab.key) { lines.append(groupTip(tab.key)) }
         if let project {
             var line = project.branchLabel
             if changes > 0 { line += L(" · \(changes) changes", " · \(changes) 处改动") }
@@ -333,6 +337,7 @@ extension AppStore {
 /// A tab's right-click: what its row's menu in the list has, ordering aside (tabs are dragged).
 struct ProjectTabMenu: View {
     let tab: TopTab
+    var offers = AppStore.GroupOffers()
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -370,17 +375,16 @@ struct ProjectTabMenu: View {
             }
             Divider()
             setAside
+            if let menu = offers.menu(for: [project.id]) { GroupMenuItems(menu: menu) }
             Divider()
             Button(L("Remove from \(appName)", "从 \(appName) 中移除"), role: .destructive) { store.closeTab(tab.key) }
         } else if case .group(let folder, let members) = tab.kind {
+            let own = ProjectTree.isOwnGroup(folder)
             Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
-            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-            Button(L("Copy Path", "复制路径")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(folder, forType: .string)
-            }
+            if !own { GroupFolderItems(folder: folder) }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
-            if AppEnvironment.hasTerminal {
+            Button(L("Rename…", "重命名…")) { store.askGroupName(folder) }
+            if AppEnvironment.hasTerminal, !own {
                 Divider()
                 Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
             }
@@ -419,13 +423,14 @@ struct AllProjectsList: View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let lines = trimmed.isEmpty ? store.projectLines : store.projectLines(matching: store.projectMatches(trimmed), collapsed: [])
         let parts = store.projectSections(lines)
+        let groups = store.groups
         func entry(_ line: ProjectTree.Line) -> Entry {
             switch line {
             case .group(let index, let members): return .group(store.projectGroups[index], members)
             case .project(let row):
                 let project = store.projects[row.index]
                 let above = row.parent.map { store.projects[$0].key }
-                    ?? (row.depth > 0 ? ProjectTree.group(of: project.key, in: store.projectGroups).map { store.projectGroups[$0] } : nil)
+                    ?? (row.depth > 0 ? groups.key(of: project.key) : nil)
                 let title = project.displayName == nil && project.worktreeOf == nil && above.map { project.key.hasPrefix($0 + "/") } == true
                     ? String(project.key.dropFirst(above!.count + 1)) : project.name
                 return .project(project, depth: row.depth, title: title)
@@ -497,7 +502,7 @@ struct AllProjectsList: View {
                     .frame(width: UI.s(20), height: UI.s(20))
                     .overlay(Image(systemName: "folder").font(.ui(size: 9.5, weight: .medium)).foregroundStyle(Color.difText2))
             } text: {
-                Text((folder as NSString).lastPathComponent).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1)
+                Text(store.groupName(folder)).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1)
                 Text(n == 1 ? L("1 repository", "1 个仓库") : L("\(n) repositories", "\(n) 个仓库"))
                     .font(.ui(size: 10.5)).foregroundStyle(Color.difText2).lineLimit(1)
             } count: { changes }

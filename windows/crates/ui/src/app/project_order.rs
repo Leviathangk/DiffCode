@@ -36,7 +36,7 @@ impl App {
         let Some(order) = self.project_reading_order() else { return self.projects.iter().map(|p| p.id).collect() };
         let keys = self.project_keys();
         let rows = project_tree::rows_in(&keys, &self.project_owners(), &[], Some(&order));
-        project_tree::lines(&rows, &keys, &self.group_keys(), &[])
+        project_tree::lines(&rows, &keys, &self.groups(), &[])
             .into_iter()
             .filter_map(|line| match line {
                 project_tree::Line::Project(r) => Some(self.projects[r.index].id),

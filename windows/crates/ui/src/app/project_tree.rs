@@ -2,7 +2,7 @@
 //! under its repository, wherever its folder is. Worked out from the paths and from what git says of work trees,
 //! so the list stays a plain list of folders and nothing has to be kept in step.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +164,47 @@ pub fn matches(names: &[&str], query: &str) -> bool {
 
 // Groups.
 
-/// A line of the projects' list: a plain folder the user added (a group of the repositories in it), or a project.
+/// What the key of a group of the user's own (#180) starts with. No folder's does.
+pub const OWN_GROUP: &str = "own:";
+
+/// Whether a group is one of the user's own, by its key, and not a folder.
+pub fn is_own_group(key: &str) -> bool {
+    key.starts_with(OWN_GROUP)
+}
+
+/// The groups of the list: folders that are no repositories themselves (#32), which hold the projects inside them, and
+/// the user's own (#180), which hold those put in them.
+#[derive(Clone, Debug, Default)]
+pub struct Groups<'a> {
+    pub keys: Vec<String>,
+    /// Where the user put projects, by their keys: in a group (its key), or in none (empty) for one inside a group's
+    /// folder. The others are where their folder is.
+    pub chosen: Option<&'a BTreeMap<String, String>>,
+}
+
+impl Groups<'_> {
+    /// The group a project at the top level is in (an index in `keys`).
+    pub fn of(&self, key: &str) -> Option<usize> {
+        match self.chosen.and_then(|c| c.get(key)) {
+            Some(none) if none.is_empty() => None,
+            // Put in a group that is gone: as if it never had been.
+            Some(group) => self.keys.iter().position(|g| g == group).or_else(|| self.folder_of(key)),
+            None => self.folder_of(key),
+        }
+    }
+
+    /// The nearest group's folder that holds the project, wherever the user put it.
+    pub fn folder_of(&self, key: &str) -> Option<usize> {
+        (0..self.keys.len()).filter(|g| inside(key, &self.keys[*g])).max_by_key(|g| self.keys[*g].len())
+    }
+
+    /// As `of`, by the group's key.
+    pub fn key_of(&self, key: &str) -> Option<String> {
+        self.of(key).map(|g| self.keys[g].clone())
+    }
+}
+
+/// A line of the projects' list: a group, or a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
     /// `index` in the groups' list; `members`, the projects at the top level inside it (indices), in order.
@@ -172,15 +212,10 @@ pub enum Line {
     Project(Row),
 }
 
-/// The nearest group folder that holds `key` (an index in `groups`, compared as keys).
-pub fn group_of(key: &str, groups: &[String]) -> Option<usize> {
-    (0..groups.len()).filter(|g| inside(key, &groups[*g])).max_by_key(|g| groups[*g].len())
-}
-
 /// The rows with the groups among them: each group where the first of its projects is, with all its projects (and
 /// what is under them) after it, one level in; nothing of a collapsed group. A group with no project in it is not
 /// shown, and nor is one inside a repository listed: its repositories sit under that one.
-pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[String]) -> Vec<Line> {
+pub fn lines(rows: &[Row], keys: &[String], groups: &Groups, collapsed: &[String]) -> Vec<Line> {
     // Each top-level row with what follows it until the next one.
     let mut blocks: Vec<Vec<Row>> = Vec::new();
     for row in rows {
@@ -189,7 +224,7 @@ pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[Stri
             _ => blocks.push(vec![*row]),
         }
     }
-    let owner: Vec<Option<usize>> = blocks.iter().map(|b| if b[0].depth == 0 { group_of(&keys[b[0].index], groups) } else { None }).collect();
+    let owner: Vec<Option<usize>> = blocks.iter().map(|b| if b[0].depth == 0 { groups.of(&keys[b[0].index]) } else { None }).collect();
     let mut lines = Vec::new();
     let mut shown = Vec::new();
     for (position, block) in blocks.iter().enumerate() {
@@ -203,7 +238,7 @@ pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[Stri
         shown.push(index);
         let members: Vec<usize> = (0..blocks.len()).filter(|b| owner[*b] == Some(index)).collect();
         lines.push(Line::Group { index, members: members.iter().map(|b| blocks[*b][0].index).collect() });
-        if collapsed.contains(&groups[index]) {
+        if collapsed.contains(&groups.keys[index]) {
             continue;
         }
         for member in members {
@@ -361,7 +396,7 @@ mod tests {
     fn a_block_set_aside_goes_below_the_divider_whole() {
         let keys = keys();
         let groups = vec![key(Path::new("C:\\w"))];
-        let plain = lines(&rows(&keys, &[], &[]), &keys, &[], &[]);
+        let plain = lines(&rows(&keys, &[], &[]), &keys, &Groups::default(), &[]);
         let top = |line: &Line| match line {
             Line::Project(r) => keys[r.index].clone(),
             Line::Group { index, .. } => groups[*index].clone(),
@@ -373,7 +408,7 @@ mod tests {
         assert_eq!(index(&below), vec![0, 2, 4, 3]);
         assert!(sections(plain.clone(), |_| false).1.is_empty());
         // A group and everything in it.
-        let grouped = lines(&rows(&keys, &[], &[]), &keys, &groups, &[]);
+        let grouped = lines(&rows(&keys, &[], &[]), &keys, &Groups { keys: groups.clone(), chosen: None }, &[]);
         let (kept, below) = sections(grouped.clone(), |l| matches!(l, Line::Group { .. }));
         assert!(kept.is_empty());
         assert_eq!(below.len(), grouped.len());
@@ -389,7 +424,7 @@ mod tests {
             .iter()
             .map(|p| k(p))
             .collect();
-        let groups = vec![k("C:\\g"), k("C:\\mono\\pkgs"), k("C:\\empty")];
+        let groups = Groups { keys: vec![k("C:\\g"), k("C:\\mono\\pkgs"), k("C:\\empty")], chosen: None };
         let shown = |collapsed: &[String]| -> Vec<String> {
             let rows = rows(&keys, &[], collapsed);
             lines(&rows, &keys, &groups, collapsed)
@@ -403,8 +438,35 @@ mod tests {
         assert_eq!(shown(&[]), vec!["[0] [0, 2]", "  0", "    3", "  2", "1", "4", "5", "  6"]);
         assert_eq!(shown(&[k("C:\\g")]), vec!["[0] [0, 2]", "1", "4", "5", "  6"]);
         assert_eq!(shown(&[k("C:\\g\\app")]), vec!["[0] [0, 2]", "  0", "  2", "1", "4", "5", "  6"]);
-        assert_eq!(group_of(&k("C:\\g\\svc\\user"), &[k("C:\\g"), k("C:\\g\\svc")]), Some(1), "the nearest folder");
-        assert_eq!(group_of(&k("C:\\g-2\\x"), &groups), None);
+        let nested = Groups { keys: vec![k("C:\\g"), k("C:\\g\\svc")], chosen: None };
+        assert_eq!(nested.of(&k("C:\\g\\svc\\user")), Some(1), "the nearest folder");
+        assert_eq!(groups.of(&k("C:\\g-2\\x")), None);
+    }
+
+    /// A group of the user's own (#180) holds the projects put in it, whatever folder they are in; one taken out of its
+    /// folder's group is in none.
+    #[test]
+    fn a_group_of_the_users_own_holds_those_put_in_it() {
+        let k = |p: &str| key(Path::new(p));
+        let keys: Vec<String> = ["C:\\g\\app", "C:\\solo", "C:\\g\\web", "D:\\other", "C:\\g\\docs", "C:\\solo\\plugin"].iter().map(|p| k(p)).collect();
+        let chosen: BTreeMap<String, String> = [(&keys[1], "own:1"), (&keys[2], "own:1"), (&keys[3], "own:gone"), (&keys[4], "")]
+            .into_iter()
+            .map(|(project, group)| (project.clone(), group.to_string()))
+            .collect();
+        let groups = Groups { keys: vec![k("C:\\g"), "own:1".into()], chosen: Some(&chosen) };
+        let shown = |collapsed: &[String]| -> Vec<String> {
+            lines(&rows(&keys, &[], collapsed), &keys, &groups, collapsed)
+                .into_iter()
+                .map(|line| match line {
+                    Line::Group { index, members } => format!("[{index}] {members:?}"),
+                    Line::Project(r) => format!("{}{}", "  ".repeat(r.depth), r.index),
+                })
+                .collect()
+        };
+        assert_eq!(shown(&[]), vec!["[0] [0]", "  0", "[1] [1, 2]", "  1", "    5", "  2", "3", "4"]);
+        assert_eq!(shown(&["own:1".into()]), vec!["[0] [0]", "  0", "[1] [1, 2]", "3", "4"]);
+        assert_eq!((groups.of(&keys[2]), groups.folder_of(&keys[2])), (Some(1), Some(0)));
+        assert!(is_own_group("own:1") && !is_own_group(&k("C:\\own")));
     }
 
     /// A linked work tree sits under its repository wherever its folder is: beside it, or inside another project.

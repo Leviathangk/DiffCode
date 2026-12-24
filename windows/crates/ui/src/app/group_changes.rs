@@ -147,14 +147,13 @@ impl App {
     pub fn group_projects(&self, folder: &Path) -> Vec<ProjectId> {
         let keys = self.project_keys();
         let parents = self.project_parents();
-        let groups = self.group_keys();
+        let groups = self.groups();
         let target = project_tree::key(folder);
         project_tree::rows_in(&keys, &self.project_owners(), &[], self.project_reading_order().as_deref())
             .into_iter()
             .filter_map(|r| {
                 let top = project_tree::ancestors(r.index, &parents).last().copied().unwrap_or(r.index);
-                let g = project_tree::group_of(&keys[top], &groups)?;
-                (groups[g] == target).then(|| self.projects[r.index].id)
+                (groups.key_of(&keys[top])? == target).then(|| self.projects[r.index].id)
             })
             .collect()
     }

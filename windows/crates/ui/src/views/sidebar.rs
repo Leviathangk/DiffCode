@@ -4,6 +4,7 @@
 use super::components::{self, ViewState};
 use super::file_tree;
 use crate::app::project::ProjectId;
+use crate::app::project_drop::{Drop, Rows, Slot, Spot};
 use crate::app::project_tree;
 use crate::app::{self, ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::lang::l;
@@ -245,8 +246,14 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let divider = !aside.is_empty() || drag_here;
     let folded = app.settings.inactive_folded && !searching;
     let first_aside = aside.first().map(|line| first_root(app, line));
+    // A window of one folder's repositories has no groups to drag its projects in or out of (#180).
+    let grouping = app.is_main_window();
     let item = |line: &project_tree::Line, aside: bool| -> Shown {
-        let top = project_tree::top_level(line).then(|| (block_roots(app, line), app.line_path(line)));
+        let root = match line {
+            project_tree::Line::Project(r) => r.parent.is_none() && grouping,
+            project_tree::Line::Group { .. } => false,
+        };
+        let top = (root || project_tree::top_level(line)).then(|| (block_roots(app, line), app.line_path(line)));
         let kind = match line {
             project_tree::Line::Group { index, members } => Item::Group(app.settings.groups[*index].clone(), members.clone()),
             project_tree::Line::Project(r) => {
@@ -306,34 +313,36 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     scroll_area(ui, Id::new("projects-scroll").with(salt), rect, content, scroll);
     let offset = scroll.offset;
 
-    // Where a drop would go: below the divider or above it, before the block whose middle is past the pointer.
-    let mut drop_line: Option<f32> = None;
-    let mut drop_on_divider = false;
-    if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here) {
-        let at = mouse.y - rect.y + offset;
-        let below = divider_top.is_some_and(|d| at >= d);
-        let slots: Vec<(ProjectId, f32)> = items
+    // Where a drop would go: among the rows, onto a group's or onto the divider.
+    let mut drop: Option<Drop> = None;
+    if let Some(mut drag) = drag_here.then(|| app.project_drag.take()).flatten() {
+        let slots = items
             .iter()
             .zip(&tops)
-            .filter(|(s, _)| s.aside == below && s.top.is_some())
-            .map(|(s, top)| (s.top.as_ref().map(|(roots, _)| roots[0]).unwrap_or_default(), *top))
+            .filter_map(|(shown, top)| {
+                let spot = match &shown.kind {
+                    Item::Divider => return None,
+                    Item::Group(folder, _) => {
+                        let index = app.settings.groups.iter().position(|g| g == folder)?;
+                        Spot::Group(index, shown.top.as_ref()?.0.first().copied()?)
+                    }
+                    Item::Project(id, tree, _, group) if tree.parent.is_none() => {
+                        Spot::Project(*id, group.as_ref().and_then(|g| app.settings.groups.iter().position(|s| s == g)))
+                    }
+                    Item::Project(..) => Spot::Under,
+                };
+                Some(Slot { top: *top, aside: shown.aside, spot })
+            })
             .collect();
-        drag.aside = below;
-        if below && folded {
-            drag.before = first_aside;
-            drop_on_divider = true;
-        } else {
-            let next = slots.iter().find(|(_, top)| top + row_h / 2.0 > at);
-            drag.before = next.map(|(id, _)| *id);
-            let end = if below { y } else { divider_top.unwrap_or(y) };
-            let line_y = next.map_or(end, |(_, top)| *top) - ROW_SPACING / 2.0;
-            if below && slots.is_empty() {
-                drop_on_divider = true;
-            } else {
-                drop_line = Some(rect.y + line_y - offset);
-            }
-        }
+        let places = Rows { slots, height: row_h, spacing: ROW_SPACING, divider: divider_top, folded, first_aside, end: y };
+        drag.to = places.drop_at(mouse.y - rect.y + offset, |group| app.takes_dragged(&drag, group));
+        drop = Some(drag.to);
+        app.project_drag = Some(drag);
     }
+    let by_hand = app.orders_projects_by_hand();
+    let drop_on_divider = drop.is_some_and(|d| d.line.is_none() && d.group.is_none());
+    // The group a drop goes in shows it: always, where its projects are not in the user's order; else where no line can.
+    let lit_group = drop.filter(|d| d.line.is_none() || !by_hand).and_then(|d| d.group).map(|g| app.settings.groups[g].clone());
 
     let dragged = app.project_drag.as_ref().filter(|_| drag_here).map(|d| d.row);
     ui.clipped(rect, |ui| {
@@ -344,9 +353,17 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
+            let project = if let Item::Project(id, ..) = &shown.kind { Some(*id) } else { None };
             let r = match shown.kind {
                 // While searching it folds for the search only (#132); it is there for the projects found in it.
-                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, picks),
+                Item::Group(folder, members) => {
+                    let r = group_row(app, ui, &folder, &members, row, picks);
+                    if lit_group.as_ref() == Some(&folder) {
+                        ui.round(row, t.s(8.0), t.accent.alpha(0.12));
+                        ui.painter.stroke_round_rect(row.inset(0.75), t.s(7.5), 1.5, t.accent);
+                    }
+                    r
+                }
                 Item::Project(id, tree, parent, group) => {
                     // While searching the arrows fold for the search only (#132); a project shown only because one
                     // found is inside it is dimmed, and what was found is marked in the names.
@@ -361,28 +378,25 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if dragged == Some(r.id) {
                 ui.round(row, t.s(8.0), t.sidebar.alpha(0.55));
             }
-            // A top-level row that is pulled along starts a drag.
+            // A row that is pulled along starts a drag, but for those under a project.
             if let (Some((roots, path)), None, false, None) = (shown.top, dragged, searching, tab) {
                 if r.dragging && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0) {
-                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside });
+                    let to = Drop { aside: shown.aside, ..Drop::default() };
+                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, project, path, to });
                 }
             }
         }
-        if let Some(line_y) = drop_line.filter(|_| app.orders_projects_by_hand()) {
-            ui.round(Rect::new(rect.x + t.s(10.0), line_y - 1.0, rect.w - t.s(20.0), 2.0), 1.0, t.accent);
+        if let Some((line_y, group)) = drop.filter(|_| by_hand).and_then(|d| Some((d.line?, d.group))) {
+            // One step in for a place in a group.
+            let left = rect.x + t.s(if group.is_some() { 30.0 } else { 10.0 });
+            ui.round(Rect::new(left, rect.y + (line_y - 1.0).max(0.0) - offset, rect.right() - t.s(10.0) - left, 2.0), 1.0, t.accent);
         }
     });
     if drag_here {
         let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
         if released {
             if let Some(drag) = app.project_drag.take() {
-                if app.is_set_aside(&drag.path) != drag.aside {
-                    app.set_aside(drag.path.clone(), drag.aside);
-                }
-                // Ordered by the last change (#142), a drag only takes a project across the divider.
-                if app.orders_projects_by_hand() {
-                    app.move_projects_before(&drag.roots, drag.before);
-                }
+                app.drop_dragged(drag);
             }
         }
     }
@@ -401,7 +415,7 @@ enum Item {
     Divider,
 }
 
-/// An item of the list as shown: below the divider or not, and for a top-level row what a drag of it moves.
+/// An item of the list as shown: below the divider or not, and for a row under no project what a drag of it moves.
 struct Shown {
     kind: Item,
     aside: bool,
@@ -542,7 +556,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let r = ui.interact(Id::new("group-row").with(&key), row);
     if picks.lit(&key, selected) {
         ui.round(row, t.s(8.0), t.selection);
-    } else if r.hovered {
+    } else if r.hovered && app.project_drag.is_none() {
         ui.round(row, t.s(8.0), t.hover);
     }
     let left = row.x + t.s(8.0);
@@ -568,7 +582,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
         let b = badge(ui, right, row.center().y, &changes.to_string(), fill, color);
         right = b.x - t.s(4.0);
     }
-    let name = app::group_name(folder);
+    let name = app.group_name(folder);
     let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
     let marks = project_tree::match_positions(&name, picks.query);
     components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
@@ -577,7 +591,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     if searching {
         ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
     }
-    let mut tip = folder.display().to_string();
+    let mut tip = app.group_tip(folder);
     if changes > 0 {
         tip.push('\n');
         tip.push_str(&lf!("{changes} changes in its repositories", "其中各仓库共有 {changes} 处改动"));
@@ -605,7 +619,8 @@ fn picked_menu(app: &mut App, key: &str, picks: Picks, at: Point) -> bool {
     if !picks.picked.contains(key) {
         return false;
     }
-    let n = app.removable_projects(picks.picked).len();
+    let picked = app.removable_projects(picks.picked);
+    let n = picked.len();
     if n == 0 {
         return false;
     }
@@ -615,7 +630,12 @@ fn picked_menu(app: &mut App, key: &str, picks: Picks, at: Point) -> bool {
         lf!("Remove {n} Projects from DiffCode…", "从 DiffCode 中移除 {n} 个项目…")
     };
     let keys = picks.picked.clone();
-    app.open_menu(at, vec![MenuItem::new(title, move |app| app.remove_picked_projects(keys))]);
+    let mut items = app.group_items(&picked, at);
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::new(title, move |app| app.remove_picked_projects(keys)));
+    app.open_menu(at, items);
     true
 }
 
@@ -625,20 +645,29 @@ pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at
     let show = folder.clone();
     let aside = app.is_set_aside(&folder);
     let set = folder.clone();
-    let (a, b, c, d, e, f) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
-    let items = vec![
+    // One of the user's own (#180) has no folder to show or to open a terminal in.
+    let own = project_tree::is_own_group(&project_tree::key(&folder));
+    let (a, b, c, d, e, f, g) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
+    let mut items = vec![
         MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)),
         MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
         MenuItem::new(if aside { l("Move Out of Less Used", "移出不常用") } else { l("Move to Less Used", "移到不常用") }, move |app| app.set_aside(set, !aside)),
-        MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
-        MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
-        MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)),
-        MenuItem::separator(),
-        MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_group(f)),
-        MenuItem::separator(),
-        MenuItem::new(l("Ungroup", "取消分组"), move |app| app.ungroup(d)),
-        MenuItem::new(l("Remove from DiffCode…", "从 DiffCode 中移除…"), move |app| app.remove_group(e, members)),
     ];
+    if !own {
+        items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))));
+        items.push(MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)));
+    }
+    items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)));
+    if app.is_main_window() {
+        items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.ask_group_name(g)));
+    }
+    items.push(MenuItem::separator());
+    if !own {
+        items.push(MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_group(f)));
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::new(l("Ungroup", "取消分组"), move |app| app.ungroup(d)));
+    items.push(MenuItem::new(l("Remove from DiffCode…", "从 DiffCode 中移除…"), move |app| app.remove_group(e, members)));
     app.open_menu(at, items);
 }
 
@@ -699,7 +728,7 @@ fn project_row(
     let key = project_tree::key(&url);
     let fill = if picks.lit(&key, selected) {
         t.selection
-    } else if r.hovered {
+    } else if r.hovered && app.project_drag.is_none() {
         t.hover
     } else {
         Color::TRANSPARENT
@@ -838,7 +867,7 @@ fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
     let content_w = fixed + name_w;
     let hit = Rect::new(rect.x - t.s(4.0), rect.y, content_w + t.s(8.0), rect.h);
     let r = ui.interact(Id::new("branch-label").with(id), hit);
-    let lit = r.hovered || open;
+    let lit = (r.hovered && app.project_drag.is_none()) || open;
     if lit {
         ui.round(hit.inset_xy(0.0, t.s(0.5)), t.s(4.0), t.text.alpha(0.1));
     }
@@ -935,6 +964,7 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
             MenuItem::new(l("Move Up", "上移"), move |app| app.move_project(id, -1)).disabled(!up),
             MenuItem::new(l("Move Down", "下移"), move |app| app.move_project(id, 1)).disabled(!down),
         ]);
+        items.extend(app.group_items(&[id], at));
         // Below the sidebar's divider, or back (#64): a project at the top level, as a group's go with their group.
         if top_level {
             let title = if aside { l("Move Out of Less Used", "移出不常用") } else { l("Move to Less Used", "移到不常用") };

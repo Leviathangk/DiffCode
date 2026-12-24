@@ -744,7 +744,7 @@ enum DebugHooks {
                 let status = "[\(generation.status(at: Date())) | \(generation.progress.line ?? "-")]"
                 switch target {
                 case .project(let id): return (store.project(id)?.name ?? "?") + status
-                case .group(let folder): return (folder as NSString).lastPathComponent + status
+                case .group(let folder): return store.groupName(folder) + status
                 }
             }
             let target = running.isEmpty ? "-" : running.sorted().joined(separator: ",")
@@ -952,17 +952,17 @@ enum DebugHooks {
             // "rowterminal:api": Open Terminal Here in the menu of the project or the folder group of that name (#121).
             if let project = store.projects.first(where: { $0.name == argument }) {
                 store.openTerminal(in: project)
-            } else if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) {
+            } else if let folder = store.projectGroups.first(where: { store.groupName($0) == argument }) {
                 store.openTerminal(inGroup: folder)
             }
         case "closefile": store.closeViewerFile()
         case "pause": break
         case "groupfold":
             // "groupfold:ws": folds or unfolds the group of the folder of that name (#32).
-            if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) { store.toggleCollapsed(group: folder) }
+            if let folder = store.projectGroups.first(where: { store.groupName($0) == argument }) { store.toggleCollapsed(group: folder) }
         case "groupselect":
             // "groupselect:ws": a click on the group of the folder of that name: its repositories' changes in one list.
-            if let folder = store.projectGroups.first(where: { ($0 as NSString).lastPathComponent == argument }) { store.selectGroup(folder) }
+            if let folder = store.projectGroups.first(where: { store.groupName($0) == argument }) { store.selectGroup(folder) }
         case "grouppick":
             // "grouppick:api/src/A.kt": picks the file of the repository whose path from the group's folder starts the
             // argument; "grouppick:api" picks that repository's header.

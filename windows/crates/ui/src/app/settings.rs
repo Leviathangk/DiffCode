@@ -564,6 +564,11 @@ pub struct Settings {
     /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
     /// a group (#32).
     pub groups: Vec<PathBuf>,
+    /// What the user calls groups (#180), by their keys: every group of the user's own, which `groups` has as "own:" and
+    /// something unique, and folders with a name given in DiffCode.
+    pub group_names: BTreeMap<String, String>,
+    /// Projects put in a group by the user, or out of the one their folder is in (`project_tree::Groups::chosen`).
+    pub project_groups: BTreeMap<String, String>,
     /// Repositories taken out of the list that are inside a project or a group still there: a refresh, which lists
     /// what it finds in it, leaves these out (#121). Adding one again takes it off this list.
     pub removed: Vec<PathBuf>,
@@ -792,6 +797,8 @@ impl Default for Settings {
             selected_project: None,
             collapsed: Vec::new(),
             groups: Vec::new(),
+            group_names: BTreeMap::new(),
+            project_groups: BTreeMap::new(),
             removed: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
@@ -908,6 +915,16 @@ impl Settings {
                 _ if k.starts_with("projectName.") => {
                     if let Some(project) = decode_favorite_key(&k[12..]).filter(|_| !v.is_empty()) {
                         s.project_names.insert(project, v.to_string());
+                    }
+                }
+                _ if k.starts_with("groupName.") => {
+                    if let Some(group) = decode_favorite_key(&k[10..]).filter(|_| !v.is_empty()) {
+                        s.group_names.insert(group, v.to_string());
+                    }
+                }
+                _ if k.starts_with("projectGroup.") => {
+                    if let Some(project) = decode_favorite_key(&k[13..]) {
+                        s.project_groups.insert(project, v.to_string());
                     }
                 }
                 _ => {
@@ -1157,6 +1174,12 @@ impl Settings {
         for (project, name) in &self.project_names {
             put(&format!("projectName.{}", encode_favorite_key(project)), name.clone());
         }
+        for (group, name) in &self.group_names {
+            put(&format!("groupName.{}", encode_favorite_key(group)), name.clone());
+        }
+        for (project, group) in &self.project_groups {
+            put(&format!("projectGroup.{}", encode_favorite_key(project)), group.clone());
+        }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         put("gitGraphBranches", self.git_graph_branches.to_string());
         if let Some(v) = self.git_graph_branches_width {
@@ -1295,7 +1318,7 @@ impl Settings {
             keys
         };
         if self.single_repository {
-            changed.retain(|k| !MAIN_WINDOW_KEYS.contains(&k.as_str()));
+            changed.retain(|k| !MAIN_WINDOW_KEYS.contains(&k.as_str()) && !k.starts_with("groupName.") && !k.starts_with("projectGroup."));
         }
         *self.written.0.borrow_mut() = now.clone();
         if changed.is_empty() {
@@ -1572,8 +1595,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.ini");
         std::fs::write(&file, "project=C:\\a\nselectedProject=C:\\a\nwindow=1,2,800,600,0\n").unwrap();
+        let mut main = Settings::load(&file);
+        main.group_names.insert("own:1".into(), "Web".into());
+        main.project_groups.insert("C:/a".into(), "own:1".into());
+        main.save();
         let mut repo = Settings::load(&file);
         repo.single_repository = true;
+        repo.group_names.clear();
+        repo.project_groups.clear();
         repo.projects = vec![PathBuf::from("D:\\work\\app")];
         repo.selected_project = Some(PathBuf::from("D:\\work\\app"));
         repo.collapsed = vec![PathBuf::from("D:\\work\\app")];
@@ -1586,6 +1615,7 @@ mod tests {
         assert_eq!(t.selected_project, Some(PathBuf::from("C:\\a")));
         assert!(t.collapsed.is_empty());
         assert!(t.groups.is_empty());
+        assert_eq!((&t.group_names, &t.project_groups), (&main.group_names, &main.project_groups));
         assert_eq!(t.window, Some(WindowPlace { x: 1, y: 2, width: 800, height: 600, maximized: false, dpi: 0 }));
         assert_eq!(t.light_scheme, "dracula");
     }

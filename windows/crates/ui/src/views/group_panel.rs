@@ -106,14 +106,14 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
         app.rollback_in_group(parts);
     }
     // The group's name, in what room is left.
-    let name = crate::app::group_name(folder);
+    let name = app.group_name(folder);
     let gap = t.s(8.0);
     let end = right - gap;
     if end - x > t.s(24.0) {
         let r = Rect::new(x + gap, rect.y, end - x - gap, rect.h);
         ui.label_with(r, &name, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
         let hit = ui.interact(Id::new("group-name"), r);
-        ui.tooltip(&hit, &folder.display().to_string());
+        ui.tooltip(&hit, &app.group_tip(folder));
     }
 }
 
