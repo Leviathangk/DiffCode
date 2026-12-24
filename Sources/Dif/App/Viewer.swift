@@ -245,6 +245,7 @@ final class ViewerModel: CodeCanvasDelegate {
             if case .worktree(let a) = current.source, case .worktree(let b) = request.source, a == b, current.oldPath == request.oldPath,
                current.ignoreWhitespace == request.ignoreWhitespace {
                 self.request = request
+                documentRequest = request
                 container?.canvas.showsRevertButtons = canRevertHunks
                 onDocumentChanged?()
             }

@@ -33,7 +33,8 @@ extension ViewerModel {
         }
         editor = session
         canvas.editor = session
-        if let caret { canvas.setSelection(caret) }
+        // The keyboard stays where it is: with the incoming version of three panes, when that was read.
+        if let caret { canvas.setSelection(caret, takesKeyboard: false) }
         if let index = unsavedTexts.lastIndex(where: { $0.key == key }) {
             // Typed in two panes, or in three over another merge: it comes back in two, git's markers and all.
             if doc.threeWay != nil, !unsavedTexts[index].unsaved.fits(doc) {
@@ -55,7 +56,7 @@ extension ViewerModel {
             changedSince = result.changedSince
             return result.outcomes
         }
-        canvas.setSelection(caret)
+        canvas.setSelection(caret, takesKeyboard: false)
         canvasDidEdit(canvas)
         if changedSince, keepsTyping {
             onToast?(L("Changed by another program · its version is loaded; ⌘Z brings yours back",
@@ -123,8 +124,14 @@ extension ViewerModel {
     // MARK: Canvas
 
     func canvasDidEdit(_ canvas: CodeCanvasView) {
+        if texts == nil { onEdit?() }
+        textDidChange()
+    }
+
+    func canvasDidDropComposition(_ canvas: CodeCanvasView) { textDidChange() }
+
+    private func textDidChange() {
         if texts != nil { return textsEdited() }
-        onEdit?()
         syncMarkdown(takingCaret: true)
         updateDirty()
         refreshConflicts()
@@ -424,6 +431,8 @@ extension ViewerModel {
 
     /// The same for every conflict still open, as one step.
     func answerOpenConflicts(_ side: ConflictSide) {
+        // What is being composed in one of them is typed by this, and it is not open any more.
+        container?.canvas.commitComposition()
         guard let merge = threeWay?.merge else { return }
         answerConflicts(merge.conflicts.indices.filter { merge.conflicts[$0].isOpen }, side, take: true)
     }
@@ -524,7 +533,9 @@ extension ViewerModel {
         canvas.commitComposition()
         let hunk = doc.hunks[index]
         let right = doc.right.lines
-        guard let edit = TextEditing.edit(right, rows: hunk.rightStart..<hunk.rightEnd, to: doc.left.lines[hunk.leftStart..<hunk.leftEnd])
+        // With an empty line left that is one of the file's, the change is not all of the other side.
+        guard let edit = TextEditing.edit(right, rows: hunk.rightStart..<hunk.rightEnd, to: doc.left.lines[hunk.leftStart..<hunk.leftEnd],
+                                          isEmpty: right == [""] && hunk.leftCount == doc.left.lines.count)
         else { return false }
         canvas.applyCommandEdit(from: edit.from, to: edit.to, text: edit.text, caret: edit.from)
         // At the end of the file, whether it ends with a line break is part of the change too.

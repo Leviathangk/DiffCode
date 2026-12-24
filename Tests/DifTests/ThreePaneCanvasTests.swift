@@ -19,6 +19,7 @@ import XCTest
         func canvas(_ canvas: CodeCanvasView, resolveConflict index: Int, choice: ConflictChoice) {}
         func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int) {}
         func canvasDidEdit(_ canvas: CodeCanvasView) {}
+        func canvasDidDropComposition(_ canvas: CodeCanvasView) {}
         func canvas(_ canvas: CodeCanvasView, hoverAnnotation entry: LineAnnotations.Entry?, anchor: CGPoint) {}
         func canvas(_ canvas: CodeCanvasView, openAnnotation entry: LineAnnotations.Entry) {}
     }
@@ -250,6 +251,12 @@ import XCTest
         XCTAssertTrue(h.window.firstResponder === h.incoming)
         press(try XCTUnwrap(h.button(0, .theirs, takes: true)))
         XCTAssertTrue(h.window.firstResponder === h.incoming)
+        // With text selected there, also when the keyboard was somewhere else in the window meanwhile.
+        press(text, to: CGPoint(x: text.x + 60, y: 300))
+        h.window.makeFirstResponder(nil)
+        let moved = CGPoint(x: h.container.strips[1].midX, y: 300)
+        press(moved, to: CGPoint(x: moved.x - 20, y: 300))
+        XCTAssertTrue(h.window.firstResponder === h.incoming && h.container.activeCanvas === h.incoming)
         h.canvas.setCaret(TextPosition(row: 4, column: 0))
         XCTAssertTrue(h.window.firstResponder === h.canvas)
         // A press on a button ends a composition, too.

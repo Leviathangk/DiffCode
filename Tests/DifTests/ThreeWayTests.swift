@@ -64,6 +64,29 @@ final class ThreeWayTests: XCTestCase {
         XCTAssertEqual(opened.merge.file(opened.lines, crlf: nil).lines, file, "written back, it is as git left it, markers and all")
     }
 
+    /// A side that took lines out has none in the conflict. Where it belongs is known although the lines around it were changed
+    /// since: nothing of what they were comes back.
+    func testASideWithoutLinesIsFoundBesideLinesChangedSince() async throws {
+        let tookOut = versions("a b c d e f g h", "a b c e f g h", "a b c THEIRS e f g h")
+        let mirrored = versions("a b c d e f g h", "a b c OURS e f g h", "a b c e f g h")
+        for (v, side) in [(tookOut, ConflictSide.ours), (mirrored, .theirs)] {
+            let file = try await merge(v)
+            let block = ConflictBlock.find(in: file)[0]
+            XCTAssertEqual(block.start, 3)
+            for (above, below) in [("a b cx", "ex f g h"), ("a b cx NEW", "ex f g h"), ("a b cx", "NEW ex f g h"), ("a b", "ex f g h"), ("a b cx", "f g h"),
+                                   ("a b", "f g h"), ("a", "gx h"), ("a b", "e f g h"), ("a b c", "f g h")] {
+                let edited = lines(above) + file[block.start...block.end] + lines(below)
+                var opened = try await open(edited, v)
+                XCTAssertEqual(opened.merge.file(opened.lines, crlf: nil).lines, edited)
+                XCTAssertEqual(opened.lines, lines("\(above) d \(below)"), "the ancestor's")
+                XCTAssertEqual(opened.merge.conflicts[0].lines(side), 3..<3, "\(above) | \(below)")
+                XCTAssertEqual(opened.merge.conflicts[0].lines(side.other), 3..<4, "\(above) | \(below)")
+                try take(&opened, v, 0, side)
+                XCTAssertEqual(opened.lines, lines("\(above) \(below)"))
+            }
+        }
+    }
+
     func testASideTakenResolvesItAndTheOtherCanBeAdded() async throws {
         let v = versions("a b c d e f g h i", "a b OURS d e f g h2 i", "a b THEIRS MORE d e f g h3 i")
         var opened = try await open(merge(v), v)
@@ -193,29 +216,89 @@ final class ThreeWayTests: XCTestCase {
         XCTAssertTrue(Merge.sharedSegments([], [], rows: [0, 0, 0]).left.isEmpty)
     }
 
-    /// Texts out of a few different lines, so that the same ones turn up all over: what git makes of them is right.
+    /// Texts out of a few different lines, so that the same ones turn up all over.
+    private func randomVersions(_ random: (Int) -> Int) -> Merge.Versions {
+        let words = ["{", "}", "", "a", "b", "c", "return", "if", "x", "y", "z", "end"]
+        let base = (0..<(12 + random(30))).map { _ in words[random(words.count)] }
+        func changed(_ mark: String) -> [String] {
+            var text = base
+            for _ in 0..<(1 + random(4)) {
+                let at = random(text.count), end = min(at + random(4), text.count)
+                text.replaceSubrange(at..<end, with: (0..<random(4)).map { _ in
+                    random(3) == 0 ? words[random(words.count)] : "\(mark)\(random(9))"
+                })
+                if text.isEmpty { text = [mark] }
+            }
+            return text
+        }
+        return Merge.Versions(base: base, ours: changed("o"), theirs: changed("t"))
+    }
+
+    /// Half resolved, with the lines between the conflicts changed at will, and read again: a side that is taken is what git wrote
+    /// into the file for it, and what is around it stays as it is.
+    func testAFileChangedAroundItsConflictsOpensAgain() async throws {
+        var seed: UInt64 = 20_261_225
+        func random(_ n: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(seed >> 33) % n
+        }
+        var seen = 0, moved = 0
+        for round in 0..<100 {
+            let v = randomVersions(random)
+            let file = try await merge(v)
+            let before = try await open(file, v)
+            var edited: [String] = [], next = 0
+            func edit(to end: Int) {
+                var around = Array(file[next..<end])
+                // Right below a conflict, right above one, and anywhere.
+                for from in 0..<3 {
+                    let count = min(random(4), around.count)
+                    let at = [0, around.count - count, random(around.count - count + 1)][from]
+                    let new = (0..<random(4)).map { "typed \($0)" }
+                    if count > 0 || random(3) == 0 { around.replaceSubrange(at..<(at + count), with: new) }
+                }
+                edited += around
+            }
+            for block in ConflictBlock.find(in: file) {
+                edit(to: block.start)
+                edited += file[block.start...block.end]
+                next = block.end + 1
+            }
+            edit(to: file.count)
+            let blocks = ConflictBlock.find(in: edited)
+            let opened = try await open(edited, v)
+            XCTAssertEqual(opened.merge.file(opened.lines, crlf: nil).lines, edited, "round \(round)")
+            seen += blocks.count
+            for (now, then) in zip(opened.merge.conflicts, before.merge.conflicts)
+            where now.ours != then.ours || now.theirs != then.theirs || opened.lines[now.rows] != before.lines[then.rows] { moved += 1 }
+            for side in [ConflictSide.ours, .theirs] {
+                var wanted: [String] = [], next = 0
+                for block in blocks {
+                    wanted += edited[next..<block.start]
+                    wanted += edited[side == .ours ? block.ours : block.theirs]
+                    next = block.end + 1
+                }
+                wanted += edited[next...]
+                var one = opened
+                for index in blocks.indices { try take(&one, v, index, side) }
+                XCTAssertEqual(one.lines, wanted, "round \(round) \(side)")
+            }
+        }
+        // Where the same lines turn up again beside it, there are two places it could be from.
+        XCTAssertGreaterThan(seen, 50)
+        XCTAssertLessThan(moved * 10, seen)
+    }
+
+    /// What git makes of them is right.
     func testWhateverGitMergesComesOutAsGitResolvesIt() async throws {
         var seed: UInt64 = 20_261_224
         func random(_ n: Int) -> Int {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int(seed >> 33) % n
         }
-        let words = ["{", "}", "", "a", "b", "c", "return", "if", "x", "y", "z", "end"]
         var seen = 0
         for round in 0..<60 {
-            let base = (0..<(12 + random(30))).map { _ in words[random(words.count)] }
-            func changed(_ mark: String) -> [String] {
-                var text = base
-                for _ in 0..<(1 + random(4)) {
-                    let at = random(text.count), end = min(at + random(4), text.count)
-                    text.replaceSubrange(at..<end, with: (0..<random(4)).map { _ in
-                        random(3) == 0 ? words[random(words.count)] : "\(mark)\(random(9))"
-                    })
-                    if text.isEmpty { text = [mark] }
-                }
-                return text
-            }
-            let v = Merge.Versions(base: base, ours: changed("o"), theirs: changed("t"))
+            let v = randomVersions(random)
             let file = try await merge(v)
             let opened = try await open(file, v)
             let conflicts = opened.merge.conflicts

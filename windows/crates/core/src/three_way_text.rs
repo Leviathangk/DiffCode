@@ -179,17 +179,18 @@ impl ThreeWayText {
         let mut lines = result.to_vec();
         for &index in undecided.iter().rev() {
             let own = conflicts[index].lines(side);
-            let is_nothing = matches!(lines.as_slice(), [only] if only.is_empty());
-            if is_nothing && !own.is_empty() {
-                // Everything was deleted: the empty line that is left makes way for the lines, whichever conflict it counts for.
+            let was_empty = decision.merge.is_empty;
+            if was_empty && !own.is_empty() {
+                // The empty line that is left makes way for the lines, whichever conflict it counts for.
                 decision.merge.leave_no_rows();
             }
             let Some(rows) = decision.merge.place(index, side) else { continue };
             let is_last = index == conflicts.len() - 1 && own.end >= text.len();
-            if is_last && (rows.end >= lines.len() || is_nothing) {
+            if is_last && (rows.end >= lines.len() || was_empty) {
                 decision.ends_line = Some(if side == ConflictSide::Ours { self.ends_lines.0 } else { self.ends_lines.1 });
             }
-            if let Some((from, to, new)) = text_editing::edit_of_rows(&lines, rows.clone(), &text[own.clone()]) {
+            decision.merge.is_empty = own.is_empty() && (was_empty || rows == (0..lines.len()));
+            if let Some((from, to, new)) = text_editing::edit_of_rows(&lines, rows.clone(), &text[own.clone()], was_empty) {
                 text_editing::replace(&mut lines, from, to, &new);
                 decision.edits.push((from, to, new));
             }
@@ -390,6 +391,7 @@ impl DiffDocument {
         let (Some(three), Some(incoming)) = (&mut self.three_way, &self.incoming) else { return };
         if !is_composed {
             three.merge.follow(change);
+            three.merge.is_empty = matches!(self.right.lines(), [only] if only.is_empty());
         }
         // The same, seen from the other side.
         let theirs: Vec<Hunk> = incoming.hunks().iter().map(Hunk::mirrored).collect();
@@ -795,6 +797,30 @@ mod tests {
     }
 
     /// The file has git's markers where the result still has a conflict.
+    /// An empty line is a line; only of a result with nothing in it, it is none.
+    #[test]
+    fn a_blank_line_that_both_sides_have_stays() {
+        let (ours, theirs) = (ConflictSide::Ours, ConflictSide::Theirs);
+        for (base, a, b, sides, wanted) in [
+            (None, "\nfoo\n", "\nbar\n", vec![ours], "\nfoo\n"),
+            (Some("\n"), "\nfoo\n", "\nbar\n", vec![theirs], "\nbar\n"),
+            (None, "foo\n\n", "bar\n\n", vec![ours], "foo\n\n"),
+            (None, "\n", "foo\n", vec![ours, theirs], "\nfoo\n"),
+            (None, "\n", "foo\n", vec![theirs, ours], "foo\n\n"),
+            (Some("one\n"), "", "foo\n", vec![ours, theirs], "foo\n"),
+            (None, "foo\n", "bar", vec![ours, theirs], "foo\nbar"),
+        ] {
+            let f = Fixture::new(base, a, b);
+            let mut doc = f.load();
+            let mut session = f.session(&doc);
+            for side in &sides {
+                assert!(answer(&mut doc, &mut session, &[0], *side, true));
+                check_steps(&doc);
+            }
+            assert_eq!(String::from_utf8(session.encoded(&doc).unwrap()).unwrap(), wanted, "{base:?} {a:?} {b:?} {sides:?}");
+        }
+    }
+
     #[test]
     fn a_line_of_the_result_has_its_place_in_the_file_and_the_other_way() {
         let f = at_two();

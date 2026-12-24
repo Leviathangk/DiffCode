@@ -375,6 +375,77 @@ import XCTest
         viewer.answerConflict(1, .ours, take: true)
         viewer.answerOpenConflicts(.theirs)
         XCTAssertEqual(file, text(resolved(["three of theirs", "and more"], [])))
+        for _ in 0..<3 { container.canvas.undoTyping() }
+        XCTAssertEqual(viewer.conflictCount, 2)
+        // What was being composed in one is typed by the click, and stays.
+        container.canvas.placeCaret(line: 2, column: 4)
+        container.canvas.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(viewer.conflictCount, 2)
+        viewer.answerOpenConflicts(.ours)
+        XCTAssertEqual(file, text(resolved(["lineni 3"], [])))
+    }
+
+    /// Lines beside an open conflict were edited, and the file is read again: what was there before does not come back.
+    func testAFileEditedBesideAConflictIsReadAgain() async throws {
+        try stopAtTwo()
+        let (store, project, container) = try await open()
+        let viewer = store.viewer
+        for line in [16, 18] {
+            container.canvas.placeCaret(line: line, column: 7)
+            container.canvas.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        viewer.saveNow()
+        let edited = try XCTUnwrap(viewer.document?.right.lines)
+        XCTAssertEqual(Array(edited[15..<19]), ["line 15", "line 16x", "line 17", "line 18x"])
+        viewer.reload()
+        try await settleMerge(store, project) { true }
+        XCTAssertEqual(viewer.document?.right.lines, edited)
+        XCTAssertEqual(viewer.conflictCount, 2)
+        viewer.answerConflict(1, .ours, take: true)
+        XCTAssertTrue(file.hasSuffix("line 15\nline 16x\nline 18x\nline 19\nline 20\n"), file)
+    }
+
+    /// Another program changes the file while the incoming version has the keyboard: a space still scrolls.
+    func testTheKeyboardStaysWhereItWasWhenTheFileIsReadAgain() async throws {
+        try stopAtTwo()
+        let (store, project, container) = try await open()
+        let incoming = try XCTUnwrap(container.incoming)
+        let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = container
+        for (index, canvas) in [incoming, container.canvas].enumerated() {
+            container.canvas.placeCaret(line: 2)
+            window.makeFirstResponder(canvas)
+            let last = "changed elsewhere \(index)"
+            var lines = file.components(separatedBy: "\n")
+            lines[lines.count - 2] = last
+            try write(lines.joined(separator: "\n"))
+            project.refresh()
+            try await settleMerge(store, project) { store.viewer.document?.right.lines.last == last }
+            XCTAssertTrue(window.firstResponder === canvas)
+            XCTAssertTrue(container.activeCanvas === canvas)
+            XCTAssertEqual(container.canvas.editSelection?.head, TextPosition(row: 2, column: 0))
+        }
+    }
+
+    /// Resolved in two panes, where there was no room for more; and in conflict again, where there is.
+    func testInConflictAgainItOpensAsTheSettingSays() async throws {
+        try stopAtTwo()
+        let (store, project, container) = try await open(width: 420)
+        let viewer = store.viewer
+        XCTAssertNil(viewer.threeWay)
+        container.canvas.doCommand(by: #selector(NSResponder.selectAll(_:)))
+        container.canvas.insertText("all by hand", replacementRange: NSRange(location: NSNotFound, length: 0))
+        viewer.saveNow()
+        store.markResolved("story.txt", in: project)
+        try await settleMerge(store, project) { viewer.request?.kind != .conflicted }
+        container.setFrameSize(NSSize(width: 900, height: container.frame.height))
+        container.layoutSubtreeIfNeeded()
+        try git("checkout", "-m", "story.txt")
+        project.refresh()
+        try await settleMerge(store, project) { viewer.request?.kind == .conflicted && viewer.conflictCount == 2 }
+        XCTAssertNotNil(viewer.threeWay)
     }
 
     func testTypingIntoAConflictResolvesIt() async throws {
@@ -465,6 +536,7 @@ import XCTest
         viewer.toggleAnnotate()
         try await settleMerge(store, project) { canvas.annotations != nil }
         let commits = canvas.annotations?.lines
+        XCTAssertNotNil(project.previewTab)
         for end in [{ compose("") }, { canvas.insertText("", replacementRange: none) }] {
             canvas.placeCaret(line: 0)
             compose("ni")
@@ -472,6 +544,33 @@ import XCTest
             XCTAssertNotEqual(canvas.annotations?.lines, commits)
             end()
             try await settleMerge(store, project) { viewer.document?.hunks.count == 1 && canvas.annotations?.lines == commits && viewer.editor?.isDirty == false }
+        }
+        XCTAssertEqual(project.previewTab?.request.path, "west.txt", "still a preview")
+        compose("ni")
+        canvas.insertText("\u{4f60}", replacementRange: none)
+        XCTAssertNil(project.previewTab)
+    }
+
+    /// An empty line is a line; only of a result with nothing in it, it is none.
+    func testABlankLineThatBothSidesHaveStays() async throws {
+        let cases: [(String?, String, String, [ConflictSide], String)] = [
+            (nil, "\nfoo\n", "\nbar\n", [.ours], "\nfoo\n"),
+            ("\n", "\nfoo\n", "\nbar\n", [.theirs], "\nbar\n"),
+            (nil, "foo\n\n", "bar\n\n", [.ours], "foo\n\n"),
+            (nil, "\n", "foo\n", [.ours, .theirs], "\nfoo\n"),
+            (nil, "\n", "foo\n", [.theirs, .ours], "foo\n\n"),
+            ("one\n", "", "foo\n", [.ours, .theirs], "foo\n"),
+            (nil, "foo\n", "bar", [.ours, .theirs], "foo\nbar"),
+        ]
+        for (index, (base, ours, theirs, sides, wanted)) in cases.enumerated() {
+            root.appendPathComponent("\(index)")
+            defer { root.deleteLastPathComponent() }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try merge(base, ours, theirs)
+            let (store, _, container) = try await open()
+            for side in sides { store.viewer.answerConflict(0, side, take: true) }
+            XCTAssertNotNil(container.incoming)
+            XCTAssertEqual(file, wanted, "\(String(describing: base)) \(ours) \(theirs) \(sides)")
         }
     }
 
@@ -957,11 +1056,12 @@ import XCTest
             let new = (0..<random(4)).map { "new \($0)" }
             var wanted = lines
             wanted.replaceSubrange(from..<to, with: new)
-            // A text always has a line, and one that has only an empty one has nothing.
+            // A text always has a line, also one with nothing in it.
+            let isEmpty = lines == [""] && random(2) == 0
+            if isEmpty { wanted = new }
             if wanted.isEmpty { wanted = [""] }
-            if lines == [""] { wanted = new.isEmpty ? [""] : new }
             var after = lines
-            if let edit = TextEditing.edit(lines, rows: from..<to, to: new[...]) {
+            if let edit = TextEditing.edit(lines, rows: from..<to, to: new[...], isEmpty: isEmpty) {
                 TextEditing.replace(&after, from: edit.from, to: edit.to, with: edit.text)
             } else {
                 XCTAssertTrue(from == to && new.isEmpty)

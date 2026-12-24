@@ -94,8 +94,9 @@ pub fn clamp<S: AsRef<str>>(position: TextPosition, lines: &[S]) -> TextPosition
     TextPosition::new(position.row, floor_boundary(line, position.column))
 }
 
-/// The edit that puts the lines `new` in the place of the lines `rows`; None when that would change nothing.
-pub fn edit_of_rows(lines: &[String], rows: Range<usize>, new: &[String]) -> Option<(TextPosition, TextPosition, String)> {
+/// The edit that puts the lines `new` in the place of the lines `rows`; None when that would change nothing. `is_empty`: there
+/// is nothing in the text, and the empty line it has all the same is none of its lines.
+pub fn edit_of_rows(lines: &[String], rows: Range<usize>, new: &[String], is_empty: bool) -> Option<(TextPosition, TextPosition, String)> {
     let last_row = lines.len().saturating_sub(1);
     let text = new.join("\n");
     let start = |row: usize| TextPosition::new(row, 0);
@@ -103,9 +104,8 @@ pub fn edit_of_rows(lines: &[String], rows: Range<usize>, new: &[String]) -> Opt
     if rows.is_empty() {
         return if new.is_empty() {
             None
-        } else if lines.len() <= 1 && lines.first().is_none_or(String::is_empty) {
-            // Everything was deleted: the one empty line that is left becomes the new ones.
-            Some((start(0), start(0), text))
+        } else if is_empty {
+            (!text.is_empty()).then(|| (start(0), start(0), text))
         } else if rows.start <= last_row {
             Some((start(rows.start), start(rows.start), text + "\n"))
         } else {
@@ -481,15 +481,16 @@ mod tests {
             let new: Vec<String> = (0..random(4)).map(|n| format!("new {n}")).collect();
             let mut wanted = lines.clone();
             wanted.splice(from..to, new.clone());
-            // A text always has a line, and one that has only an empty one has nothing.
-            if lines == [""] {
+            // A text always has a line, also one with nothing in it.
+            let is_empty = lines == [""] && random(2) == 0;
+            if is_empty {
                 wanted = new.clone();
             }
             if wanted.is_empty() {
                 wanted = vec![String::new()];
             }
             let mut after = lines.clone();
-            match edit_of_rows(&lines, from..to, &new) {
+            match edit_of_rows(&lines, from..to, &new, is_empty) {
                 Some((a, b, text)) => {
                     replace(&mut after, a, b, &text);
                 }

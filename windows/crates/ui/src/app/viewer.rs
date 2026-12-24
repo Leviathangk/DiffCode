@@ -400,6 +400,7 @@ impl Viewer {
                 if let (Source::Worktree { base: a }, Source::Worktree { base: b }) = (&current.source, &request.source) {
                     if a == b && current.old_path == request.old_path && current.ignore_whitespace == request.ignore_whitespace {
                         self.request = Some(request.clone());
+                        self.document_request = Some(request.clone());
                         self.canvas.shows_revert_buttons = self.can_revert_hunks();
                         let runnable = self.runnable();
                         self.canvas.set_runnable(runnable);
@@ -649,6 +650,7 @@ impl Viewer {
     fn apply(&mut self, doc: DiffDocument, preserve_scroll: bool) {
         // Typing that went on while this was loading.
         let mut caret = None;
+        let reads_incoming = self.canvas.reads_incoming();
         if let (Some(previous), Some(request)) = (self.canvas.editor.as_ref(), self.request.clone()) {
             let same_file = previous.root == request.root && previous.path == request.path;
             if previous.is_dirty() && !self.keeps_typing {
@@ -688,6 +690,9 @@ impl Viewer {
         self.canvas.shows_revert_buttons = self.can_revert_hunks();
         self.refresh_markdown();
         self.begin_editing(caret);
+        if reads_incoming && caret.is_some() {
+            self.canvas.read_incoming();
+        }
         self.keeps_typing = false;
         self.refresh_conflicts();
         self.canvas.annotation_hover = None;
@@ -1249,6 +1254,7 @@ impl Viewer {
                 CanvasAction::ContextMenu { at, hunk } => self.events.push(ViewerEvent::ContextMenu { at, hunk }),
                 CanvasAction::AnnotationMenu { at, line } => self.events.push(ViewerEvent::AnnotationMenu { at, line }),
                 CanvasAction::Edited => self.did_edit(),
+                CanvasAction::CompositionDropped => self.text_did_change(),
                 CanvasAction::UserScrolled => self.detached_from_focus = true,
                 // Pulled past an end of the file: straight to the next or previous one, the previous at its last change.
                 CanvasAction::PullFile(delta) => {
@@ -1390,12 +1396,18 @@ impl Viewer {
     }
 
     fn did_edit(&mut self) {
+        // Typing in the preview tab keeps it open (#120).
+        if self.texts.is_none() {
+            self.events.push(ViewerEvent::Edited);
+        }
+        self.text_did_change();
+    }
+
+    fn text_did_change(&mut self) {
         if self.texts.is_some() {
             self.texts_edited();
             return;
         }
-        // Typing in the preview tab keeps it open (#120).
-        self.events.push(ViewerEvent::Edited);
         self.update_dirty();
         self.refresh_conflicts();
         self.schedule_save();
@@ -1760,6 +1772,8 @@ impl Viewer {
 
     /// The same for every conflict still open, as one step.
     pub fn answer_open_conflicts(&mut self, side: ConflictSide) {
+        // What is being composed in one of them is typed by this, and it is not open any more.
+        self.canvas.commit_composition();
         let open: Vec<usize> = self.three_way().map_or_else(Vec::new, |three| {
             let conflicts = three.merge().conflicts.iter().enumerate();
             conflicts.filter(|(_, c)| c.is_open()).map(|(index, _)| index).collect()
@@ -1833,7 +1847,7 @@ impl Viewer {
         let lines = doc.right.lines();
         let blocks = ConflictBlock::find(lines);
         let Some(block) = blocks.get(index).copied() else { return };
-        let Some((from, to, text)) = text_editing::edit_of_rows(lines, block.start..block.end + 1, &block.resolution(choice, lines)) else { return };
+        let Some((from, to, text)) = text_editing::edit_of_rows(lines, block.start..block.end + 1, &block.resolution(choice, lines), false) else { return };
         self.canvas.apply_command_edit(from, to, &text, Some(from));
         self.update_dirty();
         self.schedule_diff();
@@ -1853,7 +1867,9 @@ impl Viewer {
         let Some(doc) = self.document() else { return false };
         let Some(hunk) = doc.hunks().get(index).cloned() else { return false };
         let (left, right) = (doc.left.lines(), doc.right.lines());
-        let edit = text_editing::edit_of_rows(right, hunk.right_start..hunk.right_end(), &left[hunk.left_start..hunk.left_end()]);
+        // With an empty line left that is one of the file's, the change is not all of the other side.
+        let right_is_empty = right.len() == 1 && right[0].is_empty() && hunk.left_count == left.len();
+        let edit = text_editing::edit_of_rows(right, hunk.right_start..hunk.right_end(), &left[hunk.left_start..hunk.left_end()], right_is_empty);
         let Some((from, to, text)) = edit else { return false };
         let at_end = hunk.right_end() >= right.len() || hunk.left_end() >= left.len();
         self.canvas.apply_command_edit(from, to, &text, Some(from));

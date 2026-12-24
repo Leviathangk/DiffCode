@@ -93,7 +93,10 @@ final class ThreeWayText {
     /// `isComposed`: by an input method, which has not typed it yet or takes it out again. That stays within a line, and
     /// decides nothing about a conflict.
     func follow(_ change: LineEdit, in document: DiffDocument, isComposed: Bool) {
-        if !isComposed { merge.follow(change) }
+        if !isComposed {
+            merge.follow(change)
+            merge.isEmpty = document.right.lines == [""]
+        }
         placeMoved(Changes(ours: TextEditing.adjust(document.hunks, for: change),
                            theirs: TextEditing.adjust(incoming.hunks.map(\.mirrored), for: change).map(\.mirrored)), in: document)
     }
@@ -194,13 +197,15 @@ final class ThreeWayText {
                 continue
             }
             let own = merge.conflicts[index].lines(side)
-            // Everything was deleted: the empty line that is left makes way for the lines, whichever conflict it counts for.
-            if lines == [""], !own.isEmpty { decision.merge.leaveNoRows() }
+            let wasEmpty = decision.merge.isEmpty
+            // The empty line that is left makes way for the lines, whichever conflict it counts for.
+            if wasEmpty, !own.isEmpty { decision.merge.leaveNoRows() }
             guard let rows = decision.merge.place(index, side) else { continue }
-            if rows.upperBound >= lines.count || lines == [""], own.upperBound >= text.count, index == merge.conflicts.count - 1 {
+            if rows.upperBound >= lines.count || wasEmpty, own.upperBound >= text.count, index == merge.conflicts.count - 1 {
                 decision.endsLine = side == .ours ? endsLines.ours : endsLines.theirs
             }
-            if let edit = TextEditing.edit(lines, rows: rows, to: text[own]) {
+            decision.merge.isEmpty = own.isEmpty && (wasEmpty || rows == 0..<lines.count)
+            if let edit = TextEditing.edit(lines, rows: rows, to: text[own], isEmpty: wasEmpty) {
                 TextEditing.replace(&lines, from: edit.from, to: edit.to, with: edit.text)
                 decision.edits.append(edit)
             }

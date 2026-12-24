@@ -302,7 +302,7 @@ impl CodeCanvas {
         if let Some((_, at)) = self.remove_composition() {
             self.set_caret(at);
             if text.is_empty() {
-                self.actions.push(CanvasAction::Edited);
+                self.actions.push(CanvasAction::CompositionDropped);
             }
         }
         if text.is_empty() || self.edit_selection().is_none() {
@@ -343,8 +343,8 @@ impl CodeCanvas {
             }
             None => {
                 self.set_caret(start);
-                // Given up: the line is as it was, and no change any more. (Or typed, which arrives right after.)
-                self.actions.push(CanvasAction::Edited);
+                // The line is as it was, and no change any more. (Or it is typed, which arrives right after.)
+                self.actions.push(CanvasAction::CompositionDropped);
             }
         }
         self.reveal_pending = true;

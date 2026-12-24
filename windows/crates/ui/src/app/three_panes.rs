@@ -610,6 +610,89 @@ mod tests {
         m.answer(1, OURS, true);
         m.answer_open(THEIRS);
         assert_eq!(m.file(), text(&resolved(&["three of theirs", "and more"], &[])));
+        m.undo();
+        m.undo();
+        m.undo();
+        assert_eq!(m.left(), 2);
+        // What was being composed in one is typed by the click, and stays.
+        m.app.viewer.canvas.place_caret(2, 4);
+        m.compose("ni");
+        assert_eq!(m.left(), 2);
+        m.answer_open(OURS);
+        assert_eq!(m.file(), text(&resolved(&["lineni 3"], &[])));
+    }
+
+    /// Lines beside an open conflict were edited, and the file is read again: what was there before does not come back.
+    #[test]
+    fn a_file_edited_beside_a_conflict_is_read_again() {
+        for reads_again in [false, true] {
+            let Some(mut m) = at_two(&[]) else { return };
+            m.open();
+            m.type_at(16, 7, "x");
+            m.type_at(18, 7, "x");
+            m.app.viewer.save_now();
+            m.told();
+            let edited = m.result();
+            assert_eq!((edited[15..19].join(" "), m.left()), ("line 15 line 16x line 17 line 18x".into(), 2));
+            if reads_again {
+                m.app.viewer.reload();
+                m.settle("read again", |_| true);
+                assert_eq!((m.result(), m.left()), (edited, 2));
+            }
+            m.answer(1, OURS, true);
+            assert!(m.file().ends_with("line 15\nline 16x\nline 18x\nline 19\nline 20\n"), "{}", m.file());
+        }
+    }
+
+    /// Another program changes the file while the incoming version has the keyboard: a space still scrolls.
+    #[test]
+    fn the_keyboard_stays_where_it_was_when_the_file_is_read_again() {
+        let Some(mut m) = at_two(&[]) else { return };
+        m.width = 1002.0;
+        m.open();
+        m.app.viewer.canvas.place_caret(2, 0);
+        let at = Point::new(900.0, 200.0);
+        for event in [
+            Event::MouseMove(at),
+            Event::MouseDown { pos: at, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE },
+            Event::MouseUp { pos: at, button: MouseButton::Left, mods: Modifiers::NONE },
+        ] {
+            m.event(Some(event));
+        }
+        assert!(m.app.viewer.canvas.reads_incoming());
+        let changes = |m: &mut Merge, last: &str| {
+            let lines = m.file();
+            std::fs::write(m.story(), format!("{}{last}\n", lines.strip_suffix(&format!("{}\n", lines.lines().last().unwrap())).unwrap())).unwrap();
+            m.settle("read again", |app| app.viewer.document().unwrap().right.lines().last().is_some_and(|l| l == last));
+        };
+        changes(&mut m, "changed elsewhere");
+        assert!(m.app.viewer.canvas.reads_incoming());
+        m.event(Some(Event::Text(" ".into())));
+        assert_eq!(m.left(), 2);
+        assert_eq!(m.caret(), TextPosition::new(2, 0));
+        // And with the result, when it was there.
+        m.app.viewer.canvas.place_caret(2, 0);
+        changes(&mut m, "changed once more");
+        assert!(!m.app.viewer.canvas.reads_incoming());
+    }
+
+    /// Resolved in two panes, where there was no room for more; and in conflict again, where there is.
+    #[test]
+    fn in_conflict_again_it_opens_as_the_setting_says() {
+        let Some(mut m) = at_two(&[]) else { return };
+        m.width = 420.0;
+        m.open();
+        assert!(m.app.viewer.three_way().is_none());
+        m.app.viewer.canvas.select_all();
+        m.event(Some(Event::Text("all by hand".into())));
+        m.app.viewer.save_now();
+        m.app.mark_resolved("story.txt".into(), 1);
+        m.settle("resolved", |app| app.viewer.request.as_ref().is_some_and(|r| r.kind != Some(ChangeKind::Conflicted)));
+        m.width = 900.0;
+        m.app.viewer.text_width = 900.0;
+        assert!(git(&m.root, &["checkout", "-m", "story.txt"]).is_some());
+        m.settle("in conflict again", |app| app.viewer.request.as_ref().is_some_and(|r| r.kind == Some(ChangeKind::Conflicted)) && app.viewer.conflict_count == 2);
+        assert!(m.app.viewer.three_way().is_some());
     }
 
     #[test]
@@ -697,12 +780,20 @@ mod tests {
         let commits = |app: &App| app.viewer.canvas.annotations().map(|a| a.lines.clone());
         m.settle("annotated", |app| commits(app).is_some());
         let before = commits(&m.app);
+        let is_pinned = |m: &mut Merge| {
+            m.app.drain_events();
+            m.app.projects[0].viewer_tabs.iter().any(|t| t.pinned && t.request.path == "west.txt")
+        };
         m.app.viewer.canvas.place_caret(0, 0);
         m.compose("ni");
         assert_eq!(m.app.viewer.document().unwrap().hunks().len(), 2);
         assert_ne!(commits(&m.app), before);
         m.compose("");
         m.settle("as it was", |app| app.viewer.document().unwrap().hunks().len() == 1 && commits(app) == before && is_clean(app));
+        assert!(!is_pinned(&mut m), "still a preview");
+        m.compose("ni");
+        m.event(Some(Event::Text("\u{4f60}".into())));
+        assert!(is_pinned(&mut m));
     }
 
     /// Whatever is clicked, typed, composed and taken back, in whichever order: the conflicts keep their places in the text, the

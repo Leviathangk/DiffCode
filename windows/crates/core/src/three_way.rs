@@ -96,6 +96,8 @@ impl Conflict {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Merge {
     pub conflicts: Vec<Conflict>,
+    /// The result has nothing in it. The empty line a text has all the same is none of its lines then.
+    pub is_empty: bool,
 }
 
 /// The lines of the result, how they end where that differs from line to line, and the conflicts in them.
@@ -120,11 +122,17 @@ impl Merge {
             let from_ours = from_ours.map(|found| found.join().ok().flatten());
             (ours.join().ok().flatten(), theirs.join().ok().flatten(), from_ours, from_theirs)
         });
-        let (ours, theirs) = (ours?, theirs?);
+        let (mut ours, mut theirs) = (ours?, theirs?);
         let changes = match (base, from_ours, from_theirs) {
             (Some(base), Some(ours), Some(theirs)) => Some((base, ours?, theirs?)),
             _ => None,
         };
+        if let Some((_, from_ours, from_theirs)) = &changes {
+            let found = ours.rows.clone();
+            ours.settle(from_ours, from_theirs, &theirs.rows, versions.ours.len());
+            theirs.settle(from_theirs, from_ours, &found, versions.theirs.len());
+        }
+        let (ours, theirs) = (ours.rows, theirs.rows);
         let base = Ancestor::find(file, &blocks, changes, &ours, &theirs);
 
         let mut lines = Vec::with_capacity(file.len());
@@ -155,7 +163,8 @@ impl Merge {
         if let (Some(ends), Some(crlf)) = (&mut ends, crlf) {
             ends.extend_from_slice(&crlf[next..]);
         }
-        if lines.is_empty() {
+        let is_empty = lines.is_empty();
+        if is_empty {
             // Nothing but conflicts, over nothing: a text has a line all the same, and it is part of the last of them.
             lines.push(String::new());
             if let Some(ends) = &mut ends {
@@ -165,7 +174,7 @@ impl Merge {
                 last.rows = 0..1;
             }
         }
-        Some(Opened { lines, crlf: ends, merge: Merge { conflicts } })
+        Some(Opened { lines, crlf: ends, merge: Merge { conflicts, is_empty } })
     }
 
     /// What the file holds for a result that reads `lines`: every conflict still open as git wrote it.
@@ -285,7 +294,7 @@ impl Merge {
         conflict.set_answer(side, Answer::Taken);
     }
 
-    /// The result has nothing in it: no conflict has a row of it, and all of them are where it starts.
+    /// No conflict has a row of a result with nothing in it, and all of them are where it starts.
     pub fn leave_no_rows(&mut self) {
         for conflict in &mut self.conflicts {
             conflict.rows = 0..0;
@@ -329,13 +338,18 @@ impl Merge {
     }
 }
 
-/// Finds the lines of every conflict in the whole text of one side.
-struct Placed;
+/// The lines of every conflict in the whole text of one side.
+#[derive(Default)]
+struct Placed {
+    rows: Vec<Range<usize>>,
+    /// Those the side has no lines in, beside lines that were changed since: they may belong a few lines from there.
+    unsure: Vec<usize>,
+}
 
 impl Placed {
-    fn find(file: &[String], blocks: &[ConflictBlock], text: &[String], side: ConflictSide, compare: Compare) -> Option<Vec<Range<usize>>> {
+    fn find(file: &[String], blocks: &[ConflictBlock], text: &[String], side: ConflictSide, compare: Compare) -> Option<Placed> {
         if blocks.is_empty() {
-            return Some(Vec::new());
+            return Some(Placed::default());
         }
         // The file had every conflict been resolved this side's way: the lines of the conflicts are the text's own there.
         let mut one_sided = Vec::with_capacity(file.len());
@@ -351,16 +365,41 @@ impl Placed {
         one_sided.extend_from_slice(&file[next..]);
         let hunks = compare(text, &one_sided)?;
         let mut above = 0;
-        let mut found = Vec::with_capacity(rows.len());
-        for rows in rows {
+        let mut found = Placed::default();
+        for (index, rows) in rows.into_iter().enumerate() {
             let wanted = &one_sided[rows.clone()];
-            let guess = across(&hunks, rows, false);
+            let guess = inside(&hunks, &rows);
             let guess = guess.start.max(above).min(text.len())..guess.end.max(above).min(text.len());
-            let place = if text[guess.clone()] == *wanted { guess } else { nearest(text, wanted, guess.start, above).unwrap_or(guess) };
+            let place = if wanted.is_empty() {
+                if hunks.iter().any(|h| h.left_count > 0 && (h.right_start..=h.right_end()).contains(&rows.start)) {
+                    found.unsure.push(index);
+                }
+                guess.start..guess.start
+            } else if text[guess.clone()] == *wanted {
+                guess
+            } else {
+                nearest(text, wanted, guess.start, above).unwrap_or(guess)
+            };
             above = place.end;
-            found.push(place);
+            found.rows.push(place);
         }
         Some(found)
+    }
+
+    /// Those it is not sure of go where the common ancestor has what the other side made of them: `own` and `others` are the
+    /// changes of both since then, `there` the lines of the other one, and `count` is how many this one has.
+    fn settle(&mut self, own: &[Hunk], others: &[Hunk], there: &[Range<usize>], count: usize) {
+        if self.unsure.is_empty() {
+            return;
+        }
+        let own: Vec<Hunk> = own.iter().map(Hunk::mirrored).collect();
+        for &index in &self.unsure {
+            let fitting = across(&own, across(others, there[index].clone()));
+            let above = if index > 0 { self.rows[index - 1].end } else { 0 };
+            let below = self.rows.get(index + 1).map_or(count, |r| r.start);
+            let row = self.rows[index].start.clamp(fitting.start, fitting.end).min(below).max(above);
+            self.rows[index] = row..row;
+        }
     }
 }
 
@@ -399,7 +438,7 @@ impl Ancestor {
                 continue;
             };
             // What either side changed here is part of it, also lines a side took out.
-            let (a, b) = (across(from_ours, ours[index].clone(), true), across(from_theirs, theirs[index].clone(), true));
+            let (a, b) = (across(from_ours, ours[index].clone()), across(from_theirs, theirs[index].clone()));
             let start = a.start.min(b.start).max(above).min(base.len());
             let end = a.end.max(b.end).min(base.len()).max(start);
             above = end;
@@ -409,31 +448,38 @@ impl Ancestor {
     }
 }
 
-/// The rows of the left text that `rows` of the right one stand for. `wide`: with the lines a change right at their border
-/// has on the left, which are left out otherwise.
-fn across(hunks: &[Hunk], rows: Range<usize>, wide: bool) -> Range<usize> {
-    let place = |row: usize, is_start: bool| {
-        let (mut left, mut right) = (0, 0);
-        for hunk in hunks {
-            if row < hunk.right_start {
-                break;
-            }
-            if row <= hunk.right_end() {
-                let below = if wide {
-                    !is_start
-                } else if is_start {
-                    row == hunk.right_end()
-                } else {
-                    row != hunk.right_start
-                };
-                return if below { hunk.left_end() } else { hunk.left_start };
-            }
-            (left, right) = (hunk.left_end(), hunk.right_end());
+/// The rows of the left text that `rows` of the right one stand for, with all the lines on the left of every change that
+/// reaches into them or up to them.
+fn across(hunks: &[Hunk], rows: Range<usize>) -> Range<usize> {
+    let start = row_across(hunks, rows.start, |hunk| hunk.left_start);
+    start..row_across(hunks, rows.end, Hunk::left_end).max(start)
+}
+
+/// The same without the lines that belong to what is above and below `rows` on the right: of a change that reaches beyond
+/// them, those are as many on the left.
+fn inside(hunks: &[Hunk], rows: &Range<usize>) -> Range<usize> {
+    let start = row_across(hunks, rows.start, |hunk| {
+        if rows.start == hunk.right_end() { hunk.left_end() } else { hunk.left_start + (rows.start - hunk.right_start).min(hunk.left_count) }
+    });
+    let end = row_across(hunks, rows.end, |hunk| {
+        if rows.end == hunk.right_start { hunk.left_start } else { hunk.left_end() - (hunk.right_end() - rows.end).min(hunk.left_count) }
+    });
+    start..end.max(start)
+}
+
+/// The row of the left text that `row` of the right one stands for; `changed` says it for one in a change, or at its border.
+fn row_across(hunks: &[Hunk], row: usize, changed: impl Fn(&Hunk) -> usize) -> usize {
+    let (mut left, mut right) = (0, 0);
+    for hunk in hunks {
+        if row < hunk.right_start {
+            break;
         }
-        left + (row - right)
-    };
-    let start = place(rows.start, true);
-    start..place(rows.end, false).max(start)
+        if row <= hunk.right_end() {
+            return changed(hunk);
+        }
+        (left, right) = (hunk.left_end(), hunk.right_end());
+    }
+    left + (row - right)
 }
 
 /// Changes between two texts, and which of them are the conflicts.
@@ -701,6 +747,31 @@ pub(crate) mod tests {
         assert_eq!(opened.merge.file(&opened.lines, None).0, file);
     }
 
+    /// A side that took lines out has none in the conflict. Where it belongs is known although the lines around it were changed
+    /// since: nothing of what they were comes back.
+    #[test]
+    fn a_side_without_lines_is_found_beside_lines_changed_since() {
+        let took_out = versions("a b c d e f g h", "a b c e f g h", "a b c THEIRS e f g h");
+        let mirrored = versions("a b c d e f g h", "a b c OURS e f g h", "a b c e f g h");
+        for (v, side) in [(&took_out, ConflictSide::Ours), (&mirrored, ConflictSide::Theirs)] {
+            let file = merge(v, &[]);
+            let block = &ConflictBlock::find(&file)[0];
+            assert_eq!(block.start, 3);
+            for (above, below) in [("a b cx", "ex f g h"), ("a b cx NEW", "ex f g h"), ("a b cx", "NEW ex f g h"), ("a b", "ex f g h"), ("a b cx", "f g h"), ("a b", "f g h"), ("a", "gx h"), ("a b", "e f g h"), ("a b c", "f g h")] {
+                let mut edited = lines(above);
+                edited.extend_from_slice(&file[block.start..=block.end]);
+                edited.extend(lines(below));
+                let mut opened = Merge::open(&edited, None, v, &compare).unwrap();
+                assert_eq!(opened.merge.file(&opened.lines, None).0, edited);
+                assert_eq!(opened.lines, lines(&format!("{above} d {below}")), "the ancestor's");
+                assert_eq!(opened.merge.conflicts[0].lines(side), 3..3, "{above} | {below}");
+                assert_eq!(opened.merge.conflicts[0].lines(side.other()), 3..4, "{above} | {below}");
+                take(&mut opened, v, 0, side);
+                assert_eq!(opened.lines, lines(&format!("{above} {below}")));
+            }
+        }
+    }
+
     #[test]
     fn a_side_taken_resolves_it_and_the_other_can_be_added() {
         let v = versions("a b c d e f g h i", "a b OURS d e f g h2 i", "a b THEIRS MORE d e f g h3 i");
@@ -852,6 +923,65 @@ pub(crate) mod tests {
         };
         let (ours, theirs) = (changed("o"), changed("t"));
         Versions { base: Some(base.clone()), ours, theirs }
+    }
+
+    /// Half resolved, with the lines between the conflicts changed at will, and read again: a side that is taken is what git wrote
+    /// into the file for it, and what is around it stays as it is.
+    #[test]
+    fn a_file_changed_around_its_conflicts_opens_again() {
+        let mut seed = 20_261_225u64;
+        let mut random = move |n: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let (mut seen, mut moved) = (0, 0);
+        for round in 0..150 {
+            let v = random_versions(&mut random);
+            let file = merge(&v, &[]);
+            let blocks = ConflictBlock::find(&file);
+            let before = Merge::open(&file, None, &v, &compare).unwrap();
+            let mut edited = Vec::new();
+            let mut next = 0;
+            for end in blocks.iter().map(|b| b.start).chain([file.len()]) {
+                let mut around = file[next..end].to_vec();
+                // Right below a conflict, right above one, and anywhere.
+                for from in 0..3 {
+                    let count = random(4).min(around.len());
+                    let at = [0, around.len() - count, random(around.len() - count + 1)][from];
+                    let new: Vec<String> = (0..random(4)).map(|n| format!("typed {n}")).collect();
+                    if count > 0 || random(3) == 0 {
+                        around.splice(at..at + count, new);
+                    }
+                }
+                edited.extend(around);
+                if let Some(block) = blocks.iter().find(|b| b.start == end) {
+                    edited.extend_from_slice(&file[block.start..=block.end]);
+                    next = block.end + 1;
+                }
+            }
+            let blocks = ConflictBlock::find(&edited);
+            let opened = Merge::open(&edited, None, &v, &compare).unwrap();
+            assert_eq!(opened.merge.file(&opened.lines, None).0, edited, "round {round}");
+            seen += blocks.len();
+            for (now, then) in opened.merge.conflicts.iter().zip(&before.merge.conflicts) {
+                moved += usize::from((&now.ours, &now.theirs) != (&then.ours, &then.theirs) || opened.lines[now.rows.clone()] != before.lines[then.rows.clone()]);
+            }
+            for side in [ConflictSide::Ours, ConflictSide::Theirs] {
+                let mut wanted = Vec::new();
+                let mut next = 0;
+                for block in &blocks {
+                    wanted.extend_from_slice(&edited[next..block.start]);
+                    wanted.extend_from_slice(&edited[if side == ConflictSide::Ours { block.ours() } else { block.theirs() }]);
+                    next = block.end + 1;
+                }
+                wanted.extend_from_slice(&edited[next..]);
+                let mut one = opened.clone();
+                (0..blocks.len()).for_each(|i| take(&mut one, &v, i, side));
+                assert_eq!(one.lines, wanted, "round {round} {side:?}");
+            }
+        }
+        // Where the same lines turn up again beside it, there are two places it could be from.
+        assert!(seen > 80 && moved * 10 < seen, "{moved} of {seen} conflicts are taken for another place");
     }
 
     /// What git makes of them is right.

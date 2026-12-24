@@ -56,6 +56,8 @@ protocol CodeCanvasDelegate: AnyObject {
     func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int)
     /// The text was changed here: typed, pasted, undone… (not while an input method is still composing).
     func canvasDidEdit(_ canvas: CodeCanvasView)
+    /// What an input method was composing was given up: the text is as it was before.
+    func canvasDidDropComposition(_ canvas: CodeCanvasView)
     /// The pointer moved onto (or off, with nil) the Annotate label of a line; `anchor` is where the line's label
     /// ends, in the canvas's coordinates.
     func canvas(_ canvas: CodeCanvasView, hoverAnnotation entry: LineAnnotations.Entry?, anchor: CGPoint)
@@ -4165,7 +4167,7 @@ final class CodeCanvasView: NSView {
         // The result is what is typed in: of three panes (#178) the incoming version has the keyboard only once its text is
         // clicked, and keeps it whatever else is pressed.
         let first = container?.canvas ?? self
-        if first.partner == nil || window?.firstResponder !== first.partner { window?.makeFirstResponder(first) }
+        window?.makeFirstResponder(container?.activeCanvas ?? self)
         // A click ends whatever an input method was composing, the way it does in any text view.
         first.commitComposition()
         first.editor?.closeGroup()

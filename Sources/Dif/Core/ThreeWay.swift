@@ -73,13 +73,25 @@ struct ThreeWayMerge: Equatable, Sendable {
     }
 
     private(set) var conflicts: [Conflict] = []
+    /// The result has nothing in it. The empty line a text has all the same is none of its lines then.
+    var isEmpty = false
 
     /// The result of a file as git left it, or as it was left half resolved. Nil when the versions could not be compared.
     static func open(_ file: [String], crlf: [Bool]?, versions: Versions, compare: Compare) async -> Opened? {
         let blocks = ConflictBlock.find(in: file)
-        guard let ours = await placed(file, blocks, in: versions.ours, .ours, compare),
-              let theirs = await placed(file, blocks, in: versions.theirs, .theirs, compare),
-              let base = await ancestor(file, blocks, versions, ours, theirs, compare) else { return nil }
+        guard var foundOurs = await Placed.find(file, blocks, in: versions.ours, .ours, compare),
+              var foundTheirs = await Placed.find(file, blocks, in: versions.theirs, .theirs, compare) else { return nil }
+        // With `merge.conflictStyle` diff3 or zdiff3 git wrote the common ancestor's lines into the file.
+        var changes: (base: [String], ours: [Hunk], theirs: [Hunk])?
+        if let base = versions.base, blocks.contains(where: { $0.base == nil }) {
+            guard let fromOurs = await compare(base, versions.ours), let fromTheirs = await compare(base, versions.theirs) else { return nil }
+            changes = (base, fromOurs, fromTheirs)
+            let there = foundOurs.rows
+            foundOurs.settle(own: fromOurs, others: fromTheirs, there: foundTheirs.rows, count: versions.ours.count)
+            foundTheirs.settle(own: fromTheirs, others: fromOurs, there: there, count: versions.theirs.count)
+        }
+        let ours = foundOurs.rows, theirs = foundTheirs.rows
+        let base = ancestor(file, blocks, changes, ours, theirs)
 
         var lines: [String] = [], ends: [Bool]? = crlf == nil ? nil : []
         var conflicts: [Conflict] = []
@@ -99,13 +111,14 @@ struct ThreeWayMerge: Equatable, Sendable {
         }
         lines += file[next...]
         if let crlf { ends? += crlf[next...] }
-        if lines.isEmpty {
+        let isEmpty = lines.isEmpty
+        if isEmpty {
             // Nothing but conflicts, over nothing: a text has a line all the same, and it is part of the last of them.
             lines = [""]
             if ends != nil { ends = [false] }
             if !conflicts.isEmpty { conflicts[conflicts.count - 1].rows = 0..<1 }
         }
-        return Opened(lines: lines, crlf: ends, merge: ThreeWayMerge(conflicts: conflicts))
+        return Opened(lines: lines, crlf: ends, merge: ThreeWayMerge(conflicts: conflicts, isEmpty: isEmpty))
     }
 
     /// What the file holds for a result that reads `lines`: every conflict still open as git wrote it.
@@ -194,7 +207,7 @@ struct ThreeWayMerge: Equatable, Sendable {
         conflicts[index].setAnswer(side, .taken)
     }
 
-    /// The result has nothing in it: no conflict has a row of it, and all of them are where it starts.
+    /// No conflict has a row of a result with nothing in it, and all of them are where it starts.
     mutating func leaveNoRows() {
         for index in conflicts.indices { conflicts[index].rows = 0..<0 }
     }
@@ -217,11 +230,15 @@ extension ConflictSide {
 
 // MARK: - Finding a conflict's lines in the versions
 
-extension ThreeWayMerge {
-    /// Finds the lines of every conflict in the whole text of one side.
-    private static func placed(_ file: [String], _ blocks: [ConflictBlock], in text: [String], _ side: ConflictSide,
-                               _ compare: Compare) async -> [Range<Int>]? {
-        guard !blocks.isEmpty else { return [] }
+/// The lines of every conflict in the whole text of one side.
+private struct Placed {
+    var rows: [Range<Int>] = []
+    /// Those the side has no lines in, beside lines that were changed since: they may belong a few lines from there.
+    var unsure: [Int] = []
+
+    static func find(_ file: [String], _ blocks: [ConflictBlock], in text: [String], _ side: ConflictSide,
+                     _ compare: ThreeWayMerge.Compare) async -> Placed? {
+        guard !blocks.isEmpty else { return Placed() }
         // The file had every conflict been resolved this side's way: the lines of the conflicts are the text's own there.
         var oneSided: [String] = []
         var rows: [Range<Int>] = []
@@ -236,12 +253,34 @@ extension ThreeWayMerge {
         oneSided += file[next...]
         guard let hunks = await compare(text, oneSided) else { return nil }
         var above = 0
-        return rows.map { rows in
+        var found = Placed()
+        for (index, rows) in rows.enumerated() {
             let wanted = oneSided[rows]
-            let guess = across(hunks, rows, wide: false).clamped(to: min(above, text.count)..<text.count)
-            let place = text[guess] == wanted ? guess : nearest(text, wanted, near: guess.lowerBound, from: above) ?? guess
+            let guess = inside(hunks, rows).clamped(to: min(above, text.count)..<text.count)
+            var place = guess
+            if wanted.isEmpty {
+                if hunks.contains(where: { $0.leftCount > 0 && ($0.rightStart...$0.rightEnd).contains(rows.lowerBound) }) { found.unsure.append(index) }
+                place = guess.lowerBound..<guess.lowerBound
+            } else if text[guess] != wanted {
+                place = nearest(text, wanted, near: guess.lowerBound, from: above) ?? guess
+            }
             above = place.upperBound
-            return place
+            found.rows.append(place)
+        }
+        return found
+    }
+
+    /// Those it is not sure of go where the common ancestor has what the other side made of them: `own` and `others` are the
+    /// changes of both since then, `there` the lines of the other one, and `count` is how many this one has.
+    mutating func settle(own: [Hunk], others: [Hunk], there: [Range<Int>], count: Int) {
+        guard !unsure.isEmpty else { return }
+        let own = own.map(\.mirrored)
+        for index in unsure {
+            let fitting = across(own, across(others, there[index]))
+            let above = index > 0 ? rows[index - 1].upperBound : 0
+            let below = index + 1 < rows.count ? rows[index + 1].lowerBound : count
+            let row = max(min(max(rows[index].lowerBound, fitting.lowerBound), fitting.upperBound, below), above)
+            rows[index] = row..<row
         }
     }
 
@@ -251,20 +290,19 @@ extension ThreeWayMerge {
         return (above...(text.count - wanted.count)).filter { text[$0..<($0 + wanted.count)] == wanted }
             .min { abs($0 - near) < abs($1 - near) }.map { $0..<($0 + wanted.count) }
     }
+}
 
-    /// Finds what the common ancestor has where each conflict is.
-    private static func ancestor(_ file: [String], _ blocks: [ConflictBlock], _ versions: Versions, _ ours: [Range<Int>],
-                                 _ theirs: [Range<Int>], _ compare: Compare) async -> [[String]]? {
-        // With `merge.conflictStyle` diff3 or zdiff3 git wrote it into the file.
-        func written(_ block: ConflictBlock) -> [String]? { block.base.map { Array(file[($0 + 1)..<block.middle]) } }
-        if blocks.allSatisfy({ $0.base != nil }) { return blocks.map { written($0) ?? [] } }
-        guard let base = versions.base else { return blocks.map { written($0) ?? [] } }
-        guard let fromOurs = await compare(base, versions.ours), let fromTheirs = await compare(base, versions.theirs) else { return nil }
+extension ThreeWayMerge {
+    /// Finds what the common ancestor has where each conflict is. `changes`: its text, with what either side changed in it. Nil
+    /// when there is none, or git wrote its lines into the file.
+    private static func ancestor(_ file: [String], _ blocks: [ConflictBlock], _ changes: (base: [String], ours: [Hunk], theirs: [Hunk])?,
+                                 _ ours: [Range<Int>], _ theirs: [Range<Int>]) -> [[String]] {
         var above = 0
         return blocks.indices.map { index in
-            if let lines = written(blocks[index]) { return lines }
+            if let written = blocks[index].base { return Array(file[(written + 1)..<blocks[index].middle]) }
+            guard let (base, fromOurs, fromTheirs) = changes else { return [] }
             // What either side changed here is part of it, also lines a side took out.
-            let a = across(fromOurs, ours[index], wide: true), b = across(fromTheirs, theirs[index], wide: true)
+            let a = across(fromOurs, ours[index]), b = across(fromTheirs, theirs[index])
             let start = min(max(min(a.lowerBound, b.lowerBound), above), base.count)
             let end = max(min(max(a.upperBound, b.upperBound), base.count), start)
             above = end
@@ -272,24 +310,36 @@ extension ThreeWayMerge {
         }
     }
 
-    /// The rows of the left text that `rows` of the right one stand for. `wide`: with the lines a change right at their
-    /// border has on the left, which are left out otherwise.
-    private static func across(_ hunks: [Hunk], _ rows: Range<Int>, wide: Bool) -> Range<Int> {
-        func place(_ row: Int, isStart: Bool) -> Int {
-            var left = 0, right = 0
-            for hunk in hunks {
-                if row < hunk.rightStart { break }
-                if row <= hunk.rightEnd {
-                    let below = wide ? !isStart : isStart ? row == hunk.rightEnd : row != hunk.rightStart
-                    return below ? hunk.leftEnd : hunk.leftStart
-                }
-                (left, right) = (hunk.leftEnd, hunk.rightEnd)
-            }
-            return left + row - right
-        }
-        let start = place(rows.lowerBound, isStart: true)
-        return start..<max(start, place(rows.upperBound, isStart: false))
+}
+
+/// The rows of the left text that `rows` of the right one stand for, with all the lines on the left of every change that
+/// reaches into them or up to them.
+private func across(_ hunks: [Hunk], _ rows: Range<Int>) -> Range<Int> {
+    let start = row(across: hunks, rows.lowerBound) { $0.leftStart }
+    return start..<max(start, row(across: hunks, rows.upperBound) { $0.leftEnd })
+}
+
+/// The same without the lines that belong to what is above and below `rows` on the right: of a change that reaches beyond
+/// them, those are as many on the left.
+private func inside(_ hunks: [Hunk], _ rows: Range<Int>) -> Range<Int> {
+    let start = row(across: hunks, rows.lowerBound) {
+        rows.lowerBound == $0.rightEnd ? $0.leftEnd : $0.leftStart + min(rows.lowerBound - $0.rightStart, $0.leftCount)
     }
+    let end = row(across: hunks, rows.upperBound) {
+        rows.upperBound == $0.rightStart ? $0.leftStart : $0.leftEnd - min($0.rightEnd - rows.upperBound, $0.leftCount)
+    }
+    return start..<max(start, end)
+}
+
+/// The row of the left text that `row` of the right one stands for; `changed` says it for one in a change, or at its border.
+private func row(across hunks: [Hunk], _ row: Int, changed: (Hunk) -> Int) -> Int {
+    var left = 0, right = 0
+    for hunk in hunks {
+        if row < hunk.rightStart { break }
+        if row <= hunk.rightEnd { return changed(hunk) }
+        (left, right) = (hunk.leftEnd, hunk.rightEnd)
+    }
+    return left + row - right
 }
 
 extension Hunk {

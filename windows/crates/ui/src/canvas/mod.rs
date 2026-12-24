@@ -144,6 +144,8 @@ pub enum CanvasAction {
     AnnotationMenu { at: Point, line: Option<usize> },
     /// The text was changed here (typed, pasted, undone…).
     Edited,
+    /// What an input method was composing was given up: the text is as it was before.
+    CompositionDropped,
     /// ▶ beside the first line of a script was clicked (#121).
     Run,
     /// Scrolled by hand, so keyboard navigation continues from what is on screen.

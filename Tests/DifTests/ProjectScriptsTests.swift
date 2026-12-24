@@ -337,6 +337,7 @@ final class ProjectScriptsTests: XCTestCase {
         func canvas(_ canvas: CodeCanvasView, answerConflict index: Int, side: ConflictSide, take: Bool) {}
         func canvas(_ canvas: CodeCanvasView, toggleCommitHunk index: Int) {}
         func canvasDidEdit(_ canvas: CodeCanvasView) {}
+        func canvasDidDropComposition(_ canvas: CodeCanvasView) {}
         func canvas(_ canvas: CodeCanvasView, hoverAnnotation entry: LineAnnotations.Entry?, anchor: CGPoint) {}
         func canvas(_ canvas: CodeCanvasView, openAnnotation entry: LineAnnotations.Entry) {}
         func canvas(_ canvas: CodeCanvasView, didMoveDividerTo fraction: CGFloat?) {}

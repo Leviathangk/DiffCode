@@ -264,6 +264,11 @@ impl CodeCanvas {
         self.goal_x = None;
     }
 
+    /// The file was read again while the incoming version had the keyboard, which it keeps.
+    pub fn read_incoming(&mut self) {
+        self.three.is_active = self.three.incoming.is_some();
+    }
+
     /// Text of this canvas was clicked, or the caret moved in it: what is selected in the other one is not any more, and the
     /// keyboard is here.
     pub(super) fn take_keyboard(&mut self) {
