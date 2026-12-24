@@ -10,6 +10,7 @@ use crate::geom::{Point, Rect};
 use crate::input::{EditCommand, Event, Key};
 use crate::paint::{CursorIcon, Font, Overflow, TextLayout, TextRequest, TextStyle};
 use crate::ui::{Id, Response, Ui};
+use crate::widgets::{scroll_area, Scroll};
 
 /// Where text is copied to and pasted from.
 pub trait Clipboard {
@@ -53,7 +54,9 @@ pub struct TextField {
     /// A secret: shown as dots, and never copied or cut.
     pub masked: bool,
     scroll_x: f32,
-    scroll_y: f32,
+    scroll_y: Scroll,
+    /// The wheel or the bar moved the view: it stays there until the caret moves or the text changes (#184).
+    scrolled: bool,
     preedit: Option<(String, Option<usize>)>,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
@@ -95,6 +98,7 @@ impl TextField {
         self.text = text.to_string();
         self.caret = self.text.len();
         self.anchor = self.caret;
+        self.scrolled = false;
         self.preedit = None;
         self.undo.clear();
         self.redo.clear();
@@ -131,8 +135,10 @@ impl TextField {
         }
     }
 
+    /// After every change and every move: the caret is solid again, and in view.
     fn touch(&mut self) {
         self.blink_from = Some(Instant::now());
+        self.scrolled = false;
     }
 
     fn snapshot(&mut self) {
@@ -430,17 +436,17 @@ impl TextField {
         };
         let caret = layout.caret(caret_byte.min(dots.as_ref().unwrap_or(&display).len()));
 
-        // Keep the caret in view.
+        // Keep the caret in view, unless the wheel left it.
         if self.multiline {
-            let view = inner.h;
-            if caret.top < self.scroll_y {
-                self.scroll_y = caret.top;
-            } else if caret.top + caret.height > self.scroll_y + view {
-                self.scroll_y = caret.top + caret.height - view;
+            if !self.scrolled {
+                self.scroll_y.reveal(caret.top, caret.height, inner.h);
             }
-            self.scroll_y = self.scroll_y.clamp(0.0, (size.h - view).max(0.0));
-            if let Some(d) = ui.scroll_target(id.with("scroll"), inner) {
-                self.scroll_y = (self.scroll_y + d.y).clamp(0.0, (size.h - view).max(0.0));
+            self.scroll_y.clamp(size.h, inner.h);
+            // A field that shows all of its text leaves the wheel to what it is in. The bar is in the margin every box
+            // has right of its text.
+            if size.h > inner.h + 0.5 {
+                let area = inner.with_w(inner.w + t.s(9.0));
+                self.scrolled |= scroll_area(ui, id.with("scroll"), area, size.h, &mut self.scroll_y);
             }
         } else {
             let view = inner.w - 2.0;
@@ -452,7 +458,7 @@ impl TextField {
             self.scroll_x = self.scroll_x.clamp(0.0, (size.w - view).max(0.0));
         }
         let origin = if self.multiline {
-            Point::new(inner.x, inner.y - self.scroll_y)
+            Point::new(inner.x, inner.y - self.scroll_y.offset)
         } else {
             Point::new(inner.x - self.scroll_x, inner.y + ((inner.h - size.h) / 2.0).round())
         };
@@ -476,7 +482,10 @@ impl TextField {
                 }
                 self.touch();
             } else if r.dragging && self.dragging {
-                self.caret = self.text_offset(layout.hit_test(local(ui.mouse())));
+                let at = self.text_offset(layout.hit_test(local(ui.mouse())));
+                // Past the edge the view follows again, also after the wheel turned on the way.
+                self.scrolled &= at == self.caret;
+                self.caret = at;
             } else if !r.dragging {
                 self.dragging = false;
             }
@@ -509,7 +518,9 @@ impl TextField {
                 ui.fill(caret_rect, t.text);
             }
             ui.repaint_after(period - Duration::from_millis((elapsed.as_millis() % period.as_millis()) as u64));
-            ui.st.ime_area = Some(caret_rect);
+            // With the caret scrolled away, the input method's window opens at the edge it went past.
+            let y = if self.multiline { caret_rect.y.clamp(inner.y, (inner.bottom() - caret_rect.h).max(inner.y)) } else { caret_rect.y };
+            ui.st.ime_area = Some(Rect { y, ..caret_rect });
         }
         ui.pop_clip();
     }
@@ -518,7 +529,12 @@ impl TextField {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::Modifiers;
+    use crate::geom::Size;
+    use crate::input::{Modifiers, MouseButton};
+    use crate::markdown::export::NoPainter;
+    use crate::paint::{Backend, Caret, FontMetrics, ImageSource};
+    use crate::theme::Theme;
+    use crate::ui::UiState;
 
     struct Board(Option<String>);
     impl Clipboard for Board {
@@ -594,6 +610,153 @@ mod tests {
         f.handle(&key(Key::Char('a'), Modifiers::CTRL), &mut board);
         f.handle(&key(Key::Char('c'), Modifiers::CTRL), &mut board);
         assert_eq!(board.0.as_deref(), Some("Fix the build\n\nIt broke on Linux"));
+    }
+
+    /// Text whose characters are 5 wide and whose lines are 10 tall.
+    struct Lines(String);
+
+    impl TextLayout for Lines {
+        fn size(&self) -> Size {
+            Size::new(100.0, self.line_count() as f32 * 10.0)
+        }
+        fn baseline(&self) -> f32 {
+            8.0
+        }
+        fn line_count(&self) -> usize {
+            self.0.split('\n').count()
+        }
+        fn is_truncated(&self) -> bool {
+            false
+        }
+        fn hit_test(&self, p: Point) -> usize {
+            let line = ((p.y / 10.0).max(0.0) as usize).min(self.line_count() - 1);
+            self.0.split('\n').take(line).map(|l| l.len() + 1).sum()
+        }
+        fn caret(&self, byte: usize) -> Caret {
+            let before = &self.0[..byte];
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            Caret { x: (byte - start) as f32 * 5.0, top: before.matches('\n').count() as f32 * 10.0, height: 10.0 }
+        }
+        fn range_rects(&self, _: std::ops::Range<usize>) -> Vec<Rect> {
+            Vec::new()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    impl Backend for Lines {
+        fn layout(&self, request: &TextRequest) -> Rc<dyn TextLayout> {
+            Rc::new(Lines(request.text.to_string()))
+        }
+        fn metrics(&self, font: Font) -> FontMetrics {
+            FontMetrics { ascent: 8.0, descent: 2.0, char_width: font.size / 2.0 }
+        }
+        fn image_size(&self, _: &ImageSource) -> Option<Size> {
+            None
+        }
+    }
+
+    /// A field of 100 x 50 in an area that scrolls too.
+    struct Window {
+        field: TextField,
+        st: UiState,
+        theme: Theme,
+        /// The wheel the area around the field got.
+        outside: f32,
+    }
+
+    impl Window {
+        fn new(lines: usize) -> Window {
+            let mut field = TextField::multiline();
+            field.set_text(&vec!["line"; lines].join("\n"));
+            let theme = Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+            let mut window = Window { field, st: UiState::default(), theme, outside: 0.0 };
+            window.frame(None);
+            window.frame(None);
+            window
+        }
+
+        /// How far down the field is after a frame with `event`.
+        fn frame(&mut self, event: Option<Event>) -> f32 {
+            if let Some(event) = &event {
+                self.st.observe(event);
+            }
+            let (id, rect) = (Id::new("field"), Rect::new(0.0, 0.0, 100.0, 50.0));
+            let (mut painter, backend) = (NoPainter, Lines(String::new()));
+            let mut ui = Ui::begin(&mut self.st, &mut painter, &backend, &self.theme, event.clone(), Size::new(200.0, 100.0));
+            ui.focus(id);
+            if let Some(event) = &event {
+                self.field.handle(event, &mut Board(None));
+            }
+            self.outside += ui.scroll_target(Id::new("outside"), Rect::new(0.0, 0.0, 200.0, 100.0)).map_or(0.0, |d| d.y);
+            let r = ui.interact(id, rect);
+            self.field.draw_text(&mut ui, id, rect, "", self.theme.font(12.0), true, &r);
+            ui.finish();
+            self.field.scroll_y.offset
+        }
+
+        fn wheel(&mut self, y: f32) -> f32 {
+            self.frame(Some(Event::Wheel { pos: Point::new(50.0, 25.0), delta: Point::new(0.0, y), mods: Modifiers::NONE }));
+            self.frame(None);
+            self.frame(None)
+        }
+
+        /// The left button down at `at`, moved to `to` and let go.
+        fn drag(&mut self, at: Point, to: Point) -> f32 {
+            self.frame(Some(Event::MouseMove(at)));
+            self.frame(None);
+            self.frame(Some(Event::MouseDown { pos: at, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+            self.frame(Some(Event::MouseMove(to)));
+            self.frame(None);
+            self.frame(Some(Event::MouseUp { pos: to, button: MouseButton::Left, mods: Modifiers::NONE }));
+            self.frame(None)
+        }
+    }
+
+    #[test]
+    fn the_wheel_leaves_the_caret_until_it_moves() {
+        let mut w = Window::new(30);
+        // After its text a field shows the caret, at the end.
+        assert_eq!(w.frame(None), 250.0);
+        assert_eq!(w.wheel(-100.0), 150.0);
+        // Copying changes nothing; the input method's window stays inside the field.
+        assert_eq!(w.frame(Some(key(Key::Char('c'), Modifiers::CTRL))), 150.0);
+        assert_eq!(w.st.ime_area.map(|r| r.y), Some(40.0));
+        // Typing and moving bring the caret back.
+        assert_eq!(w.frame(Some(Event::Text("x".into()))), 250.0);
+        assert_eq!(w.wheel(-1000.0), 0.0);
+        assert_eq!(w.frame(Some(key(Key::Left, Modifiers::NONE))), 250.0);
+        assert_eq!(w.wheel(-1000.0), 0.0);
+        assert_eq!(w.frame(Some(Event::Preedit { text: "ni".into(), caret: Some(2) })), 250.0);
+        assert_eq!(w.frame(Some(Event::Preedit { text: String::new(), caret: None })), 250.0);
+        // So does another text.
+        assert_eq!(w.wheel(-1000.0), 0.0);
+        w.field.set_text(&vec!["other"; 20].join("\n"));
+        assert_eq!(w.frame(None), 150.0);
+    }
+
+    #[test]
+    fn the_mouse_scrolls_a_field_by_its_bar_and_past_its_edge() {
+        let mut w = Window::new(30);
+        assert_eq!(w.wheel(-150.0), 100.0);
+        // A click puts the caret in the line under it, and the view stays.
+        assert_eq!(w.drag(Point::new(10.0, 25.0), Point::new(10.0, 25.0)), 100.0);
+        assert_eq!(w.field.caret, 12 * "line\n".len());
+        // The bar is right of the text; it leaves the caret as the wheel does.
+        let to = w.drag(Point::new(105.0, 25.0), Point::new(105.0, 0.0));
+        assert_eq!((to, w.field.caret), (0.0, 12 * "line\n".len()));
+        // A selection drawn past the lower edge takes the view along.
+        let to = w.drag(Point::new(10.0, 25.0), Point::new(10.0, 75.0));
+        assert!(to > 0.0 && w.field.selection().len() > 3 * "line\n".len(), "{to} {:?}", w.field.selection());
+    }
+
+    #[test]
+    fn a_field_that_shows_all_its_text_leaves_the_wheel_to_what_it_is_in() {
+        let mut w = Window::new(3);
+        assert_eq!((w.wheel(30.0), w.outside), (0.0, 30.0));
+        let mut w = Window::new(30);
+        assert_eq!((w.wheel(-30.0), w.outside), (220.0, 0.0));
     }
 
     #[test]

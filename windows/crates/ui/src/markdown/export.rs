@@ -242,7 +242,7 @@ fn class_name(kind: TokenKind) -> Option<&'static str> {
 }
 
 /// Paints nothing: for laying a document out before it is printed.
-struct NoPainter;
+pub(crate) struct NoPainter;
 
 impl Painter for NoPainter {
     fn scale(&self) -> f32 {
