@@ -26,7 +26,8 @@ final class BranchPairTests: XCTestCase {
         store.viewer.attach(CodeScrollContainer(frame: NSRect(x: 0, y: 0, width: 900, height: 400)))
         store.addInstalled(shop)
         store.select(shop)
-        store.toggleGraph()
+        // Shown already where another run of the tests left it so.
+        if !store.graphVisible { store.toggleGraph() }
         try await waitUntil("the branches") { self.names == ["feature/cart", "main", "prices", "search"] }
     }
 

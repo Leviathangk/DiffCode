@@ -81,7 +81,8 @@ final class GraphListTests: XCTestCase {
         let store = AppStore(single: SingleRepository(folder: root, roots: [], inRepository: true)), project = Project(url: root)
         store.addInstalled(project)
         store.select(project)
-        store.toggleGraph()
+        // Shown already where another run of the tests left it so.
+        if !store.graphVisible { store.toggleGraph() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: DockedGitGraph(project: project).environment(store))
