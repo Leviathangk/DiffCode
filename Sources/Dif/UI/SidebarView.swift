@@ -1265,6 +1265,13 @@ struct WelcomeView: View {
                     .buttonStyle(.link)
                     .font(.ui(size: 12))
             }
+            // Neither needs a repository (#174).
+            HStack(spacing: 20) {
+                Button(L("Compare Files…", "比较文件…")) { store.presentFileComparison() }
+                Button(L("Compare Folders…", "比较文件夹…")) { store.presentFolderComparison() }
+            }
+            .buttonStyle(.link)
+            .font(.ui(size: 12))
             if FolderAccess.shared.isNeeded {
                 // The sandbox asks once per folder chosen; the folder of all the repositories asks once for all of them.
                 Text(L("Tip: choose the folder that holds all your repositories. \(appName) finds every one in it, and you grant access only once.",

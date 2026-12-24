@@ -1072,7 +1072,7 @@ pub fn welcome(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Re
         area,
         &l("Welcome to DiffCode", "欢迎使用 DiffCode"),
         &l("A featherweight viewer for Git changes.", "一个极轻量的 Git 变更查看器。"),
-        button_h + t.s(18.0) + t.s(18.0) + t.s(26.0),
+        button_h + t.s(18.0) + t.s(18.0) + t.s(26.0) + t.s(26.0),
     );
     // The app's own icon, at the size in the icon nearest the pixels it covers.
     let pixels = (glyph.w * ui.painter.scale()).round() as u32;
@@ -1115,18 +1115,39 @@ pub fn welcome(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Re
         Overflow::Ellipsis,
     );
     // A repository on another computer (#13).
-    let link = l("Add a repository over SSH…", "通过 SSH 添加仓库…");
-    let font = t.font(12.0);
-    let lw = ui.text_width(&link, font).ceil() + t.s(8.0);
-    let lr = Rect::new(area.center().x - lw / 2.0, b.bottom() + t.s(38.0), lw, t.s(20.0));
-    let hit = ui.interact(Id::new("welcome-add-ssh"), lr);
-    if hit.hovered {
-        ui.round(lr, t.s(5.0), t.hover);
-    }
-    ui.label_with(lr, &link, font, t.accent, Align::Center, Overflow::Clip);
-    if hit.clicked {
+    let y = b.bottom() + t.s(38.0);
+    if links(ui, area.center().x, y, &[("welcome-add-ssh", l("Add a repository over SSH…", "通过 SSH 添加仓库…"))]).is_some() {
         app.present_add_ssh_project();
     }
+    // Neither needs a repository (#174).
+    let compare = [("welcome-files", l("Compare Files…", "比较文件…")), ("welcome-folders", l("Compare Folders…", "比较文件夹…"))];
+    match links(ui, area.center().x, y + t.s(26.0), &compare) {
+        Some(0) => app.present_file_comparison(),
+        Some(_) => app.present_folder_comparison(),
+        None => {}
+    }
+}
+
+/// Links side by side, centered on `x`: which one was clicked.
+fn links(ui: &mut Ui, x: f32, y: f32, links: &[(&'static str, String)]) -> Option<usize> {
+    let t = ui.theme;
+    let (font, gap) = (t.font(12.0), t.s(12.0));
+    let widths: Vec<f32> = links.iter().map(|(_, text)| ui.text_width(text, font).ceil() + t.s(8.0)).collect();
+    let mut x = x - (widths.iter().sum::<f32>() + gap * (links.len() as f32 - 1.0)) / 2.0;
+    let mut clicked = None;
+    for (i, ((id, text), w)) in links.iter().zip(widths).enumerate() {
+        let r = Rect::new(x, y, w, t.s(20.0));
+        let hit = ui.interact(Id::new(id), r);
+        if hit.hovered {
+            ui.round(r, t.s(5.0), t.hover);
+        }
+        ui.label_with(r, text, font, t.accent, Align::Center, Overflow::Clip);
+        if hit.clicked {
+            clicked = Some(i);
+        }
+        x += w + gap;
+    }
+    clicked
 }
 
 /// Shown instead of a project's panels (or the welcome) when it needs Git and none is found. Repositories inside WSL
@@ -1164,15 +1185,7 @@ pub fn git_missing(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area
     // The picker opens on the default distro's files, which hold its repositories.
     if let Some(distro) = distros.first() {
         let link = l("Add a Repository in WSL…", "添加 WSL 里的仓库…");
-        let font = t.font(12.0);
-        let lw = ui.text_width(&link, font).ceil() + t.s(8.0);
-        let lr = Rect::new(area.center().x - lw / 2.0, y + button_h + t.s(14.0), lw, t.s(20.0));
-        let hit = ui.interact(Id::new("git-add-wsl"), lr);
-        if hit.hovered {
-            ui.round(lr, t.s(5.0), t.hover);
-        }
-        ui.label_with(lr, &link, font, t.accent, Align::Center, Overflow::Clip);
-        if hit.clicked {
+        if links(ui, area.center().x, y + button_h + t.s(14.0), &[("git-add-wsl", link)]).is_some() {
             app.present_add_wsl_project(distro);
         }
     }
