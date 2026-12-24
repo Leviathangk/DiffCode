@@ -4,7 +4,7 @@ English · [简体中文](README.zh-CN.md)
 
 DiffCode takes every color it draws from a theme. Three are built in — DiffCode's own (`default.json`), Solarized (`solarized.json`) and Dracula (`dracula.json`, with Dracula's light variant Alucard on the light side) — and you can add your own.
 
-In **Settings ▸ Themes**, pick a preview card for each mode. For example, use Solarized in Light Mode and Dracula in Dark Mode. The **Active** label marks the palette currently in use. Set **Settings ▸ General ▸ Appearance** to **System** to switch automatically. Both choices survive appearance changes and restarts.
+In **Settings ▸ Themes**, pick a preview card for each mode. For example, use Solarized in Light Mode and Dracula in Dark Mode. The **Active** label marks the palette currently in use. **Appearance**, at the top, decides which one that is: set it to **System** to switch automatically; while it is fixed to Light or Dark, what you pick for the other mode is kept for later. Both choices survive appearance changes and restarts.
 
 The same theme file works on Mac, Windows and Linux.
 

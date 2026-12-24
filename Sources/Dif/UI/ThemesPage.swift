@@ -8,7 +8,19 @@ struct ThemesPage: View {
     @State private var darkScroll = ThemeScroll()
 
     var body: some View {
+        @Bindable var settings = store.settings
         VStack(alignment: .leading, spacing: UI.s(16)) {
+            // Which of the two modes under it is in use: a theme picked for the other shows only once it is (D#175).
+            HStack {
+                Text(L("Appearance", "外观")).font(.ui(size: 13)).foregroundStyle(Color.difText2)
+                Spacer()
+                Picker("", selection: $settings.appearance) {
+                    ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
+            }
             group(dark: false, selection: store.settings.lightScheme)
             group(dark: true, selection: store.settings.darkScheme)
             VStack(spacing: UI.s(7)) {

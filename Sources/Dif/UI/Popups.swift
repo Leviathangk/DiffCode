@@ -1019,7 +1019,7 @@ struct SettingsView: View {
                 .scrollBounceBehavior(.basedOnSize)
                 // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
                 // the bottom.
-                .frame(idealHeight: UI.s(460), maxHeight: UI.s(460))
+                .frame(idealHeight: UI.s(496), maxHeight: UI.s(496))
                 .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
             .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
@@ -1106,14 +1106,6 @@ struct SettingsView: View {
                         BannerButton(title: L("Restart Now", "立即重启"), prominent: true) { store.restart() }
                     }
                 }
-            }
-            row(L("Appearance", "外观")) {
-                Picker("", selection: $settings.appearance) {
-                    ForEach(Settings.Appearance.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: UI.s(240), alignment: .trailing)
             }
             row(L("Layout", "布局")) {
                 LayoutChoices()

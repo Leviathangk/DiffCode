@@ -1,5 +1,7 @@
 //! The two independent scheme pickers in Settings.
+use super::popups::segmented;
 use super::ViewState;
+use crate::app::settings::Appearance;
 use crate::app::App;
 use crate::core::lang::l;
 use crate::geom::{Color, Rect};
@@ -10,12 +12,25 @@ use crate::theme_file::{Colors, Slot, BUILTIN_KEYS};
 use crate::ui::{Align, Id, Ui};
 use crate::widgets::hscrollbar;
 
+const APPEARANCE_HEIGHT: f32 = 44.0;
 const GROUP_HEIGHT: f32 = 157.0;
 const ACTIONS_HEIGHT: f32 = 105.0;
-pub const HEIGHT: f32 = GROUP_HEIGHT * 2.0 + ACTIONS_HEIGHT;
+pub const HEIGHT: f32 = APPEARANCE_HEIGHT + GROUP_HEIGHT * 2.0 + ACTIONS_HEIGHT;
 
 pub fn page(app: &mut App, vs: &mut ViewState, ui: &mut Ui, body: Rect) -> f32 {
     let t = ui.theme;
+    // Which of the two modes under it is in use: a theme picked for the other shows only once it is (D#175).
+    let row = Rect::new(body.x, body.y, body.w, t.s(28.0));
+    ui.label(row, &l("Appearance", "外观"), t.font(13.0), t.text2);
+    let titles: Vec<String> = Appearance::ALL.iter().map(|a| a.title()).collect();
+    let current = Appearance::ALL.iter().position(|a| *a == app.settings.appearance).unwrap_or(0);
+    let control = Rect::new(row.right() - t.s(240.0), row.y, t.s(240.0), row.h);
+    if let Some(i) = segmented(ui, Id::new("set-appearance"), control, &titles, current) {
+        app.settings.appearance = Appearance::ALL[i];
+        app.settings.save();
+        ui.request_repaint();
+    }
+    let body = Rect::new(body.x, body.y + t.s(APPEARANCE_HEIGHT), body.w, (body.h - t.s(APPEARANCE_HEIGHT)).max(0.0));
     let group = |dark| Id::new("theme-strip").with(dark);
     if ui.take_key(Key::Tab, Modifiers::NONE) {
         ui.focus(group(ui.has_focus(group(false))));

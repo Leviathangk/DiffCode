@@ -10,7 +10,7 @@ use crate::app::keymap;
 use crate::app::push_targets::RemoteBranchUse;
 use crate::app::search::{QuickItem, QuickOpenMode};
 use crate::ai_api::KeyPlace;
-use crate::app::settings::{AiTool, Appearance, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, ProjectPlace, SettingsSection, TerminalCursor};
+use crate::app::settings::{AiTool, AuthorAvatars, BranchDoubleClick, CodeCursor, Language, MessageStyle, ProjectOrder, ProjectPlace, SettingsSection, TerminalCursor};
 use crate::app::{ids, App, MenuItem, Popup};
 use crate::core::history::RefKind;
 use crate::core::lang::l;
@@ -1281,14 +1281,6 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
 
                 }
 
-                let r = row(ui, &mut y, &l("Appearance", "外观"));
-                let titles: Vec<String> = Appearance::ALL.iter().map(|a| a.title()).collect();
-                let current = Appearance::ALL.iter().position(|a| *a == app.settings.appearance).unwrap_or(0);
-                if let Some(i) = segmented(ui, Id::new("set-appearance"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
-                    app.settings.appearance = Appearance::ALL[i];
-                    app.settings.save();
-                }
-
                 let r = row(ui, &mut y, &l("Layout", "布局"));
                 super::layout_switches::settings_choices(app, ui, r.right(), r.center().y);
 
@@ -1765,7 +1757,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
     let (rows, notes, extra) = match section {
         // Restart Now under the language, the note under how deep added folders are searched (D#101), and the
         // version with Check Now under the updates.
-        SettingsSection::General => (7 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::General => (6 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
         SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
         SettingsSection::Fonts => (if app.has_terminal() { 7 } else { 4 }, 0, 0.0),
         // The web pictures' line.
