@@ -306,6 +306,15 @@ final class GitGraphModel {
         if !names.isEmpty { setScope(.refs(names), branchID: selectedBranchID ?? "") }
     }
 
+    /// The list's main row moved: to one of several picked together, which stay, or to another alone.
+    func pick(main id: String, in rows: [BranchRow]) {
+        if selectedBranchIDs.count > 1, selectedBranchIDs.contains(id) {
+            selectedBranchID = id
+        } else if let row = rows.first(where: { $0.id == id }) {
+            pick(row)
+        }
+    }
+
     private func setScope(_ scope: Scope, branchID: String) {
         if case .refs(let names) = scope, names.count > 1 {} else { selectedBranchIDs = [branchID] }
         selectedBranchID = branchID
@@ -660,7 +669,30 @@ final class GitGraphModel {
 
     func branchMenu(for row: BranchRow) -> NSMenu? {
         guard case .ref(let ref) = row.kind else { return nil }
-        return refMenu(ref)
+        let menu = refMenu(ref)
+        if let (first, second) = pickedRefs(with: row), let store, let project = projectID.flatMap({ store.project($0) }) {
+            let (a, b) = (first.shortName, second.shortName)
+            let items = [ClosureMenuItem(L("Compare \(a) with \(b)", "比较 \(a) 与 \(b)")) { [weak store] in
+                             store?.compareRefs(first, second, forkPoint: false, in: project)
+                         },
+                         ClosureMenuItem(L("Show Changes on \(b) Since Forking from \(a)", "查看 \(b) 自与 \(a) 分叉以来的变更")) { [weak store] in
+                             store?.compareRefs(first, second, forkPoint: true, in: project)
+                         },
+                         .separator()]
+            for (index, item) in items.enumerated() { menu.insertItem(item, at: index) }
+        }
+        return menu
+    }
+
+    /// The two branches or tags picked together in the list (⌘-click), the one picked first first, when `row` is one of
+    /// them. Nil unless exactly two are.
+    private func pickedRefs(with row: BranchRow) -> (GitRef, GitRef)? {
+        guard case .refs(let names) = scope, names.count == 2, selectedBranchIDs.contains(row.id) else { return nil }
+        // The main row is the one picked last.
+        let last = selectedBranchID.flatMap(Self.refName)
+        let ordered = names[0] == last ? [names[1], names[0]] : names
+        let found = ordered.compactMap { name in refs.first { $0.name == name } }
+        return found.count == 2 ? (found[0], found[1]) : nil
     }
 
     /// The right-click menu of labels on a commit (#36): the branch's or tag's own for one, and for the labels a "+N"

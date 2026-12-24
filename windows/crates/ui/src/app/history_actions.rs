@@ -5,12 +5,12 @@ use std::collections::HashSet;
 
 use super::change_tree::{self, ChangeRow};
 use super::patch_actions::PatchSource;
-use super::project::{Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
+use super::project::{CompareCounts, Comparison, ComparisonEnd, HistoryFilter, LogRange, ProjectId, ProjectTab};
 use super::{copy_path_items, App, MenuItem, PlatformRequest, Popup};
 use crate::core::annotations::AnnotationEntry;
 use crate::core::diff::{join_repo_path, DiffRequest, Side, Source};
 use crate::core::git::{ChangeKind, Commit, FileChange, EMPTY_TREE, INDEX_REV};
-use crate::core::history;
+use crate::core::history::{self, GitRef};
 use crate::core::lang::l;
 use crate::core::lf;
 
@@ -314,6 +314,45 @@ impl App {
             stash: None,
         };
         self.start_comparison(comparison, id);
+    }
+
+    /// The Changes tab lists what differs between two branches or tags, whichever is checked out: `first` on the left,
+    /// `second` on the right. `fork_point`: what `second` changed since it forked from `first`.
+    pub fn compare_refs(&mut self, first: GitRef, second: GitRef, fork_point: bool, id: ProjectId) {
+        let Some(url) = self.project(id).map(|p| p.url.clone()) else { return };
+        let (a, b) = (first.name.clone(), second.name.clone());
+        self.jobs.spawn(
+            move || {
+                let base = if fork_point { history::merge_base(&a, &b, &url) } else { history::resolve_commit(&a, &url) };
+                (base, history::resolve_commit(&b, &url))
+            },
+            move |app: &mut App, found: (Option<String>, Option<String>)| {
+                let (first_title, second_title) = (first.short_name, second.short_name);
+                let (Some(base), Some(hash)) = found else {
+                    app.show_toast(if fork_point {
+                        lf!("{first_title} and {second_title} have no commit in common", "{first_title} 和 {second_title} 没有共同的提交")
+                    } else {
+                        lf!("Could not compare with {first_title}", "无法与 {first_title} 比较")
+                    });
+                    return;
+                };
+                let other = Some(ComparisonEnd { target: second.name, title: second_title, hash });
+                app.start_comparison(Comparison { target: first.name, title: first_title, fork_point, base, other, stash: None }, id);
+            },
+        );
+    }
+
+    /// The other way round: what was on the left on the right. The file on screen stays on it.
+    pub fn swap_comparison(&mut self, id: ProjectId) {
+        let Some(swapped) = self.project(id).and_then(|p| p.comparison.as_ref()).and_then(Comparison::swapped) else { return };
+        // The Log's commits of one side go by which side that is.
+        self.end_comparison_commits(id);
+        let Some(p) = self.project_mut(id) else { return };
+        p.comparison = Some(swapped);
+        p.compare_counts = p.compare_counts.map(|c| CompareCounts { newer: c.older, older: c.newer });
+        p.compare_changes.clear();
+        p.compare_error = None;
+        p.load_comparison();
     }
 
     /// Shows `comparison` in the project's Changes tab, from the top.

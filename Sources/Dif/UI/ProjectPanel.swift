@@ -650,20 +650,21 @@ private struct ComparisonBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 7) {
-            Image(systemName: "arrow.left.arrow.right")
-                .font(.ui(size: 10.5, weight: .semibold))
-                .padding(.top, 2)
+            // Between two commits or branches, the arrows change which is on the left.
+            if comparison.other != nil {
+                SwapSidesButton { store.swapComparison(in: project) }
+            } else {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.ui(size: 10.5, weight: .semibold))
+                    .padding(.top, 2)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(headline)
                     .font(.ui(size: 11.5, weight: .semibold))
                     .foregroundStyle(Color.difAccent)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(comparison.other.map { other in
-                    L("\(String(comparison.base.prefix(7))) → \(String(other.hash.prefix(7))), what the later commits changed",
-                      "\(String(comparison.base.prefix(7))) → \(String(other.hash.prefix(7)))，其间提交的全部改动")
-                } ?? L("\(String(comparison.base.prefix(7))) → working tree, commits included",
-                       "\(String(comparison.base.prefix(7))) → 工作区，含其间的提交"))
+                Text(detail)
                     .font(.ui(size: 10.5))
                     .foregroundStyle(Color.difText3)
                     .lineLimit(2)
@@ -690,12 +691,45 @@ private struct ComparisonBanner: View {
         .help(comparison.other.map { "\(comparison.base)\n\($0.hash)" } ?? comparison.base)
     }
 
+    private var detail: String {
+        let base = String(comparison.base.prefix(7))
+        guard let other = comparison.other else { return L("\(base) → working tree, commits included", "\(base) → 工作区，含其间的提交") }
+        let head = String(other.hash.prefix(7))
+        return comparison.isBetweenRefs && !comparison.forkPoint
+            ? L("\(base) → \(head), all that differs", "\(base) → \(head)，两边的全部差异")
+            : L("\(base) → \(head), what the later commits changed", "\(base) → \(head)，其间提交的全部改动")
+    }
+
     private var headline: String {
         if let other = comparison.other {
-            return L("Comparing \(comparison.title) with \(other.title)", "比较 \(comparison.title) 与 \(other.title)")
+            return comparison.forkPoint
+                ? L("\(other.title) since forking from \(comparison.title)", "\(other.title) 自与 \(comparison.title) 分叉以来")
+                : L("Comparing \(comparison.title) with \(other.title)", "比较 \(comparison.title) 与 \(other.title)")
         }
         return comparison.forkPoint ? L("Since forking from \(comparison.title)", "自从与 \(comparison.title) 分叉以来")
                                     : L("Compared with \(comparison.title)", "与 \(comparison.title) 比较")
+    }
+}
+
+/// The arrows of a comparison's bar, which swap its two sides.
+private struct SwapSidesButton: View {
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.left.arrow.right")
+                .font(.ui(size: 10.5, weight: .semibold))
+                .foregroundStyle(Color.difAccent)
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(hovering ? Color.difHover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(-3)
+        .padding(.top, 2)
+        .onHover { hovering = $0 }
+        .help(L("Swap the two sides", "交换两边"))
     }
 }
 
@@ -708,23 +742,24 @@ struct ComparisonCountPills: View {
     var onPick: (Bool) -> Void
 
     var body: some View {
-        // When both do not fit, the shorter keeps its width and the longer is cut in the middle.
-        let newerText = Self.text(newer: true, count: counts.newer, title: sides.newer)
-        let olderText = Self.text(newer: false, count: counts.older, title: sides.older)
-        HStack(spacing: 6) {
-            pill(newer: true, text: newerText, count: counts.newer, title: sides.newer, other: sides.older)
-                .layoutPriority(newerText.count <= olderText.count ? 1 : 0)
-            pill(newer: false, text: olderText, count: counts.older, title: sides.older, other: sides.newer)
-                .layoutPriority(olderText.count < newerText.count ? 1 : 0)
+        // Beside each other, or one below the other where they do not fit whole.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                pill(newer: true).fixedSize()
+                pill(newer: false).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                pill(newer: true)
+                pill(newer: false)
+            }
         }
     }
 
-    private static func text(newer: Bool, count: Int, title: String) -> String {
-        newer ? L("↑\(count) only on \(title)", "↑\(count) 只在 \(title) 上") : L("↓\(count) only on \(title)", "↓\(count) 只在 \(title) 上")
-    }
-
-    private func pill(newer: Bool, text: String, count: Int, title: String, other: String) -> some View {
+    private func pill(newer: Bool) -> some View {
         let isPicked = picked == newer
+        let count = newer ? counts.newer : counts.older
+        let (title, other) = newer ? (sides.newer, sides.older) : (sides.older, sides.newer)
+        let text = newer ? L("↑\(count) only on \(title)", "↑\(count) 只在 \(title) 上") : L("↓\(count) only on \(title)", "↓\(count) 只在 \(title) 上")
         return Button { onPick(newer) } label: {
             Text(text)
                 .font(.ui(size: 11, weight: .semibold))

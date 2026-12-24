@@ -223,6 +223,35 @@ extension AppStore {
                                    other: .init(target: newer.hash, title: newer.shortHash, hash: newer.hash)), in: project)
     }
 
+    /// The Changes tab lists what differs between two branches or tags, whichever is checked out: `first` on the left,
+    /// `second` on the right. `forkPoint`: what `second` changed since it forked from `first`.
+    func compareRefs(_ first: GitRef, _ second: GitRef, forkPoint: Bool, in project: Project) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let base = forkPoint ? await Git.mergeBase(first.name, second.name, in: project.url) : await Git.resolveCommit(first.name, in: project.url)
+            guard let base, let hash = await Git.resolveCommit(second.name, in: project.url) else {
+                self.showToast(forkPoint ? L("\(first.shortName) and \(second.shortName) have no commit in common",
+                                             "\(first.shortName) 和 \(second.shortName) 没有共同的提交")
+                                         : L("Could not compare with \(first.shortName)", "无法与 \(first.shortName) 比较"))
+                return
+            }
+            self.startComparison(Comparison(target: first.name, title: first.shortName, forkPoint: forkPoint, base: base,
+                                            other: .init(target: second.name, title: second.shortName, hash: hash)), in: project)
+        }
+    }
+
+    /// The other way round: what was on the left on the right. The file on screen stays on it.
+    func swapComparison(in project: Project) {
+        guard let swapped = project.comparison?.swapped else { return }
+        // The Log's commits of one side go by which side that is.
+        endComparisonCommits(in: project)
+        project.comparison = swapped
+        project.compareCounts = project.compareCounts.map { CompareCounts(newer: $0.older, older: $0.newer) }
+        project.compareChanges = []
+        project.compareError = nil
+        project.loadComparison()
+    }
+
     /// Shows `comparison` in the project's Changes tab, from the top.
     func startComparison(_ comparison: Comparison, in project: Project) {
         if popup == .gitGraph || popup == .quickOpen { dismissPopup(restoreFocus: false) }

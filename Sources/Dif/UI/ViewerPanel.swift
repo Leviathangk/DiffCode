@@ -775,7 +775,7 @@ private struct DocumentTitles: View {
 
     var body: some View {
         let _ = store.viewer.diffRevision
-        let titles = document.titles { store.countedOnScreen }
+        let titles = store.titlesOnScreen(document)
         PaneTitles(left: titles.left, right: titles.right, unified: store.settings.unified, dividerX: store.viewer.dividerX)
     }
 }

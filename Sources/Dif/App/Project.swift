@@ -49,17 +49,18 @@ struct HistoryFilter: Equatable {
 
 /// The Changes tab comparing the working tree with another commit or branch instead of HEAD:
 /// everything that changed since then, committed or not, as when reviewing what an agent did.
-/// Or comparing two commits with each other, picked together in the Log or the Git graph.
+/// Or comparing two commits with each other, picked together in the Log or the Git graph, or two branches.
 struct Comparison: Equatable {
     /// What was picked: a full ref name or a commit hash. Resolved again on each refresh, since a branch moves.
     var target: String
     /// "main", "a1b2c3d".
     var title: String
-    /// Compare with where HEAD and `target` forked, so commits made on `target` since then do not show, reversed.
+    /// Compare with where HEAD (or `other`) and `target` forked, so commits made on `target` since then do not show,
+    /// reversed.
     var forkPoint: Bool
     /// The commit compared with.
     var base: String
-    /// The newer end, when two commits are compared; nil for the working tree.
+    /// The newer end, when two commits are compared, or the branch on the right; nil for the working tree.
     var other: End?
     /// The stash shown, when the list holds what a stash put aside (against the commit it was made on).
     var stash: StashEntry?
@@ -72,6 +73,23 @@ struct Comparison: Equatable {
 
     /// The commit on the right, or nil for the working tree.
     var head: String? { other?.hash }
+
+    /// Two branches or tags compared with each other. They move with what is committed and fetched; two commits stay as
+    /// they are.
+    var isBetweenRefs: Bool { target.hasPrefix("refs/") && other?.target.hasPrefix("refs/") == true }
+
+    /// The same two the other way round; nil with the working tree, which is always on the right, and for a stash.
+    var swapped: Comparison? {
+        guard let other, stash == nil else { return nil }
+        // Where a branch is goes by its name until it is looked up again.
+        return Comparison(target: other.target, title: other.title, forkPoint: forkPoint, base: forkPoint ? base : other.hash,
+                          other: End(target: target, title: title, hash: forkPoint ? target : base))
+    }
+
+    /// The same two sides, wherever their branches are by now.
+    func hasSameEnds(as another: Comparison) -> Bool {
+        target == another.target && forkPoint == another.forkPoint && other?.target == another.other?.target
+    }
 }
 
 /// One side of a comparison as the Log lists it (#37): the commits on `include` that `exclude` does not have.
@@ -729,7 +747,7 @@ final class Project: Identifiable {
             }
             // Files edited, or a commit made: what differs from the commit compared with changes too.
             // Two commits compared with each other stay as they are.
-            if let comparison = self.comparison, comparison.other == nil { self.loadComparison() }
+            if let comparison = self.comparison, comparison.other == nil || comparison.isBetweenRefs { self.loadComparison() }
             self.onRefreshed?(self)
             if self.refreshQueued {
                 self.refreshQueued = false
@@ -989,11 +1007,13 @@ final class Project: Identifiable {
             guard let self else { return }
             var current = comparison
             let resolved = comparison.forkPoint
-                ? await Git.mergeBase("HEAD", comparison.target, in: self.url)
+                ? await Git.mergeBase(comparison.other?.target ?? "HEAD", comparison.target, in: self.url)
                 : await Git.resolveCommit(comparison.target, in: self.url)
+            // What of the two is there no more: deleted since.
+            var gone = resolved == nil ? comparison.title : nil
             if let resolved { current.base = resolved }
-            if let other = comparison.other, let hash = await Git.resolveCommit(other.target, in: self.url) {
-                current.other?.hash = hash
+            if let other = comparison.other {
+                if let hash = await Git.resolveCommit(other.target, in: self.url) { current.other?.hash = hash } else { gone = other.title }
             }
             let files = if let stash = comparison.stash {
                 try? await Git.stashFiles(stash, in: self.url)
@@ -1004,14 +1024,13 @@ final class Project: Identifiable {
             let counts = comparison.stash != nil ? nil
                 : await Git.leftRightCounts(comparison.target, current.other?.hash ?? "HEAD", in: self.url)
                     .map { CompareCounts(newer: $0.right, older: $0.left) }
-            guard !Task.isCancelled, let active = self.comparison, active.target == comparison.target,
-                  active.forkPoint == comparison.forkPoint else { return }
+            guard !Task.isCancelled, let active = self.comparison, active.hasSameEnds(as: comparison) else { return }
             if current != active { self.comparison = current }
             if counts != self.compareCounts { self.compareCounts = counts }
             if let files {
                 if files != self.compareChanges { self.compareChanges = files }
-                self.compareError = resolved == nil ? L("\(comparison.title) no longer exists · showing the last commit found",
-                                                        "\(comparison.title) 已不存在 · 显示的是上次找到的提交") : nil
+                self.compareError = gone.map { L("\($0) no longer exists · showing the last commit found",
+                                                 "\($0) 已不存在 · 显示的是上次找到的提交") }
             } else {
                 self.compareError = L("Could not compare with \(comparison.title)", "无法与 \(comparison.title) 比较")
             }

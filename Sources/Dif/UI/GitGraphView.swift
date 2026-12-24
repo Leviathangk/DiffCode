@@ -398,7 +398,7 @@ private struct BranchList: View {
         VStack(spacing: 0) {
             FilterField(text: $model.branchFilter, placeholder: L("Filter branches", "筛选分支"))
             KeyboardList(rows: rows, selection: Binding(get: { model.selectedBranchID }, set: { id in
-                             if let row = rows.first(where: { $0.id == id }) { model.pick(row) }
+                             if let id { model.pick(main: id, in: rows) }
                          }),
                          // ⌘-click picks several branches, which the graph then shows together (#73).
                          multiSelection: Binding(get: { model.selectedBranchIDs }, set: { model.pick(rows: $0, in: rows) }),

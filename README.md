@@ -69,7 +69,7 @@ Coding agents write more of the code now, and teammates keep pushing theirs, so 
 - Cherry-pick, revert, reset, merge, rebase onto or drop a commit from any commit's menu. Every one of these offers *Undo* afterwards. *Export Archive…* saves the files of a commit, branch or tag as a .zip or .tar.gz.
 - Merge conflicts get a banner with *Continue*, *Skip* and *Abort*, and *Keep HEAD*, *Take Incoming* or *Both* on every conflict.
 - When a submodule is at another commit, its diff names the commit before and after, and *Rollback…* takes it back to the one the repository records, never touching changes inside that are not committed.
-- Stashes, blame (annotate) with commit details on hover, history of a file or of the selected lines, and *Compare with Branch* to review everything an agent did since it branched off — committed and uncommitted together, with the commits only on each side a click away.
+- Stashes, blame (annotate) with commit details on hover, history of a file or of the selected lines, and *Compare with Branch* to review everything an agent did since it branched off — committed and uncommitted together, with the commits only on each side a click away. Any two branches or commits can be compared as well, without checking them out.
 
 **Everything else**
 - Dark, light or system appearance. In **Settings ▸ Themes**, choose separate light and dark palettes from DiffCode's own colors, Solarized, Dracula or [a theme of your own](themes/README.md). English or Simplified Chinese interface. Your choice of font for code and for the terminal (say, the Nerd Font your prompt draws its icons with), and separate font sizes for code, interface and terminal.

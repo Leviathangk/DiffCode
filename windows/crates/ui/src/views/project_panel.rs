@@ -1043,35 +1043,39 @@ fn short(hash: &str) -> String {
     hash.chars().take(7).collect()
 }
 
+/// What the two sides of a comparison say of their own commits (#37), the newer side first.
+fn count_texts(sides: &(String, String), counts: CompareCounts) -> [String; 2] {
+    let (up, newer) = (counts.newer, &sides.0);
+    let (down, older) = (counts.older, &sides.1);
+    [lf!("↑{up} only on {newer}", "↑{up} 只在 {newer} 上"), lf!("↓{down} only on {older}", "↓{down} 只在 {older} 上")]
+}
+
+const PILL_LINE: f32 = 22.0;
+
+/// How much height `count_pills` takes in a row `width` wide: a second line where the two do not fit beside each other.
+fn count_pills_height(ui: &mut Ui, sides: &(String, String), counts: CompareCounts, width: f32) -> f32 {
+    let t = ui.theme;
+    let font = t.font_w(11.0, Weight::Semibold);
+    let natural: f32 = count_texts(sides, counts).iter().map(|text| ui.text_width(text, font).ceil() + t.s(14.0)).sum();
+    t.s(PILL_LINE) * if natural + t.s(6.0) <= width { 1.0 } else { 2.0 }
+}
+
 /// "↑5 only on feature  ↓3 only on main": how many commits each side of a comparison has that the other does not
-/// (#37), in `row`. `picked` is the side the Log lists, if it does. Returns the side clicked.
+/// (#37), in `row`, `count_pills_height` high. `picked` is the side the Log lists, if it does. Returns the side clicked.
 fn count_pills(ui: &mut Ui, key: &str, row: Rect, sides: &(String, String), counts: CompareCounts, picked: Option<bool>) -> Option<bool> {
     let t = ui.theme;
     let font = t.font_w(11.0, Weight::Semibold);
     let h = t.s(20.0);
-    let gap = t.s(6.0);
+    let line = t.s(PILL_LINE);
     let pills = [(true, counts.newer, &sides.0, &sides.1), (false, counts.older, &sides.1, &sides.0)];
-    let texts: Vec<String> = pills
-        .iter()
-        .map(|(newer, n, title, _)| if *newer { lf!("↑{n} only on {title}", "↑{n} 只在 {title} 上") } else { lf!("↓{n} only on {title}", "↓{n} 只在 {title} 上") })
-        .collect();
-    // Each as wide as its text; when both cannot be, the shorter keeps its width and the longer takes the rest.
-    let natural: Vec<f32> = texts.iter().map(|text| ui.text_width(text, font).ceil() + t.s(14.0)).collect();
-    let room = (row.w - gap).max(0.0);
-    let widths = if natural[0] + natural[1] <= room {
-        [natural[0], natural[1]]
-    } else if natural[1] <= room / 2.0 {
-        [room - natural[1], natural[1]]
-    } else if natural[0] <= room / 2.0 {
-        [natural[0], room - natural[0]]
-    } else {
-        [room / 2.0, room / 2.0]
-    };
+    let texts = count_texts(sides, counts);
+    let two_lines = row.h > line * 1.5;
     let mut x = row.x;
     let mut clicked = None;
     for (i, (newer, n, title, other)) in pills.iter().enumerate() {
-        let w = widths[i];
-        let pill = Rect::new(x, row.center().y - h / 2.0, w, h);
+        let w = (ui.text_width(&texts[i], font).ceil() + t.s(14.0)).min(row.w);
+        let y = row.y + if two_lines { line * i as f32 } else { 0.0 };
+        let pill = Rect::new(x, y + (line - h) / 2.0, w, h);
         let r = ui.interact(Id::new(key).with(i), pill);
         let is_picked = picked == Some(*newer);
         let fill = if is_picked { t.accent } else if r.hovered { t.hover } else { t.window.alpha(0.7) };
@@ -1082,7 +1086,9 @@ fn count_pills(ui: &mut Ui, key: &str, row: Rect, sides: &(String, String), coun
         if r.clicked {
             clicked = Some(*newer);
         }
-        x += w + gap;
+        if !two_lines {
+            x += w + t.s(6.0);
+        }
     }
     clicked
 }
@@ -1094,12 +1100,31 @@ fn comparison_banner(app: &mut App, ui: &mut Ui, id: ProjectId, comparison: &Com
     let r = ui.interact(Id::new("compare-banner"), rect);
     let icon = t.s(12.0);
     let x = rect.x + t.s(10.0);
-    ui.icon(Icon::ArrowSwap, Rect::new(x, rect.y + t.s(8.0), icon, icon), t.accent);
+    let arrows = Rect::new(x, rect.y + t.s(8.0), icon, icon);
+    // Between two commits or branches, the arrows change which is on the left.
+    let mut on_arrows = false;
+    if comparison.other.is_some() {
+        let s = ui.interact(Id::new("compare-swap"), arrows.inset(t.s(-3.0)));
+        if s.hovered {
+            ui.round(arrows.inset(t.s(-3.0)), t.s(4.0), t.hover);
+        }
+        ui.tooltip(&s, &l("Swap the two sides", "交换两边"));
+        on_arrows = s.hovered;
+        if s.clicked {
+            app.swap_comparison(id);
+            return;
+        }
+    }
+    ui.icon(Icon::ArrowSwap, arrows, t.accent);
     let title = &comparison.title;
     let headline = match &comparison.other {
         Some(other) => {
             let o = &other.title;
-            lf!("Comparing {title} with {o}", "比较 {title} 与 {o}")
+            if comparison.fork_point {
+                lf!("{o} since forking from {title}", "{o} 自与 {title} 分叉以来")
+            } else {
+                lf!("Comparing {title} with {o}", "比较 {title} 与 {o}")
+            }
         }
         None if comparison.fork_point => lf!("Since forking from {title}", "自从与 {title} 分叉以来"),
         None => lf!("Compared with {title}", "与 {title} 比较"),
@@ -1108,7 +1133,11 @@ fn comparison_banner(app: &mut App, ui: &mut Ui, id: ProjectId, comparison: &Com
     let detail = match &comparison.other {
         Some(other) => {
             let o = short(&other.hash);
-            lf!("{base} → {o}, what the later commits changed", "{base} → {o}，其间提交的全部改动")
+            if comparison.between_refs() && !comparison.fork_point {
+                lf!("{base} → {o}, all that differs", "{base} → {o}，两边的全部差异")
+            } else {
+                lf!("{base} → {o}, what the later commits changed", "{base} → {o}，其间提交的全部改动")
+            }
         }
         None => lf!("{base} → working tree, commits included", "{base} → 工作区，含其间的提交"),
     };
@@ -1119,7 +1148,7 @@ fn comparison_banner(app: &mut App, ui: &mut Ui, id: ProjectId, comparison: &Com
     ui.label(Rect::new(tx, rect.y + t.s(22.0), tw, t.s(15.0)), &detail, t.font(10.5), t.text3);
     let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?)));
     if let Some((sides, counts)) = pills {
-        let row = Rect::new(tx, rect.y + t.s(41.0), (rect.right() - t.s(10.0) - tx).max(0.0), t.s(22.0));
+        let row = Rect::new(tx, rect.y + t.s(41.0), (rect.right() - t.s(10.0) - tx).max(0.0), rect.h - t.s(48.0));
         if let Some(newer) = count_pills(ui, "compare-pill", row, &sides, counts, None) {
             app.show_comparison_commits(newer, id);
             return;
@@ -1131,7 +1160,7 @@ fn comparison_banner(app: &mut App, ui: &mut Ui, id: ProjectId, comparison: &Com
     }
     ui.icon(Icon::Dismiss, close.inset(t.s(4.0)), t.text2);
     ui.tooltip(&c, &l("Stop comparing · back to the local changes", "退出比较 · 回到本地变更"));
-    if !c.hovered {
+    if !c.hovered && !on_arrows {
         let tip = match &comparison.other {
             Some(o) => format!("{}\n{}", comparison.base, o.hash),
             None => comparison.base.clone(),
@@ -1205,8 +1234,12 @@ fn comparison_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         let banner = area.take_top(t.s(84.0));
         stash_banner(app, ui, id, stash, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     } else {
-        let counted = p.compare_counts.is_some();
-        let banner = area.take_top(t.s(if counted { 78.0 } else { 52.0 }));
+        let pills = match (p.comparison_sides(), p.compare_counts) {
+            // Beside the icon, within the banner's own margins.
+            (Some(sides), Some(counts)) => count_pills_height(ui, &sides, counts, area.w - t.s(16.0 + 39.0)) + t.s(4.0),
+            _ => 0.0,
+        };
+        let banner = area.take_top(t.s(52.0) + pills);
         comparison_banner(app, ui, id, &comparison, banner.inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0));
     }
     let Some(p) = app.project(id) else { return };
@@ -1460,7 +1493,8 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
         // The Log lists one side of a comparison (#37): which, the two sides to switch between, ✕ back to HEAD's. What a
         // push sends (#96) has no sides to switch between.
         let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?))).filter(|_| range.heading.is_none());
-        let bar = area.take_top(t.s(if pills.is_some() { 62.0 } else { 34.0 })).inset_by(t.s(8.0), t.s(6.0), t.s(8.0), 0.0);
+        let pills_h = pills.as_ref().map_or(0.0, |(sides, counts)| count_pills_height(ui, sides, *counts, area.w - t.s(16.0 + 20.0)) + t.s(6.0));
+        let bar = area.take_top(t.s(34.0) + pills_h).inset_by(t.s(8.0), t.s(6.0), t.s(8.0), 0.0);
         ui.round(bar, t.s(8.0), t.selection);
         let s = t.s(11.0);
         let x = bar.x + t.s(10.0);
@@ -1492,7 +1526,7 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
             return;
         }
         if let Some((sides, counts)) = pills {
-            let row = Rect::new(x, bar.y + t.s(28.0), bar.w - t.s(20.0), t.s(22.0));
+            let row = Rect::new(x, bar.y + t.s(28.0), bar.w - t.s(20.0), bar.h - t.s(34.0));
             if let Some(newer) = count_pills(ui, "range-pill", row, &sides, counts, Some(range.newer_side)) {
                 if newer != range.newer_side {
                     app.show_comparison_commits(newer, id);

@@ -1763,6 +1763,17 @@ enum DebugHooks {
             } else {
                 FileHandle.standardError.write(Data("ignoremenu: \(menu.items.map(\.title))\n".utf8))
             }
+        case "branchpick":
+            // "branchpick:refs/heads/x,refs/heads/y": what the list does on a click on the first and a ⌘-click on each
+            // of the others, which reach a window only while it is key.
+            let model = store.gitGraph
+            let rows = model.branchRows
+            let ids = argument.split(separator: ",").compactMap { name in rows.first { $0.id.hasSuffix("ref:" + name) }?.id }
+            for (index, id) in ids.enumerated() {
+                model.pick(rows: index == 0 ? [id] : model.selectedBranchIDs.union([id]), in: rows)
+                model.pick(main: id, in: rows)
+            }
+        case "swapsides": if let project = store.currentProject { store.swapComparison(in: project) }
         case "branchmenu", "branchmenuitem":
             // "branchmenu:refs/heads/x" prints a branch's right-click menu in the Git graph;
             // "branchmenuitem:refs/heads/x|<title prefix>" runs one of its items.
@@ -1776,7 +1787,8 @@ enum DebugHooks {
                 }
                 let model = store.gitGraph
                 if model.projectID != project.id { model.prepare(for: project) }
-                guard let menu = model.branchMenu(for: .init(id: "ref:" + ref.name, kind: .ref(ref))) else { return }
+                let row = model.branchRows.first { $0.id.hasSuffix("ref:" + ref.name) } ?? .init(id: "ref:" + ref.name, kind: .ref(ref))
+                guard let menu = model.branchMenu(for: row) else { return }
                 if bits.count == 2 {
                     if let item = menu.items.first(where: { $0.title.hasPrefix(bits[1]) }), item.isEnabled, let action = item.action {
                         NSApp.sendAction(action, to: item.target, from: item)

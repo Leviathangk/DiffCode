@@ -1128,7 +1128,36 @@ impl App {
 
     pub fn graph_branch_menu(&mut self, row: &BranchRow) -> Vec<MenuItem> {
         let BranchRowKind::Ref(r) = &row.kind else { return Vec::new() };
-        self.graph_ref_menu(&r.clone())
+        let mut items = Vec::new();
+        if let (Some(id), Some((first, second))) = (self.git_graph.project, self.picked_refs(row)) {
+            let (a, b) = (first.short_name.clone(), second.short_name.clone());
+            {
+                let (first, second) = (first.clone(), second.clone());
+                items.push(MenuItem::new(lf!("Compare {a} with {b}", "比较 {a} 与 {b}"), move |app| app.compare_refs(first, second, false, id)));
+            }
+            items.push(MenuItem::new(lf!("Show Changes on {b} Since Forking from {a}", "查看 {b} 自与 {a} 分叉以来的变更"), move |app| {
+                app.compare_refs(first, second, true, id)
+            }));
+            items.push(MenuItem::separator());
+        }
+        items.extend(self.graph_ref_menu(&r.clone()));
+        items
+    }
+
+    /// The two branches or tags picked together in the list (Ctrl+click), the one picked first first, when `row` is
+    /// one of them. None unless exactly two are.
+    fn picked_refs(&self, row: &BranchRow) -> Option<(GitRef, GitRef)> {
+        let g = &self.git_graph;
+        let GraphScope::Refs(names) = &g.scope else { return None };
+        let [one, two] = names.as_slice() else { return None };
+        if !g.selected_branch_ids.contains(&row.id) {
+            return None;
+        }
+        // The main row is the one picked last.
+        let last = g.selected_branch_id.as_deref().and_then(row_ref_name);
+        let (first, second) = if last == Some(one.as_str()) { (two, one) } else { (one, two) };
+        let find = |name: &str| g.refs.iter().find(|r| r.name == name).cloned();
+        Some((find(first)?, find(second)?))
     }
 
     /// The right-click menu of labels on a commit (#36): the branch's or tag's own for one; for the labels a "+N"
@@ -1490,9 +1519,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::project::Project;
+    use super::super::project::{CompareCounts, Project};
     use super::super::settings::Settings;
     use super::*;
+    use crate::core::git::ChangeKind;
     use std::path::Path;
     use std::time::Duration;
 
@@ -1623,6 +1653,102 @@ mod tests {
         app.open_git_graph(1, None);
         app.dismiss_popup(true);
         wait(&mut app, "shop's branches, its graph closed", |a| local_branches(a) == ["feature/cart", "main"]);
+    }
+
+    /// Two branches picked together in the list are compared with each other, whichever is checked out: the one picked
+    /// first on the left. Or what the second changed since they forked.
+    #[test]
+    fn two_branches_picked_together_are_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        let shop = dir.path().join("shop");
+        let write = |path: &str, text: &str| std::fs::write(shop.join(path), text).unwrap();
+        let commit = |message: &str| {
+            git(&shop, &["add", "-A"]);
+            git(&shop, &["commit", "-q", "-m", message]);
+        };
+        git(&shop, &["checkout", "-q", "-b", "prices", "main"]);
+        write("prices.txt", "9.50\n12.00\n");
+        commit("Prices");
+        git(&shop, &["checkout", "-q", "-b", "search", "main"]);
+        write("search.txt", "find by name\n");
+        commit("Search");
+        git(&shop, &["checkout", "-q", "feature/cart"]);
+        app.open_git_graph(1, None);
+        wait(&mut app, "the branches", |a| local_branches(a) == ["feature/cart", "main", "prices", "search"]);
+
+        // As the list has it: a click, then a Ctrl+click.
+        let rows = app.git_graph.branch_rows();
+        let row = |name: &str| rows.iter().find(|r| r.id == format!("ref:refs/heads/{name}")).unwrap().clone();
+        let titles = |items: &[MenuItem]| items.iter().map(|i| i.title.clone()).collect::<Vec<_>>();
+        let (prices, search, main) = (row("prices"), row("search"), row("main"));
+        app.pick_branch_row(&search);
+        let alone = titles(&app.graph_branch_menu(&search));
+        app.pick_branch_row(&prices);
+        app.pick_branch_rows([search.id.clone(), prices.id.clone()].into(), &rows);
+        let mut items = app.graph_branch_menu(&prices);
+        let (a, b) = ("search", "prices");
+        assert_eq!(titles(&items)[..3], [lf!("Compare {a} with {b}", "比较 {a} 与 {b}"), lf!("Show Changes on {b} Since Forking from {a}", "查看 {b} 自与 {a} 分叉以来的变更"), String::new()]);
+        // The same on the other of the two, and nothing more on a branch beside them.
+        assert_eq!(titles(&app.graph_branch_menu(&search))[3..], alone);
+        assert_eq!(titles(&app.graph_branch_menu(&search))[0], titles(&items)[0]);
+        assert_ne!(titles(&app.graph_branch_menu(&main))[0], titles(&items)[0]);
+
+        let files = |a: &App| a.projects[0].compare_changes.iter().map(|c| (c.path.clone(), c.kind)).collect::<Vec<_>>();
+        let compared = |a: &App| a.projects[0].compare_counts.is_some() && !a.projects[0].is_loading_compare;
+        (items[0].action.take().unwrap())(&mut app);
+        wait(&mut app, "the comparison", compared);
+        assert_eq!(files(&app), [("prices.txt".to_string(), ChangeKind::Added), ("search.txt".into(), ChangeKind::Deleted)]);
+        let c = app.projects[0].comparison.clone().unwrap();
+        assert!(c.between_refs() && !c.fork_point && c.title == "search" && c.other.as_ref().unwrap().title == "prices");
+        // The titles over the two sides of a file, without the commits.
+        let sides = |app: &mut App, path: &str| {
+            let p = &app.projects[0];
+            let change = p.compare_changes.iter().find(|c| c.path == path).unwrap();
+            let request = p.request_compared(change, p.comparison.as_ref().unwrap(), false);
+            app.viewer.open(request.clone(), None, false);
+            wait(app, "the diff", |a| a.viewer.request.as_ref() == Some(&request) && !a.viewer.is_loading && a.viewer.document().is_some());
+            let (left, right) = app.titles_on_screen(app.viewer.document().unwrap());
+            [left, right].map(|title| title.split(" · ").next().unwrap().to_string())
+        };
+        assert_eq!(sides(&mut app, "prices.txt"), ["search", "prices"]);
+        assert_eq!(app.projects[0].compare_counts, Some(CompareCounts { newer: 1, older: 1 }));
+        assert!(app.popup.is_none(), "the graph closes for the list");
+
+        // The other way round.
+        app.projects[0].compare_selected_id = Some(ChangeRow::file_id("prices.txt"));
+        app.swap_comparison(1);
+        wait(&mut app, "the comparison the other way round", |a| compared(a) && !a.projects[0].compare_changes.is_empty());
+        assert_eq!(files(&app), [("prices.txt".to_string(), ChangeKind::Deleted), ("search.txt".into(), ChangeKind::Added)]);
+        assert_eq!(app.projects[0].comparison.as_ref().unwrap().title, "prices");
+        assert_eq!(sides(&mut app, "prices.txt"), ["prices", "search"]);
+        assert_eq!(app.projects[0].compare_selected_id, Some(ChangeRow::file_id("prices.txt")));
+        app.swap_comparison(1);
+        wait(&mut app, "the comparison as it was", |a| compared(a) && !a.projects[0].compare_changes.is_empty());
+        assert_eq!(app.projects[0].comparison, Some(c));
+
+        // Since they forked: only what the second did, also swapped.
+        (items[1].action.take().unwrap())(&mut app);
+        wait(&mut app, "since they forked", |a| compared(a) && files(a).len() == 1);
+        assert_eq!(files(&app), [("prices.txt".to_string(), ChangeKind::Added)]);
+        assert_eq!(sides(&mut app, "prices.txt"), [lf!("Fork from {a}", "与 {a} 的分叉点"), b.to_string()]);
+        app.swap_comparison(1);
+        wait(&mut app, "since they forked, the other way round", |a| compared(a) && files(a).len() == 1);
+        assert_eq!(files(&app), [("search.txt".to_string(), ChangeKind::Added)]);
+        let tip = |name: &str| history::resolve_commit(name, &shop).unwrap();
+        assert_eq!(app.projects[0].comparison.as_ref().unwrap().head(), Some(tip("search").as_str()));
+
+        // A branch moves with its commits, and one that is deleted says so.
+        git(&shop, &["checkout", "-q", "search"]);
+        write("more.txt", "by price, too\n");
+        commit("More");
+        app.projects[0].refresh();
+        wait(&mut app, "the new commit", |a| files(a).len() == 2);
+        git(&shop, &["checkout", "-q", "main"]);
+        git(&shop, &["branch", "-q", "-D", "search"]);
+        app.projects[0].refresh();
+        wait(&mut app, "the branch gone", |a| a.projects[0].compare_error.is_some());
+        assert!(app.projects[0].compare_error.as_ref().unwrap().starts_with("search") && files(&app).len() == 2);
     }
 
     #[test]

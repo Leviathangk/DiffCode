@@ -1,10 +1,40 @@
-//! Line endings that changed. A diff compares the text of the lines, so CRLF for LF shows on none of them; the titles over
-//! the two sides name both then (`DiffDocument::titles`), and git's own count of the lines tells whether it is a change.
+//! The titles over the two sides of a diff: which versions they are, with the names of the branches compared, and line
+//! endings that changed. A diff compares the text of the lines, so CRLF for LF shows on none of them; the titles name both
+//! then (`DiffDocument::titles`), and git's own count of the lines tells whether it is a change.
 
 use super::App;
-use crate::core::diff::Source;
+use crate::core::diff::{DiffDocument, Source};
+use crate::core::lf;
 
 impl App {
+    /// The titles over the two sides of the diff on screen. Where branches are compared, their names go before the
+    /// commits.
+    pub fn titles_on_screen(&self, doc: &DiffDocument) -> (String, String) {
+        let (left, right) = doc.titles(|| self.counted_on_screen());
+        let compared = || {
+            let request = self.viewer.request.as_ref()?;
+            let (base, head) = match &request.source {
+                Source::Worktree { base } => (base, None),
+                Source::Commit { hash, parent } => (parent.as_ref()?, Some(hash.as_str())),
+                _ => return None,
+            };
+            let c = self.projects.iter().find(|p| p.url == request.root)?.comparison.as_ref()?;
+            (c.stash.is_none() && c.base == *base && c.head() == head).then_some(c)
+        };
+        let Some(c) = compared() else { return (left, right) };
+        let name = &c.title;
+        let left = match (c.target.starts_with("refs/"), c.fork_point) {
+            (true, true) => lf!("Fork from {name} · {left}", "与 {name} 的分叉点 · {left}"),
+            (true, false) => format!("{name} · {left}"),
+            _ => left,
+        };
+        let right = match c.other.as_ref().filter(|o| o.target.starts_with("refs/")) {
+            Some(other) => format!("{} · {right}", other.title),
+            None => right,
+        };
+        (left, right)
+    }
+
     /// How many lines git says were added to and removed from the working tree's file on screen, against the version it
     /// is shown with. None while the diff leaves out spaces, which git's count does not.
     pub fn counted_on_screen(&self) -> Option<(usize, usize)> {

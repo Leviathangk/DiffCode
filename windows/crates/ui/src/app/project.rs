@@ -158,18 +158,20 @@ pub struct CompareCounts {
 }
 
 /// The Changes tab comparing the working tree with another commit or branch instead of HEAD: everything that changed
-/// since then, committed or not, as when reviewing what an agent did. Or two commits compared with each other.
+/// since then, committed or not, as when reviewing what an agent did. Or two commits, or two branches, compared with
+/// each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     /// What was picked: a full ref name or a commit hash. Resolved again on each refresh, since a branch moves.
     pub target: String,
     /// "main", "a1b2c3d".
     pub title: String,
-    /// Compare with where HEAD and `target` forked, so commits made on `target` since then do not show, reversed.
+    /// Compare with where HEAD (or `other`) and `target` forked, so commits made on `target` since then do not show,
+    /// reversed.
     pub fork_point: bool,
     /// The commit compared with.
     pub base: String,
-    /// The newer end, when two commits are compared; None for the working tree.
+    /// The newer end, when two commits are compared, or the branch on the right; None for the working tree.
     pub other: Option<ComparisonEnd>,
     /// The stash shown, when the list holds what a stash put aside (against the commit it was made on).
     pub stash: Option<StashEntry>,
@@ -179,6 +181,27 @@ impl Comparison {
     /// The commit on the right, or None for the working tree.
     pub fn head(&self) -> Option<&str> {
         self.other.as_ref().map(|o| o.hash.as_str())
+    }
+
+    /// Two branches or tags compared with each other. They move with what is committed and fetched; two commits stay
+    /// as they are.
+    pub fn between_refs(&self) -> bool {
+        self.other.as_ref().is_some_and(|o| self.target.starts_with("refs/") && o.target.starts_with("refs/"))
+    }
+
+    /// The same two the other way round; None with the working tree, which is always on the right, and for a stash.
+    pub fn swapped(&self) -> Option<Comparison> {
+        let other = self.other.as_ref().filter(|_| self.stash.is_none())?;
+        // Where a branch is goes by its name until it is looked up again.
+        let hash = if self.fork_point { self.target.clone() } else { self.base.clone() };
+        Some(Comparison {
+            target: other.target.clone(),
+            title: other.title.clone(),
+            fork_point: self.fork_point,
+            base: if self.fork_point { self.base.clone() } else { other.hash.clone() },
+            other: Some(ComparisonEnd { target: self.target.clone(), title: self.title.clone(), hash }),
+            stash: None,
+        })
     }
 }
 
@@ -919,8 +942,8 @@ impl Project {
                     p.load_log(true, 0, None);
                 }
                 // Files edited, or a commit made: what differs from the commit compared with changes too.
-                // Two commits compared with each other stay as they are.
-                if p.comparison.as_ref().is_some_and(|c| c.other.is_none()) {
+                // Two commits compared with each other stay as they are, two branches move.
+                if p.comparison.as_ref().is_some_and(|c| c.other.is_none() || c.between_refs()) {
                     p.load_comparison();
                 }
                 p.events.push(ProjectEvent::Refreshed);
@@ -1340,18 +1363,20 @@ impl Project {
                 move || {
                     let mut current = comparison.clone();
                     let resolved = if comparison.fork_point {
-                        history::merge_base("HEAD", &comparison.target, &url)
+                        let newer = comparison.other.as_ref().map_or("HEAD", |o| o.target.as_str());
+                        history::merge_base(newer, &comparison.target, &url)
                     } else {
                         history::resolve_commit(&comparison.target, &url)
                     };
-                    if let Some(r) = &resolved {
-                        current.base = r.clone();
+                    // What of the two is there no more: deleted since.
+                    let mut gone = resolved.is_none().then(|| comparison.title.clone());
+                    if let Some(r) = resolved {
+                        current.base = r;
                     }
-                    if let Some(other) = &comparison.other {
-                        if let Some(hash) = history::resolve_commit(&other.target, &url) {
-                            if let Some(o) = current.other.as_mut() {
-                                o.hash = hash;
-                            }
+                    if let Some(other) = current.other.as_mut() {
+                        match history::resolve_commit(&other.target, &url) {
+                            Some(hash) => other.hash = hash,
+                            None => gone = Some(other.title.clone()),
                         }
                     }
                     let files = match &comparison.stash {
@@ -1366,15 +1391,16 @@ impl Project {
                         let newer = current.other.as_ref().map_or("HEAD", |o| o.hash.as_str());
                         git::left_right_counts(&comparison.target, newer, &url).map(|(older, newer)| CompareCounts { newer, older })
                     };
-                    (current, resolved.is_some(), files, counts)
+                    (current, gone, files, counts)
                 }
             },
-            move |p: &mut Project, (current, resolved, files, counts): (Comparison, bool, Option<Vec<FileChange>>, Option<CompareCounts>)| {
+            move |p: &mut Project, (current, gone, files, counts): (Comparison, Option<String>, Option<Vec<FileChange>>, Option<CompareCounts>)| {
                 if p.compare_generation != generation {
                     return;
                 }
                 let Some(active) = p.comparison.clone() else { return };
-                if active.target != comparison.target || active.fork_point != comparison.fork_point {
+                let ends = |c: &Comparison| (c.target.clone(), c.fork_point, c.other.as_ref().map(|o| o.target.clone()));
+                if ends(&active) != ends(&comparison) {
                     return;
                 }
                 if current != active {
@@ -1387,7 +1413,7 @@ impl Project {
                         if files != *p.compare_changes {
                             p.compare_changes = files.into();
                         }
-                        p.compare_error = (!resolved).then(|| {
+                        p.compare_error = gone.map(|title| {
                             lf!("{title} no longer exists · showing the last commit found", "{title} 已不存在 · 显示的是上次找到的提交")
                         });
                     }
