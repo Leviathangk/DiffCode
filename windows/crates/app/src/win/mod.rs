@@ -61,6 +61,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::Shell::DROPFILES;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -1622,6 +1623,44 @@ impl Clipboard for WinClipboard {
             })();
             let _ = CloseClipboard();
             png
+        }
+    }
+
+    fn put_files(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        // CF_HDROP is a DROPFILES header followed by the paths, each ending in a null, and then one more null.
+        let mut wide: Vec<u16> = Vec::new();
+        for path in paths {
+            use std::os::windows::ffi::OsStrExt;
+            wide.extend(path.as_os_str().encode_wide());
+            wide.push(0);
+        }
+        wide.push(0);
+        let header = std::mem::size_of::<DROPFILES>();
+        let bytes = header + wide.len() * 2;
+        unsafe {
+            if OpenClipboard(Some(self.hwnd)).is_err() {
+                return;
+            }
+            let _ = EmptyClipboard();
+            if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes) {
+                let p = GlobalLock(g) as *mut u8;
+                if !p.is_null() {
+                    let drop = p as *mut DROPFILES;
+                    (*drop).pFiles = header as u32;
+                    (*drop).fWide = true.into();
+                    std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, p.add(header), wide.len() * 2);
+                    let _ = GlobalUnlock(g);
+                    if SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(g.0))).is_err() {
+                        let _ = GlobalFree(Some(g));
+                    }
+                } else {
+                    let _ = GlobalFree(Some(g));
+                }
+            }
+            let _ = CloseClipboard();
         }
     }
 
