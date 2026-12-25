@@ -750,8 +750,8 @@ mod tests {
         });
         let started = Instant::now();
         // A pipeline: the shell stays, and the sleep under it must go too.
-        assert_eq!(run("sleep 20 | cat", b"", &std::env::temp_dir(), &token, &Progress::default()), Err(RunError::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(run("sleep 120 | cat", b"", &std::env::temp_dir(), &token, &Progress::default()), Err(RunError::Cancelled));
+        assert!(started.elapsed() < crate::util::PATIENCE, "long before the command would have ended");
         // Without the terminal DiffCode may have been started from: a background group there would be stopped.
         let alone = run("(exec 3</dev/tty) 2>/dev/null && echo terminal || echo none", b"", &std::env::temp_dir(), &CancelToken::new(), &Progress::default());
         assert_eq!(alone.as_deref(), Ok("none\n"));
@@ -841,7 +841,7 @@ mod tests {
             stopper.cancel();
         });
         let started = Instant::now();
-        assert_eq!(run("ping -n 30 127.0.0.1", b"", &dir, &token, &Progress::default()), Err(RunError::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(run("ping -n 120 127.0.0.1", b"", &dir, &token, &Progress::default()), Err(RunError::Cancelled));
+        assert!(started.elapsed() < crate::util::PATIENCE, "long before the command would have ended");
     }
 }

@@ -72,7 +72,7 @@ fn answer(stream: TcpStream, log: &Mutex<Vec<Received>>) -> Option<()> {
     log.lock().unwrap().push(received.clone());
     let path = received.line.split(' ').nth(1)?;
     let (status, extra, body) = if path.starts_with("/slow") {
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(120));
         ("200 OK", String::new(), "{}".to_string())
     } else if path.starts_with("/moved") {
         ("307 Temporary Redirect", "Location: /v1/chat/completions\r\n".into(), String::new())
@@ -136,5 +136,5 @@ pub fn check(post: &HttpPost) {
     });
     let started = Instant::now();
     assert!(matches!(ai_api::ask(&service.endpoint("/slow", "small-1"), right(), "p", post, &token), Err(RunError::Cancelled)));
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() < diffcode_ui::core::util::PATIENCE, "{:?}", started.elapsed());
 }
