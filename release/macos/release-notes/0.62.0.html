@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.62.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.62.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>从地址克隆仓库。</b>右键项目列表上方的 <b>+</b>、首页或「查找操作」里都有「克隆仓库…」：填地址、选位置，侧边栏最下面显示进度，期间照常用其他项目，完成后自动加入项目列表。在「通过 SSH 添加仓库」里填了 GitHub、GitLab、Gitee 这类地址时，会问你要不要改为克隆。</li>
+  <li><b>只看冲突。</b>改动里还有别的文件时，列表上方的横幅里有「只看冲突」。解决一个，就从列表里去掉并打开下一个，全部解决后恢复完整列表。</li>
+  <li><b>文件树可以显示文件详情。</b>点「文件详情」按钮，文件名右边会显示大小、修改时间和最近一次提交的时间。默认关。感谢 @losca-lin。</li>
+  <li><b>复制文件。</b>在文件树里选中文件或文件夹，按 <code>⌘C</code>（Windows / Linux 上是 <code>Ctrl+C</code>），就能粘贴到访达、资源管理器、邮件或聊天窗口里。感谢 @losca-lin。</li>
+</ul>
+
+<h3>改进</h3>
+<ul>
+  <li><b>恢复暂存、压缩合并留下的冲突也有横幅。</b>列表上方同样会显示还剩几个冲突。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Clone a repository from its address.</b> <i>Clone Repository…</i> is in the right-click menu of the <b>+</b> above the projects, on the start page and in Find Action: give the address and the folder, and carry on working while the foot of the sidebar shows how far it is. The repository joins the project list when it is there. Typing a GitHub, GitLab or Gitee address where a repository over SSH is added now offers to clone it.</li>
+  <li><b>Show only the conflicts.</b> With other changes among them, the banner over the changes has <i>Show only conflicts</i>. Resolve a file and it leaves the list, the next one opens, and after the last the whole list is back.</li>
+  <li><b>File details in the file tree.</b> The <i>File Details</i> button shows each file's size, when it was written and its last commit beside its name. Off by default. Thanks to @losca-lin.</li>
+  <li><b>Copy files.</b> <code>⌘C</code> on the Mac, <code>Ctrl+C</code> on Windows and Linux, copies the files and folders picked in the file tree, to be pasted into Finder, Explorer, a mail or a chat. Thanks to @losca-lin.</li>
+</ul>
+
+<h3>Improved</h3>
+<ul>
+  <li><b>Conflicts that a stash or a squashed merge leaves.</b> They show in the banner over the changes too, with how many are left.</li>
+</ul>
+</body>
+</html>
