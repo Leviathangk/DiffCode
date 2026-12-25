@@ -1,6 +1,6 @@
 //! What a launch asks for (#27): the usual window, or a folder's repositories in a window of their own.
 
-use crate::core::git;
+use crate::core::{compared_files, git, ssh};
 use std::path::{Component, Path, PathBuf};
 
 /// What a launch opens.
@@ -21,19 +21,23 @@ pub enum Launch {
 /// folder's repositories before there is a window: the one it is in, or those in it, `depth` levels down; the ones
 /// inside those come once the window is up, as looking for them takes git a while. A file goes to the usual window,
 /// which opens it as one dropped on it: with the repository it is in, or on its own, never with the repositories
-/// beside it.
+/// beside it. Two of them are compared (#198): two folders, or two files, of which one or both may be on a server (#197).
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
     // The two that may be named after either argument.
     let named = |argument: &str| -> Option<Vec<PathBuf>> {
         let at = args.iter().position(|a| a == argument)?;
-        let paths = args[at + 1..].iter().filter(|a| !a.starts_with('-')).map(|a| cwd.map_or_else(|| PathBuf::from(a), |cwd| cwd.join(a)));
-        Some(paths.take(2).collect())
+        Some(args[at + 1..].iter().filter(|a| !a.starts_with('-')).map(|a| side(a, cwd)).take(2).collect())
     };
     if let Some(files) = named(super::text_comparison::ARGUMENT) {
         return Launch::Texts(files);
     }
     if let Some(folders) = named(super::folder_comparison::ARGUMENT) {
         return Launch::Folders(folders);
+    }
+    if let [left, right] = args.iter().filter(|a| !a.starts_with('-')).collect::<Vec<_>>()[..] {
+        let named = [side(left, cwd), side(right, cwd)];
+        let pair = compared_files::complete(named.clone()).unwrap_or(named).to_vec();
+        return if pair.iter().all(|p| p.is_dir()) { Launch::Folders(pair) } else { Launch::Texts(pair) };
     }
     let Some(folder) = requested_path(args, cwd, home, inside) else { return Launch::Main(None) };
     if folder.is_file() {
@@ -137,6 +141,15 @@ pub fn requested_path(args: &[String], cwd: Option<&Path>, home: Option<&Path>, 
     Some(cwd.to_path_buf())
 }
 
+/// A side of a comparison: a path from where the terminal is, or a server's file, as scp takes it.
+fn side(argument: &str, cwd: Option<&Path>) -> PathBuf {
+    let here = clean(&cwd.map_or_else(|| PathBuf::from(argument), |cwd| cwd.join(argument)));
+    if here.exists() {
+        return here;
+    }
+    compared_files::parse(argument).filter(|p| ssh::is_remote(p)).unwrap_or(here)
+}
+
 /// The path without its `.` parts, and with each `..` taking the part before it away.
 fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -216,7 +229,34 @@ mod tests {
         assert!(!matches!(ask(&[]), Launch::Texts(_)));
         // Two files (#174), named from where the terminal is.
         let (old, new) = (dir.path().join("old.yml"), dir.path().join("new.yml"));
-        assert_eq!(ask(&["--compare-text", old.to_str().unwrap(), "new.yml", "more"]), Launch::Texts(vec![old, new]));
+        assert_eq!(ask(&["--compare-text", old.to_str().unwrap(), "new.yml", "more"]), Launch::Texts(vec![old, new.clone()]));
+        // One on a server (#197), as another DiffCode names it.
+        assert_eq!(ask(&["--compare-text", "ssh://me@web1/etc/app.yml", "new.yml"]), Launch::Texts(vec!["ssh://me@web1/etc/app.yml".into(), new]));
+    }
+
+    /// `DiffCode a b` (#198).
+    #[test]
+    fn two_files_or_folders_named_are_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["dev", "prod"] {
+            std::fs::create_dir(at(name)).unwrap();
+        }
+        for name in ["old.yml", "new.yml"] {
+            std::fs::write(at(name), name).unwrap();
+        }
+        let ask = |a: &[&str]| decide(&args(a), Some(dir.path()), None, &[], 3);
+        assert_eq!(ask(&["old.yml", "dev/../new.yml"]), Launch::Texts(vec![at("old.yml"), at("new.yml")]));
+        assert_eq!(ask(&[at("dev").to_str().unwrap(), "prod"]), Launch::Folders(vec![at("dev"), at("prod")]));
+        let there = |path: &str| PathBuf::from(format!("ssh://{path}"));
+        assert_eq!(ask(&["old.yml", "me@web1:/etc/app.yml"]), Launch::Texts(vec![at("old.yml"), there("me@web1/etc/app.yml")]));
+        assert_eq!(ask(&["web1:/etc/app.yml", "web2:"]), Launch::Texts(vec![there("web1/etc/app.yml"), there("web2/etc/app.yml")]));
+        // What is not there, or not two of a kind, the window says.
+        assert_eq!(ask(&["old.yml", "gone.yml"]), Launch::Texts(vec![at("old.yml"), at("gone.yml")]));
+        assert_eq!(ask(&["dev", "old.yml"]), Launch::Texts(vec![at("dev"), at("old.yml")]));
+        // One is opened as before, and so is the first of three.
+        assert_eq!(ask(&["old.yml"]), Launch::Main(Some(at("old.yml"))));
+        assert_eq!(ask(&["old.yml", "new.yml", "dev"]), Launch::Main(Some(at("old.yml"))));
     }
 
     #[test]

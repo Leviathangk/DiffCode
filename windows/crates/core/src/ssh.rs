@@ -204,6 +204,18 @@ pub struct Typed {
 }
 
 impl Typed {
+    /// The place as DiffCode keeps it. What is in the home folder, whose path only the computer knows, is under `/~/`.
+    pub fn to_path(&self) -> PathBuf {
+        let path = if self.from_home { format!("/~/{}", self.path) } else { self.path.clone() };
+        Location { target: self.target.clone(), path }.to_path()
+    }
+
+    /// `to_path` read back.
+    pub fn at(place: &Location) -> Typed {
+        let inside = if place.path == "/~" { Some("") } else { place.path.strip_prefix("/~/") };
+        Typed { target: place.target.clone(), path: inside.unwrap_or(&place.path).to_string(), from_home: inside.is_some() }
+    }
+
     pub fn parse(text: &str) -> Option<Typed> {
         let line = text.trim();
         let (host_part, mut path_part) = if let Some(rest) = strip_prefix_ignore_ascii_case(line, "ssh://") {

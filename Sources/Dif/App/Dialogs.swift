@@ -100,6 +100,8 @@ struct DialogRequest {
         var follows: ((String) -> String)?
         /// A Choose… button by the field, which picks the folder the path's last part goes in; the panel's message.
         var pickParent: String?
+        /// A Choose… button by the field, which picks a file; the panel's message. Two picked at once go in both fields.
+        var pickFile: String?
     }
 
     /// Ways to do it, one of which is picked (the modes of a reset); ↑ and ↓ move the pick.

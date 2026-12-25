@@ -200,7 +200,6 @@ mod tests {
         use super::super::super::{App, ProjectId};
         use crate::core::{git, ssh};
         use std::path::{Path, PathBuf};
-        use std::sync::Arc;
         use std::time::Duration;
 
         fn git(dir: &Path, args: &[&str]) {
@@ -214,9 +213,7 @@ mod tests {
 
         /// A repository `shop` in `dir`, whose commit has a file, and an app without projects.
         fn start(dir: &Path) -> (PathBuf, App) {
-            ssh::set_launcher(Some(Arc::new(|target: &ssh::Target| {
-                target.host.contains("stand-in").then(|| ssh::stand_in_shell(""))
-            })));
+            crate::app::ssh_projects::stand_in();
             let shop = dir.join("shop");
             std::fs::create_dir(&shop).unwrap();
             git(&shop, &["init", "-q", "-b", "main"]);

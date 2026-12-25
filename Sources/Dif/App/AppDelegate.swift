@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pendingURLs: [URL] = []
     /// Folders asked for windows of their own, and the main window asked for, before launch finished.
     private var pendingFolders: [URL] = []
+    private var pendingComparisons: [[URL]] = []
     private var pendingMain = false
     private var launched = false
     /// Set once quitting was agreed to (or, in an unattended test run, is not to be asked about).
@@ -88,19 +89,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if argument.hasPrefix("-") { skipNext = argument.hasPrefix("-NS") || argument.hasPrefix("-Apple"); continue }
             urls.append(URL(fileURLWithPath: argument))
         }
-        // Started only to open folders in windows of their own (`diffcode` in a terminal): the main window stays out of
-        // sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode) gives what
+        // Started only to open folders in windows of their own, or to compare (`diffcode` in a terminal): the main window
+        // stays out of sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode) gives what
         // it was started for a moment to arrive.
         let plain = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
-        if pendingMain || !urls.isEmpty || (pendingFolders.isEmpty && plain) {
+        let nothingAsked = pendingFolders.isEmpty && pendingComparisons.isEmpty
+        if pendingMain || !urls.isEmpty || (nothingAsked && plain) {
             showMainWindow()
-        } else if pendingFolders.isEmpty {
+        } else if nothingAsked {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 if self.folderWindows.isEmpty, self.opening.isEmpty { self.showMainWindow() }
             }
         }
         if !urls.isEmpty { mainStore.addProjects(urls) }
         pendingFolders.forEach { openFolderWindow($0) }
+        pendingComparisons.forEach { compare($0) }
         #if DEBUG || DIF_HOOKS
         DebugHooks.run(store: mainStore, window: window)
         #endif
@@ -116,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if launched { showMainWindow() } else { pendingMain = true }
             case .folder(let folder)?:
                 if launched { openFolderWindow(folder) } else { pendingFolders.append(folder) }
+            case .compare(let pair)?:
+                if launched { compare(pair) } else { pendingComparisons.append(pair) }
             case nil:
                 if url.isFileURL { files.append(url) }
             }
@@ -474,6 +479,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    /// `diffcode a b` in a terminal (#198): two folders of this Mac, or two files.
+    private func compare(_ pair: [URL]) {
+        let areFolders = pair.allSatisfy { url in
+            var isDirectory: ObjCBool = false
+            return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        if areFolders { openFolderComparison(of: pair) } else { openTextComparison(of: pair) }
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     /// Opens a window that compares two texts (#135), or the two files named (#174). Each time a new one: closing it drops

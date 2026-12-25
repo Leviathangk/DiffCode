@@ -1,8 +1,9 @@
 //! A question or a notice shown inside the window, in DiffCode's own style, instead of a system message box.
 
-use super::{App, AppCallback, Popup};
+use super::{App, AppCallback, PlatformRequest, Popup};
 use crate::core::git::{ChangeKind, FileChange};
 use crate::core::lang::l;
+use crate::core::{compared_files, ssh};
 use crate::icons::Icon;
 use crate::text_field::TextField;
 
@@ -57,11 +58,13 @@ pub struct DialogInput {
     pub followed: String,
     /// A Choose… button by the field, which picks the folder the path's last part goes in; the picker's title.
     pub pick_parent: Option<String>,
+    /// A Choose… button by the field, which picks a file; the picker's title. Two picked at once go in both fields.
+    pub pick_file: Option<String>,
 }
 
 impl DialogInput {
     fn new(placeholder: String, field: TextField, label: Option<String>, problem: Box<dyn Fn(&str) -> Option<String>>) -> Self {
-        DialogInput { placeholder, field, label, lines: 1, problem, follows: None, followed: String::new(), pick_parent: None }
+        DialogInput { placeholder, field, label, lines: 1, problem, follows: None, followed: String::new(), pick_parent: None, pick_file: None }
     }
 }
 
@@ -272,6 +275,14 @@ impl DialogRequest {
         self
     }
 
+    /// Both lines name files, each with a Choose… button (#197).
+    pub fn picking_files(mut self, title: &str) -> Self {
+        for input in [self.input.as_mut(), self.second_input.as_mut()].into_iter().flatten() {
+            input.pick_file = Some(title.to_string());
+        }
+        self
+    }
+
     pub fn item_action(mut self, f: impl FnOnce(&mut App, usize, usize) + 'static) -> Self {
         self.on_item_action = Some(Box::new(f));
         self
@@ -294,6 +305,27 @@ pub fn files(changes: &[FileChange], limit: usize) -> (Vec<DialogItem>, usize) {
 }
 
 impl App {
+    /// Choose… by a field that names a file: that file, or both fields' at once. Opens where the field's file is, or the
+    /// other's.
+    pub fn pick_dialog_file(&mut self, which: usize, title: String) {
+        let typed = |app: &mut App, at: usize| app.dialog.as_mut().and_then(|d| d.input_at(at)).map(|i| i.field.text.clone()).unwrap_or_default();
+        let near = [which, 1 - which.min(1)].map(|at| compared_files::parse(&typed(self, at)).filter(|p| !ssh::is_remote(p)));
+        let folder = near.into_iter().flatten().next().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).or_else(|| self.folder_here());
+        self.requests.push(PlatformRequest::PickFiles {
+            title,
+            folder,
+            several: true,
+            then: Box::new(move |app, files| {
+                let first = if files.len() > 1 { 0 } else { which };
+                for (at, file) in files.iter().take(2).enumerate() {
+                    if let Some(input) = app.dialog.as_mut().and_then(|d| d.input_at(first + at)) {
+                        input.field.set_text(&compared_files::label(file));
+                    }
+                }
+            }),
+        });
+    }
+
     /// Shows `request`. A newer question replaces an older one, which counts as cancelled.
     pub fn ask(&mut self, request: DialogRequest) {
         if let Some(current) = self.dialog.take() {

@@ -277,6 +277,11 @@ enum DebugHooks {
         case "comparetext":
             // File ▸ Compare Text… (#135); `inwindow:1` then takes later actions to its window.
             store.presentTextComparison()
+        case "comparefiles":
+            // "comparefiles:/a|me@server:/b": as `diffcode a b` opens them (#198); without an argument, File ▸ Compare
+            // Files… `inwindow:1` then takes later actions to the window.
+            let sides = argument.components(separatedBy: "|")
+            if sides.count == 2, let pair = ComparedFiles.pair(sides[0], sides[1]) { store.compareFiles(pair[0], pair[1]) } else { store.presentFileComparison() }
         case "comparefolders":
             // "comparefolders:/a|/b": File ▸ Compare Folders… with both picked (#146); `inwindow:1` then takes later actions
             // to its window. Without an argument the window stays empty.
@@ -299,10 +304,6 @@ enum DebugHooks {
             // "textload:left|/path": a file dropped on that side.
             let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
             if halves.count == 2 { store.readTexts([(URL(fileURLWithPath: halves[1]), halves[0] == "left" ? .left : .right)]) }
-        case "comparefiles":
-            // "comparefiles:/a|/b": File ▸ Compare Files… with both picked (#174); `inwindow:1` then takes later actions to
-            // its window.
-            store.comparedFilesPicked(argument.split(separator: "|").map { URL(fileURLWithPath: String($0)) })
         case "textreread": store.readWrittenTexts()
         case "textpaste":
             // "textpaste:left|/path": what the file holds, pasted into that side from a pasteboard of the tests' own;

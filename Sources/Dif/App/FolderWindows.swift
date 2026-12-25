@@ -34,11 +34,13 @@ struct SingleRepository: Equatable {
 }
 
 /// What a `diffcode://` link asks for, as the `diffcode` command makes them: `diffcode://main` the main window,
-/// `diffcode://open/<id>` the folder the command left in a request file of that name. Only the user's own programs can
-/// write there (the user's temporary folder), so a link from a web page opens no folder.
+/// `diffcode://open/<id>` the folder the command left in a request file of that name, `diffcode://compare/<id>` the two
+/// files or folders (#198). Only the user's own programs can write there (the user's temporary folder), so a link from a
+/// web page opens nothing.
 enum OpenRequest: Equatable {
     case main
     case folder(URL)
+    case compare([URL])
 
     /// Where the command leaves its requests: `DiffCode-open` in the user's temporary folder.
     static var requestsFolder: URL {
@@ -52,14 +54,21 @@ enum OpenRequest: Equatable {
         switch url.host()?.lowercased() {
         case "main":
             self = .main
-        case "open":
+        case let what? where ["open", "compare"].contains(what):
             let id = url.lastPathComponent
             guard (1...64).contains(id.count), id.allSatisfy({ $0.isHexDigit || $0 == "-" }) else { return nil }
             let file = requests.appendingPathComponent(id)
             guard let data = try? Data(contentsOf: file) else { return nil }
             try? FileManager.default.removeItem(at: file)
-            guard let path = String(data: data, encoding: .utf8), path.hasPrefix("/") else { return nil }
-            self = .folder(URL(fileURLWithPath: path, isDirectory: true))
+            guard let said = String(data: data, encoding: .utf8) else { return nil }
+            if what == "compare" {
+                let sides = said.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+                guard sides.count == 2, let pair = ComparedFiles.pair(sides[0], sides[1]) else { return nil }
+                self = .compare(pair)
+                return
+            }
+            guard said.hasPrefix("/"), !said.contains("\0") else { return nil }
+            self = .folder(URL(fileURLWithPath: said, isDirectory: true))
         default:
             return nil
         }

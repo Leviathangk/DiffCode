@@ -392,6 +392,7 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
         let mut blocked = false;
         let mut submitted_from = None;
         let mut pick_parent = None;
+        let mut pick_file = None;
         for &which in &fields {
             let (id, top) = (field_id(which), if which == 0 { t.s(14.0) } else { t.s(4.0) });
             let Some(input) = app.dialog.as_mut().and_then(|d| d.input_at(which)) else { continue };
@@ -401,13 +402,13 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                 y += label_h;
             }
             let mut field = Rect::new(x, y, inner_w, input_field_h(input.lines));
-            if let Some(title) = &input.pick_parent {
+            if let Some(title) = input.pick_parent.as_ref().or(input.pick_file.as_ref()) {
                 let label = l("Choose…", "选择…");
                 let bw = crate::widgets::button_width(ui, &label);
                 field.w -= bw + t.s(8.0);
                 let b = Rect::new(field.right() + t.s(8.0), y, bw, field_h);
                 if crate::widgets::button(ui, id.with("choose"), b, &label, crate::widgets::ButtonKind::Secondary, true).clicked {
-                    pick_parent = Some((which, title.clone()));
+                    *(if input.pick_file.is_some() { &mut pick_file } else { &mut pick_parent }) = Some((which, title.clone()));
                 }
             }
             match components::field_input(ui, platform, id, &mut input.field) {
@@ -442,6 +443,9 @@ pub fn dialog(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
                 ui.label(Rect::new(x, y, inner_w, problem_h), &p, t.font(11.0), t.removed);
             }
             y += problem_h;
+        }
+        if let Some((which, title)) = pick_file {
+            app.pick_dialog_file(which, title);
         }
         // Choose…: the folder the path's last part goes in; the path is that folder and the same last part.
         if let Some((which, title)) = pick_parent {

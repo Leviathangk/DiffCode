@@ -3,22 +3,27 @@
 //! window is DiffCode started again, as a folder's window is (#27), with no project in it.
 //!
 //! Compare Files (#174) is the same window with two files read in. They are only looked at: what is typed over them
-//! stays in the window, which says so, and a file written elsewhere meanwhile is read again on the way back.
+//! stays in the window, which says so, and a file written elsewhere meanwhile is read again on the way back. A file can be
+//! on a server reached over SSH (#197).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use super::dialog::{DialogRequest, DialogStyle};
 use super::file_tree::TreeRow;
 use super::project::ProjectId;
 use super::viewer::{Viewer, ViewerEvent};
 use super::{ids, App, ClipboardCommand, MenuItem, PlatformRequest};
 use crate::canvas::Mode;
+use crate::core::compared_files;
 use crate::core::diff::{join_repo_path, Side, SideFile};
 use crate::core::git::{self, ChangeKind};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::text_comparison::{self, FileState, FileText};
+use crate::core::ssh::{self, Target};
+use crate::core::text_comparison::{self, FileState, FileText, Refusal};
 use crate::geom::Point;
+use crate::icons::Icon;
 
 /// Starts DiffCode as such a window.
 pub const ARGUMENT: &str = "--compare-text";
@@ -80,13 +85,30 @@ impl Viewer {
         self.unified = false;
         self.texts = Some(Texts { ignore_whitespace, ..Default::default() });
         self.canvas.set_document(Some(text_comparison::document()), Mode::SideBySide, false);
-        self.canvas.placeholder = Some(l("Paste or type, or drop a text file here", "在这里粘贴或输入，也可以拖入文本文件"));
+        self.texts_come_from(&[]);
         self.canvas.edit_both_sides();
         self.name_texts();
     }
 
+    /// Files are being read from these computers, which an empty side says, or, with none, they are there.
+    fn texts_come_from(&mut self, computers: &[Target]) {
+        let mut labels: Vec<String> = computers.iter().map(Target::label).collect();
+        labels.dedup();
+        let computers = labels.join(&l(", ", "、"));
+        self.canvas.placeholder = Some(if computers.is_empty() {
+            l("Paste or type, or drop a text file here", "在这里粘贴或输入，也可以拖入文本文件")
+        } else {
+            lf!("Reading from {computers}…", "正在从 {computers} 读取…")
+        });
+    }
+
     pub fn compares_texts(&self) -> bool {
         self.texts.is_some()
+    }
+
+    /// The files shown, whether or not their text was changed here.
+    fn compared_paths(&self) -> Vec<PathBuf> {
+        self.files_shown().iter().flatten().map(|(f, _)| f.path.clone()).collect()
     }
 
     /// A side was typed into, or its text replaced.
@@ -237,7 +259,7 @@ impl Viewer {
     fn files_to_look_at(&self) -> Vec<(Side, PathBuf, Option<FileState>)> {
         let shown = self.files_shown();
         let sides = [Side::Left, Side::Right].into_iter().zip(shown);
-        sides.filter_map(|(side, file)| file.filter(|(_, changed)| !changed).map(|(f, _)| (side, f.path.clone(), f.state))).collect()
+        sides.filter_map(|(side, file)| file.filter(|(_, changed)| !changed).map(|(f, _)| (side, f.path.clone(), f.state.clone()))).collect()
     }
 
     /// The file on `side` as it is now, unless that side went on to something else meanwhile, or has it already. What is
@@ -328,37 +350,46 @@ impl App {
         self.requests.push(PlatformRequest::NewTextComparison(Vec::new()));
     }
 
-    /// File > Compare Files (#174): two files on this computer, picked together or one after the other, beside each
-    /// other. They need not be in a repository.
-    pub fn present_file_comparison(&mut self) {
-        let folder = self.current_project().map(|p| p.url.clone()).filter(|f| !crate::core::ssh::is_remote(f));
-        self.requests.push(PlatformRequest::PickFiles {
-            title: l("Choose the two files to compare, or the one on the left first", "选择要比较的两个文件，或先选左侧的一个"),
-            folder,
-            several: true,
-            then: Box::new(|app, files| app.compared_files_picked(files)),
-        });
+    /// The project's folder, for a picker to open in: none for one on another computer.
+    pub(super) fn folder_here(&self) -> Option<PathBuf> {
+        self.current_project().map(|p| p.url.clone()).filter(|f| !ssh::is_remote(f))
     }
 
-    fn compared_files_picked(&mut self, files: Vec<PathBuf>) {
-        match &files[..] {
-            [] => {}
-            [left] => {
-                let (left, name) = (left.clone(), left.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                self.requests.push(PlatformRequest::PickFiles {
-                    title: lf!("Choose the file to compare “{name}” with", "选择要和“{name}”比较的文件"),
-                    folder: left.parent().map(PathBuf::from),
-                    several: false,
-                    then: Box::new(move |app, files| {
-                        if let Some(right) = files.into_iter().next() {
-                            app.compare_files(left, right);
-                        }
-                    }),
-                });
-            }
-            [left, right] => self.compare_files(left.clone(), right.clone()),
-            _ => self.show_toast(l("Choose two files, no more", "一次只能比较两个文件")),
-        }
+    /// File > Compare Files (#174): two files beside each other, picked, or typed as a path or a server's file (#197).
+    /// They need not be in a repository. Proposes the files this window compares, or the last two when one was a server's.
+    pub fn present_file_comparison(&mut self) {
+        let shown: Vec<String> = self.viewer.compared_paths().iter().map(|p| compared_files::label(p)).collect();
+        let sides = <[String; 2]>::try_from(shown).ok().or_else(|| self.settings.compared_files.clone());
+        self.ask_for_files(sides.unwrap_or_default());
+    }
+
+    fn ask_for_files(&mut self, [left, right]: [String; 2]) {
+        let mut request = DialogRequest::new(DialogStyle::Info, Icon::DocumentText, l("Compare Files", "比较文件"), l("Compare", "比较"))
+            .message(l(
+                "Files on this computer, or on a server you reach over SSH, written as for scp: me@server:/etc/nginx/nginx.conf. They are only looked at, never changed.",
+                "这台电脑上的文件，或通过 SSH 连接的服务器上的文件，写法和 scp 一样：me@server:/etc/nginx/nginx.conf。只看，不会修改。",
+            ))
+            .with_two_inputs(
+                (&l("Left", "左侧"), &l("Path, or me@server:/path", "文件路径，或 me@server:/路径"), &left),
+                (&l("Right", "右侧"), &l("The same path on another server: me@server:", "和左侧路径相同时，只填 me@server: 就行"), &right),
+                compared_files::problem,
+                compared_files::problem,
+            )
+            .picking_files(&l("Choose a file, or both at once", "选择一个文件，或一次选中两个"))
+            .answer(|app, answer| app.compare_typed_files([answer.text, answer.second_text]));
+        request.width = Some(540.0);
+        self.ask(request);
+    }
+
+    fn compare_typed_files(&mut self, typed: [String; 2]) {
+        let Some([left, right]) = compared_files::pair(&typed[0], &typed[1]) else {
+            self.ask_for_files(typed);
+            return self.show_toast(l("Add the file's path after the server's name", "请在服务器名字后面写上文件的路径"));
+        };
+        let on_a_server = ssh::is_remote(&left) || ssh::is_remote(&right);
+        self.settings.compared_files = on_a_server.then(|| [&left, &right].map(|p| compared_files::label(p)));
+        self.settings.save();
+        self.compare_files(left, right);
     }
 
     /// Two files beside each other in a window that compares texts: this one, when it is one and still empty.
@@ -371,12 +402,12 @@ impl App {
     }
 
     /// Two rows picked in the file tree beside each other, the upper one on the left: two files or two folders. Not
-    /// one of each, nor what was deleted, nor on another computer: the window reads them from this one's disk.
+    /// one of each, nor what was deleted, nor folders on another computer: those are read from this one's disk.
     pub fn compare_rows_item(&self, id: ProjectId, rows: &[TreeRow]) -> Option<MenuItem> {
         let [upper, lower] = rows else { return None };
         let root = &self.project(id)?.url;
         let is_there = |row: &TreeRow| !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted));
-        if upper.is_directory != lower.is_directory || !is_there(upper) || !is_there(lower) || crate::core::ssh::is_remote(root) {
+        if upper.is_directory != lower.is_directory || !is_there(upper) || !is_there(lower) || (upper.is_directory && ssh::is_remote(root)) {
             return None;
         }
         let [left, right] = [upper, lower].map(|row| join_repo_path(root, &row.path));
@@ -426,28 +457,73 @@ impl App {
 
     /// Reads files into the sides named; two of them are then shown from their first difference on.
     pub fn read_texts(&mut self, files: Vec<(Side, PathBuf)>) {
+        self.read_sides(files, false);
+    }
+
+    /// `again` after a server's file could not be read the first time.
+    fn read_sides(&mut self, files: Vec<(Side, PathBuf)>, again: bool) {
         if files.is_empty() {
             return;
         }
+        let computers: Vec<Target> = files.iter().filter_map(|(_, path)| ssh::location(path)).map(|at| at.target).collect();
+        // Asked for now: whatever failed before is tried again.
+        computers.iter().for_each(ssh::retry);
+        self.viewer.texts_come_from(&computers);
         self.jobs.spawn(
-            move || files.into_iter().map(|(side, path)| (side, text_comparison::read(&path))).collect::<Vec<_>>(),
+            // Two computers are asked at the same time.
+            move || {
+                std::thread::scope(|scope| {
+                    let ask = |(side, path): (Side, PathBuf)| scope.spawn(move || (side, text_comparison::read(&path), path));
+                    let asked: Vec<_> = files.into_iter().map(ask).collect();
+                    asked.into_iter().map(|read| read.join().expect("read")).collect::<Vec<_>>()
+                })
+            },
             move |app: &mut App, read| {
-                let both = read.len() == 2 && read.iter().all(|(_, file)| file.is_ok());
+                app.viewer.texts_come_from(&[]);
+                let both = read.len() == 2 && read.iter().all(|(_, file, _)| file.is_ok());
+                let mut failed = Vec::new();
                 // The left one last: the caret is there then.
-                for (side, file) in read.into_iter().rev() {
+                for (side, file, path) in read.into_iter().rev() {
                     match file {
                         Ok(file) => {
                             app.viewer.put_text(side, file);
                             app.focus_request = Some(ids::canvas());
                         }
-                        Err(reason) => app.show_toast(reason),
+                        Err(refusal) if ssh::is_remote(&path) => failed.insert(0, (side, path, refusal)),
+                        Err(refusal) => app.show_toast(refusal.reason),
                     }
                 }
+                let shows_first = both || (again && app.viewer.compares_files());
                 if let Some(texts) = app.viewer.texts.as_mut() {
-                    texts.shows_first |= both;
+                    texts.shows_first |= shows_first;
+                }
+                if !failed.is_empty() {
+                    app.could_not_read(failed);
                 }
             },
         );
+    }
+
+    /// A server's file that could not be read, in a dialog: the reason can be long, and the server may only be away for a
+    /// moment.
+    fn could_not_read(&mut self, failed: Vec<(Side, PathBuf, Refusal)>) {
+        let labels: Vec<String> = failed.iter().map(|(_, path, _)| compared_files::label(path)).collect();
+        let (title, message) = match (&labels[..], &failed[..]) {
+            ([label], [(_, _, refusal)]) => (lf!("Could not read {label}", "无法读取 {label}"), refusal.reason.clone()),
+            _ => {
+                let each = labels.iter().zip(&failed).map(|(label, (_, _, refusal))| format!("{label}\n{}", refusal.reason));
+                (l("Could not read either file", "两个文件都无法读取"), each.collect::<Vec<_>>().join("\n\n"))
+            }
+        };
+        let unreachable = failed.iter().find_map(|(_, _, refusal)| refusal.unreachable.clone());
+        let sides = failed.into_iter().map(|(side, path, _)| (side, path)).collect();
+        let mut request = DialogRequest::new(DialogStyle::Caution, Icon::Warning, title, l("Try Again", "重试"))
+            .message(message)
+            .confirm(move |app| app.read_sides(sides, true));
+        if let Some(target) = unreachable {
+            request.offer_connecting(&target);
+        }
+        self.ask(request);
     }
 
     /// Back in this window: a file that was written meanwhile is read again, unless its text was changed here.
@@ -458,8 +534,8 @@ impl App {
         }
         self.jobs.spawn(
             move || {
-                let written = files.into_iter().filter(|(_, path, state)| text_comparison::state(path).is_some_and(|now| Some(now) != *state));
-                written.filter_map(|(side, path, _)| Some((side, text_comparison::read(&path).ok()?))).collect::<Vec<_>>()
+                let written = |(side, path, state): (Side, PathBuf, Option<FileState>)| Some((side, text_comparison::read_if_written(&path, state.as_ref())?));
+                files.into_iter().filter_map(written).collect::<Vec<_>>()
             },
             |app: &mut App, read| {
                 for (side, file) in read {
@@ -476,7 +552,8 @@ impl App {
             Side::Left => l("Choose the file on the left", "选择左侧的文件"),
             Side::Right => l("Choose the file on the right", "选择右侧的文件"),
         };
-        let folder = self.viewer.files_shown().iter().flatten().next().and_then(|(f, _)| f.path.parent()).map(PathBuf::from);
+        let here = self.viewer.compared_paths().into_iter().find(|p| !ssh::is_remote(p));
+        let folder = here.and_then(|p| p.parent().map(PathBuf::from));
         self.requests.push(PlatformRequest::PickFiles {
             title,
             folder,
@@ -846,7 +923,7 @@ mod tests {
         assert!(!app.viewer.compares_files() && titles(&app) == ("empty.txt".into(), usual().1));
     }
 
-    /// File > Compare Files: both picked at once, or one after the other.
+    /// File > Compare Files: both picked at once, or one after the other, or typed.
     #[test]
     fn files_are_picked_together_or_one_by_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -857,19 +934,40 @@ mod tests {
             then(app, files.iter().map(|f| f.to_path_buf()).collect());
             (folder, several)
         }
+        fn typed(app: &mut App) -> [String; 2] {
+            [0, 1].map(|at| app.dialog.as_mut().and_then(|d| d.input_at(at)).map(|i| i.field.text.clone()).unwrap_or_default())
+        }
+        let shown = |path: &PathBuf| path.to_string_lossy().into_owned();
         let command = |app: &App| commands(app).into_iter().find(|c| c.id == "file.compareFiles").unwrap();
         (command(&main).action)(&mut main);
+        assert_eq!(typed(&mut main), ["", ""]);
+        main.pick_dialog_file(0, String::new());
         assert_eq!(pick(&mut main, &[&old, &new]), (None, true));
+        assert_eq!(typed(&mut main), [shown(&old), shown(&new)]);
+        main.answer_dialog(true);
         assert!(matches!(main.requests.pop(), Some(PlatformRequest::NewTextComparison(files)) if files == [old.clone(), new.clone()]));
-        // One first: the next is asked for from where that one is.
+        assert_eq!(main.settings.compared_files, None, "two files of this computer are not proposed again");
+        // One first: the next is looked for where that one is.
         main.present_file_comparison();
-        pick(&mut main, &[&old]);
-        assert_eq!(pick(&mut main, &[&new]), (Some(dir.path().join("a")), false));
-        assert!(matches!(main.requests.pop(), Some(PlatformRequest::NewTextComparison(files)) if files == [old.clone(), new.clone()]));
-        // Three can't be.
+        main.pick_dialog_file(1, String::new());
+        pick(&mut main, &[&new]);
+        main.pick_dialog_file(0, String::new());
+        assert_eq!(pick(&mut main, &[&old]), (Some(dir.path().join("b")), true));
+        assert_eq!(typed(&mut main), [shown(&old), shown(&new)]);
+        // Two servers' files, typed: proposed the next time, and after a restart.
+        main.answer_dialog(false);
+        main.ask_for_files(["me@web1:/etc/hosts".into(), "web2:".into()]);
+        main.answer_dialog(true);
+        let there = ["ssh://me@web1/etc/hosts", "ssh://web2/etc/hosts"].map(PathBuf::from);
+        assert!(matches!(main.requests.pop(), Some(PlatformRequest::NewTextComparison(files)) if files == there));
+        main.settings = Settings::load(&dir.path().join("settings.ini"));
         main.present_file_comparison();
-        pick(&mut main, &[&old, &new, &old]);
+        assert_eq!(typed(&mut main), ["me@web1:/etc/hosts", "web2:/etc/hosts"]);
+        // A server without a path has nothing to go by beside a file of this computer: asked again, with what was typed.
+        main.ask_for_files([shown(&old), "web2:".into()]);
+        main.answer_dialog(true);
         assert!(main.requests.is_empty() && main.toast.is_some());
+        assert_eq!(typed(&mut main), [shown(&old), "web2:".into()]);
         // An empty comparison window takes them itself.
         let mut app = window(&dir);
         app.compare_files(old.clone(), new.clone());
@@ -909,7 +1007,48 @@ mod tests {
         for paths in [&["dev", "one.yml"][..], &["gone.yml", "one.yml"], &["one.yml"], &["gone.yml", "one.yml", "two.yml"]] {
             assert!(asked(here, paths).is_none(), "{paths:?}");
         }
-        assert!(asked(there, &["one.yml", "two.yml"]).is_none(), "the window reads this computer's disk");
+        // A server's files too (#197); folders are read from this computer's disk.
+        let at = |path: &str| PathBuf::from(format!("ssh://build@example.com/srv/shop/{path}"));
+        assert!(matches!(asked(there, &["one.yml", "two.yml"]), Some(PlatformRequest::NewTextComparison(files)) if files == [at("one.yml"), at("two.yml")]));
+        assert!(asked(there, &["dev", "prod"]).is_none());
+    }
+
+    /// A server's file (#197) beside one of this computer: shown from the first difference, read again once it was
+    /// written there; one that could not be reached is asked again from the dialog that says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_servers_file_is_read_and_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::app::ssh_projects::stand_in();
+        let there = |host: &str, path: &PathBuf| PathBuf::from(format!("ssh://me@{host}{}", path.display()));
+        let (here, file) = (write(&dir, "here/it's app.yml", "a: 1\nb: 2\n"), write(&dir, "there/it's app.yml", "a: 1\r\nb: 3\r\n"));
+        let mut app = window(&dir);
+        app.compare_files(here.clone(), there("stand-in-compared", &file));
+        assert!(app.viewer.canvas.placeholder.as_ref().unwrap().contains("me@stand-in-compared"), "says what it waits for");
+        settle(&mut app, |a| a.viewer.focused_hunk() == Some(0));
+        assert_eq!((text(&app, Side::Left), text(&app, Side::Right)), ("a: 1\nb: 2\n".into(), "a: 1\nb: 3\n".into()));
+        assert!(!app.viewer.canvas.placeholder.as_ref().unwrap().contains("stand-in"));
+        assert_eq!(titles(&app), ("it's app.yml".into(), format!("me@stand-in-compared:{}", file.display())));
+        // The same size, in the same second.
+        write(&dir, "there/it's app.yml", "a: 1\r\nb: 4\r\n");
+        app.read_written_texts();
+        settle(&mut app, |a| text(a, Side::Right) == "a: 1\nb: 4\n");
+        assert!(app.dialog.is_none());
+
+        let host = format!("closed-stand-in-{}", crate::core::diff::unique_name());
+        let lock = std::env::temp_dir().join(&host);
+        std::fs::write(&lock, "").unwrap();
+        let mut app = window(&dir);
+        app.compare_files(here, there(&host, &file));
+        settle(&mut app, |a| a.dialog.is_some());
+        let dialog = app.dialog.as_ref().unwrap();
+        assert!(dialog.title.contains(&format!("me@{host}:")) && dialog.message.contains("Permission denied"), "{}", dialog.message);
+        assert!(dialog.alternate_title.as_ref().unwrap().contains("ssh"), "how to try it in a terminal");
+        assert_eq!(text(&app, Side::Left), "a: 1\nb: 2\n", "the other side is there");
+        std::fs::remove_file(lock).unwrap();
+        app.answer_dialog(true);
+        settle(&mut app, |a| a.viewer.focused_hunk() == Some(0));
+        assert!(app.dialog.is_none());
     }
 
     #[test]

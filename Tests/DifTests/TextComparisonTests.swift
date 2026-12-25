@@ -410,7 +410,8 @@ final class TextComparisonTests: XCTestCase {
         XCTAssertEqual(store.compareItem(for: [one, two], in: here)?.title, L("Compare These Two Files", "比较这两个文件"))
         XCTAssertEqual(store.compareItem(for: [dev, prod], in: here)?.title, L("Compare These Two Folders", "比较这两个文件夹"))
         for rows in [[dev, one], [gone, one], [one], [one, two, gone]] { XCTAssertNil(store.compareItem(for: rows, in: here)) }
-        XCTAssertNil(store.compareItem(for: [one, two], in: there), "the window reads this computer's disk")
+        XCTAssertEqual(store.compareItem(for: [one, two], in: there)?.title, L("Compare These Two Files", "比较这两个文件"), "a server's files too (#197)")
+        XCTAssertNil(store.compareItem(for: [dev, prod], in: there), "folders are read from this computer's disk")
     }
 
     func testAFileThatIsNoTextIsRefused() throws {

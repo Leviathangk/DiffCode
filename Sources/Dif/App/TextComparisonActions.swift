@@ -24,11 +24,47 @@ extension AppStore {
         (NSApp.delegate as? AppDelegate)?.openTextComparison()
     }
 
-    /// File ▸ Compare Files… (#174): two files, picked together or one after the other, beside each other. They need not
-    /// be in a repository.
-    func presentFileComparison() {
-        pickFiles(L("Choose the two files to compare, or the one on the left first.", "选择要比较的两个文件，或先选左侧的一个。"), several: true,
-                  in: currentProject.flatMap { $0.url.isSSH ? nil : $0.url }) { [weak self] in self?.comparedFilesPicked($0) }
+    static let comparedFilesKey = "comparedFiles"
+
+    /// The project's folder, for a panel to open in: none for one on another computer.
+    var folderOnThisMac: URL? { currentProject.flatMap { $0.url.isSSH ? nil : $0.url } }
+
+    /// File ▸ Compare Files… (#174): two files beside each other, picked, or typed as a path or a server's file (#197).
+    /// They need not be in a repository. The App Store's edition reads what was picked in a panel, and nothing else.
+    /// - Parameter sides: typed already. Otherwise the files this window compares, or the last two when one was a server's.
+    func presentFileComparison(_ sides: [String]? = nil) {
+        guard !AppEnvironment.isAppStore else {
+            return pickFiles(L("Choose the two files to compare, or the one on the left first.", "选择要比较的两个文件，或先选左侧的一个。"), several: true,
+                             in: folderOnThisMac) { [weak self] in self?.comparedFilesPicked($0) }
+        }
+        let shown = viewer.comparedURLs.map(ComparedFiles.label)
+        let texts = sides ?? (shown.count == 2 ? shown : UserDefaults.standard.stringArray(forKey: Self.comparedFilesKey) ?? [])
+        var request = DialogRequest(style: .info, symbol: "doc.on.doc", title: L("Compare Files", "比较文件"),
+                                    message: L("Files on this Mac, or on a server you reach over SSH, written as for scp: me@server:/etc/nginx/nginx.conf. They are only looked at, never changed.",
+                                               "这台 Mac 上的文件，或通过 SSH 连接的服务器上的文件，写法和 scp 一样：me@server:/etc/nginx/nginx.conf。只看，不会修改。"),
+                                    confirmTitle: L("Compare", "比较"))
+        let picks = L("Choose a file, or both at once.", "选择一个文件，或一次选中两个。")
+        request.input = .init(placeholder: L("Path, or me@server:/path", "文件路径，或 me@server:/路径"), text: texts.first ?? "",
+                              label: L("Left", "左侧"), problem: ComparedFiles.problem, pickFile: picks)
+        request.secondInput = .init(placeholder: L("The same path on another server: me@server:", "和左侧路径相同时，只填 me@server: 就行"),
+                                    text: texts.count > 1 ? texts[1] : "",
+                                    label: L("Right", "右侧"), problem: ComparedFiles.problem, pickFile: picks)
+        request.width = 540
+        request.onAnswer = { [weak self] answer in
+            let typed = [answer.text, answer.secondText]
+            guard let files = ComparedFiles.pair(typed[0], typed[1]) else {
+                self?.presentFileComparison(typed)
+                self?.showToast(L("Add the file's path after the server's name", "请在服务器名字后面写上文件的路径"))
+                return
+            }
+            if files.contains(where: \.isSSH) {
+                UserDefaults.standard.set(files.map(ComparedFiles.label), forKey: Self.comparedFilesKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.comparedFilesKey)
+            }
+            self?.compareFiles(files[0], files[1])
+        }
+        ask(request)
     }
 
     func comparedFilesPicked(_ files: [URL]) {
@@ -75,9 +111,9 @@ extension AppStore {
     }
 
     /// Two rows picked in the file tree beside each other, the upper one on the left: two files or two folders. Not one
-    /// of each, nor what was deleted, nor on another computer: the window reads them from this one's disk.
+    /// of each, nor what was deleted, nor folders on another computer: those are read from this one's disk.
     func compareItem(for rows: [TreeRow], in project: Project) -> NSMenuItem? {
-        guard rows.count == 2, rows[0].isDirectory == rows[1].isDirectory, !project.url.isSSH,
+        guard rows.count == 2, rows[0].isDirectory == rows[1].isDirectory, !(rows[0].isDirectory && project.url.isSSH),
               rows.allSatisfy({ $0.change?.kind != .deleted }) else { return nil }
         let urls = rows.map { project.url.appendingPathComponent($0.path, isDirectory: $0.isDirectory) }
         if rows[0].isDirectory {
@@ -110,26 +146,50 @@ extension AppStore {
     }
 
     /// Reads files into the sides named; two of them are then shown from their first difference on.
-    func readTexts(_ files: [(url: URL, side: Side)]) {
+    /// - Parameter again: after a server's file could not be read the first time.
+    func readTexts(_ files: [(url: URL, side: Side)], again: Bool = false) {
         guard !files.isEmpty else { return }
+        let targets = files.compactMap(\.url.sshTarget)
+        // Asked for now: whatever failed before is tried again.
+        Set(targets).forEach(SSH.retry)
+        if !targets.isEmpty { viewer.textsComeFrom(targets) }
         Task { @MainActor [weak self] in
             let urls = files.map(\.url)
-            let read = await Task.detached(priority: .userInitiated) { urls.map { TextComparison.read($0) } }.value
+            // Two computers are asked at the same time.
+            let reads = urls.map { url in Task.detached(priority: .userInitiated) { await TextComparison.fetch(url) } }
+            var read: [Result<TextComparison.FileText, TextComparison.Refusal>] = []
+            for each in reads { read.append(await each.value) }
             guard let self else { return }
+            if !targets.isEmpty { self.viewer.textsComeFrom([]) }
             var count = 0
+            var failed: [(file: (url: URL, side: Side), refusal: TextComparison.Refusal)] = []
             // The left one last: the caret is there then.
-            for (file, side) in zip(read, files.map(\.side)).reversed() {
-                switch file {
-                case .success(let file):
-                    self.viewer.putText(file, on: side)
+            for (result, file) in zip(read, files).reversed() {
+                switch result {
+                case .success(let text):
+                    self.viewer.putText(text, on: file.side)
                     count += 1
-                case .failure(let refusal):
-                    self.showToast(refusal.reason)
+                case .failure(let refusal) where file.url.isSSH: failed.insert((file, refusal), at: 0)
+                case .failure(let refusal): self.showToast(refusal.reason)
                 }
             }
             if count > 0 { self.viewer.focusCanvas() }
-            if count == 2 { self.viewer.showFirstDifferenceOfTexts() }
+            if count == 2 || (again && self.viewer.comparesFiles) { self.viewer.showFirstDifferenceOfTexts() }
+            if !failed.isEmpty { self.couldNotRead(failed) }
         }
+    }
+
+    /// A server's file that could not be read, in a dialog: the reason can be long, and the server may only be away for a
+    /// moment.
+    private func couldNotRead(_ failed: [(file: (url: URL, side: Side), refusal: TextComparison.Refusal)]) {
+        let labels = failed.map { ComparedFiles.label($0.file.url) }
+        var request = DialogRequest(style: .caution, symbol: "network.slash",
+                                    title: failed.count == 1 ? L("Could not read \(labels[0])", "无法读取 \(labels[0])") : L("Could not read either file", "两个文件都无法读取"),
+                                    message: failed.count == 1 ? failed[0].refusal.reason : zip(labels, failed).map { "\($0)\n\($1.refusal.reason)" }.joined(separator: "\n\n"),
+                                    confirmTitle: L("Try Again", "重试"))
+        if let target = failed.lazy.compactMap(\.refusal.unreachable).first { offerConnecting(to: target, in: &request) }
+        request.onConfirm = { [weak self] in self?.readTexts(failed.map { ($0.file.url, $0.file.side) }, again: true) }
+        ask(request)
     }
 
     /// Back in this window: a file that was written meanwhile is read again, unless its text was changed here.
@@ -138,21 +198,19 @@ extension AppStore {
         let files = viewer.textFilesToLookAt
         guard !files.isEmpty else { return }
         Task { @MainActor [weak self] in
-            let read = await Task.detached(priority: .userInitiated) {
-                files.compactMap { file -> (side: Side, text: TextComparison.FileText)? in
-                    guard let now = TextComparison.FileState(file.url), now != file.state,
-                          case .success(let text) = TextComparison.read(file.url) else { return nil }
-                    return (file.side, text)
-                }
-            }.value
-            for (side, text) in read { self?.viewer.putTextAgain(text, on: side) }
+            let reads = files.map { file in
+                Task.detached(priority: .userInitiated) { await TextComparison.fetchIfWritten(file.url, since: file.state) }
+            }
+            for (file, read) in zip(files, reads) {
+                if let text = await read.value { self?.viewer.putTextAgain(text, on: file.side) }
+            }
         }
     }
 
     /// The menu's Open File: into the side typed into.
     func chooseComparedFile() {
         let side = viewer.container?.canvas.editSide ?? .left
-        let folder = viewer.textFilesToLookAt.first?.url.deletingLastPathComponent()
+        let folder = viewer.comparedURLs.first(where: \.isFileURL)?.deletingLastPathComponent()
         pickFiles(side == .left ? L("Choose the file on the left.", "选择左侧的文件。") : L("Choose the file on the right.", "选择右侧的文件。"),
                   several: false, in: folder) { [weak self] files in self?.readTexts(files.prefix(1).map { ($0, side) }) }
     }

@@ -16,6 +16,10 @@ enum TextComparison {
     /// What the two files are called over the sides: each by its name, or, where both have the same (the settings of two
     /// projects, #174), from the first folder that tells them apart.
     static func titles(_ files: [URL?]) -> [String?] {
+        // On two computers (#197), the one it is on tells a file there from the other: the paths are often the same.
+        if files.contains(where: { $0?.isSSH == true }), files.count == 2, files[0]?.sshTarget != files[1]?.sshTarget {
+            return files.map { file in file.map { $0.isSSH ? ComparedFiles.label($0) : $0.lastPathComponent } }
+        }
         guard files.count == 2, let left = files[0], let right = files[1], left != right,
               left.lastPathComponent == right.lastPathComponent else { return files.map { $0?.lastPathComponent } }
         let parts = [left.pathComponents, right.pathComponents]
@@ -61,17 +65,15 @@ enum TextComparison {
     }
 
     /// Enough of a file's state on disk to tell whether it was written since.
-    struct FileState: Equatable, Sendable {
-        let size: Int64
-        let seconds: Int
-        let nanoseconds: Int
+    enum FileState: Equatable, Sendable {
+        case here(size: Int64, seconds: Int, nanoseconds: Int)
+        /// On another computer: what `cksum` says of it.
+        case there(String)
 
         init?(_ url: URL) {
             var info = stat()
             guard stat(url.path, &info) == 0 else { return nil }
-            size = info.st_size
-            seconds = info.st_mtimespec.tv_sec
-            nanoseconds = info.st_mtimespec.tv_nsec
+            self = .here(size: info.st_size, seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
         }
     }
 
@@ -85,6 +87,8 @@ enum TextComparison {
     /// Why a file can't be compared here, as the window says it.
     struct Refusal: Error, Equatable {
         let reason: String
+        /// The computer it is on could not be reached.
+        var unreachable: SSHTarget?
     }
 
     /// Reads a file dropped on a side.
@@ -101,10 +105,71 @@ enum TextComparison {
         }
         let state = FileState(url)
         guard let data = try? Data(contentsOf: url) else { return unreadable }
+        return text(of: url, data, state: state)
+    }
+
+    private static func text(of url: URL, _ data: Data, state: FileState?) -> Result<FileText, Refusal> {
+        let name = url.lastPathComponent
         if TextCodec.looksBinary(data) {
-            return refused(L("“\(name)” is not a text file", "“\(name)”不是文本文件"))
+            return .failure(Refusal(reason: L("“\(name)” is not a text file", "“\(name)”不是文本文件")))
         }
         let text = TextCodec.decode(data).replacingOccurrences(of: "\r\n", with: "\n")
         return .success(FileText(url: url, text: text, language: LanguageSpec.detect(path: name), state: state, file: SideFile(data), bytes: hash(data)))
+    }
+
+    /// `read`, for a file on this Mac or on another computer (#197).
+    static func fetch(_ url: URL) async -> Result<FileText, Refusal> {
+        guard let place = SSHLocation(url) else { return read(url) }
+        return await fetch(url, at: place, unless: nil) ?? .failure(Refusal(reason: L("The file could not be read.", "无法读取这个文件。")))
+    }
+
+    /// The file as it is now, if it was written since `state`; nil when it was not, or cannot be read any more.
+    static func fetchIfWritten(_ url: URL, since state: FileState?) async -> FileText? {
+        if let place = SSHLocation(url) {
+            guard case .there(let sum)? = state else { return nil }
+            return try? await fetch(url, at: place, unless: sum)?.get()
+        }
+        guard let now = FileState(url), now != state else { return nil }
+        return try? read(url).get()
+    }
+
+    /// One command there: what `cksum` says of the file, then the file. nil when that is `sum` still.
+    private static func fetch(_ url: URL, at place: SSHLocation, unless sum: String?) async -> Result<FileText, Refusal>? {
+        let name = url.lastPathComponent, computer = place.target.label
+        func refused(_ reason: String) -> Result<FileText, Refusal> { .failure(Refusal(reason: reason)) }
+        // What cannot be seen is told from what is not there: the nearest folder in sight lets nobody in.
+        let script = """
+        f=\(place.shellWord)
+        if [ ! -e "$f" ]; then
+          d=$f; while d=$(dirname -- "$d"); [ ! -d "$d" ] && [ "$d" != / ] && [ "$d" != . ]; do :; done
+          [ -x "$d" ] || exit 5
+          exit 3
+        fi
+        [ -d "$f" ] && exit 4
+        [ -f "$f" ] || exit 7
+        [ -r "$f" ] || exit 5
+        [ "$(wc -c <"$f" | tr -d ' ')" -le \(TextEditing.maxEditableBytes) ] || exit 6
+        c=$(cksum <"$f") || exit 5
+        [ "$c" = \(SSH.quote(sum ?? "")) ] && exit 9
+        printf '%s\\n' "$c"
+        cat -- "$f"
+        """
+        let reply: SSHReply
+        do { reply = try await SSH.run(script, on: place.target) } catch {
+            return .failure(Refusal(reason: error.localizedDescription, unreachable: place.target))
+        }
+        switch reply.status {
+        case 0: break
+        case 9: return nil
+        case 3: return refused(L("There is no such file on \(computer).", "\(computer) 上没有这个文件。"))
+        case 4: return refused(L("It is a folder. Folders can only be compared on this computer.", "这是文件夹。只有本机上的文件夹能比较。"))
+        case 5: return refused(L("No permission to read it on \(computer).", "在 \(computer) 上没有权限读取这个文件。"))
+        case 6: return refused(L("“\(name)” is larger than 4 MB, too large to compare here", "“\(name)”超过 4 MB，太大了，无法在这里比较"))
+        case 7: return refused(L("“\(name)” is not a text file", "“\(name)”不是文本文件"))
+        default: return refused(reply.errorText.isEmpty ? L("The file could not be read.", "无法读取这个文件。") : reply.errorText)
+        }
+        guard let end = reply.output.firstIndex(of: 10) else { return refused(L("The file could not be read.", "无法读取这个文件。")) }
+        let said = String(decoding: reply.output[..<end], as: UTF8.self)
+        return text(of: url, Data(reply.output[reply.output.index(after: end)...]), state: .there(said))
     }
 }

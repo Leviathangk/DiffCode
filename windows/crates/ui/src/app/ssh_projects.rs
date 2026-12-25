@@ -11,6 +11,15 @@ use crate::core::ssh::{self, Typed};
 use crate::icons::Icon;
 use std::path::PathBuf;
 
+impl DialogRequest {
+    /// Connecting once in a terminal is how a new computer's key is checked and accepted: a button copies the command.
+    pub(super) fn offer_connecting(&mut self, target: &ssh::Target) {
+        let command = format!("ssh {}", target.arguments().join(" "));
+        self.alternate_title = Some(lf!("Copy “{command}”", "复制“{command}”"));
+        self.on_alternate = Some(Box::new(move |app: &mut App| app.copy_text(command)));
+    }
+}
+
 impl App {
     pub fn present_add_ssh_project(&mut self) {
         let last = self.settings.last_ssh_location.clone().unwrap_or_default();
@@ -207,11 +216,20 @@ impl App {
             request.alternate_title = Some(l("Clone It Instead…", "改为克隆…"));
             request.on_alternate = Some(Box::new(move |app: &mut App| app.present_clone(&address, None)));
         } else if let Some(target) = target {
-            // Connecting once in a terminal is how a new computer's key is checked and accepted.
-            let command = format!("ssh {}", target.arguments().join(" "));
-            request.alternate_title = Some(lf!("Copy “{command}”", "复制“{command}”"));
-            request.on_alternate = Some(Box::new(move |app: &mut App| app.copy_text(command)));
+            request.offer_connecting(target);
         }
         self.ask(request);
     }
+}
+
+/// Local shells in the place of ssh, for every test of the crate that talks to "another computer" (one launcher for all
+/// of them, since tests run side by side): the computers whose names hold `stand-in`. One whose name starts with
+/// `closed` lets nobody in while a file of that name is in the temporary folder.
+#[cfg(all(test, unix))]
+pub(crate) fn stand_in() {
+    ssh::set_launcher(Some(std::sync::Arc::new(|target: &ssh::Target| {
+        let lock = std::env::temp_dir().join(&target.host);
+        let refuse = format!("if [ -e '{}' ]; then echo 'me@host: Permission denied (publickey).' >&2; exit 255; fi; ", lock.display());
+        target.host.contains("stand-in").then(|| ssh::stand_in_shell(if target.host.starts_with("closed") { &refuse } else { "" }))
+    })));
 }

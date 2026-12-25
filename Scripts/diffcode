@@ -3,20 +3,89 @@
 # window that has them; a folder holding none goes to the main window, which says so. A file opens in the main window.
 # Without a folder: the folder this terminal is in; in the home folder, the main window.
 #
-# Installed from DiffCode's Settings as a link in /usr/local/bin to this copy inside the app. The folder goes to the
+# diffcode a b: compares two files, or two folders. A file can be on a server reached over SSH, written as for scp:
+# me@server:/etc/nginx/nginx.conf. For the same path on another server its name is enough: diffcode web1:/etc/hosts web2:
+#
+# Installed from DiffCode's Settings as a link in /usr/local/bin to this copy inside the app. What to open goes to the
 # app through a request file in the user's temporary folder and a diffcode:// link naming it, so a link alone, from
-# a web page, opens no folder.
+# a web page, opens nothing.
 set -eu
+
+usage="usage: diffcode [folder]
+       diffcode file-a file-b      (a file can be on a server: me@server:/etc/hosts)
+       diffcode folder-a folder-b"
 
 case "${1:-}" in
     -h|--help)
-        echo "usage: diffcode [folder]"
+        echo "$usage"
         exit 0
         ;;
 esac
+if [ $# -gt 2 ]; then
+    echo "$usage" >&2
+    exit 2
+fi
 
 # The app this script is inside, wherever the link to it is.
 app=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
+requests="$(getconf DARWIN_USER_TEMP_DIR)DiffCode-open"
+
+# Leaves what to open, from standard input, and has the app take it.
+request() {
+    mkdir -p -m 700 "$requests"
+    id=$(uuidgen)
+    cat > "$requests/$id"
+    exec open -a "$app" "diffcode://$1/$id"
+}
+
+fail() {
+    echo "diffcode: $1" >&2
+    exit 1
+}
+
+# What a side is: folder, file, server (a file there) or computer (its name alone).
+kind() {
+    if [ -d "$1" ]; then echo folder
+    elif [ -f "$1" ]; then echo file
+    elif [ -e "$1" ]; then echo other
+    else
+        case "$1" in
+            /* | ./* | ../* | "~"*) echo missing ;;
+            [sS][sS][hH]://*/?*) echo server ;;
+            *://*) echo missing ;;
+            :*) echo missing ;;
+            *:) echo computer ;;
+            *:*) echo server ;;
+            *) echo missing ;;
+        esac
+    fi
+}
+
+# The side as the app takes it: a whole path, or the address as it is.
+place() {
+    case "$2" in
+        folder) (cd -- "$1" && pwd -P) ;;
+        file) printf '%s/%s' "$(cd -- "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+if [ $# -eq 2 ]; then
+    a=$(kind "$1") b=$(kind "$2")
+    [ "$a" = missing ] && fail "no such file or folder: $1"
+    [ "$b" = missing ] && fail "no such file or folder: $2"
+    [ "$a" = other ] && fail "not a file or folder: $1"
+    [ "$b" = other ] && fail "not a file or folder: $2"
+    case "$a $b" in
+        "folder folder" | "file file" | "file server" | "server file" | "server server" | "server computer" | "computer server") ;;
+        *computer*) fail "name the file on the server, as in me@server:/etc/hosts" ;;
+        *server*) fail "folders can be compared only when both are on this Mac" ;;
+        *) fail "one is a folder and the other a file: $1, $2" ;;
+    esac
+    left=$(place "$1" "$a") right=$(place "$2" "$b")
+    printf '%s\0%s' "$left" "$right" | request compare
+    exit
+fi
 
 if [ $# -eq 0 ]; then
     folder=$PWD
@@ -31,14 +100,5 @@ if [ -f "$folder" ]; then
     file="$(cd -- "$(dirname -- "$folder")" && pwd -P)/$(basename -- "$folder")"
     exec open -a "$app" "$file"
 fi
-if [ ! -d "$folder" ]; then
-    echo "diffcode: no such folder: $folder" >&2
-    exit 1
-fi
-folder=$(cd -- "$folder" && pwd -P)
-
-requests="$(getconf DARWIN_USER_TEMP_DIR)DiffCode-open"
-mkdir -p -m 700 "$requests"
-id=$(uuidgen)
-printf '%s' "$folder" > "$requests/$id"
-exec open -a "$app" "diffcode://open/$id"
+[ -d "$folder" ] || fail "no such folder: $folder"
+printf '%s' "$(cd -- "$folder" && pwd -P)" | request open

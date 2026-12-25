@@ -256,6 +256,9 @@ extension DialogView {
                     if let message = input.pickParent {
                         DialogButton(title: L("Choose…", "选择…"), keys: "", style: .plain) { pickParent(message, text: text) }
                     }
+                    if let message = input.pickFile {
+                        DialogButton(title: L("Choose…", "选择…"), keys: "", style: .plain) { pickFile(message, text: text, as: which) }
+                    }
                 }
             }
             Text(problem ?? " ")
@@ -293,6 +296,28 @@ extension DialogView {
         let leaf = text.wrappedValue.isEmpty ? "" : current.lastPathComponent
         text.wrappedValue = leaf.isEmpty ? folder.path : folder.appendingPathComponent(leaf).path
         secondEdited = true
+    }
+
+    /// A file, or both fields' at once. Opens where the field's file is, or the other's.
+    private func pickFile(_ message: String, text: Binding<String>, as which: Field) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = message
+        panel.prompt = L("Choose", "选择")
+        let near = [text.wrappedValue, which == .first ? secondText : self.text].lazy.compactMap(ComparedFiles.parse).first { $0.isFileURL }
+        if let folder = near?.deletingLastPathComponent() ?? store.folderOnThisMac { panel.directoryURL = folder }
+        guard panel.runModal() == .OK else { return }
+        let picked = panel.urls.map(ComparedFiles.label)
+        switch picked.count {
+        case 0: break
+        case 1:
+            text.wrappedValue = picked[0]
+            // On to the side still to be named.
+            if which == .first, secondText.isEmpty { focusedField = .second }
+        default: (self.text, secondText) = (picked[0], picked[1])
+        }
     }
 
     /// Return in a field: on to the second line while that cannot be used yet, otherwise the answer.

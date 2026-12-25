@@ -1465,8 +1465,8 @@ struct SettingsView: View {
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {
                     row(L("Command line", "命令行")) { commandLineControl }
-                    Text(L("diffcode [folder] in a terminal opens the folder's repositories in a window of their own",
-                           "在终端中输入 diffcode [文件夹]，在单独的窗口中打开其中的仓库"))
+                    Text(L("In a terminal, diffcode [folder] opens the folder's repositories in a window of their own; diffcode a b compares two files or folders",
+                           "在终端中输入 diffcode [文件夹]，在单独的窗口中打开其中的仓库；diffcode A B 比较两个文件或文件夹"))
                         .font(.ui(size: 11.5))
                         .foregroundStyle(Color.difText3)
                 }

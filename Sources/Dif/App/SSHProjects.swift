@@ -142,15 +142,19 @@ extension AppStore {
             request.alternateTitle = L("Clone It Instead…", "改为克隆…")
             request.onAlternate = { [weak self] in self?.presentClone(address) }
         } else if let target {
-            // Connecting once in a terminal is how a new computer's key is checked and accepted.
-            let command = "ssh " + target.arguments.map { $0.contains(" ") ? SSH.quote($0) : $0 }.joined(separator: " ")
-            request.alternateTitle = L("Copy “\(command)”", "复制“\(command)”")
-            request.onAlternate = { [weak self] in
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-                self?.showToast(L("Copied", "已复制"))
-            }
+            offerConnecting(to: target, in: &request)
         }
         ask(request)
+    }
+
+    /// Connecting once in a terminal is how a new computer's key is checked and accepted: a button copies the command.
+    func offerConnecting(to target: SSHTarget, in request: inout DialogRequest) {
+        let command = "ssh " + target.arguments.map { $0.contains(" ") ? SSH.quote($0) : $0 }.joined(separator: " ")
+        request.alternateTitle = L("Copy “\(command)”", "复制“\(command)”")
+        request.onAlternate = { [weak self] in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            self?.showToast(L("Copied", "已复制"))
+        }
     }
 }

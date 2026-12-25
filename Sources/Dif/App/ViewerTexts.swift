@@ -17,6 +17,8 @@ extension ViewerModel {
         fileprivate(set) var showsFirst = false
         /// Files read before the window had a canvas to put them in.
         fileprivate(set) var waiting: [(file: TextComparison.FileText, side: Side)] = []
+        /// The computers files are being read from (#197).
+        fileprivate(set) var computers: [String] = []
 
         fileprivate init(_ document: DiffDocument, ignoreWhitespace: Bool) {
             sessions = [Side.left, .right].map { EditorSession(looseText: $0, of: document) }
@@ -60,13 +62,31 @@ extension ViewerModel {
     /// Hands the canvas both texts to edit.
     func editTexts(in canvas: CodeCanvasView) {
         guard let texts else { return }
-        canvas.placeholder = L("Paste or type, or drop a text file here", "在这里粘贴或输入，也可以拖入文本文件")
+        canvas.placeholder = textPlaceholder
         canvas.editBothSides(texts.session(.left), texts.session(.right))
         let waiting = texts.waiting
         guard !waiting.isEmpty else { return }
         texts.waiting = []
         waiting.forEach { putText($0.file, on: $0.side) }
     }
+
+    /// What an empty side says.
+    private var textPlaceholder: String {
+        let computers = texts?.computers ?? []
+        if computers.isEmpty { return L("Paste or type, or drop a text file here", "在这里粘贴或输入，也可以拖入文本文件") }
+        return L("Reading from \(computers.joined(separator: ", "))…", "正在从 \(computers.joined(separator: "、")) 读取…")
+    }
+
+    /// Files are being read from these computers, or, with none, they are there.
+    func textsComeFrom(_ computers: [SSHTarget]) {
+        var labels: [String] = []
+        for label in computers.map(\.label) where !labels.contains(label) { labels.append(label) }
+        texts?.computers = labels
+        container?.canvas.placeholder = textPlaceholder
+    }
+
+    /// The files shown, whether or not their text was changed here.
+    var comparedURLs: [URL] { filesShown.compactMap { $0?.file.url } }
 
     /// A side was typed into, or its text replaced.
     func textsEdited() {
