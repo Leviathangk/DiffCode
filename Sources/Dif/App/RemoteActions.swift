@@ -49,20 +49,22 @@ extension AppStore {
         var request = DialogRequest(style: .info, symbol: "network", title: "", confirmTitle: L("Done", "完成"), cancelTitle: nil)
         request.tag = Self.remotesDialogTag
         request.width = 580
-        // What each line stands for: a repository (its header) or one of its remotes.
-        var lines: [(project: Project, remote: GitRemote?)] = []
+        // What each line stands for: a repository (its header) or one of its remotes, and its address the other way.
+        var lines: [(project: Project, remote: GitRemote?, other: RemoteAddress.Other?)] = []
         let grouped = lists.count > 1
         for (project, remotes) in lists {
             if grouped {
                 let title = folder.map { groupTitle(project, in: $0) } ?? project.name
                 request.items.append(.init(title: title, detail: remotes.isEmpty ? L("no remotes", "没有远程仓库") : "",
                                            isHeader: true, actions: [add]))
-                lines.append((project, nil))
+                lines.append((project, nil, nil))
             }
             for remote in remotes {
+                let other = RemoteAddress.other(remote.url)
+                let turn = other.map { DialogRequest.ItemAction(symbol: "arrow.left.arrow.right", help: Self.switchTitle(toSSH: $0.isSSH)) }
                 request.items.append(.init(title: remote.name, detail: Self.remoteDetail(remote), symbol: "network",
-                                           truncatesMiddle: true, actions: [edit, remove]))
-                lines.append((project, remote))
+                                           truncatesMiddle: true, actions: (turn.map { [$0] } ?? []) + [edit, remove]))
+                lines.append((project, remote, other))
             }
         }
         if let only = lists.first, !grouped {
@@ -83,11 +85,15 @@ extension AppStore {
         }
         request.onItemAction = { [weak self] index, action in
             guard let self, lines.indices.contains(index) else { return }
-            let (project, remote) = lines[index]
+            let (project, remote, other) = lines[index]
             let taken = lists.first { $0.project === project }?.remotes.map(\.name) ?? []
             let place = grouped ? folder.map { self.groupTitle(project, in: $0) } ?? project.name : nil
             guard let remote else { return self.askAddRemote(to: project, taken: taken, place: place, then: reopen) }
-            if action == 0 {
+            // The button for the other way is there only when there is one.
+            let shift = other == nil ? 1 : 0
+            if action + shift == 0 {
+                self.switchRemote(remote, in: project, then: reopen)
+            } else if action + shift == 1 {
                 self.askEditRemote(remote, taken: taken, in: project, place: place, then: reopen)
             } else {
                 self.askRemoveRemote(remote, in: project, place: place, then: reopen)
@@ -134,6 +140,22 @@ extension AppStore {
             } catch {
                 self?.showFailure(L("Could not add the remote", "无法添加远程仓库"), error)
             }
+        }
+    }
+
+    // MARK: SSH and HTTPS
+
+    static func switchTitle(toSSH: Bool) -> String {
+        toSSH ? L("Switch to SSH", "改用 SSH 地址") : L("Switch to HTTPS", "改用 HTTPS 地址")
+    }
+
+    /// The remote's address the other way (#205), for this repository alone: a submodule's in `.gitmodules` stays.
+    private func switchRemote(_ remote: GitRemote, in project: Project, then reopen: @escaping () -> Void) {
+        Task { @MainActor [weak self] in
+            var name: String?
+            if let host = RemoteAddress.sshHost(remote.url) { name = await Git.sshHostName(host, in: project.url) }
+            guard let other = RemoteAddress.other(remote.url, resolving: { name ?? $0 }) else { return }
+            self?.editRemote(remote, name: remote.name, url: other.url, in: project, then: reopen)
         }
     }
 

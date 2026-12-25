@@ -9,6 +9,7 @@ use super::{App, Popup};
 use crate::core::git;
 use crate::core::lang::l;
 use crate::core::lf;
+use crate::core::remote_address;
 use crate::core::remote_config::{self, GitRemote};
 use crate::icons::Icon;
 
@@ -28,6 +29,10 @@ pub fn remote_detail(remote: &GitRemote) -> String {
         Some(push) => url + &l(" · pushes to ", " · 推送到 ") + push,
         None => url,
     }
+}
+
+fn switch_title(to_ssh: bool) -> String {
+    if to_ssh { l("Switch to SSH", "改用 SSH 地址") } else { l("Switch to HTTPS", "改用 HTTPS 地址") }
 }
 
 impl App {
@@ -101,8 +106,9 @@ impl App {
         let mut request = DialogRequest::new(DialogStyle::Info, Icon::Globe, "", l("Done", "完成")).notice();
         request.tag = Some(REMOTES_DIALOG_TAG);
         request.width = Some(580.0);
-        // What each line stands for: a repository (its header) or one of its remotes.
-        let mut lines: Vec<(ProjectId, Option<GitRemote>)> = Vec::new();
+        // What each line stands for: a repository (its header) or one of its remotes, and whether it has a button for its
+        // address the other way.
+        let mut lines: Vec<(ProjectId, Option<GitRemote>, bool)> = Vec::new();
         let grouped = lists.len() > 1;
         for (id, remotes) in &lists {
             if grouped {
@@ -113,17 +119,19 @@ impl App {
                     actions: vec![add.clone()],
                     ..Default::default()
                 });
-                lines.push((*id, None));
+                lines.push((*id, None, false));
             }
             for remote in remotes {
+                let other = remote_address::other(&remote.url, str::to_string);
+                let turn = other.as_ref().map(|other| DialogItemAction { icon: Icon::ArrowSwap, help: switch_title(other.is_ssh), destructive: false, enabled: true });
                 request.items.push(DialogItem {
                     title: remote.name.clone(),
                     detail: remote_detail(remote),
                     icon: Some(Icon::Globe),
-                    actions: vec![edit.clone(), remove.clone()],
+                    actions: turn.into_iter().chain([edit.clone(), remove.clone()]).collect(),
                     ..Default::default()
                 });
-                lines.push((*id, Some(remote.clone())));
+                lines.push((*id, Some(remote.clone()), other.is_some()));
             }
         }
         match lists.first() {
@@ -153,13 +161,14 @@ impl App {
             }
         }
         request.item_action(move |app, index, action| {
-            let Some((id, remote)) = lines.get(index).cloned() else { return };
+            let Some((id, remote, switches)) = lines.get(index).cloned() else { return };
             let taken: Vec<String> = lists.iter().find(|(p, _)| *p == id).map(|(_, r)| r.iter().map(|r| r.name.clone()).collect()).unwrap_or_default();
             let place = grouped.then(|| app.remotes_place(id, view.folder.as_deref()));
-            match remote {
-                None => app.ask_add_remote(id, taken, place, view),
-                Some(remote) if action == 0 => app.ask_edit_remote(remote, taken, id, place, view),
-                Some(remote) => app.ask_remove_remote(remote, id, place, view),
+            let Some(remote) = remote else { return app.ask_add_remote(id, taken, place, view) };
+            match action + usize::from(!switches) {
+                0 => app.switch_remote(remote, id, view),
+                1 => app.ask_edit_remote(remote, taken, id, place, view),
+                _ => app.ask_remove_remote(remote, id, place, view),
             }
         })
     }
@@ -203,6 +212,26 @@ impl App {
                     app.show_remotes(view, false);
                 }
                 Err(e) => app.show_failure(l("Could not add the remote", "无法添加远程仓库"), &e, None),
+            },
+        );
+    }
+
+    // MARK: SSH and HTTPS
+
+    /// The remote's address the other way (#205), for this repository alone: a submodule's in `.gitmodules` stays.
+    fn switch_remote(&mut self, remote: GitRemote, id: ProjectId, view: RemotesView) {
+        let Some(dir) = self.project(id).map(|p| p.url.clone()) else { return };
+        let url = remote.url.clone();
+        self.jobs.spawn(
+            move || {
+                let name = remote_address::ssh_host(&url).map(|host| remote_address::ssh_host_name(&host, &dir));
+                remote_address::other(&url, |host| name.clone().unwrap_or_else(|| host.to_string()))
+            },
+            move |app: &mut App, other| {
+                if let Some(other) = other {
+                    let name = remote.name.clone();
+                    app.edit_remote(remote, name, other.url, id, view);
+                }
             },
         );
     }
@@ -366,5 +395,70 @@ impl App {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::project::Project;
+    use crate::app::settings::Settings;
+
+    fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+        for _ in crate::patience() {
+            app.tick();
+            app.drain_events();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("it did not settle");
+    }
+
+    fn press(app: &mut App, line: usize, button: usize) {
+        let action = app.dialog.as_mut().unwrap().on_item_action.take().unwrap();
+        action(app, line, button);
+    }
+
+    fn first_help(app: &App) -> String {
+        app.dialog.as_ref().and_then(|d| d.items.first()).and_then(|i| i.actions.first()).map(|a| a.help.clone()).unwrap_or_default()
+    }
+
+    /// The same as in the Mac app's `RemoteAddressTests` (#205).
+    #[test]
+    fn the_list_switches_an_address_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        std::fs::create_dir_all(&root).unwrap();
+        git::run(&root, ["init", "-q", "-b", "main"]).unwrap();
+        remote_config::add_remote("origin", "https://github.com/owner/repo.git", &root).unwrap();
+        remote_config::add_remote("disk", "/srv/git/repo.git", &root).unwrap();
+        let mut app = App::new(Settings::load(&dir.path().join("settings.ini")));
+        app.projects.push(Project::new(1, root.clone()));
+        app.selected = Some(1);
+        app.manage_remotes();
+        settle(&mut app, |a| a.is_showing_remotes());
+        let icons: Vec<Vec<Icon>> = app.dialog.as_ref().unwrap().items.iter().map(|i| i.actions.iter().map(|a| a.icon).collect()).collect();
+        assert_eq!(icons, [vec![Icon::ArrowSwap, Icon::Edit, Icon::SubtractCircle], vec![Icon::Edit, Icon::SubtractCircle]]);
+        assert_eq!(first_help(&app), "Switch to SSH");
+
+        let url = || remote_config::remote_list(&root).unwrap()[0].url.clone();
+        press(&mut app, 0, 0);
+        settle(&mut app, |a| first_help(a) == "Switch to HTTPS");
+        assert_eq!(url(), "git@github.com:owner/repo.git");
+        let toast = app.toast.take().unwrap();
+        assert_eq!(toast.text, "Changed the URL of origin");
+        (toast.action.unwrap().handler)(&mut app);
+        settle(&mut app, |a| first_help(a) == "Switch to SSH");
+        assert_eq!(url(), "https://github.com/owner/repo.git");
+
+        // The buttons beside it are still what they were.
+        press(&mut app, 0, 1);
+        assert_eq!(app.dialog.as_ref().unwrap().title, "Edit remote “origin”");
+        app.manage_remotes();
+        settle(&mut app, |a| a.is_showing_remotes());
+        press(&mut app, 1, 0);
+        assert_eq!(app.dialog.as_ref().unwrap().title, "Edit remote “disk”");
     }
 }

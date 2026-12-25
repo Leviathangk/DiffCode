@@ -14,6 +14,7 @@ pub mod script;
 pub mod ssh;
 pub mod host;
 pub mod remote;
+pub mod remote_address;
 pub mod remote_config;
 pub mod syntax;
 pub mod markdown;
