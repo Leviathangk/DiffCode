@@ -254,7 +254,7 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             ui.consume();
         } else if key == Key::Char('c') && mods.ctrl && !mods.shift && !mods.alt {
             // Ctrl+C copies the picked files themselves, as Explorer does.
-            if let Some(row) = row {
+            if let Some(row) = row.filter(|_| app.project(id).is_some_and(|p| !crate::core::ssh::is_remote(&p.url))) {
                 let paths: Vec<String> = file_tree::targets(row, &picked, rows).iter().map(|r| r.path.clone()).collect();
                 app.copy_files(&paths, id);
             }
@@ -410,8 +410,10 @@ fn rows_menu(app: &App, id: ProjectId, rows: Vec<TreeRow>) -> Vec<MenuItem> {
     let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
     let copy = copy_path_items(paths.clone(), p.url.clone());
     let mut items = Vec::new();
-    let picked_paths = paths.clone();
-    items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(&picked_paths, id)).shortcut("Ctrl+C"));
+    if !crate::core::ssh::is_remote(&p.url) {
+        let picked_paths = paths.clone();
+        items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(&picked_paths, id)).shortcut("Ctrl+C"));
+    }
     if let Some(compare) = app.compare_rows_item(id, &rows) {
         items.push(compare);
         items.push(MenuItem::separator());
@@ -468,8 +470,11 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     } else {
         let r = row.clone();
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
-        let copied = row.path.clone();
-        items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(std::slice::from_ref(&copied), id)).shortcut("Ctrl+C"));
+        if !crate::core::ssh::is_remote(&p.url) {
+            // A repository on another computer has no files of this machine to copy; Copy Path is what it offers.
+            let copied = row.path.clone();
+            items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(std::slice::from_ref(&copied), id)).shortcut("Ctrl+C"));
+        }
         let root = p.url.clone();
         let remote = crate::core::ssh::is_remote(&root);
         if !remote {

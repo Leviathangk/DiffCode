@@ -3063,7 +3063,9 @@ impl App {
             return;
         }
         let toast = if files.len() == 1 {
-            let path = paths[0].clone();
+            // The name of the file that went, not of the first one asked for: with two picked and the first one gone,
+            // it is the second that is on the clipboard.
+            let path = files[0].file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             lf!("Copied {path}", "已复制 {path}")
         } else {
             let count = files.len();
