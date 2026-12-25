@@ -288,7 +288,6 @@ pub struct CancelToken(Arc<CancelInner>);
 struct CancelInner {
     cancelled: AtomicBool,
     pid: Mutex<Option<u32>>,
-    #[cfg(windows)]
     together: Mutex<Option<Together>>,
 }
 
@@ -299,25 +298,11 @@ impl CancelToken {
 
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
-        self.end_together();
-        if let Some(pid) = *self.0.pid.lock().unwrap() {
-            terminate(pid);
-        }
-    }
-
-    /// Stops what the process starts along with it.
-    #[cfg(windows)]
-    fn attach_together(&self, child: &std::process::Child) {
-        *self.0.together.lock().unwrap() = Together::of(child);
-        if self.is_cancelled() {
-            self.end_together();
-        }
-    }
-
-    fn end_together(&self) {
-        #[cfg(windows)]
         if let Some(together) = self.0.together.lock().unwrap().take() {
             together.end();
+        }
+        if let Some(pid) = *self.0.pid.lock().unwrap() {
+            terminate(pid);
         }
     }
 
@@ -332,13 +317,23 @@ impl CancelToken {
         }
     }
 
+    /// The same, and what the process starts is stopped along with it.
+    fn attach_together(&self, child: &std::process::Child) {
+        *self.0.together.lock().unwrap() = Together::of(child);
+        self.attach(child.id());
+        if self.is_cancelled() {
+            self.cancel();
+        }
+    }
+
     fn detach(&self) {
+        *self.0.together.lock().unwrap() = None;
         *self.0.pid.lock().unwrap() = None;
     }
 }
 
-/// A program with all it starts, to be ended as one. Windows ends only the program named: git's helper at the server
-/// (`git-remote-https`) and `index-pack` would go on, holding their files. Elsewhere git ends them itself.
+/// A program with all it starts, to be ended as one. Ending git alone may leave its helper at the server
+/// (`git-remote-https`) waiting there, and us for the helper: it holds git's output, and on Windows its files.
 #[cfg(windows)]
 struct Together(windows_sys::Win32::Foundation::HANDLE);
 
@@ -362,6 +357,34 @@ impl Together {
 
     fn end(self) {
         unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+/// The program: on Linux /proc says what it started. (A Mac has none; its git ends its helpers.)
+#[cfg(not(windows))]
+struct Together(u32);
+
+#[cfg(not(windows))]
+impl Together {
+    fn of(child: &std::process::Child) -> Option<Together> {
+        Some(Together(child.id()))
+    }
+
+    fn end(self) {
+        let started = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
+            let id = entry.file_name().to_str()?.parse().ok()?;
+            // `pid (name) state parent …`, and the name may hold anything.
+            let stat = String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?).into_owned();
+            Some((id, stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?))
+        };
+        let all: Vec<(u32, u32)> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(started).collect();
+        let mut tree = vec![self.0];
+        let mut at = 0;
+        while let Some(&parent) = tree.get(at) {
+            tree.extend(all.iter().filter(|(_, by)| *by == parent).map(|(id, _)| *id));
+            at += 1;
+        }
+        tree.into_iter().skip(1).for_each(terminate);
     }
 }
 
@@ -457,8 +480,7 @@ impl Cmd {
         self
     }
 
-    /// Hands over what git writes to its standard error as it does (its progress), and stops what git starts along with
-    /// it. On this computer only.
+    /// Hands over what git writes to its standard error as it does (its progress). On this computer only.
     pub fn on_error_text(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
         self.on_error_text = Some(Box::new(f));
         self
@@ -536,11 +558,7 @@ impl Cmd {
         let mut child = command.spawn().map_err(|e| self.spawn_error(e))?;
         let mut on_text = self.on_error_text.take();
         if let Some(token) = &self.cancel {
-            #[cfg(windows)]
-            if on_text.is_some() {
-                token.attach_together(&child);
-            }
-            token.attach(child.id());
+            token.attach_together(&child);
         }
         let writer = match (self.stdin, child.stdin.take()) {
             (Some(data), Some(mut pipe)) => Some(std::thread::spawn(move || {
@@ -2012,6 +2030,22 @@ pub fn parse_grep_record(record: &[u8]) -> Option<GrepHit> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A program git started that outlives it holds its output: stopping ends that one too, on every system.
+    #[test]
+    fn stopping_git_ends_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (token, at) = (super::CancelToken::new(), dir.path().to_path_buf());
+        let stop = token.clone();
+        // On a Mac only the program named is ended, and there DiffCode is another program.
+        let script = if cfg!(target_os = "macos") { "alias.wait=!exec sleep 30" } else { "alias.wait=!sleep 30 & sleep 30" };
+        let work = std::thread::spawn(move || super::cmd(&at, ["-c", script, "wait"]).cancel(&stop).run());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let stopped = std::time::Instant::now();
+        token.cancel();
+        assert!(matches!(work.join().unwrap(), Err(super::Error::Cancelled)));
+        assert!(stopped.elapsed().as_secs() < 5, "{:?}", stopped.elapsed());
+    }
 
     /// MSYS2's git (#118): known by the runtime beside it, its root two folders up from `usr\bin` (Cygwin's one up from
     /// `bin`); Git for Windows' git.exe has no runtime beside it.

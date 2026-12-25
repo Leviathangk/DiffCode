@@ -142,6 +142,17 @@ final class CloningTests: XCTestCase {
         XCTAssertEqual(try files.contentsOfDirectory(atPath: empty.path), [])
     }
 
+    /// A program git started that outlives it holds its output: stopping ends that one too.
+    func testStoppingGitEndsWhatItStarted() async throws {
+        let folder = root
+        let task = Task { try await Git.run(["-c", "alias.wait=!sleep 30 & sleep 30", "wait"], in: folder) }
+        try await Task.sleep(for: .seconds(1))
+        let stopped = Date()
+        task.cancel()
+        _ = try? await task.value
+        XCTAssertLessThan(Date().timeIntervalSince(stopped), 5)
+    }
+
     func testWhatGitLeftIsTakenAway() throws {
         let files = FileManager.default
         for (name, there) in [("made", false), ("was", true)] {
