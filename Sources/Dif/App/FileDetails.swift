@@ -5,51 +5,58 @@ import Foundation
 struct TreeFileDetail: Equatable {
     var size: Int64
     var modified: Date
-    /// The file's last commit; nil for a file git does not track, or one whose commit times are still being read.
+    /// The file's last commit; nil for a file git does not track, one last committed further back than the walk goes, or
+    /// one whose commit times are still being read.
     var committed: Date?
 }
 
 /// The numbers behind the tree's details column.
 ///
-/// Nothing here reads the disk, git or the main thread while a row is built: `knownFacts` and `commitDates` only answer
-/// from what has already been read, and `request` does the reading on a background task, then asks the window to build
-/// its rows again. A repository of any size therefore scrolls at the speed it always did.
+/// Building rows never waits for the disk or git: `fill` puts on them what has been read, and asks for the rest on a
+/// background task, which has the window build its rows again when something new came of it.
 ///
-/// Two things keep what is shown true rather than merely plausible:
-/// - every read carries the repository's *generation*. Invalidating a path or a repository's commits raises it, and a
-///   read that started before the change is thrown away instead of stored — the late answer to an old question.
-/// - a path that could not be read is remembered as unreadable, so a file that is gone, or a repository on another
-///   computer, is not asked for again on every draw.
+/// Two things keep the numbers true:
+/// - `changed` reads again whatever is known of the files a refresh names. The old numbers stay until the new ones are
+///   there, so nothing blinks; one that changes while it is being read is read once more after that.
+/// - a file that cannot be read (deleted in the work tree) is remembered as such, and asked for again only once it
+///   changes.
 final class FileDetails: @unchecked Sendable {
     static let shared = FileDetails()
 
-    private struct Facts {
+    struct Facts: Equatable, Sendable {
         var size: Int64
         var modified: Date
     }
 
-    private let lock = NSLock()
-    /// Absolute path → size and write time.
-    private var facts: [String: Facts] = [:]
-    /// Paths that were asked for and could not be read (a file deleted in the work tree, a path on another computer).
-    private var unreadable: Set<String> = []
-    /// Repository root's path → relative path → last commit date.
-    private var commits: [String: [String: Date]] = [:]
-    /// Paths whose size and write time are being read, so a redraw does not ask twice.
-    private var reading: Set<String> = []
-    /// Repositories whose walk is running.
-    private var walking: Set<String> = []
-    /// Repository root → generation, raised whenever something it holds is dropped.
-    private var generations: [String: Int] = [:]
-    /// Repository root → how many times its numbers have changed, so its rows can be built again.
-    private var versions: [String: Int] = [:]
-    private var waking: Set<String> = []
+    /// What is known of one repository. Paths are relative to it.
+    private struct Repository {
+        /// A file that was asked for and could not be read has nil.
+        var facts: [String: Facts?] = [:]
+        var reading: Set<String> = []
+        /// Files that changed while they were being read.
+        var again: Set<String> = []
+        /// Path → its last commit; nil until git's log has been read.
+        var commits: [String: Date]?
+        var isWalking = false
+        /// HEAD moved while git's log was being read.
+        var walksAgain = false
+        var version = 0
+    }
 
-    /// How the window hears that the numbers have arrived, for a project.
+    /// Reads one file. Another one in tests.
+    private let readFacts: @Sendable (String) -> Facts?
+    private let lock = NSLock()
+    /// By the path of the repository's folder.
+    private var repositories: [String: Repository] = [:]
+
+    init(reading readFacts: @escaping @Sendable (String) -> Facts? = { FileDetails.facts(atPath: $0) }) {
+        self.readFacts = readFacts
+    }
+
+    /// How the window hears that there is something new to show.
     @MainActor static var onArrive: ((URL) -> Void)?
 
-    /// One formatter for every date drawn, in the interface's own language and with a fixed format: the Windows and
-    /// Linux builds write the same date the same way.
+    /// Written alike on every platform, whatever the language.
     private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -77,158 +84,168 @@ final class FileDetails: @unchecked Sendable {
         formatter.string(from: date)
     }
 
-    /// What has already been read of a file; nil until `request` has been round, or when it could not be read. Never
-    /// touches the disk.
-    func knownFacts(atPath path: String) -> (size: Int64, modified: Date)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let facts = facts[path] else { return nil }
-        return (facts.size, facts.modified)
-    }
+    // MARK: For the rows
 
-    /// Whether the file was asked for and could not be read, so it is not asked for again.
-    func isUnreadable(_ path: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return unreadable.contains(path)
-    }
-
-    /// The commit times read for a repository so far; nil while none have been.
-    func commitDates(root: URL) -> [String: Date]? {
-        lock.lock()
-        defer { lock.unlock() }
-        return commits[root.path]
-    }
-
-    /// How many times a repository's numbers have changed: rows are built again when it does.
-    func readVersion(root: URL) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return versions[root.path] ?? 0
-    }
-
-    /// Reads, on a background task, whatever is neither known nor known to be unreadable: `paths` (absolute) and, once
-    /// per repository, the commit times of `root`. Arrivals are handed to `onArrive` on the main actor.
-    func request(paths: [String], root: URL) {
+    /// Puts what has been read on the rows of files, and asks for what has not. Ignored files are left out: git never
+    /// names them in its status, so nothing would tell that their numbers are old.
+    func fill(_ rows: inout [TreeRow], root: URL) {
         var missing: [String] = []
-        var walk = false
-        var generation = 0
-        let rootPath = root.path
-        do {
-            lock.lock()
-            generation = generations[rootPath] ?? 0
-            for path in paths where facts[path] == nil && !unreadable.contains(path) && !reading.contains(path) {
-                reading.insert(path)
-                missing.append(path)
-            }
-            if commits[rootPath] == nil && !walking.contains(rootPath) {
-                walking.insert(rootPath)
-                walk = true
-            }
-            lock.unlock()
-        }
-        guard !missing.isEmpty || walk else { return }
-        Task.detached(priority: .utility) { [self] in
-            var arrived: [String: Facts] = [:]
-            var failed: [String] = []
-            for path in missing {
-                if let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-                   let size = (attributes[.size] as? NSNumber)?.int64Value,
-                   let modified = attributes[.modificationDate] as? Date {
-                    arrived[path] = Facts(size: size, modified: modified)
-                } else {
-                    failed.append(path)
+        lock.withLock {
+            let known = repositories[root.path]
+            for i in rows.indices where !rows[i].isDirectory && !rows[i].isIgnored {
+                let path = rows[i].path
+                switch known?.facts[path] {
+                case .some(.some(let facts)):
+                    rows[i].detail = TreeFileDetail(size: facts.size, modified: facts.modified, committed: known?.commits?[path])
+                case .some(.none): break
+                case .none: missing.append(path)
                 }
             }
-            var dates: [String: Date]?
-            if walk {
-                dates = await Self.walkCommits(root: root)
+        }
+        request(missing, root: root)
+    }
+
+    /// How many times there was something new of a repository: its rows are built again when it moves.
+    func version(root: URL) -> Int {
+        lock.withLock { repositories[root.path]?.version ?? 0 }
+    }
+
+    /// Reads whatever of `paths` is neither known nor being read and, once per repository, its commit times.
+    func request(_ paths: [String], root: URL) {
+        var unread: [String] = []
+        var walks = false
+        lock.withLock {
+            var repository = repositories[root.path] ?? Repository()
+            unread = paths.filter { repository.facts[$0] == nil && repository.reading.insert($0).inserted }
+            walks = repository.commits == nil && !repository.isWalking
+            if walks { repository.isWalking = true }
+            if walks || !unread.isEmpty { repositories[root.path] = repository }
+        }
+        read(unread, root: root)
+        if walks { walk(root: root) }
+    }
+
+    // MARK: Following the repository
+
+    /// A refresh found these files changed, or no longer changed: what is known of them is read again, whether or not
+    /// git's status is another one, since a file can be saved twice and be "modified, one line" both times. With HEAD
+    /// moved (a commit, a pull, a checkout) any file may be another one, and the commit times are.
+    func changed(_ paths: [String], headMoved: Bool, root: URL) {
+        var unread: [String] = []
+        var walks = false
+        lock.withLock {
+            guard var repository = repositories[root.path] else { return }
+            // A set: with the staging area a file can be named twice.
+            for path in headMoved ? Set(repository.facts.keys).union(repository.reading) : Set(paths) {
+                if repository.reading.contains(path) {
+                    repository.again.insert(path)
+                } else if repository.facts[path] != nil {
+                    repository.reading.insert(path)
+                    unread.append(path)
+                }
             }
-            guard self.keep(arrived, failed: failed, paths: missing, commits: dates, root: rootPath, generation: generation) else { return }
-            await MainActor.run {
-                Self.onArrive?(root)
-                self.awake(rootPath)
+            if headMoved {
+                if repository.isWalking {
+                    repository.walksAgain = true
+                } else if repository.commits != nil {
+                    repository.isWalking = true
+                    walks = true
+                }
             }
+            repositories[root.path] = repository
+        }
+        read(unread, root: root)
+        if walks { walk(root: root) }
+    }
+
+    /// Lets go of all that is known of a repository, or of every one: the column was switched off, a project removed.
+    func forget(root: URL? = nil) {
+        lock.withLock {
+            if let root { repositories[root.path] = nil } else { repositories = [:] }
         }
     }
 
-    /// Keeps what the background task read, unless the repository changed while it was reading: an answer that started
-    /// before an invalidation is about a file that has since been written, and is thrown away. Returns whether the
-    /// window has to be woken.
-    private func keep(_ arrived: [String: Facts], failed: [String], paths: [String], commits dates: [String: Date]?,
-                      root: String, generation: Int) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        for path in paths { reading.remove(path) }
-        if dates != nil { walking.remove(root) }
-        guard (generations[root] ?? 0) == generation else { return false }
-        for (path, value) in arrived { facts[path] = value }
-        for path in failed { unreadable.insert(path) }
-        if let dates { commits[root] = dates }
-        versions[root, default: 0] += 1
-        guard !waking.contains(root) else { return false }
-        waking.insert(root)
-        return true
-    }
+    // MARK: Reading
 
-    /// The window has been woken for that repository.
-    private func awake(_ root: String) {
-        lock.lock()
-        waking.remove(root)
-        lock.unlock()
-    }
-
-    /// Forgets these files' size and write time — and that they were unreadable, in case they are back — so the next
-    /// draw reads them again. A save, a rollback, a delete, a checkout all come through here.
-    func invalidate(paths: [String], root: URL) {
+    private func read(_ paths: [String], root: URL) {
         guard !paths.isEmpty else { return }
-        lock.lock()
-        for path in paths {
-            facts.removeValue(forKey: path)
-            unreadable.remove(path)
-            reading.remove(path)
-        }
-        generations[root.path, default: 0] += 1
-        versions[root.path, default: 0] += 1
-        lock.unlock()
-    }
-
-    /// Forgets every file's size and write time: a checkout, a pull or a rollback of many files makes them all
-    /// uncertain, and they are cheap to read again.
-    func invalidateAll(root: URL) {
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        lock.lock()
-        facts = facts.filter { !$0.key.hasPrefix(prefix) && $0.key != root.path }
-        unreadable = unreadable.filter { !$0.hasPrefix(prefix) && $0 != root.path }
-        reading = reading.filter { !$0.hasPrefix(prefix) && $0 != root.path }
-        generations[root.path, default: 0] += 1
-        versions[root.path, default: 0] += 1
-        lock.unlock()
-    }
-
-    /// Forgets a repository's commit times, so the next draw walks the log again (a commit, a pull, a checkout).
-    func forgetCommits(root: URL) {
-        lock.lock()
-        commits.removeValue(forKey: root.path)
-        walking.remove(root.path)
-        generations[root.path, default: 0] += 1
-        versions[root.path, default: 0] += 1
-        lock.unlock()
-    }
-
-    /// One `git log` walk for the whole repository: newest commit first, so the first time a path is seen is its last.
-    private static func walkCommits(root: URL) async -> [String: Date] {
-        var map: [String: Date] = [:]
-        let arguments = ["-c", "core.quotepath=false", "log", "--no-renames", "--name-only", "--format=@@%ct", "-n", "3000"]
-        guard let data = try? await Git.run(arguments, in: root), data.count < 24_000_000 else { return map }
-        var current = Date.distantPast
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true) {
-            if line.hasPrefix("@@") {
-                if let seconds = Double(line.dropFirst(2)) { current = Date(timeIntervalSince1970: seconds) }
-            } else if map[String(line)] == nil {
-                map[String(line)] = current
+        Task.detached(priority: .utility) { [self] in
+            var unread = paths
+            while !unread.isEmpty {
+                unread = keep(unread.map { ($0, readFacts(root.path + "/" + $0)) }, root: root)
             }
         }
-        return map
+    }
+
+    private static func facts(atPath path: String) -> Facts? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType != .typeDirectory, // a submodule
+              let size = (attributes[.size] as? NSNumber)?.int64Value,
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        return Facts(size: size, modified: modified)
+    }
+
+    /// Keeps what was read; returns the files that changed meanwhile, to be read once more.
+    private func keep(_ read: [(path: String, facts: Facts?)], root: URL) -> [String] {
+        var unread: [String] = []
+        var isNews = false
+        lock.withLock {
+            guard var repository = repositories[root.path] else { return }
+            for (path, facts) in read {
+                if repository.facts[path] != .some(facts) {
+                    isNews = true
+                    repository.facts.updateValue(facts, forKey: path)
+                }
+                if repository.again.remove(path) != nil { unread.append(path) } else { repository.reading.remove(path) }
+            }
+            if isNews { repository.version += 1 }
+            repositories[root.path] = repository
+        }
+        if isNews { announce(root) }
+        return unread
+    }
+
+    private func walk(root: URL) {
+        Task.detached(priority: .utility) { [self] in
+            while keep(commits: await Self.commitDates(root: root), root: root) {}
+        }
+    }
+
+    /// Keeps the commit times; returns whether HEAD moved meanwhile, so git's log is read once more.
+    private func keep(commits: [String: Date], root: URL) -> Bool {
+        var walksAgain = false
+        var isNews = false
+        lock.withLock {
+            guard var repository = repositories[root.path] else { return }
+            isNews = repository.commits != commits
+            walksAgain = repository.walksAgain
+            repository.commits = commits
+            repository.walksAgain = false
+            repository.isWalking = walksAgain
+            if isNews { repository.version += 1 }
+            repositories[root.path] = repository
+        }
+        if isNews { announce(root) }
+        return walksAgain
+    }
+
+    private func announce(_ root: URL) {
+        Task { @MainActor in Self.onArrive?(root) }
+    }
+
+    /// One walk of git's log for the whole repository: newest commit first, so the first time a path is seen is its last.
+    private static func commitDates(root: URL) async -> [String: Date] {
+        var dates: [String: Date] = [:]
+        let arguments = ["-c", "core.quotepath=false", "log", "--no-renames", "--name-only", "--format=@@%ct", "-n", "3000"]
+        guard let data = try? await Git.run(arguments, in: root), data.count < 24_000_000 else { return dates }
+        var current = Date.distantPast
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            if line.hasPrefix("@@"), let seconds = Double(line.dropFirst(2)) {
+                current = Date(timeIntervalSince1970: seconds)
+            } else if dates[String(line)] == nil {
+                dates[String(line)] = current
+            }
+        }
+        return dates
     }
 }

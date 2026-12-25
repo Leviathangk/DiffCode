@@ -61,7 +61,6 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::Shell::DROPFILES;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -2153,6 +2152,18 @@ mod tests {
 
     fn png_side(png: &[u8]) -> (u32, u32) {
         (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()))
+    }
+
+    /// What Explorer would paste. For CI: `cargo test -p diffcode -- --ignored clipboard`.
+    #[test]
+    #[ignore = "writes the clipboard"]
+    fn files_go_through_the_clipboard() {
+        use super::*;
+        let hwnd = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap();
+        let mut board = WinClipboard { hwnd };
+        let files = [r"C:\Windows\win.ini", r"C:\资料\一 二.txt"].map(PathBuf::from);
+        board.put_files(&files);
+        assert_eq!(board.files(), files);
     }
 
     #[test]

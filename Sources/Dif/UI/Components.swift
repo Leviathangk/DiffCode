@@ -200,8 +200,7 @@ struct KeyCatcher: NSViewRepresentable {
     var onFocusChange: (Bool) -> Void
     /// ⌘A, for lists that can select several rows. Nil leaves Select All disabled.
     var onSelectAll: (() -> Void)?
-    /// ⌘C, for lists whose rows stand for files. Nil leaves Copy to whatever has the keyboard below, and the Edit menu's
-    /// Copy then reaches the window's responder chain as it always did.
+    /// ⌘C, for lists whose rows stand for files. Nil leaves Copy disabled.
     var onCopy: (() -> Void)?
 
     /// The newest focus request. A list that is only now being created (its tab was just shown)
@@ -220,9 +219,7 @@ struct KeyCatcher: NSViewRepresentable {
 
         override var acceptsFirstResponder: Bool { true }
         override func selectAll(_ sender: Any?) { onSelectAll?() }
-        /// The Edit menu's Copy keeps ⌘C to itself even while its item is disabled, so the key never reaches `keyDown`.
-        /// Answering `copy:` puts the view in that chain, as `selectAll(_:)` does for ⌘A: the menu item's action is then
-        /// this view's, and ⌘C arrives here and nowhere else.
+        /// The Edit menu's Copy keeps ⌘C to itself even while it is disabled: the key never reaches `keyDown`.
         @objc func copy(_ sender: Any?) { onCopy?() }
         override func responds(to selector: Selector!) -> Bool {
             if selector == #selector(selectAll(_:)) { return handlesSelectAll }
@@ -449,7 +446,7 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     /// A row's right-click menu, built on the click. One AppKit view over the whole list hands it out: a SwiftUI
     /// `.contextMenu` keeps some 20 KB alive for every row ever shown, which adds up in a long list.
     var menu: ((Row) -> NSMenu?)?
-    /// ⌘C for lists whose rows stand for files: the Edit menu's Copy comes here while this list has the keyboard.
+    /// ⌘C, for lists whose rows stand for files.
     var onCopy: (() -> Void)?
     /// Files a row stands for, to drag out of the window (into Finder, a mail, a chat, another app's terminal).
     /// The same AppKit view starts the drag, so the rows carry no drag gesture of their own.

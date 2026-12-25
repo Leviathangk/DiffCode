@@ -9,12 +9,14 @@ use crate::core::fuzzy::Ranked;
 use crate::core::git::FileChange;
 use crate::core::util::natural_cmp;
 
-/// A file's size, when it was last written, and when Git last committed it: what the tree shows beside the name
-/// while File Details is on.
+/// What the tree shows to the right of a file's name while File Details is on: how big the file is, when it was last
+/// written, and when git last committed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeDetail {
     pub size: u64,
     pub modified: SystemTime,
+    /// `None` for a file git does not track, one last committed further back than the walk goes, or one whose commit
+    /// times are still being read.
     pub committed: Option<SystemTime>,
 }
 

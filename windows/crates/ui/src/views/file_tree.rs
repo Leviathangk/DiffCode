@@ -36,17 +36,9 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let ignored = locate.offset(-(b + t.s(1.0)), 0.0);
     let details = ignored.offset(-(b + t.s(1.0)), 0.0);
     let field_rect = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), details.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
-    // Size, write time and last commit beside each file's name, as IntelliJ's project view shows them.
-    let showing_details = app.settings.tree_file_details;
-    let d = icon_button(ui, Id::new("tree-details"), details, Icon::TextBulletListSquare, &l("File Details", "文件详情"), true, showing_details);
-    if d.clicked {
+    let tip = l("File Details: size, last change, last commit", "文件详情：大小、修改时间、最近一次提交");
+    if icon_button(ui, Id::new("tree-details"), details, Icon::TextBulletListSquare, &tip, true, app.settings.tree_file_details).clicked {
         app.toggle_tree_details();
-    }
-    if d.secondary {
-        app.open_menu(
-            ui.mouse(),
-            vec![MenuItem::new(l("Show File Details", "显示文件详情"), |app| app.toggle_tree_details()).checked(showing_details)],
-        );
     }
     let showing = app.settings.show_ignored_files;
     if icon_button(ui, Id::new("tree-ignored"), ignored, Icon::Eye, &l("Show Ignored Files", "显示被忽略的文件"), true, showing).clicked {
@@ -267,10 +259,10 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             }
             ui.consume();
         } else if key == Key::Char('c') && mods.ctrl && !mods.shift && !mods.alt {
-            // Ctrl+C copies the picked files themselves, as Explorer does.
-            if let Some(row) = row.filter(|_| app.project(id).is_some_and(|p| !crate::core::ssh::is_remote(&p.url))) {
-                let paths: Vec<String> = file_tree::targets(row, &picked, rows).iter().map(|r| r.path.clone()).collect();
-                app.copy_files(&paths, id);
+            // The files themselves, as in Explorer.
+            if let Some(row) = row {
+                let paths = file_tree::outermost(&file_tree::targets(row, &picked, rows)).into_iter().map(|r| r.path);
+                app.copy_files(&paths.collect::<Vec<_>>(), id);
             }
             ui.consume();
         } else if mods.none() && handle_key(app, id, key, index.map(|i| &rows[i]), rows, filtering) {
@@ -418,16 +410,21 @@ fn folder_has_history(app: &App, id: ProjectId, row: &TreeRow) -> bool {
     p.tree_index().is_some_and(|index| index.holds_other_than(&row.path, &new))
 }
 
+/// "Copy": the files themselves, to be pasted into Explorer or another app. None for a repository on another computer,
+/// which has no files here to copy, and for files that are deleted.
+fn copy_item(app: &App, id: ProjectId, rows: &[TreeRow]) -> Option<MenuItem> {
+    let there = |r: &TreeRow| !matches!(r.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted));
+    app.project(id).filter(|p| !crate::core::ssh::is_remote(&p.url) && rows.iter().any(there))?;
+    let paths: Vec<String> = file_tree::outermost(rows).into_iter().map(|r| r.path).collect();
+    Some(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(&paths, id)).shortcut("Ctrl+C"))
+}
+
 /// The menu of several picked rows (#124).
 fn rows_menu(app: &App, id: ProjectId, rows: Vec<TreeRow>) -> Vec<MenuItem> {
     let Some(p) = app.project(id) else { return Vec::new() };
     let paths: Vec<String> = rows.iter().map(|r| r.path.clone()).collect();
     let copy = copy_path_items(paths.clone(), p.url.clone());
-    let mut items = Vec::new();
-    if !crate::core::ssh::is_remote(&p.url) {
-        let picked_paths = paths.clone();
-        items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(&picked_paths, id)).shortcut("Ctrl+C"));
-    }
+    let mut items: Vec<MenuItem> = copy_item(app, id, &rows).into_iter().collect();
     if let Some(compare) = app.compare_rows_item(id, &rows) {
         items.push(compare);
         items.push(MenuItem::separator());
@@ -449,8 +446,8 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
     let full = crate::core::diff::join_repo_path(&p.url, &row.path);
     let copy = copy_path_items(vec![row.path.clone()], p.url.clone());
     let mut items = Vec::new();
+    let copy_files = copy_item(app, id, std::slice::from_ref(row));
     let file_items = |items: &mut Vec<MenuItem>| {
-        items.push(MenuItem::separator());
         let (path, dir) = (row.path.clone(), row.is_directory);
         items.push(MenuItem::new(l("Rename…", "重命名…"), move |app| app.rename_in_tree(path, dir, id)).shortcut("F2"));
         let rows = [row.clone()];
@@ -480,15 +477,13 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
                 app.open_terminal(id, Some(dir));
             }));
         }
+        items.push(MenuItem::separator());
+        items.extend(copy_files);
         file_items(&mut items);
     } else {
         let r = row.clone();
         items.push(MenuItem::new(l("Open", "打开"), move |app| open(app, id, &r)));
-        if !crate::core::ssh::is_remote(&p.url) {
-            // A repository on another computer has no files of this machine to copy; Copy Path is what it offers.
-            let copied = row.path.clone();
-            items.push(MenuItem::new(l("Copy", "复制"), move |app| app.copy_files(std::slice::from_ref(&copied), id)).shortcut("Ctrl+C"));
-        }
+        items.extend(copy_files);
         let root = p.url.clone();
         let remote = crate::core::ssh::is_remote(&root);
         if !remote {
@@ -508,6 +503,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             items.push(MenuItem::new(l("Rollback…", "回滚…"), move |app| app.rollback(vec![c], id, true)));
         }
         if !matches!(row.change.as_ref().map(|c| c.kind), Some(ChangeKind::Deleted)) {
+            items.push(MenuItem::separator());
             file_items(&mut items);
         }
     }
@@ -576,38 +572,36 @@ fn path_bar(ui: &mut Ui, rect: Rect, rows: &[TreeRow], top: usize, root: &str, o
     enclosing.filter(|_| r.clicked).map(|e| PathBar::Row(e.id))
 }
 
-/// `directories_from`: filtered, a file says the folder it is in, from this place in its path on.
-///
-/// A file's size, write time and last commit, right-aligned beside its name; returns where the row's other text must
-/// stop. The name keeps its room: a column too narrow for all three keeps the size and the write time.
-fn draw_details(ui: &mut Ui, detail: &TreeDetail, rect: Rect, right: f32, wide: bool) -> f32 {
+/// A file's size, last change and last commit, right-aligned beside its name: as many of the three as there is room for
+/// right of `name_end`, where the whole name ends, and always the size. Returns where the rest of the row has to stop.
+fn draw_details(ui: &mut Ui, detail: &TreeDetail, rect: Rect, name_end: f32, right: f32) -> f32 {
     let t = ui.theme;
-    let font = t.font(10.5);
-    let mut parts: Vec<(String, crate::geom::Color)> = vec![
-        (file_details::size_text(detail.size), t.text3),
-        (file_details::date_text(detail.modified), t.text3),
-    ];
-    if wide {
-        if let Some(committed) = detail.committed {
-            parts.push((file_details::date_text(committed), t.text3.alpha(0.75)));
-        }
-    }
-    let gap = t.s(7.0);
-    // As on the Mac: the size and the write time always, the last commit only when the column is wide enough; the name
-    // truncates rather than the numbers going.
+    let (font, gap) = (t.font(10.5), t.s(7.0));
+    let date = ui.text_width("0000/00/00 00:00", font).ceil();
+    let size = file_details::size_text(detail.size);
+    let size_w = ui.text_width(&size, font).ceil();
+    let room = right - name_end - size_w;
     let mut x = right;
-    for (text, color) in parts.into_iter().rev() {
-        let w = ui.text_width(&text, font).ceil();
-        if x - w < rect.x + t.s(60.0) {
-            break;
+    if room >= 2.0 * (date + gap) {
+        x -= date;
+        // A file without a commit keeps the column empty, so its last change is not taken for one.
+        if let Some(committed) = detail.committed {
+            let text = file_details::date_text(committed);
+            ui.label_with(Rect::new(x, rect.y, date, rect.h), &text, font, t.text3.alpha(0.75), Align::Right, Overflow::Clip);
         }
-        x -= w;
-        ui.label_with(Rect::new(x, rect.y, w, rect.h), &text, font, color, Align::Left, Overflow::Clip);
         x -= gap;
     }
-    x
+    if room >= date + gap {
+        x -= date;
+        ui.label_with(Rect::new(x, rect.y, date, rect.h), &file_details::date_text(detail.modified), font, t.text3, Align::Right, Overflow::Clip);
+        x -= gap;
+    }
+    x -= size_w;
+    ui.label_with(Rect::new(x, rect.y, size_w, rect.h), &size, font, t.text3, Align::Left, Overflow::Clip);
+    x - t.s(5.0)
 }
 
+/// `directories_from`: filtered, a file says the folder it is in, from this place in its path on.
 #[allow(clippy::too_many_arguments)]
 fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_from: Option<usize>, guide_level: Option<usize>, flashing: bool, on_screen: bool) {
     let t = ui.theme;
@@ -656,21 +650,22 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_fro
         return;
     }
     components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
+    let name_x = x + slot + t.s(5.0);
+    let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });
+    let whole_name = ui.text_width(&row.name, font).ceil();
     let mut end = right;
-    // File Details: the size, the write time, and the last commit when the column is wide enough — right-aligned.
-    if let Some(detail) = row.detail.as_ref() {
-        end = draw_details(ui, detail, rect, end, rect.w >= t.s(460.0));
+    if let Some(detail) = &row.detail {
+        let letter = if row.change.is_some() { slot + t.s(4.0) } else { 0.0 };
+        end = draw_details(ui, detail, rect, name_x + whole_name + letter + t.s(5.0), right);
     }
     if let Some(change) = &row.change {
         let font = t.font_w(10.5, Weight::Bold);
         ui.label_with(Rect::new(end - slot, rect.y, slot, rect.h), change.kind.letter(), font, t.status(Some(change.kind)), Align::Center, Overflow::Clip);
         end -= slot + t.s(4.0);
     }
-    let name_x = x + slot + t.s(5.0);
-    let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });
     let base = if row.ignored { t.ignored } else { t.status(row.change.as_ref().map(|c| c.kind)) };
     let offset = row.path.len() - row.name.len();
-    let name_w = ui.text_width(&row.name, font).ceil().min((end - name_x).max(0.0));
+    let name_w = whole_name.min((end - name_x).max(0.0));
     let layout = components::fuzzy_label(ui, Rect::new(name_x, rect.y, name_w + 1.0, rect.h), &row.name, &row.positions, offset, base, font, Overflow::EllipsisMiddle);
     if row.change.as_ref().is_some_and(|c| c.kind == ChangeKind::Deleted) {
         let w = layout.size().w;

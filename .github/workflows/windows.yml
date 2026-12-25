@@ -69,7 +69,10 @@ jobs:
 
       - name: Test
         working-directory: windows
-        run: cargo test --workspace --locked --no-fail-fast
+        run: |
+          cargo test --workspace --locked --no-fail-fast
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test -p diffcode --locked -- --ignored clipboard
 
       - name: Build
         working-directory: windows

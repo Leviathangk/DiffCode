@@ -27,7 +27,6 @@ pub trait Clipboard {
 
     /// Puts files on the clipboard, as a file manager's Copy does, so they can be pasted elsewhere.
     fn put_files(&mut self, _paths: &[std::path::PathBuf]) {}
-
 }
 
 /// Each character of a secret.

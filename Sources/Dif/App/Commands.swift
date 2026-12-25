@@ -387,6 +387,8 @@ extension AppStore {
                        key: KeyLabel.function(1), modifiers: .option) { [weak self] in self?.locateInTree() },
             AppCommand(id: "view.ignoredFiles", title: L("Show Ignored Files in Tree", "在文件树中显示被忽略的文件"), symbol: "eye",
                        group: .view) { [weak self] in self?.toggleIgnoredFiles() },
+            AppCommand(id: "view.fileDetails", title: L("Show File Details in Tree", "在文件树中显示文件详情"), symbol: "list.bullet.rectangle",
+                       group: .view) { [weak self] in self?.toggleFileDetails() },
             AppCommand(id: "nav.showDiff", title: L("Show Diff", "查看差异"), symbol: "arrow.left.arrow.right", group: .navigate,
                        key: "d", modifiers: .command, separatorBefore: true) { [weak self] in self?.focusViewer() },
             AppCommand(id: "nav.nextProject", title: L("Next Project", "下一个项目"), symbol: "chevron.down.square", group: .navigate,

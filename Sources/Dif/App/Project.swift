@@ -185,19 +185,6 @@ final class Project: Identifiable {
     var status = RepoStatus() {
         didSet {
             versions.status = ListVersion.next()
-            // What the tree's details column shows follows the repository: a new HEAD means the commit times are stale,
-            // and any file named by the status before or after — a save, a rollback that takes a file out of the list, a
-            // delete — has had its size and write time changed. Only caches are dropped here; the next draw reads what
-            // it needs, off the main thread.
-            if status.headOID != oldValue.headOID {
-                FileDetails.shared.forgetCommits(root: url)
-                FileDetails.shared.invalidateAll(root: url)
-            }
-            var touched = Set(status.changes.map(\.path))
-            touched.formUnion(oldValue.changes.map(\.path))
-            if !touched.isEmpty {
-                FileDetails.shared.invalidate(paths: touched.map { url.appendingPathComponent($0).path }, root: url)
-            }
             narrow()
         }
     }
@@ -558,13 +545,13 @@ final class Project: Identifiable {
         var status: Int
         var from: String
         var isFiltering: Bool
-        /// File Details on or off, and how much of its numbers has arrived from the background.
-        var details: Bool
-        var read: Int
+        /// File Details is on, and how many times its numbers were others.
+        var showsDetails: Bool
+        var details: Int
     }
 
-    /// Whether this repository's tree shows the details column: not for one on another computer, whose files are not
-    /// files of this Mac and could never be read.
+    /// Whether the tree shows its details column: not for a repository on another computer, whose files cannot be read
+    /// from here.
     var showsDetails: Bool { Settings.shared.treeFileDetails && !isRemote }
 
     var treeRowsKey: TreeRowsKey {
@@ -572,8 +559,7 @@ final class Project: Identifiable {
         return TreeRowsKey(project: id, index: treeVersion, expanded: versions.treeExpanded, matches: versions.treeMatches,
                            status: versions.status, from: onlyFolder ?? "",
                            isFiltering: !treeFilter.trimmingCharacters(in: .whitespaces).isEmpty,
-                           details: showsDetails,
-                           read: showsDetails ? FileDetails.shared.readVersion(root: url) : 0)
+                           showsDetails: showsDetails, details: showsDetails ? FileDetails.shared.version(root: url) : 0)
     }
 
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
@@ -753,6 +739,12 @@ final class Project: Identifiable {
                 } else if fresh.operation != .merge, let prefilled = self.prefilledMessage {
                     if self.commitMessage == prefilled { self.commitMessage = "" }
                     self.prefilledMessage = nil
+                }
+                // Named by the status before or after: saved again, rolled back, deleted. Asked before the two are
+                // compared, as a file saved twice can have the same status both times.
+                if self.showsDetails {
+                    FileDetails.shared.changed((fresh.changes + self.status.changes).map(\.path),
+                                               headMoved: self.hasLoaded && fresh.headOID != self.status.headOID, root: self.url)
                 }
                 if fresh != self.status {
                     if self.isRemote {
@@ -1205,24 +1197,7 @@ final class Project: Identifiable {
         } else {
             rows = FileTree.rows(from: onlyFolder ?? "", index: index, expanded: treeExpanded, changes: changedFiles)
         }
-        guard showsDetails else { return rows }
-        // What has been read already goes on the row; whatever is missing is asked for and arrives later. Nothing here
-        // touches the disk or git, so a redraw never waits for either. Ignored files are left out: git never names them
-        // in its status, so nothing would tell their size and write time to be read again.
-        let root = url
-        let dates = FileDetails.shared.commitDates(root: root)
-        var unread: [String] = []
-        for i in rows.indices where !rows[i].isDirectory && !rows[i].isIgnored {
-            let file = root.appendingPathComponent(rows[i].path)
-            if let facts = FileDetails.shared.knownFacts(atPath: file.path) {
-                rows[i].detail = TreeFileDetail(size: facts.size, modified: facts.modified, committed: dates?[rows[i].path])
-            } else if !FileDetails.shared.isUnreadable(file.path) {
-                unread.append(file.path)
-            }
-        }
-        if !unread.isEmpty || dates == nil {
-            FileDetails.shared.request(paths: unread, root: root)
-        }
+        if showsDetails { FileDetails.shared.fill(&rows, root: url) }
         return rows
     }
 

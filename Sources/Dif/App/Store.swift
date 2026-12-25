@@ -40,8 +40,7 @@ final class AppStore {
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
     let finder = FindInPathModel()
-    /// Bumped when the details column's numbers arrive from the background (and when the column is switched), so the
-    /// tree draws again with them.
+    /// Moves when there is something new for the tree's details column, and when that is switched: the tree draws again.
     var detailsArrived = 0
     let terminals = TerminalManager()
     let gitGraph = GitGraphModel()
@@ -233,7 +232,6 @@ final class AppStore {
         // Typing in the preview tab keeps it open (#120); each tab comes back scrolled where it was left.
         viewer.onEdit = { [weak self] in self?.pinPreview() }
         viewer.onLeave = { [weak self] request, origin in self?.noteTabOrigin(request, origin) }
-        // The details column's numbers arrive off the main thread: redraw the tree once they are in.
         FileDetails.onArrive = { [weak self] _ in self?.detailsArrived += 1 }
         quickOpen.store = self
         finder.store = self
@@ -747,6 +745,7 @@ final class AppStore {
         project.stopWatching()
         if !project.isDerived { removedProjects.insert(project.key) }
         projects.removeAll { $0.id == project.id }
+        FileDetails.shared.forget(root: project.url)
         // Its name in DiffCode goes with it (#127), an icon of its own (#183) and the folder that is all it shows; a
         // window of one folder's repositories leaves what the user gave them alone.
         if isMainWindow {
@@ -1379,11 +1378,11 @@ final class AppStore {
                      : L("Not using the staging area: ticks pick what to commit", "不使用暂存区：勾选决定提交哪些内容"))
     }
 
-    /// File Details on or off: the tree's rows gain a file's size, write time and last commit, or lose them. Off until
-    /// asked for; the numbers are read on a background task the first time a row needs them.
+    /// Shows each file's size, last change and last commit in the file tree, or hides them again.
     func toggleFileDetails() {
         settings.treeFileDetails.toggle()
         settings.save()
+        if !settings.treeFileDetails { FileDetails.shared.forget() }
         detailsArrived += 1
     }
 

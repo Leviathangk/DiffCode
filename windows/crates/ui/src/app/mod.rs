@@ -1279,6 +1279,7 @@ impl App {
         let owner = self.project(id).and_then(|p| p.worktree_of);
         if let Some(p) = self.project_mut(id) {
             p.stop_watching();
+            file_details::forget(&p.url);
         }
         self.remove_terminals_for(id);
         self.stop_generating_message(&ai_actions::MessageTarget::Project(id));
@@ -1439,7 +1440,6 @@ impl App {
             project.jobs.set_waker(waker);
         }
         project.shows_ignored = self.settings.show_ignored_files;
-        project.shows_file_details = self.settings.tree_file_details;
         project.shows_file_details = self.settings.tree_file_details;
         project.uses_staging_area = self.settings.use_staging_area;
         project.tracks_last_change = !self.orders_projects_by_hand();
@@ -2328,13 +2328,16 @@ impl App {
         }
     }
 
-    /// File Details on or off: the tree's rows gain a file's size, write time and last commit, or lose them.
+    /// Shows each file's size, last change and last commit in the file tree, or hides them again.
     pub fn toggle_tree_details(&mut self) {
         self.settings.tree_file_details = !self.settings.tree_file_details;
         self.settings.save();
         let on = self.settings.tree_file_details;
         for p in &mut self.projects {
             p.shows_file_details = on;
+            if !on {
+                file_details::forget(&p.url);
+            }
         }
     }
 
@@ -3061,29 +3064,21 @@ impl App {
         self.show_toast(toast);
     }
 
-    /// Copies the files at `paths` onto the clipboard as files, as Explorer's Ctrl+C does. A path that is no longer on
-    /// disk (a deleted file) is left out; a repository on another computer has no files of this machine, so it copies
-    /// their paths instead.
+    /// Copies the files at `paths` themselves, as Ctrl+C does in Explorer. A path that is no longer on disk (a deleted
+    /// file) is left out; a repository on another computer has no files here to copy.
     pub fn copy_files(&mut self, paths: &[String], id: ProjectId) {
-        let Some(p) = self.project(id) else { return };
-        if crate::core::ssh::is_remote(&p.url) {
-            let root = p.url.clone();
-            self.copy_paths(paths, Some(&root));
-            return;
-        }
-        let files: Vec<PathBuf> = paths.iter().map(|path| p.url.join(path)).filter(|path| path.exists()).collect();
+        let Some(p) = self.project(id).filter(|p| !crate::core::ssh::is_remote(&p.url)) else { return };
+        let files: Vec<PathBuf> = paths.iter().map(|path| crate::core::diff::join_repo_path(&p.url, path)).filter(|path| path.exists()).collect();
         if files.is_empty() {
             self.show_toast(l("Nothing to copy: these files are gone", "没有可复制的：这些文件已经不在了"));
             return;
         }
         let toast = if files.len() == 1 {
-            // The name of the file that went, not of the first one asked for: with two picked and the first one gone,
-            // it is the second that is on the clipboard.
             let path = files[0].file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             lf!("Copied {path}", "已复制 {path}")
         } else {
             let count = files.len();
-            lf!("Copied {count} files", "已复制 {count} 个文件")
+            lf!("Copied {count} items", "已复制 {count} 项")
         };
         self.requests.push(PlatformRequest::CopyFiles(files));
         self.show_toast(toast);
@@ -3964,6 +3959,18 @@ mod tests {
         let whole = format!("{}\n{}", root.join("a.txt").display(), root.join("cart").join("Cart.kt").display());
         assert_eq!(copied(&mut app, &["a.txt", "cart/Cart.kt"], Some(&root)), whole);
         assert_eq!(copied(&mut app, &["src/a b.txt"], Some(Path::new("ssh://me@server/srv/app"))), "me@server:/srv/app/src/a b.txt");
+
+        // The files themselves: one that is gone is left out, and they are named as the system writes paths.
+        let copied_files = |app: &mut App, paths: &[&str]| {
+            app.requests.clear();
+            app.copy_files(&paths.iter().map(|p| p.to_string()).collect::<Vec<_>>(), 1);
+            app.requests.drain(..).find_map(|r| if let PlatformRequest::CopyFiles(files) = r { Some(files) } else { None })
+        };
+        let first = copied_files(&mut app, &["gone.txt", "order/old/First.kt"]).unwrap();
+        assert_eq!(first.iter().map(|f| f.as_os_str()).collect::<Vec<_>>(), [root.join("order").join("old").join("First.kt").as_os_str()]);
+        assert!(app.toast.as_ref().unwrap().text.contains("First.kt"));
+        assert_eq!(copied_files(&mut app, &["cart", "a.txt"]), Some(vec![root.join("cart"), root.join("a.txt")]));
+        assert_eq!(copied_files(&mut app, &["gone.txt"]), None);
 
         // Deleting asks once: a folder takes along what is also picked in it.
         app.delete_from_tree(&[row("order/old", true), row("order/old/First.kt", false), row("a.txt", false)], 1);

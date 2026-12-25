@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use super::listing::Versioned;
 use super::one_folder::{is_under, Narrowed};
 use super::change_tree::{self, ChangeRow};
+use super::file_details;
 use super::file_tree::{self, FileTreeIndex, TreeRow};
 use super::jobs::Jobs;
 use super::polling::Polled;
@@ -939,22 +940,11 @@ impl Project {
                             fresh.changes.iter().map(|c| (c.path.as_str(), c.kind != ChangeKind::Untracked)).collect();
                         p.commit_overrides.retain(|k, v| standard.get(k.as_str()).is_some_and(|s| s != v));
                         p.excluded_lines.retain(|k, _| paths.contains(k.as_str()));
-                        // The details column follows the repository: any file the status names before or after — a
-                        // save, a rollback that takes it out of the list, a delete — has had its size and write time
-                        // changed, so what was read of it is dropped whether or not the two lists differ.
-                        {
-                            use crate::app::file_details;
-                            let moved = fresh.head_oid != p.status.head_oid;
-                            let mut touched: Vec<std::path::PathBuf> =
-                                fresh.changes.iter().chain(p.status.changes.iter()).map(|c| p.url.join(&c.path)).collect();
-                            touched.sort();
-                            touched.dedup();
-                            if moved {
-                                file_details::forget_commits(&p.url);
-                                file_details::invalidate_all(&p.url);
-                            } else if !touched.is_empty() {
-                                file_details::invalidate(&touched, &p.url);
-                            }
+                        // Named by the status before or after: saved again, rolled back, deleted. Asked before the two
+                        // are compared, as a file saved twice can have the same status both times.
+                        if p.shows_details() {
+                            let head_moved = p.has_loaded && fresh.head_oid != p.status.head_oid;
+                            file_details::changed(fresh.changes.iter().chain(&p.status.changes), head_moved, &p.url, p.jobs.waker());
                         }
                         if fresh != *p.status {
                             // Unwatched, a different status is the only sign that files came or went, or that HEAD
@@ -1614,16 +1604,15 @@ impl Project {
         self.tree_index.as_ref()
     }
 
-    /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
-    /// Whether this repository's tree shows the details column: never for one on another computer, whose files are not
-    /// files of this machine and could not be read.
-    pub fn shows_details(&self) -> bool {
+    /// Whether the tree shows its details column: not for a repository on another computer, whose files cannot be read
+    /// from here.
+    fn shows_details(&self) -> bool {
         self.shows_file_details && !crate::core::ssh::is_remote(&self.url)
     }
 
+    /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
     pub fn tree_rows_key(&self) -> [u64; 8] {
         let filtering = !self.tree_filter.text.trim().is_empty();
-        // The details switch shows or hides the columns, and the commit times arrive after the rows were built.
         [
             self.tree_index.version(),
             self.tree_expanded.version(),
@@ -1632,7 +1621,7 @@ impl Project {
             self.narrowed_version(),
             filtering.into(),
             self.shows_details().into(),
-            if self.shows_details() { crate::app::file_details::read_version(&self.url) } else { 0 },
+            if self.shows_details() { file_details::version(&self.url) } else { 0 },
         ]
     }
 
@@ -1640,47 +1629,13 @@ impl Project {
     /// folder the project is narrowed to if it is.
     pub fn tree_rows(&self) -> Vec<TreeRow> {
         let Some(index) = self.tree_index() else { return Vec::new() };
-        let rows = if !self.tree_filter.text.trim().is_empty() {
+        let mut rows = if !self.tree_filter.text.trim().is_empty() {
             file_tree::match_rows(&self.tree_matches, self.changed_files(), |path| index.is_ignored_file(path))
         } else {
             file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, self.changed_files())
         };
         if self.shows_details() {
-            self.rows_with_details(rows)
-        } else {
-            rows
-        }
-    }
-
-    /// The same rows, each file with what has already been read of its size, write time and last commit; whatever is
-    /// missing is asked for on a thread of its own and shows up on a later draw. Nothing here reads the disk or git.
-    fn rows_with_details(&self, rows: Vec<TreeRow>) -> Vec<TreeRow> {
-        use crate::app::file_details;
-        let dates = file_details::commit_dates(&self.url);
-        let mut unread: Vec<PathBuf> = Vec::new();
-        let rows: Vec<TreeRow> = rows
-            .into_iter()
-            .map(|row| {
-                if row.is_directory || row.ignored {
-                    return row;
-                }
-                let path = self.url.join(&row.path);
-                match file_details::known_facts(&path) {
-                    Some((size, modified)) => TreeRow {
-                        detail: Some(file_tree::TreeDetail { size, modified, committed: dates.as_ref().and_then(|d| d.get(&row.path).copied()) }),
-                        ..row
-                    },
-                    None if !file_details::is_unreadable(&path) => {
-                        unread.push(path);
-                        row
-                    }
-                    None => row,
-                }
-            })
-            .collect();
-        if !unread.is_empty() || dates.is_none() {
-            // Woken once, when the answer arrives, rather than by a frame every frame while it is being read.
-            file_details::request(unread, &self.url, self.jobs.waker());
+            file_details::fill(&mut rows, &self.url, self.jobs.waker());
         }
         rows
     }

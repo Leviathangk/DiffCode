@@ -32,19 +32,18 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("Copy Relative Path", "复制相对路径")) { [weak self] in self?.copyPaths(paths) })
     }
 
-    /// "Copy" for file rows: the files themselves onto the pasteboard, so they can be pasted into Finder, a mail or
-    /// another app — what ⌘C does in Finder. A repository on another computer has no files of this Mac to copy, so its
-    /// rows offer Copy Path instead.
+    /// "Copy": the files themselves, to be pasted into Finder, a mail or another app. Left out for a repository on
+    /// another computer, which has no files here to copy, and for files that are deleted.
     func addCopyFilesItem(to menu: NSMenu, rows: [TreeRow], in project: Project) {
-        guard !project.isRemote, !rows.isEmpty else { return }
-        let paths = rows.map(\.path)
+        guard !project.isRemote, rows.contains(where: { $0.change?.kind != .deleted }) else { return }
+        let paths = FileTree.outermost(rows).map(\.path)
         menu.addItem(ClosureMenuItem(L("Copy", "复制"), key: "c", modifiers: .command) { [weak self] in
             self?.copyFiles(paths, in: project)
         })
     }
 
-    /// Copies the files at `paths` as file URLs. A path that is no longer on disk (a deleted file) is left out, and the
-    /// toast names a file that was really copied. Returns those files, so a test can check what a pasting app would get.
+    /// Copies the files and folders at `paths`, as ⌘C does in Finder. One that is no longer on disk (a deleted file) is
+    /// left out. Returns what was copied.
     @discardableResult
     func copyFiles(_ paths: [String], in project: Project, to pasteboard: NSPasteboard = .general) -> [URL] {
         guard !paths.isEmpty, !project.isRemote else { return [] }
@@ -56,10 +55,8 @@ extension AppStore {
         }
         pasteboard.clearContents()
         pasteboard.writeObjects(copied as [NSURL])
-        // The name comes from the files that went, not from what was asked for: with two picked and the first one gone,
-        // it is the second file that is on the pasteboard.
         let name = copied[0].lastPathComponent
-        showToast(copied.count == 1 ? L("Copied \(name)", "已复制 \(name)") : L("Copied \(copied.count) files", "已复制 \(copied.count) 个文件"))
+        showToast(copied.count == 1 ? L("Copied \(name)", "已复制 \(name)") : L("Copied \(copied.count) items", "已复制 \(copied.count) 项"))
         return copied
     }
 

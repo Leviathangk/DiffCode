@@ -883,24 +883,24 @@ impl Clipboard for LinuxClipboard {
         let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else {
             return;
         };
-        // A file manager's Copy: the files as URIs, which every other app reads, and their names as plain text.
+        // As a file manager's Copy: the files as URIs, once more in the form that GNOME's and Xfce's file managers paste
+        // from, and their paths for a text field.
         let uris: Vec<String> = paths.iter().map(|path| gtk::gio::File::for_path(path).uri().to_string()).collect();
         let text = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
-        let targets = [
-            gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0),
-            gtk::TargetEntry::new("text/plain", gtk::TargetFlags::empty(), 1),
-        ];
-        // gtk 0.18 hands one closure, called once per requested target: `info` says which of the two it wants.
-        board.set_with_data(&targets, move |_, selection, info| {
-            if info == 0 {
-                let list: Vec<&str> = uris.iter().map(String::as_str).collect();
-                selection.set_uris(&list);
-            } else {
+        let kinds = [("text/uri-list", URIS), ("x-special/gnome-copied-files", COPIED), ("UTF8_STRING", TEXT), ("text/plain", TEXT)];
+        const URIS: u32 = 0;
+        const COPIED: u32 = 1;
+        const TEXT: u32 = 2;
+        let targets = kinds.map(|(name, kind)| gtk::TargetEntry::new(name, gtk::TargetFlags::empty(), kind));
+        board.set_with_data(&targets, move |_, selection, kind| match kind {
+            URIS => {
+                selection.set_uris(&uris.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+            COPIED => selection.set(&selection.target(), 8, format!("copy\n{}", uris.join("\n")).as_bytes()),
+            _ => {
                 selection.set_text(&text);
             }
-            true
         });
-        board.store();
     }
 
     fn files(&mut self) -> Vec<PathBuf> {
@@ -1224,6 +1224,20 @@ mod tests {
 
     fn png_side(png: &[u8]) -> (u32, u32) {
         (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()))
+    }
+
+    /// What another app would paste. For CI: `xvfb-run cargo test -p diffcode -- --ignored clipboard`.
+    #[test]
+    #[ignore = "writes the clipboard, and needs a display"]
+    fn files_go_through_the_clipboard() {
+        gtk::init().unwrap();
+        let files = ["/etc/hosts", "/tmp/一 二.txt"].map(PathBuf::from);
+        LinuxClipboard.put_files(&files);
+        assert_eq!(LinuxClipboard.files(), files);
+        assert_eq!(LinuxClipboard.get().as_deref(), Some("/etc/hosts\n/tmp/一 二.txt"));
+        let board = gtk::Clipboard::default(&gdk::Display::default().unwrap()).unwrap();
+        let copied = board.wait_for_contents(&gdk::Atom::intern("x-special/gnome-copied-files")).unwrap().data();
+        assert_eq!(String::from_utf8(copied).unwrap(), "copy\nfile:///etc/hosts\nfile:///tmp/%E4%B8%80%20%E4%BA%8C.txt");
     }
 
     #[test]

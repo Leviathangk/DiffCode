@@ -544,7 +544,7 @@ enum DebugHooks {
             // "treecopy:path": ⌘C on that row, onto a pasteboard of the test's own; prints what a pasting app would get.
             guard let project = store.currentProject, let row = project.treeRows().first(where: { $0.path == argument }) else { break }
             let board = NSPasteboard(name: NSPasteboard.Name("app.dif.tests.treecopy"))
-            store.copyFiles(FileTree.targets(row, picked: project.treeSelectedIDs, in: project.treeRows()).map(\.path), in: project, to: board)
+            store.copyFiles(FileTree.outermost(FileTree.targets(row, picked: project.treeSelectedIDs, in: project.treeRows())).map(\.path), in: project, to: board)
             let urls = (board.readObjects(forClasses: [NSURL.self], options: nil) as? [URL]) ?? []
             FileHandle.standardError.write(Data("treecopy: files=\(urls.map(\.lastPathComponent)) toast=\(store.toast ?? "-")\n".utf8))
             board.releaseGlobally()
@@ -903,6 +903,7 @@ enum DebugHooks {
                 FileHandle.standardError.write(Data(([head] + lines.map { "| " + $0 }).joined(separator: "\n").utf8 + Data("\n".utf8)))
             }
         case "focusviewer": store.focusViewer()
+        case "focustree": store.focusTree()
         case "projectstate":
             // What the sandbox lets each project do: whether its folder is open, what git said.
             let lines = store.projects.map { p in
@@ -2018,19 +2019,13 @@ enum DebugHooks {
             CodeCanvasView.assumeKeyWindow = true
             store.viewer.container?.canvas.needsDisplay = true
         case "firstresponder":
-            // Who has the keyboard, and whether the Edit menu's Copy would reach it — the check that ⌘C in the tree is
-            // wired through the responder chain rather than a key code the menu swallows first.
+            // Who has the keyboard, and whether the Edit menu's Copy reaches it.
             let window = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible }
             let responder = window?.firstResponder
             let copy = responder?.responds(to: #selector(NSText.copy(_:))) ?? false
             let selectAll = responder?.responds(to: #selector(NSText.selectAll(_:))) ?? false
             let target = NSApp.target(forAction: #selector(NSText.copy(_:)), to: nil, from: nil)
-            // "firstresponder:copy" also sends the Edit menu's action down the chain, as clicking Copy does.
-            var performed = false
-            if argument == "copy" {
-                performed = responder?.tryToPerform(#selector(NSText.copy(_:)), with: nil) ?? false
-            }
-            FileHandle.standardError.write(Data("first responder: \(responder.map { String(describing: type(of: $0)) } ?? "-") copy=\(copy) selectAll=\(selectAll) target=\(target.map { String(describing: type(of: $0)) } ?? "-") performed=\(performed) toast=\(store.toast ?? "-")\n".utf8))
+            FileHandle.standardError.write(Data("first responder: \(responder.map { String(describing: type(of: $0)) } ?? "-") copy=\(copy) selectAll=\(selectAll) target=\(target.map { String(describing: type(of: $0)) } ?? "-")\n".utf8))
         case "command":
             // "command:git.flow.init": runs a command as its menu item would.
             store.commands.first { $0.id == argument }?.action()

@@ -1,175 +1,189 @@
 import XCTest
 @testable import DifKit
 
-/// The details column's numbers: how they are written, that they are read off the main thread, and that what is shown
-/// follows the disk — a file that is gone is not asked for over and over, and a file written again is read again.
+/// The details column of the file tree: how its numbers are written, and that they follow the files on disk.
+@MainActor
 final class FileDetailsTests: XCTestCase {
-    private func temporaryFolder() throws -> URL {
-        let folder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("DifDetails-" + UUID().uuidString, isDirectory: true)
+    private var folder: URL!
+
+    override func setUp() async throws {
+        folder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("DifDetails-" + UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        return folder
     }
 
-    private func write(_ text: String, to folder: URL, named name: String) throws -> String {
-        let file = folder.appendingPathComponent(name)
-        try text.write(to: file, atomically: true, encoding: .utf8)
-        return file.path
+    override func tearDown() async throws {
+        FileDetails.shared.forget()
+        try? FileManager.default.removeItem(at: folder)
     }
 
-    /// Waits until the details for `root` have arrived at least `count` times, or gives up.
-    @MainActor
-    private func waitForArrivals(_ count: Int, root: URL, details: FileDetails, timeout: TimeInterval = 10) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        let arrived = expectation(description: "details arrived")
-        arrived.assertForOverFulfill = false
-        var seen = details.readVersion(root: root)
-        FileDetails.onArrive = { arrivedRoot in
-            guard arrivedRoot == root else { return }
-            seen += 1
-            if seen >= count { arrived.fulfill() }
+    private func write(_ text: String, to name: String) throws {
+        try text.write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    private func git(_ arguments: String...) async throws {
+        _ = try await Git.run(["-c", "user.name=Test Author", "-c", "user.email=test@example.com"] + arguments, in: folder)
+    }
+
+    private func row(_ path: String, isIgnored: Bool = false) -> TreeRow {
+        TreeRow(id: TreeRow.fileID(path), path: path, name: path, depth: 0, isDirectory: false, isIgnored: isIgnored)
+    }
+
+    /// What the rows of these files show right now. Asks for what is missing, as drawing them does.
+    private func shown(_ paths: String..., by details: FileDetails) -> [TreeFileDetail?] {
+        var rows = paths.map { row($0) }
+        details.fill(&rows, root: folder)
+        return rows.map(\.detail)
+    }
+
+    private func wait(for what: String, _ isThere: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if isThere() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
         }
-        defer { FileDetails.onArrive = nil }
-        let result = await XCTWaiter().fulfillment(of: [arrived], timeout: max(0.1, deadline.timeIntervalSinceNow))
-        return result == .completed
+        XCTFail("waited in vain for " + what)
     }
 
-    /// Sizes and dates as the column writes them, both platforms alike.
     func testSizesAndDatesAreWrittenCompactly() {
-        XCTAssertEqual(FileDetails.sizeText(0), "0 B")
-        XCTAssertEqual(FileDetails.sizeText(820), "820 B")
-        XCTAssertEqual(FileDetails.sizeText(13_540), "13.2 KB")
-        XCTAssertEqual(FileDetails.sizeText(7 * 1024 * 1024), "7.0 MB")
-        XCTAssertEqual(FileDetails.sizeText(250 * 1024 * 1024), "250 MB")
-        // "2024/10/23 15:14": zero-padded, so it sorts and matches the Windows and Linux builds.
-        let text = FileDetails.dateText(Date(timeIntervalSince1970: 1_729_676_040))
-        XCTAssertEqual(text.count, 16, text)
-        let marks = Array(text)
-        XCTAssertEqual(marks[4], "/"); XCTAssertEqual(marks[7], "/"); XCTAssertEqual(marks[10], " "); XCTAssertEqual(marks[13], ":")
-        XCTAssertEqual(text, FileDetails.dateText(Date(timeIntervalSince1970: 1_729_676_040)))
+        XCTAssertEqual([0, 820, 13_540, 7 << 20, 250 << 20].map(FileDetails.sizeText), ["0 B", "820 B", "13.2 KB", "7.0 MB", "250 MB"])
+        let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2024, month: 3, day: 5, hour: 9, minute: 4))!
+        XCTAssertEqual(FileDetails.dateText(date), "2024/03/05 09:04")
     }
 
-    /// A file's numbers are not known until they have been asked for, and asking reads them off the main thread.
-    @MainActor
-    func testFactsArriveFromTheBackgroundAndAreKept() async throws {
-        let folder = try temporaryFolder()
-        let path = try write("# help\n", to: folder, named: "HELP.md")
+    /// Drawing only asks; the numbers come from the background, and the window hears of it.
+    func testTheNumbersArriveFromTheBackground() async throws {
+        try await git("init", "-q", "-b", "main")
+        try write("# help\n", to: "HELP.md")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "First")
+        try write("new\n", to: "new.txt")
         let details = FileDetails()
-        XCTAssertNil(details.knownFacts(atPath: path), "nothing is read before it is asked for")
+        var told = 0
+        FileDetails.onArrive = { [folder] in if $0 == folder { told += 1 } }
+        defer { FileDetails.onArrive = nil }
 
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 7)
+        XCTAssertEqual(shown("HELP.md", "new.txt", by: details), [nil, nil], "nothing is read while rows are made")
+        try await wait(for: "the commit times") { shown("HELP.md", by: details)[0]?.committed != nil }
+        let rows = shown("HELP.md", "new.txt", by: details)
+        XCTAssertEqual(rows.map { $0?.size }, [7, 4])
+        XCTAssertNil(rows[1]?.committed, "not committed yet")
+        try await wait(for: "word of it") { told > 0 }
+
+        var ignored = [row("HELP.md", isIgnored: true)]
+        details.fill(&ignored, root: folder)
+        XCTAssertNil(ignored[0].detail, "git never says that an ignored file changed")
     }
 
-    /// **A file that cannot be read is asked for once.** A file deleted in the work tree is still listed by the tree,
-    /// and asking again on every draw would keep the background task busy forever.
-    @MainActor
-    func testAFileThatCannotBeReadIsAskedForOnce() async throws {
-        let folder = try temporaryFolder()
-        let path = folder.appendingPathComponent("gone.txt").path
+    /// A file deleted in the work tree is still in the tree: asked for once, not with every row that is drawn.
+    func testAFileThatCannotBeReadIsAskedForOnceUntilItChanges() async throws {
         let details = FileDetails()
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(1, root: folder, details: details)
-        XCTAssertTrue(details.isUnreadable(path), "the failure itself is remembered")
-        XCTAssertNil(details.knownFacts(atPath: path))
+        _ = shown("gone.txt", by: details)
+        try await wait(for: "both answers") { details.version(root: folder) == 2 } // the file's, the log's
+        XCTAssertEqual(shown("gone.txt", by: details), [nil])
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(details.version(root: folder), 2, "not read again")
 
-        let version = details.readVersion(root: folder)
-        details.request(paths: [path], root: folder)
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertEqual(details.readVersion(root: folder), version, "not asked for again")
-
-        // Back on disk, and invalidated by a status change: read again, and no longer remembered as unreadable.
-        try "# back\n".write(to: URL(fileURLWithPath: path), atomically: true, encoding: .utf8)
-        details.invalidate(paths: [path], root: folder)
-        XCTAssertFalse(details.isUnreadable(path))
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(version + 1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 7)
+        try write("# back\n", to: "gone.txt")
+        details.changed(["gone.txt"], headMoved: false, root: folder)
+        try await wait(for: "the file that is back") { shown("gone.txt", by: details)[0]?.size == 7 }
     }
 
-    /// **A file saved a second time shows the new size.** The status a save produces can equal the one before it, so the
-    /// numbers cannot depend on a status changing: every status that names the file drops what was read.
-    @MainActor
-    func testASecondSaveIsReadAgain() async throws {
-        let folder = try temporaryFolder()
-        let path = try write("one\n", to: folder, named: "a.txt")
+    /// Something changing while git's log and the files are read must not cost the others their numbers: nothing would
+    /// ask for those again.
+    func testAChangeWhileReadingLeavesTheOthersTheirNumbers() async throws {
+        try await git("init", "-q", "-b", "main")
+        let names = (0..<300).map { "f\($0).txt" }
+        for name in names { try write("1\n", to: name) }
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "First")
         let details = FileDetails()
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 4)
-
-        var version = details.readVersion(root: folder)
-        try write("one\ntwo\n", to: folder, named: "a.txt")
-        details.invalidate(paths: [path], root: folder)
-        XCTAssertNil(details.knownFacts(atPath: path), "dropped, so the next draw reads it")
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(version + 1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 8)
-
-        // A third write, again with the very same status: still read again.
-        version = details.readVersion(root: folder)
-        try write("one\ntwo\nthree\n", to: folder, named: "a.txt")
-        details.invalidate(paths: [path], root: folder)
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(version + 1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 14)
+        details.request(names, root: folder)
+        try write("longer\n", to: "f0.txt")
+        details.changed(["f0.txt"], headMoved: false, root: folder)
+        details.changed([], headMoved: true, root: folder)
+        try await wait(for: "all numbers") {
+            var rows = names.map { row($0) }
+            details.fill(&rows, root: folder)
+            return rows[0].detail?.size == 7 && rows.dropFirst().allSatisfy { $0.detail?.size == 2 && $0.detail?.committed != nil }
+        }
     }
 
-    /// A rollback takes the file out of the status, so the list after it alone would never drop the old numbers: the
-    /// paths of the list before are dropped too. This is that path dropping, and the read that follows.
-    @MainActor
-    func testAPathThatLeftTheStatusIsDroppedToo() async throws {
-        let folder = try temporaryFolder()
-        let path = try write("a\n", to: folder, named: "rolled-back.txt")
-        let details = FileDetails()
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(1, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 2)
-
-        // As `Project.status` does: the union of the paths before and after, not the new list alone.
-        try write("a\nrestored, longer\n", to: folder, named: "rolled-back.txt")
-        let before = ["rolled-back.txt"], after: [String] = []
-        let touched = Set(before).union(after).map { folder.appendingPathComponent($0).path }
-        details.invalidate(paths: touched, root: folder)
-        details.request(paths: touched, root: folder)
-        _ = await waitForArrivals(2, root: folder, details: details)
-        XCTAssertEqual(details.knownFacts(atPath: path)?.size, 19)
+    /// The same for the file itself, saved after its size was read and before that was kept.
+    func testAFileThatChangesWhileItIsReadIsReadAgain() async throws {
+        let isRead = expectation(description: "the old size was read"), goesOn = DispatchSemaphore(value: 0)
+        isRead.assertForOverFulfill = false
+        let details = FileDetails { path in
+            let size = (try? Data(contentsOf: URL(fileURLWithPath: path)))?.count ?? 0
+            isRead.fulfill()
+            goesOn.wait()
+            return .init(size: Int64(size), modified: .distantPast)
+        }
+        try write("one\n", to: "a.txt")
+        _ = shown("a.txt", by: details)
+        await fulfillment(of: [isRead], timeout: 5)
+        try write("one\ntwo\n", to: "a.txt")
+        details.changed(["a.txt"], headMoved: false, root: folder)
+        goesOn.signal()
+        goesOn.signal()
+        try await wait(for: "the new size") { shown("a.txt", by: details)[0]?.size == 8 }
     }
 
-    /// A commit drops the commit times; a checkout drops every size and write time.
-    @MainActor
-    func testACommitDropsTheCommitTimesAndACheckoutDropsTheFacts() async throws {
-        let folder = try temporaryFolder()
-        let path = try write("x\n", to: folder, named: "a.txt")
-        _ = try await Git.run(["init", "-q"], in: folder)
-        _ = try await Git.run(["add", "-A"], in: folder)
-        _ = try await Git.run(["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "first"], in: folder)
-
+    /// The old numbers stay in place until the new ones have been read, so the column does not blink with every save.
+    func testTheOldNumbersStayUntilTheNewOnesAreThere() async throws {
+        try write("one\n", to: "a.txt")
         let details = FileDetails()
-        details.request(paths: [path], root: folder)
-        _ = await waitForArrivals(1, root: folder, details: details)
-        XCTAssertNotNil(details.commitDates(root: folder))
+        _ = shown("a.txt", by: details)
+        try await wait(for: "the first size") { shown("a.txt", by: details)[0]?.size == 4 }
+        try write("one\ntwo\n", to: "a.txt")
+        details.changed(["a.txt"], headMoved: false, root: folder)
+        XCTAssertNotNil(shown("a.txt", by: details)[0])
+        try await wait(for: "the second size") { shown("a.txt", by: details)[0]?.size == 8 }
 
-        details.forgetCommits(root: folder)
-        XCTAssertNil(details.commitDates(root: folder))
-
-        details.invalidateAll(root: folder)
-        XCTAssertNil(details.knownFacts(atPath: path))
+        details.forget(root: folder)
+        XCTAssertNil(shown("a.txt", by: details)[0])
     }
 
-    /// A read that started before an invalidation is thrown away rather than stored: the answer is about a file that has
-    /// since been written.
-    @MainActor
-    func testAReadFromBeforeAnInvalidationIsNotStored() async throws {
-        let folder = try temporaryFolder()
-        let path = try write("before\n", to: folder, named: "a.txt")
-        let details = FileDetails()
-        // The invalidation lands before the read finishes, since it is taken while the task is in flight.
-        details.request(paths: [path], root: folder)
-        details.invalidate(paths: [path], root: folder)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        XCTAssertNil(details.knownFacts(atPath: path), "the stale answer was dropped")
+    /// The whole way, through a project's refreshes: a file saved twice with the same status, rolled back, committed.
+    func testAProjectsRowsFollowItsFiles() async throws {
+        let before = Settings.shared.treeFileDetails
+        Settings.shared.treeFileDetails = true
+        defer { Settings.shared.treeFileDetails = before }
+        try await git("init", "-q", "-b", "main")
+        try write("one\ntwo\n", to: "a.txt")
+        try write("other\n", to: "b.txt")
+        try await git("add", "-A")
+        try await git("commit", "-q", "-m", "First", "--date", "2024-03-05T09:04:00")
+        let project = Project(url: folder)
+        func detail(_ name: String) -> TreeFileDetail? { project.treeRows().first { $0.path == name }?.detail }
+        func refresh() async throws {
+            project.refresh()
+            try await wait(for: "a refresh") { !project.isRefreshing }
+        }
+        try await refresh()
+        project.loadTree()
+        try await wait(for: "the first numbers") { detail("a.txt")?.size == 8 && detail("a.txt")?.committed != nil }
+
+        try write("one\nTWO\n", to: "a.txt")
+        try await refresh()
+        let status = project.status
+        XCTAssertEqual(status.changes.map(\.path), ["a.txt"])
+        try write("one\nTWO, and longer\n", to: "a.txt")
+        try await refresh()
+        XCTAssertEqual(project.status, status, "one line changed, as before")
+        try await wait(for: "the second save") { detail("a.txt")?.size == 20 }
+
+        try await git("checkout", "-q", "--", "a.txt")
+        try await refresh()
+        try await wait(for: "the rollback") { detail("a.txt")?.size == 8 }
+
+        // Committed elsewhere: the status names nothing, only HEAD is another one.
+        try write("other, longer\n", to: "b.txt")
+        try await git("commit", "-q", "-a", "-m", "Second")
+        try await refresh()
+        try await wait(for: "the commit") { detail("b.txt")?.size == 14 }
+        XCTAssertNotNil(detail("a.txt")?.committed)
+
+        Settings.shared.treeFileDetails = false
+        XCTAssertNil(detail("a.txt"))
     }
 }
