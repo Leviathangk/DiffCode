@@ -32,7 +32,7 @@ struct FileTreePanel: View {
                 FilterField(text: $project.treeFilter, placeholder: L("Filter files", "筛选文件"), trailingPadding: 4)
                     .help(L("Filter files — or click in the tree and just type", "筛选文件 — 也可以点一下文件树后直接打字"))
                 Group {
-                    // Size, write time and last commit beside each file's name, as IntelliJ's project view shows them.
+                    // Size, write time and last commit beside each file's name.
                     IconButton(symbol: "list.bullet.rectangle", help: L("File Details", "文件详情"),
                                isActive: store.settings.treeFileDetails, size: 12) { store.toggleFileDetails() }
                         .contextMenu {
@@ -498,9 +498,9 @@ private struct TreeRowView: View {
     }
 }
 
-/// A file's size, write time and last commit, right-aligned beside its name: IntelliJ's project view, kept to what
-/// fits. The first form that fits the row wins — three columns, then the size and the write time, then the size alone —
-/// so the name keeps its room and no number is cut in half.
+/// A file's size, write time and last commit, right-aligned beside its name. The first form that fits the row wins —
+/// three columns, then the size and the write time, then the size alone — so the name keeps its room and no number is
+/// cut in half.
 private struct TreeDetailColumn: View {
     var detail: TreeFileDetail
 

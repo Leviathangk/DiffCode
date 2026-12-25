@@ -234,7 +234,7 @@ final class AppStore {
         viewer.onEdit = { [weak self] in self?.pinPreview() }
         viewer.onLeave = { [weak self] request, origin in self?.noteTabOrigin(request, origin) }
         // The details column's numbers arrive off the main thread: redraw the tree once they are in.
-        FileDetails.onArrive = { [weak self] in self?.detailsArrived += 1 }
+        FileDetails.onArrive = { [weak self] _ in self?.detailsArrived += 1 }
         quickOpen.store = self
         finder.store = self
         terminals.store = self
@@ -1379,7 +1379,6 @@ final class AppStore {
                      : L("Not using the staging area: ticks pick what to commit", "不使用暂存区：勾选决定提交哪些内容"))
     }
 
-    /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).
     /// File Details on or off: the tree's rows gain a file's size, write time and last commit, or lose them. Off until
     /// asked for; the numbers are read on a background task the first time a row needs them.
     func toggleFileDetails() {
@@ -1388,6 +1387,7 @@ final class AppStore {
         detailsArrived += 1
     }
 
+    /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).
     func toggleIgnoredFiles() {
         settings.showIgnoredFiles.toggle()
         settings.save()
