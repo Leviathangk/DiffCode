@@ -2009,6 +2009,20 @@ enum DebugHooks {
         case "assumekey":
             CodeCanvasView.assumeKeyWindow = true
             store.viewer.container?.canvas.needsDisplay = true
+        case "firstresponder":
+            // Who has the keyboard, and whether the Edit menu's Copy would reach it — the check that ⌘C in the tree is
+            // wired through the responder chain rather than a key code the menu swallows first.
+            let window = NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible }
+            let responder = window?.firstResponder
+            let copy = responder?.responds(to: #selector(NSText.copy(_:))) ?? false
+            let selectAll = responder?.responds(to: #selector(NSText.selectAll(_:))) ?? false
+            let target = NSApp.target(forAction: #selector(NSText.copy(_:)), to: nil, from: nil)
+            // "firstresponder:copy" also sends the Edit menu's action down the chain, as clicking Copy does.
+            var performed = false
+            if argument == "copy" {
+                performed = responder?.tryToPerform(#selector(NSText.copy(_:)), with: nil) ?? false
+            }
+            FileHandle.standardError.write(Data("first responder: \(responder.map { String(describing: type(of: $0)) } ?? "-") copy=\(copy) selectAll=\(selectAll) target=\(target.map { String(describing: type(of: $0)) } ?? "-") performed=\(performed) toast=\(store.toast ?? "-")\n".utf8))
         case "command":
             // "command:git.flow.init": runs a command as its menu item would.
             store.commands.first { $0.id == argument }?.action()

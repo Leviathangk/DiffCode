@@ -96,6 +96,8 @@ struct FileTreePanel: View {
                                  let targets = FileTree.targets(row, picked: project.treeSelectedIDs, in: rows)
                                  return targets.count > 1 ? menu(of: targets) : menu(row)
                              },
+                             // ⌘C: the Edit menu's Copy reaches this list while it has the keyboard (see `copy(_:)`).
+                             onCopy: { store.copyFiles(copiedPaths(), in: project) },
                              dragURLs: { row in
                                  FileTree.outermost(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows))
                                      .map { project.url.appendingPathComponent($0.path) }
@@ -123,6 +125,16 @@ struct FileTreePanel: View {
             }
         }
         .onAppear { project.loadTree() }
+    }
+
+    /// The rows ⌘C copies: every picked row when several are, else the row under the selection.
+    private func copiedPaths() -> [String] {
+        let rows = kept.value(for: project.treeRowsKey) { project.treeRows() }
+        if project.treeSelectedIDs.count > 1 {
+            return rows.filter { project.treeSelectedIDs.contains($0.id) }.map(\.path)
+        }
+        guard let id = project.treeSelectedID, let row = rows.first(where: { $0.id == id }) else { return [] }
+        return [row.path]
     }
 
     private var isFiltering: Bool {
@@ -182,9 +194,6 @@ struct FileTreePanel: View {
             }
             guard !project.treeFilter.isEmpty else { return false }
             project.treeFilter = ""
-            return true
-        case 8 where event.modifierFlags.contains(.command): // ⌘C copies the picked files themselves, as Finder does
-            if let row { store.copyFiles(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows).map(\.path), in: project) }
             return true
         case 51 where event.modifierFlags.contains(.command), 117: // ⌘⌫ or ⌦ deletes, as in Finder (#81)
             if let row { store.deleteFromTree(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows), in: project) }

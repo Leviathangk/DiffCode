@@ -200,6 +200,9 @@ struct KeyCatcher: NSViewRepresentable {
     var onFocusChange: (Bool) -> Void
     /// ⌘A, for lists that can select several rows. Nil leaves Select All disabled.
     var onSelectAll: (() -> Void)?
+    /// ⌘C, for lists whose rows stand for files. Nil leaves Copy to whatever has the keyboard below, and the Edit menu's
+    /// Copy then reaches the window's responder chain as it always did.
+    var onCopy: (() -> Void)?
 
     /// The newest focus request. A list that is only now being created (its tab was just shown)
     /// has no earlier token to compare with, so it checks here whether the request was meant for it.
@@ -211,12 +214,19 @@ struct KeyCatcher: NSViewRepresentable {
         var onSelectAll: (() -> Void)? { didSet { handlesSelectAll = onSelectAll != nil } }
         /// For `responds(to:)`, which is not tied to the main thread.
         nonisolated(unsafe) private var handlesSelectAll = false
+        var onCopy: (() -> Void)? { didSet { handlesCopy = onCopy != nil } }
+        nonisolated(unsafe) private var handlesCopy = false
         var lastToken = Int.min
 
         override var acceptsFirstResponder: Bool { true }
         override func selectAll(_ sender: Any?) { onSelectAll?() }
+        /// The Edit menu's Copy keeps ⌘C to itself even while its item is disabled, so the key never reaches `keyDown`.
+        /// Answering `copy:` puts the view in that chain, as `selectAll(_:)` does for ⌘A: the menu item's action is then
+        /// this view's, and ⌘C arrives here and nowhere else.
+        @objc func copy(_ sender: Any?) { onCopy?() }
         override func responds(to selector: Selector!) -> Bool {
             if selector == #selector(selectAll(_:)) { return handlesSelectAll }
+            if selector == #selector(copy(_:)) { return handlesCopy }
             return super.responds(to: selector)
         }
         override func keyDown(with event: NSEvent) {
@@ -238,6 +248,7 @@ struct KeyCatcher: NSViewRepresentable {
         view.onKey = onKey
         view.onFocusChange = onFocusChange
         view.onSelectAll = onSelectAll
+        view.onCopy = onCopy
         if view.lastToken != focusToken {
             let first = view.lastToken == Int.min
             view.lastToken = focusToken
@@ -438,6 +449,8 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     /// A row's right-click menu, built on the click. One AppKit view over the whole list hands it out: a SwiftUI
     /// `.contextMenu` keeps some 20 KB alive for every row ever shown, which adds up in a long list.
     var menu: ((Row) -> NSMenu?)?
+    /// ⌘C for lists whose rows stand for files: the Edit menu's Copy comes here while this list has the keyboard.
+    var onCopy: (() -> Void)?
     /// Files a row stands for, to drag out of the window (into Finder, a mail, a chat, another app's terminal).
     /// The same AppKit view starts the drag, so the rows carry no drag gesture of their own.
     var dragURLs: ((Row) -> [URL])?
@@ -546,7 +559,8 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
             }
             .background(KeyCatcher(focus: focus, focusToken: focusToken, name: name, onKey: { handle($0, proxy) },
                                    onFocusChange: { isFocused = $0 },
-                                   onSelectAll: multiSelection.map { multi in { multi.wrappedValue = Set(rows.map(\.id)) } }))
+                                   onSelectAll: multiSelection.map { multi in { multi.wrappedValue = Set(rows.map(\.id)) } },
+                                   onCopy: onCopy))
             .onChange(of: selection) { _, id in
                 if let id { reveal(id, proxy) }
                 // The main row was moved from outside (another file opened, a refresh): the rest of the selection goes.

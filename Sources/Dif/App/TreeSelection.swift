@@ -43,18 +43,24 @@ extension AppStore {
         })
     }
 
-    /// Copies the files at `paths` as file URLs; a path that is no longer on disk (a deleted file) is left out.
-    func copyFiles(_ paths: [String], in project: Project, to pasteboard: NSPasteboard = .general) {
-        guard !paths.isEmpty, !project.isRemote else { return }
-        let urls = paths.map { project.url.appendingPathComponent($0) }
+    /// Copies the files at `paths` as file URLs. A path that is no longer on disk (a deleted file) is left out, and the
+    /// toast names a file that was really copied. Returns those files, so a test can check what a pasting app would get.
+    @discardableResult
+    func copyFiles(_ paths: [String], in project: Project, to pasteboard: NSPasteboard = .general) -> [URL] {
+        guard !paths.isEmpty, !project.isRemote else { return [] }
+        let copied = paths.map { project.url.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !urls.isEmpty else {
+        guard !copied.isEmpty else {
             showToast(L("Nothing to copy: these files are gone", "没有可复制的：这些文件已经不在了"))
-            return
+            return []
         }
         pasteboard.clearContents()
-        pasteboard.writeObjects(urls as [NSURL])
-        showToast(urls.count == 1 ? L("Copied \(paths[0])", "已复制 \(paths[0])") : L("Copied \(urls.count) files", "已复制 \(urls.count) 个文件"))
+        pasteboard.writeObjects(copied as [NSURL])
+        // The name comes from the files that went, not from what was asked for: with two picked and the first one gone,
+        // it is the second file that is on the pasteboard.
+        let name = copied[0].lastPathComponent
+        showToast(copied.count == 1 ? L("Copied \(name)", "已复制 \(name)") : L("Copied \(copied.count) files", "已复制 \(copied.count) 个文件"))
+        return copied
     }
 
     /// Copies paths, one on each line: the whole ones with `root` (`me@server:/srv/app/a.txt` for a file on another
