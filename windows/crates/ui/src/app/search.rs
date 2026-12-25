@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::commands::{belongs, commands, english_titles, found};
@@ -12,10 +13,12 @@ use super::{App, Popup};
 use crate::canvas::{CodeCanvas, InitialPosition, Mode};
 use crate::core::diff::{self, Content, DiffRequest, Side, Source};
 use crate::core::fuzzy;
+use crate::core::typed_path::{self, Listing, Place, TypedPath};
 use crate::core::git::{self, CancelToken, ChangeKind, GrepHit, GrepOptions};
 use crate::core::history::{self, GitRef, RefKind};
 use crate::core::history_edits::{self, MergeOptions, StashEntry};
 use crate::core::remote::{self, RemoteBranch};
+use crate::core::{host, ssh};
 use super::push_targets::{new_remote_branches, RemoteBranchUse};
 use crate::core::lang::{is_chinese, l, speaking};
 use crate::core::lf;
@@ -51,6 +54,8 @@ impl QuickOpenMode {
 #[derive(Clone, Debug)]
 pub enum QuickItem {
     File { project: ProjectId, path: String, positions: Vec<usize>, kind: Option<ChangeKind> },
+    /// A folder, or a file git ignores.
+    Place { project: ProjectId, place: Place },
     /// `english`: the name it was found by, where that is not the one on screen.
     Action { id: &'static str, title: String, english: Option<String>, shortcut: String, icon: Icon },
     /// A script of the current project, to run (#121).
@@ -67,16 +72,48 @@ pub enum QuickItem {
     NewRemoteBranch(RemoteBranch),
 }
 
+impl QuickItem {
+    /// What tells a file or a folder from the others in a list made again.
+    fn key(&self) -> Option<(ProjectId, String)> {
+        match self {
+            QuickItem::File { project, path, .. } | QuickItem::Place { project, place: Place { path, .. } } => Some((*project, path.clone())),
+            QuickItem::Action { id, .. } => Some((ProjectId::MAX, id.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// A folder of this computer as a path is typed: with "/", and without the start Windows gives a resolved one.
+fn local_text(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    if !cfg!(windows) {
+        return text.into_owned();
+    }
+    let text = text.replace('\\', "/");
+    match text.strip_prefix("//?/") {
+        Some(rest) => rest.strip_prefix("UNC/").map_or_else(|| rest.to_string(), |share| format!("//{share}")),
+        None => text,
+    }
+}
+
 pub struct QuickOpen {
     pub scope: QuickOpenMode,
     pub field: TextField,
     pub items: Vec<QuickItem>,
     pub selected: usize,
     pub is_indexing: bool,
+    /// The path typed is in none of the projects.
+    pub is_outside: bool,
     pub scroll: Scroll,
     /// Scroll the selected row into view at the next draw.
     pub reveal: bool,
     generation: u64,
+    /// What git ignores in the projects searched, read once each time the window opens; None while it is being read.
+    ignored: HashMap<ProjectId, Option<Arc<Vec<String>>>>,
+    /// The files searched last, and their folders.
+    folders: Option<(Arc<Vec<String>>, Arc<Vec<String>>)>,
+    /// The search on screen, while what git ignores is being read for it.
+    waiting: Option<FileSearch>,
     /// The branches and tags offered for comparing, read as the picker opens.
     refs: Option<Vec<GitRef>>,
     /// The stash list, read as it opens.
@@ -99,9 +136,13 @@ impl Default for QuickOpen {
             items: Vec::new(),
             selected: 0,
             is_indexing: false,
+            is_outside: false,
             scroll: Scroll::default(),
             reveal: false,
             generation: 0,
+            ignored: HashMap::new(),
+            folders: None,
+            waiting: None,
             refs: None,
             stashes: None,
             merge_options: MergeOptions::default(),
@@ -115,15 +156,26 @@ impl Default for QuickOpen {
 
 /// Splits a trailing ":123" line number off the query.
 fn parse_query(raw: &str) -> (String, Option<usize>) {
-    let trimmed = raw.trim();
-    if let Some(colon) = trimmed.rfind(':') {
-        if let Ok(line) = trimmed[colon + 1..].parse::<usize>() {
-            if line > 0 {
-                return (trimmed[..colon].to_string(), Some(line));
-            }
-        }
-    }
-    (trimmed.to_string(), None)
+    let (text, line) = typed_path::without_line(raw.trim());
+    (text.to_string(), line)
+}
+
+/// A search for files and folders in one project.
+#[derive(Clone)]
+struct FileSearch {
+    generation: u64,
+    project: ProjectId,
+    /// Its text is the path in the project.
+    typed: TypedPath,
+    /// The path typed is in this project, rather than in none.
+    is_held: bool,
+    files: Arc<Vec<String>>,
+    kinds: Arc<HashMap<String, ChangeKind>>,
+    actions: Vec<QuickItem>,
+    ignored: Option<Arc<Vec<String>>>,
+    on_disk: Option<Place>,
+    /// The list is up already, and is made again with what took longer to find.
+    is_again: bool,
 }
 
 /// What Git ▸ Merge… offers (#133): the branches but the current one, as the IDE's dialog lists them; favourites (the
@@ -165,6 +217,7 @@ impl App {
         if scope == QuickOpenMode::Stashes {
             q.stashes = None;
         }
+        q.ignored.clear();
         q.selected = 0;
         q.scroll = Scroll::default();
         self.present(Popup::QuickOpen);
@@ -194,6 +247,8 @@ impl App {
 
     pub fn update_quick_open(&mut self) {
         self.quick_open.generation += 1;
+        self.quick_open.is_outside = false;
+        self.quick_open.waiting = None;
         let generation = self.quick_open.generation;
         let scope = self.quick_open.scope;
         let (text, _) = parse_query(&self.quick_open.field.text);
@@ -221,7 +276,6 @@ impl App {
             return;
         };
         let project = self.project(id).expect("project");
-        let kinds: HashMap<String, ChangeKind> = project.changed_files().iter().map(|c| (c.path.clone(), c.kind)).collect();
         if text.is_empty() {
             // No query: recently viewed files first, then everything with local changes.
             let mut seen = HashSet::new();
@@ -247,36 +301,177 @@ impl App {
             self.set_quick_items(list, selected);
             return;
         }
-        self.quick_open.is_indexing = project.cached_files().is_none();
+        let mut typed = TypedPath::new(&self.quick_open.field.text);
+        // One in no project is searched for as it was typed: "/pay" finds src/pay.
+        let held = self.holder(&typed, id);
+        let is_held = held.is_some();
+        let (id, path) = held.unwrap_or_else(|| (id, typed.text.clone()));
+        typed.text = path;
+        let actions = if typed.is_whole && is_held { Vec::new() } else { actions };
+        let ignored = self.quick_open.ignored.get(&id).cloned().flatten();
         let project = self.project_mut(id).expect("project");
+        let is_indexing = project.cached_files().is_none();
+        let kinds = Arc::new(project.changed_files().iter().map(|c| (c.path.clone(), c.kind)).collect());
         project.with_files(move |p, files| {
-            let text = text.clone();
-            p.events.push(super::project::ProjectEvent::Callback(Box::new(move |app: &mut App| {
-                if app.quick_open.generation != generation {
+            let search = FileSearch { generation, project: id, typed, is_held, files, kinds, actions, ignored, on_disk: None, is_again: false };
+            p.events.push(super::project::ProjectEvent::Callback(Box::new(move |app: &mut App| app.find_files(search))));
+        });
+        self.quick_open.is_indexing = is_indexing;
+    }
+
+    /// The project a typed path is in, and its path there: the one on screen unless it is a path into another. None for
+    /// one that is in none.
+    fn holder(&self, typed: &TypedPath, id: ProjectId) -> Option<(ProjectId, String)> {
+        let project = self.project(id)?;
+        let at = ssh::location(&project.url);
+        let there = at.as_ref().map(|at| &at.target);
+        if typed.is_whole {
+            let path = typed_path::plain(&typed.text);
+            let others = self.projects.iter().filter_map(|p| ssh::location(&p.url)).map(|at| at.target);
+            return self
+                .project_holding(&path, there)
+                .or_else(|| there.and_then(|_| self.project_holding(&path, None)))
+                .or_else(|| others.into_iter().find_map(|target| self.project_holding(&path, Some(&target))));
+        }
+        if !typed.text.contains('/') && typed.text != ".." {
+            return Some((id, typed.text.clone()));
+        }
+        let root = at.as_ref().map_or_else(|| local_text(&project.url), |at| at.path.clone());
+        let found = self.project_holding(&typed_path::plain(&format!("{root}/{}", typed.text)), there);
+        // Another repository's own folder may as well be the beginning of a name.
+        match found {
+            Some((_, path)) if path.is_empty() && typed.text != ".." => Some((id, typed.text.clone())),
+            found => found,
+        }
+    }
+
+    /// The innermost project that holds `path`, a whole one on this computer or on `target`, and the path in it.
+    fn project_holding(&self, path: &str, target: Option<&ssh::Target>) -> Option<(ProjectId, String)> {
+        let search = |path: &str, real: bool| {
+            let held = self.projects.iter().filter_map(|p| {
+                let root = match (ssh::location(&p.url), target) {
+                    (Some(at), Some(target)) if at.target == *target => at.path,
+                    (None, None) if real => local_text(&std::fs::canonicalize(&p.url).ok()?),
+                    (None, None) => local_text(&p.url),
+                    _ => return None,
+                };
+                typed_path::below(&root, path).map(|inside| (p.id, inside))
+            });
+            held.min_by_key(|(id, inside)| (inside.len(), Some(*id) != self.selected))
+        };
+        search(path, false).or_else(|| {
+            if target.is_some() {
+                return None;
+            }
+            // By way of a link: /tmp/shop is /private/tmp/shop. One the path itself ends with is not followed.
+            let (folder, name) = path.rsplit_once('/')?;
+            let folder = std::fs::canonicalize(if folder.is_empty() { "/" } else { folder }).ok()?;
+            search(&format!("{}/{name}", local_text(&folder).trim_end_matches('/')), true)
+        })
+    }
+
+    fn find_files(&mut self, search: FileSearch) {
+        if self.quick_open.generation != search.generation {
+            return;
+        }
+        let known = self.quick_open.folders.as_ref().filter(|(files, _)| Arc::ptr_eq(files, &search.files)).map(|(_, folders)| folders.clone());
+        self.jobs.spawn(
+            move || {
+                let folders = known.unwrap_or_else(|| Arc::new(typed_path::folders(&search.files)));
+                let ignored = search.ignored.as_ref().map_or(&[][..], |list| list.as_slice());
+                let listing = Listing { files: &search.files, folders: &folders, ignored };
+                let places = typed_path::find(&search.typed, listing, search.on_disk.clone(), 80);
+                (search, folders, places)
+            },
+            |app: &mut App, (search, folders, places)| app.show_found(search, folders, places),
+        );
+    }
+
+    /// Lists what was found, and looks for what takes longer to find; the row picked meanwhile stays picked.
+    fn show_found(&mut self, mut search: FileSearch, folders: Arc<Vec<String>>, places: Vec<Place>) {
+        if self.quick_open.generation != search.generation {
+            return;
+        }
+        let path = search.typed.text.clone();
+        let is_listed = places.iter().any(|place| place.path == path);
+        let project = search.project;
+        let mut items: Vec<QuickItem> = places
+            .into_iter()
+            .map(|place| match place.is_folder || place.is_ignored {
+                true => QuickItem::Place { project, place },
+                false => QuickItem::File { project, kind: search.kinds.get(&place.path).copied(), path: place.path, positions: place.positions },
+            })
+            .collect();
+        items.extend(search.actions.iter().cloned());
+        let q = &mut self.quick_open;
+        q.folders = Some((search.files.clone(), folders));
+        q.is_indexing = false;
+        q.is_outside = !search.is_held && search.typed.is_whole && items.is_empty();
+        let picked = q.items.get(q.selected).filter(|_| search.is_again && q.selected > 0).and_then(QuickItem::key);
+        let selected = picked.and_then(|key| items.iter().position(|item| item.key().as_ref() == Some(&key))).unwrap_or(0);
+        let reveal = !search.is_again || selected != q.selected;
+        self.set_quick_items(items, selected);
+        self.quick_open.reveal = reveal;
+        search.is_again = true;
+        if path.is_empty() {
+            return;
+        }
+        let Some(url) = self.project(project).map(|p| p.url.clone()) else { return };
+        if search.ignored.is_none() {
+            return self.find_ignored(search, url);
+        }
+        // A path git lists nothing at: in an ignored folder, or an empty one.
+        let is_path = search.typed.is_whole || path.contains('/');
+        if is_listed || !is_path || !search.is_held || search.on_disk.is_some() || path.split('/').any(|part| part == ".git") {
+            return;
+        }
+        // Asked of another computer only once typing stops.
+        let wait = Duration::from_millis(if ssh::is_remote(&url) { 200 } else { 0 });
+        self.jobs.spawn(
+            move || std::thread::sleep(wait),
+            move |app: &mut App, _| {
+                if app.quick_open.generation != search.generation {
                     return;
                 }
                 app.jobs.spawn(
-                    move || fuzzy::rank(&text, &files, 80, || false),
-                    move |app: &mut App, ranked: Vec<fuzzy::Ranked>| {
-                        if app.quick_open.generation != generation {
-                            return;
-                        }
-                        app.quick_open.is_indexing = false;
-                        let mut list: Vec<QuickItem> = ranked
-                            .into_iter()
-                            .map(|r| {
-                                let kind = kinds.get(&r.path).copied();
-                                QuickItem::File { project: id, path: r.path, positions: r.positions, kind }
-                            })
-                            .collect();
-                        if app.quick_open.scope == QuickOpenMode::All {
-                            list.extend(actions);
-                        }
-                        app.set_quick_items(list, 0);
+                    move || host::is_directory(&url.join(&path)).map(|is_folder| (path, is_folder)),
+                    move |app: &mut App, found| {
+                        let Some((path, is_folder)) = found.filter(|(_, is_folder)| *is_folder || !search.typed.wants_folder) else { return };
+                        let is_ignored = search.ignored.as_ref().is_some_and(|list| typed_path::is_ignored(&path, list));
+                        search.on_disk = Some(Place { positions: (0..path.len()).collect(), path, is_folder, is_ignored });
+                        app.find_files(search);
                     },
                 );
-            })));
-        });
+            },
+        );
+    }
+
+    /// Reads what git ignores in the project, once each time the window opens, and searches again with it.
+    fn find_ignored(&mut self, mut search: FileSearch, url: std::path::PathBuf) {
+        let project = search.project;
+        match self.quick_open.ignored.get(&project) {
+            Some(Some(list)) => {
+                search.ignored = Some(list.clone());
+                return self.find_files(search);
+            }
+            Some(None) => {
+                self.quick_open.waiting = Some(search);
+                return;
+            }
+            None => {}
+        }
+        self.quick_open.ignored.insert(project, None);
+        self.quick_open.waiting = Some(search);
+        self.jobs.spawn(
+            move || Arc::new(git::list_ignored(&url)),
+            move |app: &mut App, list| {
+                app.quick_open.ignored.insert(project, Some(list.clone()));
+                if let Some(mut search) = app.quick_open.waiting.take_if(|search| search.project == project) {
+                    search.ignored = Some(list);
+                    app.find_files(search);
+                }
+            },
+        );
     }
 
     /// The commands and the project's scripts found for what was typed, in lower case; all of them for nothing.
@@ -454,7 +649,14 @@ impl App {
         let Some(item) = self.quick_open.items.get(target).cloned() else { return };
         let (_, line) = parse_query(&self.quick_open.field.text);
         match item {
-            QuickItem::File { project, path, .. } => {
+            QuickItem::Place { project, place } if place.is_folder => {
+                if self.project(project).is_none() {
+                    return;
+                }
+                self.dismiss_popup(false);
+                self.go_to_folder(project, &place.path, place.is_ignored);
+            }
+            QuickItem::File { project, path, .. } | QuickItem::Place { project, place: Place { path, .. } } => {
                 if self.project(project).is_none() {
                     return;
                 }
@@ -834,6 +1036,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::file_tree::TreeRow;
     use super::*;
 
     fn git_out(root: &std::path::Path, args: &[&str]) -> String {
@@ -841,6 +1044,7 @@ mod tests {
     }
 
     /// Runs what finished in the background until `done` holds.
+    #[track_caller]
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
         for _ in crate::patience() {
             app.tick();
@@ -1113,5 +1317,228 @@ mod tests {
         app.show_find_in_path();
         assert!(!app.find_in_path.is_searching);
         assert_eq!(found(&app).len(), 2);
+    }
+
+    // MARK: Paths, folders and ignored files, as in the Mac app's `FileFinderTests`
+
+    fn repository(base: &std::path::Path, name: &str, files: &[&str], ignoring: &str) {
+        let root = base.join(name);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        files.iter().for_each(|file| write(file, "1\n"));
+        if !ignoring.is_empty() {
+            write(".gitignore", ignoring);
+        }
+        git_out(&root, &["init", "-q", "-b", "main"]);
+        git_out(&root, &["add", "-A"]);
+        git_out(&root, &["-c", "user.name=Test Author", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Start"]);
+    }
+
+    /// "shop" with a repository of its own in "vendor/kit", and "other" beside it.
+    fn shop_and_other(base: &std::path::Path) {
+        let files = ["readme.md", "src/pay/api/deep/Client.kt", "src/pay/Pay.kt", "src/cart/Cart.kt"];
+        repository(base, "shop", &files, "build/\n.env\n*.tmp\n");
+        for (path, text) in [("build/out/app.txt", "built\n"), ("src/cart/Cat.tmp", "1\n"), (".env", "KEY=1\n")] {
+            let path = base.join("shop").join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        repository(base, "shop/vendor/kit", &["lib/kit.c"], "");
+        repository(base, "other", &["notes/todo.md"], "");
+    }
+
+    fn listing(base: &std::path::Path, urls: &[std::path::PathBuf]) -> App {
+        let mut app = App::new(crate::app::settings::Settings::load(&base.join("settings.ini")));
+        for (i, url) in urls.iter().enumerate() {
+            app.projects.push(crate::app::project::Project::new(i as ProjectId, url.clone()));
+        }
+        app.select(0);
+        app.projects.iter_mut().for_each(|p| p.refresh());
+        settle(&mut app, |a| a.projects.iter().all(|p| p.has_loaded));
+        app
+    }
+
+    /// The rows, each with its project's place in the list; folders end with a slash, ignored ones are in brackets.
+    fn rows(app: &App) -> Vec<String> {
+        let row = |item: &QuickItem| match item {
+            QuickItem::File { project, path, .. } => format!("{project}:{path}"),
+            QuickItem::Place { project, place } => {
+                let path = format!("{}{}", place.path, if place.is_folder { "/" } else { "" });
+                if place.is_ignored { format!("{project}:[{path}]") } else { format!("{project}:{path}") }
+            }
+            _ => "?".to_string(),
+        };
+        app.quick_open.items.iter().map(row).collect()
+    }
+
+    fn find(app: &mut App, scope: QuickOpenMode, text: &str) {
+        app.show_quick_open(scope);
+        app.quick_open.field.set_text(text);
+        app.update_quick_open();
+    }
+
+    fn found_first(app: &mut App, text: &str, first: &str) {
+        find(app, QuickOpenMode::Files, text);
+        for _ in crate::patience() {
+            app.tick();
+            app.drain_events();
+            if rows(app).first().is_some_and(|row| row == first) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {first} for {text}, but {:?}", rows(app));
+    }
+
+    fn picked_row(app: &App, project: usize) -> String {
+        app.projects[project].tree_selected_id.clone().unwrap_or_default()
+    }
+
+    fn real(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        std::path::PathBuf::from(local_text(&std::fs::canonicalize(dir.path()).unwrap()))
+    }
+
+    #[test]
+    fn a_path_finds_its_file_in_whichever_project_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        let mut app = listing(&base, &[base.join("shop"), base.join("shop/vendor/kit"), base.join("other")]);
+        let whole = |path: &str| base.join(path).to_string_lossy().into_owned();
+        found_first(&mut app, &format!("{}:3", whole("shop/src/pay/Pay.kt")), "0:src/pay/Pay.kt");
+        found_first(&mut app, &format!("\"{}\"", whole("other/notes/todo.md")), "2:notes/todo.md");
+        found_first(&mut app, "../other/notes", "2:notes/");
+        // The repository in the repository, by a whole path and from the project's folder.
+        found_first(&mut app, &whole("shop/vendor/kit/lib/kit.c"), "1:lib/kit.c");
+        found_first(&mut app, "vendor/kit/lib/kit.c", "1:lib/kit.c");
+        found_first(&mut app, &whole("other"), "2:/");
+        #[cfg(windows)]
+        found_first(&mut app, &whole("shop/src/pay/Pay.kt").replace('/', "\\").to_lowercase(), "0:src/pay/Pay.kt");
+
+        #[cfg(unix)]
+        {
+            // By way of a link.
+            std::os::unix::fs::symlink(&base, base.join("link")).unwrap();
+            found_first(&mut app, &format!("{}/", whole("link/shop/src/cart")), "0:src/cart/");
+        }
+
+        find(&mut app, QuickOpenMode::All, "/nowhere/at/all.txt");
+        settle(&mut app, |a| a.quick_open.is_outside);
+        assert_eq!(rows(&app), Vec::<String>::new());
+        // As before, a slash in front may as well be a piece of a path.
+        found_first(&mut app, "/pay", "0:src/pay/Pay.kt");
+        assert!(!app.quick_open.is_outside);
+    }
+
+    #[test]
+    fn what_git_ignores_is_found_and_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        let mut app = listing(&base, &[base.join("shop")]);
+        found_first(&mut app, ".env", "0:[.env]");
+        found_first(&mut app, "build", "0:[build/]");
+        // Only on disk: git tells of the ignored folder alone.
+        found_first(&mut app, "build/out/app.txt", "0:[build/out/app.txt]");
+        app.activate_quick_item(None);
+        assert_eq!(app.projects[0].browsed_path.as_deref(), Some("build/out/app.txt"));
+        // git's own files are none of the repository's.
+        find(&mut app, QuickOpenMode::Files, ".git/config");
+        settle(&mut app, |a| a.quick_open.ignored.get(&0).is_some_and(Option::is_some) && a.quick_open.waiting.is_none());
+        for _ in 0..10 {
+            app.tick();
+            app.drain_events();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(rows(&app), Vec::<String>::new());
+
+        found_first(&mut app, "build/out", "0:[build/out/]");
+        app.activate_quick_item(None);
+        assert!(app.settings.show_ignored_files);
+        let toast = app.toast.take().unwrap();
+        assert_eq!(toast.text, "The file tree shows ignored files now");
+        settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("build/out"));
+        let open = &app.projects[0].tree_expanded;
+        assert!(open.contains("build") && open.contains("build/out"));
+        (toast.action.unwrap().handler)(&mut app);
+        assert!(!app.settings.show_ignored_files);
+    }
+
+    #[test]
+    fn a_folder_is_picked_in_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        let mut app = listing(&base, &[base.join("shop"), base.join("other")]);
+        app.sidebar_visible = false;
+        found_first(&mut app, "cart/", "0:src/cart/");
+        app.activate_quick_item(None);
+        assert!(app.popup.is_none() && app.sidebar_visible);
+        settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("src/cart"));
+        let open = &app.projects[0].tree_expanded;
+        assert!(open.contains("src") && open.contains("src/cart"));
+
+        // Its row is the one of the folder in it, the only thing it holds.
+        found_first(&mut app, "src/pay/api", "0:src/pay/api/");
+        app.activate_quick_item(None);
+        settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("src/pay/api/deep"));
+
+        // An empty one is on disk alone, and git's list, which the tree is made of, has none.
+        std::fs::create_dir_all(base.join("shop/src/empty")).unwrap();
+        found_first(&mut app, "src/empty", "0:src/empty/");
+        app.activate_quick_item(None);
+        settle(&mut app, |a| a.toast.as_ref().is_some_and(|toast| toast.text == "The file tree does not list src/empty"));
+
+        // In the other project: that one comes up.
+        found_first(&mut app, "../other/notes", "1:notes/");
+        app.activate_quick_item(None);
+        assert_eq!(app.selected, Some(1));
+        settle(&mut app, |a| picked_row(a, 1) == TreeRow::directory_id("notes"));
+
+        // Outside the one folder shown: a click away.
+        app.select(0);
+        app.show_only_folder(0, "src/pay");
+        found_first(&mut app, "cart/", "0:src/cart/");
+        app.activate_quick_item(None);
+        let toast = app.toast.take().unwrap();
+        assert_eq!(toast.text, "This folder is outside src/pay");
+        (toast.action.unwrap().handler)(&mut app);
+        assert_eq!(app.projects[0].only_folder(), None);
+        settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("src/cart"));
+    }
+
+    #[test]
+    fn the_row_picked_meanwhile_stays_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        let mut app = listing(&base, &[base.join("shop")]);
+        found_first(&mut app, "ca", "0:src/cart/Cart.kt");
+        app.move_quick_selection(1);
+        assert_eq!(rows(&app)[app.quick_open.selected], "0:src/cart/");
+        // What git ignores comes in later.
+        settle(&mut app, |a| rows(a).iter().any(|row| row == "0:[src/cart/Cat.tmp]"));
+        assert_eq!(rows(&app)[app.quick_open.selected], "0:src/cart/");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_same_works_on_another_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        crate::app::ssh_projects::stand_in();
+        let target = ssh::Target::parse("me@stand-in-finder").unwrap();
+        let root = ssh::Location { target, path: base.join("shop").to_string_lossy().into_owned() }.to_path();
+        let mut app = listing(&base, std::slice::from_ref(&root));
+        found_first(&mut app, &base.join("shop/src/pay/Pay.kt").to_string_lossy(), "0:src/pay/Pay.kt");
+        found_first(&mut app, "src/cart", "0:src/cart/");
+        app.activate_quick_item(None);
+        settle(&mut app, |a| picked_row(a, 0) == TreeRow::directory_id("src/cart"));
+        found_first(&mut app, "build/out/app.txt", "0:[build/out/app.txt]");
+        assert_eq!(["src", "readme.md", "nothing"].map(|name| host::is_directory(&root.join(name))), [Some(true), Some(false), None]);
     }
 }

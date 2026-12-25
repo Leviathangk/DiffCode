@@ -3,6 +3,7 @@
 //! files and processes, so all of it is developed and tested on any machine.
 
 pub mod lang;
+pub mod typed_path;
 pub mod util;
 pub mod text_codec;
 pub mod git;

@@ -187,6 +187,17 @@ pub fn exists(path: &Path) -> bool {
     }
 }
 
+/// Whether a folder is there, or a link to one; None when nothing is.
+pub fn is_directory(path: &Path) -> Option<bool> {
+    let Some(at) = ssh::location(path) else { return std::fs::metadata(path).ok().map(|m| m.is_dir()) };
+    let p = quote(&at.path);
+    match ssh::run(&at.target, &format!("[ -d {p} ] && exit 7; [ -e {p} ] && exit 8; exit 9"), None).ok()?.status {
+        7 => Some(true),
+        8 => Some(false),
+        _ => None,
+    }
+}
+
 /// What is there, without following a link; None when nothing is.
 pub fn info(path: &Path) -> Option<Info> {
     let Some(at) = ssh::location(path) else { return local_info(path) };

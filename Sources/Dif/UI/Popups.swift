@@ -176,7 +176,7 @@ struct QuickOpenView: View {
     private func placeholder(_ scope: QuickOpenModel.Scope) -> String {
         switch scope {
         case .all: return L("Search files and actions", "搜索文件和操作")
-        case .files: return L("Go to file — try abbreviations like \"mavm\"", "查找文件 — 支持缩写，例如 mavm")
+        case .files: return L("Go to a file or folder — an abbreviation like \"mavm\", or a path", "查找文件或文件夹 — 支持缩写（例如 mavm），也可以粘贴路径")
         case .actions: return L("Find an action", "查找操作")
         case .recent: return L("Recent files", "最近的文件")
         case .branches: return L("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较")
@@ -201,6 +201,7 @@ struct QuickOpenView: View {
             return model.query.isEmpty ? L("No stashes", "没有 stash") : L("Nothing found", "没有找到")
         }
         if model.isIndexing { return L("Indexing files…", "正在索引文件…") }
+        if model.isOutside { return L("This path is in none of the open projects", "这个路径不在已打开的项目里") }
         return model.query.isEmpty ? L("Type to search", "输入以搜索") : L("Nothing found", "没有找到")
     }
 }
@@ -303,6 +304,34 @@ private struct QuickOpenRow: View {
                 }
                 if let kind {
                     Text(kind.letter).font(.ui(size: 10.5, weight: .bold, design: .rounded)).foregroundStyle(Color.status(kind))
+                }
+            case .place(let projectID, let place):
+                let owner = store.project(projectID)
+                let name = place.path.isEmpty ? owner?.name ?? "" : (place.path as NSString).lastPathComponent
+                let directory = (place.path as NSString).deletingLastPathComponent
+                if place.isFolder {
+                    Image(systemName: "folder")
+                        .font(.ui(size: 12))
+                        .foregroundStyle(Color.difText2)
+                        .frame(width: UI.s(18))
+                } else {
+                    FileIcon(path: place.path, size: 13)
+                }
+                Text(FuzzyHighlight.text(name, positions: place.positions, offset: max(0, place.path.utf8.count - name.utf8.count),
+                                         base: place.isIgnored ? Color.difText2 : Color.difText))
+                    .font(.ui(size: 13))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(FuzzyHighlight.text(directory, positions: place.positions, offset: 0, base: Color.difText3, size: 11.5))
+                    .font(.ui(size: 11.5))
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer(minLength: 6)
+                if projectID != store.selectedProjectID, let owner, !place.path.isEmpty {
+                    Text(owner.name).font(.ui(size: 10.5)).foregroundStyle(Color.difText3)
+                }
+                if place.isIgnored {
+                    Text(L("Ignored", "已忽略")).font(.ui(size: 10.5)).foregroundStyle(Color.difText3)
                 }
             case .action(let command, let english):
                 Image(systemName: command.symbol)

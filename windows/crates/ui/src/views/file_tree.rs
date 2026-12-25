@@ -652,7 +652,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_fro
     components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
     let name_x = x + slot + t.s(5.0);
     let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });
-    let whole_name = ui.text_width(&row.name, font).ceil();
+    let whole_name = components::fuzzy_width(ui, &row.name, &row.positions, row.path.len() - row.name.len(), font);
     let mut end = right;
     if let Some(detail) = &row.detail {
         let letter = if row.change.is_some() { slot + t.s(4.0) } else { 0.0 };

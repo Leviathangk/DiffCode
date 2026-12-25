@@ -293,7 +293,14 @@ impl FileTreeIndex {
         dirs[i].files.sort_by(|a, b| natural_cmp(name_of(&paths[*a as usize]), name_of(&paths[*b as usize])));
     }
 
+    /// Whether the tree has this folder, once the ignored ones above it are opened.
     pub fn has_directory(&self, path: &str) -> bool {
+        for folder in ancestors(path) {
+            let i = self.by_path.borrow().get(&folder).copied();
+            if let Some(i) = i {
+                self.list_if_needed(i);
+            }
+        }
         self.by_path.borrow().contains_key(path)
     }
 }

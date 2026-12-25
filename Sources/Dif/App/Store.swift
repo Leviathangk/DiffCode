@@ -255,6 +255,21 @@ final class AppStore {
 
     func project(_ id: UUID) -> Project? { projects.first { $0.id == id } }
 
+    /// The innermost project that holds `path`, a whole one on this computer or on `target`, and the path in it.
+    func projectHolding(_ path: String, on target: SSHTarget?) -> (project: Project, path: String)? {
+        func search(_ path: String, _ root: (Project) -> String) -> (project: Project, path: String)? {
+            projects.filter { $0.url.sshTarget == target }
+                .compactMap { project in TypedPath.below(root(project), path).map { (project, $0) } }
+                .min { a, b in a.1.utf8.count != b.1.utf8.count ? a.1.utf8.count < b.1.utf8.count : a.0.id == selectedProjectID }
+        }
+        if let found = search(path, { $0.url.remotePath }) { return found }
+        guard target == nil else { return nil }
+        // By way of a link: /tmp/shop is /private/tmp/shop. One the path itself ends with is not followed.
+        let url = URL(fileURLWithPath: path)
+        let real = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent)
+        return search(real.path) { $0.url.resolvingSymlinksInPath().path }
+    }
+
     // MARK: Lifecycle
 
     func bootstrap() {

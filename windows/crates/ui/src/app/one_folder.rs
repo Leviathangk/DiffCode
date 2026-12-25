@@ -230,6 +230,37 @@ impl App {
         self.show_toast_action(l("Showing the whole repository", "正在显示整个仓库"), lf!("Only {folder}", "只看 {folder}"), move |app| app.show_only_folder(id, &folder));
     }
 
+    /// Goes to a folder picked in Find File…: its row in the file tree, opened. "" is the project's own.
+    pub fn go_to_folder(&mut self, id: ProjectId, path: &str, is_ignored: bool) {
+        if self.selected != Some(id) {
+            self.select(id);
+        }
+        if path.is_empty() {
+            return self.focus_tree();
+        }
+        let outside = self.project(id).and_then(|p| p.only_folder()).filter(|folder| *folder != path && !is_under(folder, path)).map(str::to_string);
+        if let Some(folder) = outside {
+            let path = path.to_string();
+            self.show_toast_action(lf!("This folder is outside {folder}", "这个文件夹在 {folder} 之外"), l("Show Whole Repository", "显示整个仓库"), move |app| {
+                app.show_whole_repository(id);
+                app.go_to_folder(id, &path, is_ignored);
+            });
+            return;
+        }
+        if is_ignored && !self.settings.show_ignored_files {
+            self.toggle_ignored_files();
+            self.show_toast_action(l("The file tree shows ignored files now", "文件树里现在也显示忽略的文件"), l("Undo", "撤销"), |app| {
+                if app.settings.show_ignored_files {
+                    app.toggle_ignored_files();
+                }
+            });
+        }
+        self.focus_tree();
+        if let Some(p) = self.project_mut(id) {
+            p.reveal_folder(path);
+        }
+    }
+
     /// Find Action's Show Whole Repository.
     pub fn show_whole_current_repository(&mut self) {
         match self.selected.filter(|id| self.project(*id).is_some_and(|p| p.only_folder().is_some())) {

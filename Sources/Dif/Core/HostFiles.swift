@@ -170,6 +170,17 @@ enum HostFiles {
         return (try? await SSH.run("[ -e \(SSH.quote(url.remotePath)) ]", on: target))?.status == 0
     }
 
+    /// Whether a folder is there, or a link to one; nil when nothing is.
+    static func isDirectory(_ url: URL) async -> Bool? {
+        guard let target = url.sshTarget else {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) ? isDirectory.boolValue : nil
+        }
+        let p = SSH.quote(url.remotePath)
+        let status = (try? await SSH.run("[ -d \(p) ] && exit 7; [ -e \(p) ] && exit 8; exit 9", on: target))?.status
+        return status == 7 ? true : status == 8 ? false : nil
+    }
+
     /// What is there, without following a link; nil when nothing is.
     static func info(_ url: URL) async -> Info? {
         guard let target = url.sshTarget else { return localInfo(url) }

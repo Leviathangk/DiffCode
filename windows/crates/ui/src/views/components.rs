@@ -820,6 +820,17 @@ pub fn width(ui: &mut Ui, text: &str, font: crate::paint::Font) -> f32 {
     ui.text_width(text, font).ceil()
 }
 
+/// How wide `fuzzy_label` draws `text`: the bold characters take more room.
+pub fn fuzzy_width(ui: &mut Ui, text: &str, positions: &[usize], offset: usize, font: crate::paint::Font) -> f32 {
+    let found: String = positions.iter().filter_map(|p| text.get(p.checked_sub(offset)?..)?.chars().next()).collect();
+    let mut width = ui.text_width(text, font);
+    if !found.is_empty() {
+        let bold = crate::paint::Font { weight: Weight::Bold, ..font };
+        width += (ui.text_width(&found, bold) - ui.text_width(&found, font)).max(0.0);
+    }
+    width.ceil()
+}
+
 /// Text with the characters a fuzzy match landed on in the accent colour and bold. `positions` are byte offsets
 /// into the full string `text` was cut from, `offset` bytes before it.
 #[allow(clippy::too_many_arguments)]

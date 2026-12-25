@@ -220,7 +220,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     }
     let placeholder = match scope {
         QuickOpenMode::All => l("Search files and actions", "搜索文件和操作"),
-        QuickOpenMode::Files => l("Go to file — try abbreviations like \"mavm\"", "查找文件 — 支持缩写，例如 mavm"),
+        QuickOpenMode::Files => l("Go to a file or folder — an abbreviation like \"mavm\", or a path", "查找文件或文件夹 — 支持缩写（例如 mavm），也可以粘贴路径"),
         QuickOpenMode::Actions => l("Find an action", "查找操作"),
         QuickOpenMode::Recent => l("Recent files", "最近的文件"),
         QuickOpenMode::Branches => l("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较"),
@@ -259,6 +259,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
             QuickOpenMode::Stashes if app.quick_open.is_indexing => l("Reading stashes…", "正在读取 stash…"),
             QuickOpenMode::Stashes if app.quick_open.field.text.is_empty() => l("No stashes", "没有 stash"),
             _ if app.quick_open.is_indexing => l("Indexing files…", "正在索引文件…"),
+            _ if app.quick_open.is_outside => l("This path is in none of the open projects", "这个路径不在已打开的项目里"),
             _ if app.quick_open.field.text.is_empty() => l("Type to search", "输入以搜索"),
             _ => l("Nothing found", "没有找到"),
         };
@@ -421,12 +422,43 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
             let name = file_name(path);
             let x = rect.x + slot + gap;
             let font = t.font(13.0);
-            let nw = ui.text_width(name, font).ceil().min((right - x).max(0.0));
+            let nw = components::fuzzy_width(ui, name, positions, path.len() - name.len(), font).min((right - x).max(0.0));
             components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), name, positions, path.len() - name.len(), t.status(*kind), font, Overflow::EllipsisMiddle);
             let directory = path.rfind('/').map(|i| &path[..i]).unwrap_or("");
             let dx = x + nw + gap;
             if !directory.is_empty() && right - dx > t.s(20.0) {
                 components::fuzzy_label(ui, Rect::new(dx, rect.y, right - dx - t.s(6.0), rect.h), directory, positions, 0, t.text3, t.font(11.5), Overflow::EllipsisMiddle);
+            }
+        }
+        QuickItem::Place { project, place } => {
+            if place.is_folder {
+                small_icon(ui, Icon::Folder, t.text2);
+            } else {
+                components::file_icon(ui, Rect::new(rect.x, rect.y, slot, rect.h), &place.path, 13.0);
+            }
+            let owner = app.project(*project).map(|p| p.name.as_str()).unwrap_or("");
+            let mut note = |ui: &mut Ui, text: &str| {
+                let w = ui.text_width(text, t.font(10.5)).ceil().min(t.s(140.0));
+                ui.label_with(Rect::new(right - w, rect.y, w + 1.0, rect.h), text, t.font(10.5), t.text3, Align::Left, Overflow::Ellipsis);
+                right -= w + t.s(6.0);
+            };
+            if place.is_ignored {
+                note(ui, &l("Ignored", "已忽略"));
+            }
+            if Some(*project) != current && !place.path.is_empty() {
+                note(ui, owner);
+            }
+            let name = if place.path.is_empty() { owner } else { file_name(&place.path) };
+            let x = rect.x + slot + gap;
+            let font = t.font(13.0);
+            let offset = place.path.len().saturating_sub(name.len());
+            let nw = components::fuzzy_width(ui, name, &place.positions, offset, font).min((right - x).max(0.0));
+            let color = if place.is_ignored { t.text2 } else { t.text };
+            components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), name, &place.positions, offset, color, font, Overflow::EllipsisMiddle);
+            let directory = place.path.rsplit_once('/').map_or("", |(directory, _)| directory);
+            let dx = x + nw + gap;
+            if !directory.is_empty() && right - dx > t.s(20.0) {
+                components::fuzzy_label(ui, Rect::new(dx, rect.y, right - dx - t.s(6.0), rect.h), directory, &place.positions, 0, t.text3, t.font(11.5), Overflow::EllipsisMiddle);
             }
         }
         QuickItem::Action { title, english, shortcut, icon, .. } => {
@@ -459,7 +491,7 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
             let font = t.font(13.0);
             let current_label = l("current", "当前");
             let cw = if r.is_head { ui.text_width(&current_label, t.font_w(10.5, Weight::Semibold)).ceil() + gap } else { 0.0 };
-            let nw = ui.text_width(&r.short_name, font).ceil().min((right - x - cw).max(0.0));
+            let nw = components::fuzzy_width(ui, &r.short_name, positions, 0, font).min((right - x - cw).max(0.0));
             components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), &r.short_name, positions, 0, t.text, font, Overflow::EllipsisMiddle);
             if r.is_head {
                 ui.label(Rect::new(x + nw + gap, rect.y, cw, rect.h), &current_label, t.font_w(10.5, Weight::Semibold), t.added);
@@ -494,7 +526,7 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
             let x = rect.x + slot + gap;
             let font = t.font(13.0);
             let title = entry.title();
-            let nw = ui.text_width(title, font).ceil().min((right - x).max(0.0));
+            let nw = components::fuzzy_width(ui, title, positions, 0, font).min((right - x).max(0.0));
             components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), title, positions, 0, t.text, font, Overflow::Ellipsis);
             let mut parts = Vec::new();
             if let Some(b) = entry.branch() {

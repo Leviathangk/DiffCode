@@ -447,6 +447,8 @@ final class Project: Identifiable {
     @ObservationIgnored var needsRefreshWhenVisible = false
     /// The tree lists ignored files too (Show Ignored Files).
     @ObservationIgnored var showsIgnored = false
+    /// The folder `revealFolder` picks once the tree is listed.
+    @ObservationIgnored private var folderToReveal: (path: String, missing: () -> Void)?
     /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
     var usesStagingArea = false
     /// When the project last changed, in seconds since 1970: the commit checked out was made, or a file not committed yet
@@ -1199,6 +1201,40 @@ final class Project: Identifiable {
                 self.treeReloadQueued = false
                 self.loadTree()
             }
+            // Listed again only if something changed meanwhile.
+            if self.treeTask == nil { self.pickFolderToReveal() }
+        }
+    }
+
+    /// Picks a folder's row in the tree, opened and in sight: now, or as soon as the tree is listed. `missing` is told
+    /// when the tree has no such folder.
+    func revealFolder(_ path: String, missing: @escaping () -> Void) {
+        folderToReveal = (path, missing)
+        if treeTask == nil { pickFolderToReveal() }
+    }
+
+    private func pickFolderToReveal() {
+        guard let (path, missing) = folderToReveal, let index = treeIndex else { return }
+        folderToReveal = nil
+        guard index.hasDirectory(path) else { return missing() }
+        if !treeFilter.isEmpty {
+            treeFilter = ""
+            treeMatches = []
+        }
+        treeExpanded.formUnion(FileTree.ancestors(of: path + "/x"))
+        // Folders with nothing but the next one in them share its row.
+        let row = FileTree.rows(from: onlyFolder ?? "", index: index, expanded: treeExpanded, changes: [])
+            .first { $0.isDirectory && ($0.path + "/").hasPrefix(path + "/") }
+        if let row { treeExpanded.insert(row.path) }
+        treeSelectedID = row?.id
+        treeRevealToken += 1
+        flashInTree(row?.id)
+    }
+
+    private func flashInTree(_ id: String?) {
+        treeFlashID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            if self?.treeFlashID == id { self?.treeFlashID = nil }
         }
     }
 
@@ -1252,12 +1288,7 @@ final class Project: Identifiable {
         let id = TreeRow.fileID(path)
         treeSelectedID = id
         treeRevealToken += 1
-        if flash {
-            treeFlashID = id
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                if self?.treeFlashID == id { self?.treeFlashID = nil }
-            }
-        }
+        if flash { flashInTree(id) }
         return true
     }
 }

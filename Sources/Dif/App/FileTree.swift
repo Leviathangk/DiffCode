@@ -132,6 +132,12 @@ final class FileTreeIndex: @unchecked Sendable {
 
     func directory(at path: String) -> Directory? { byPath[path] }
 
+    /// Whether the tree has this folder, once the ignored ones above it are opened. Main thread only.
+    func hasDirectory(_ path: String) -> Bool {
+        for folder in FileTree.ancestors(of: path) { byPath[folder].map(listIfNeeded) }
+        return byPath[path] != nil
+    }
+
     private func contents(of directory: Directory) -> [String] {
         guard let rootURL else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: rootURL.appendingPathComponent(directory.path).path)) ?? []

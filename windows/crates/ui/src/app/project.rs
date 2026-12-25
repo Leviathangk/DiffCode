@@ -436,6 +436,8 @@ pub struct Project {
     tree_paths: std::sync::Arc<Vec<String>>,
     tree_running: bool,
     tree_reload_queued: bool,
+    /// The folder `reveal_folder` picks once the tree is listed.
+    folder_to_reveal: Option<String>,
     tree_stamp: Option<String>,
     tree_force_reload: bool,
     tree_filter_generation: u64,
@@ -589,6 +591,7 @@ impl Project {
             tree_paths: Default::default(),
             tree_running: false,
             tree_reload_queued: false,
+            folder_to_reveal: None,
             tree_stamp: None,
             tree_force_reload: false,
             shows_ignored: false,
@@ -1626,6 +1629,43 @@ impl Project {
             self.tree_reload_queued = false;
             self.load_tree();
         }
+        // Listed again only if something changed meanwhile.
+        if !self.tree_running {
+            self.pick_folder_to_reveal();
+        }
+    }
+
+    /// Picks a folder's row in the tree, opened and in sight: now, or as soon as the tree is listed. A toast says when
+    /// the tree has no such folder.
+    pub fn reveal_folder(&mut self, path: &str) {
+        self.folder_to_reveal = Some(path.to_string());
+        if !self.tree_running {
+            self.pick_folder_to_reveal();
+        }
+    }
+
+    fn pick_folder_to_reveal(&mut self) {
+        let Some(index) = self.tree_index.as_ref() else { return };
+        let Some(path) = self.folder_to_reveal.take() else { return };
+        if !index.has_directory(&path) {
+            let text = lf!("The file tree does not list {path}", "文件树里没有列出 {path}");
+            self.events.push(ProjectEvent::Callback(Box::new(move |app: &mut super::App| app.show_toast(text))));
+            return;
+        }
+        if !self.tree_filter.text.is_empty() {
+            self.tree_filter.set_text("");
+            self.tree_matches.clear();
+        }
+        self.tree_expanded.extend(file_tree::ancestors(&format!("{path}/x")));
+        // Folders with nothing but the next one in them share its row.
+        let below = format!("{path}/");
+        let rows = self.tree_index().map(|index| file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, &[]));
+        let Some(row) = rows.unwrap_or_default().into_iter().find(|r| r.is_directory && format!("{}/", r.path).starts_with(&below)) else { return };
+        self.tree_expanded.insert(row.path);
+        self.tree_selected_ids = HashSet::from([row.id.clone()]);
+        self.tree_selected_id = Some(row.id.clone());
+        self.tree_reveal = true;
+        self.tree_flash = Some((row.id, Instant::now()));
     }
 
     pub fn tree_index(&self) -> Option<&FileTreeIndex> {

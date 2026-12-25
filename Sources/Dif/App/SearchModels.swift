@@ -14,6 +14,8 @@ final class QuickOpenModel {
 
     enum Item: Identifiable {
         case file(projectID: UUID, path: String, positions: [Int], kind: FileChange.Kind?)
+        /// A folder, or a file git ignores.
+        case place(projectID: UUID, TypedPath.Place)
         /// `english`: the name it was found by, where that is not the one on screen.
         case action(AppCommand, english: String?)
         /// A branch or tag to compare with; `positions` are the matched characters of its short name.
@@ -30,6 +32,7 @@ final class QuickOpenModel {
         var id: String {
             switch self {
             case .file(let project, let path, _, _): return "f:\(project.uuidString):\(path)"
+            case .place(let project, let place): return "p:\(project.uuidString):\(place.path)"
             case .action(let command, _): return "a:" + command.id
             case .ref(let ref, _): return "r:" + ref.name
             case .revision(let text): return "v:" + text
@@ -46,8 +49,15 @@ final class QuickOpenModel {
     var selected = 0
     var focusToken = 0
     var isIndexing = false
+    /// The path typed is in none of the projects.
+    var isOutside = false
 
     @ObservationIgnored weak var store: AppStore?
+    /// What git ignores in the projects searched, read once each time the window opens.
+    @ObservationIgnored private var ignored: [UUID: [String]] = [:]
+    @ObservationIgnored private var ignoredReads: [UUID: Task<[String], Never>] = [:]
+    /// The folders of the files searched last.
+    @ObservationIgnored private var folders: (of: [String], list: [String]) = ([], [])
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     /// The branches and tags offered for comparing, read as the picker opens.
     @ObservationIgnored private var refs: [GitRef]?
@@ -73,6 +83,7 @@ final class QuickOpenModel {
         if scope == .recent || scope == .actions || scope == .branches || scope == .stashes || scope == .merge || scope == .remoteBranches { query = "" }
         if scope == .branches || scope == .merge || scope == .remoteBranches { refs = nil }
         if scope == .stashes { stashList = nil }
+        (ignored, ignoredReads) = ([:], [:])
         focusToken += 1
         update()
     }
@@ -92,15 +103,42 @@ final class QuickOpenModel {
 
     /// Splits a trailing ":123" line number off the query.
     private func parse(_ raw: String) -> (text: String, line: Int?) {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        if let colon = trimmed.lastIndex(of: ":"), let line = Int(trimmed[trimmed.index(after: colon)...]), line > 0 {
-            return (String(trimmed[..<colon]), line)
+        TypedPath.withoutLine(raw.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The project a typed path is in, and its path there: the one on screen unless it is a path into another. Nil for one
+    /// that is in none.
+    private func holder(of typed: TypedPath, from project: Project) -> (project: Project, path: String)? {
+        guard let store else { return nil }
+        let there = project.url.sshTarget
+        if typed.isWhole {
+            let path = TypedPath.plain(typed.text)
+            return store.projectHolding(path, on: there) ?? (there == nil ? nil : store.projectHolding(path, on: nil))
+                ?? Set(store.projects.compactMap(\.url.sshTarget)).lazy.compactMap { store.projectHolding(path, on: $0) }.first
         }
-        return (trimmed, nil)
+        guard typed.text.contains("/") || typed.text == ".." else { return (project, typed.text) }
+        let found = store.projectHolding(TypedPath.plain(project.url.remotePath + "/" + typed.text), on: there)
+        // Another repository's own folder may as well be the beginning of a name.
+        return found?.path == "" && typed.text != ".." ? (project, typed.text) : found
+    }
+
+    private func folders(of files: [String]) async -> [String] {
+        // Compared at no cost: the list is the same one until the project reads it again.
+        if folders.of != files { folders = (files, await Task.detached { TypedPath.folders(of: files) }.value) }
+        return folders.list
+    }
+
+    private func ignoredEntries(in project: Project) async -> [String] {
+        let read = ignoredReads[project.id] ?? Task { [url = project.url] in await Git.listIgnored(in: url) }
+        ignoredReads[project.id] = read
+        let list = await read.value
+        if ignoredReads[project.id] == read { ignored[project.id] = list }
+        return list
     }
 
     func update() {
         searchTask?.cancel()
+        isOutside = false
         guard let store else { return }
         let (text, _) = parse(query)
         let project = store.currentProject
@@ -112,8 +150,6 @@ final class QuickOpenModel {
             updateStashes(query.trimmingCharacters(in: .whitespaces), in: project)
             return
         }
-        let changeKinds = Dictionary(uniqueKeysWithValues: (project?.changedFiles ?? []).map { ($0.path, $0.kind) })
-
         var actions: [Item] = []
         if scope == .actions || scope == .all {
             if !text.isEmpty {
@@ -153,20 +189,46 @@ final class QuickOpenModel {
             return
         }
 
-        let projectID = project.id
-        isIndexing = project.cachedFiles == nil
+        let typed = TypedPath(query)
+        // One in no project is searched for as it was typed: "/pay" finds src/pay.
+        let held = holder(of: typed, from: project)
+        let (owner, path) = held ?? (project, typed.text)
+        let kinds = Dictionary(owner.changedFiles.map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
+        if typed.isWhole, held != nil { actions = [] }
+        isIndexing = owner.cachedFiles == nil
         searchTask = Task { @MainActor [weak self] in
-            let files = await project.files()
-            if Task.isCancelled { return }
-            let ranked = await Task.detached(priority: .userInitiated) {
-                Fuzzy.rank(query: text, in: files, limit: 80, isCancelled: { Task.isCancelled })
-            }.value
-            guard let self, !Task.isCancelled else { return }
-            self.isIndexing = false
-            var list: [Item] = ranked.map { .file(projectID: projectID, path: $0.path, positions: $0.positions, kind: changeKinds[$0.path]) }
-            if self.scope == .all { list += actions }
-            self.items = list
-            self.selected = 0
+            let files = await owner.files()
+            guard let folders = await self?.folders(of: files) else { return }
+            // Shown at once, and again with what takes longer to find; the row picked meanwhile stays picked.
+            @MainActor func show(ignored: [String] = [], onDisk: TypedPath.Place? = nil, again: Bool) async -> [TypedPath.Place] {
+                let places = await Task.detached(priority: .userInitiated) {
+                    TypedPath.find(path, wantsFolder: typed.wantsFolder, isWhole: typed.isWhole, files: files, folders: folders,
+                                   ignored: ignored, onDisk: onDisk)
+                }.value
+                guard let self, !Task.isCancelled else { return places }
+                let picked = again && self.selected > 0 && self.selected < self.items.count ? self.items[self.selected].id : nil
+                self.isIndexing = false
+                self.items = places.map { place in
+                    place.isFolder || place.isIgnored ? .place(projectID: owner.id, place)
+                        : .file(projectID: owner.id, path: place.path, positions: place.positions, kind: kinds[place.path])
+                } + actions
+                self.selected = self.items.firstIndex { $0.id == picked } ?? 0
+                self.isOutside = held == nil && typed.isWhole && self.items.isEmpty
+                return places
+            }
+            guard !Task.isCancelled else { return }
+            let known = self?.ignored[owner.id]
+            var places = await show(ignored: known ?? [], again: false)
+            guard !Task.isCancelled, !path.isEmpty, let ignored = await self?.ignoredEntries(in: owner), !Task.isCancelled else { return }
+            if known == nil, !ignored.isEmpty { places = await show(ignored: ignored, again: true) }
+            // A path git lists nothing at: in an ignored folder, or an empty one.
+            guard !Task.isCancelled, held != nil, typed.isWhole || path.contains("/"), !places.contains(where: { $0.path == path }),
+                  !path.split(separator: "/").contains(".git") else { return }
+            // Asked of another computer only once typing stops.
+            if owner.isRemote { try? await Task.sleep(nanoseconds: 200_000_000) }
+            guard !Task.isCancelled, let isFolder = await HostFiles.isDirectory(owner.url.appendingPathComponent(path)), isFolder || !typed.wantsFolder else { return }
+            let place = TypedPath.Place(path: path, isFolder: isFolder, isIgnored: TypedPath.isIgnored(path, by: ignored), positions: Array(0..<path.utf8.count))
+            _ = await show(ignored: ignored, onDisk: place, again: true)
         }
     }
 
@@ -294,6 +356,12 @@ final class QuickOpenModel {
             guard let project = store.project(projectID) else { return }
             store.dismissPopup(restoreFocus: false)
             store.openFile(in: project, path: path, line: line)
+            store.viewer.focusCanvas()
+        case .place(let projectID, let place):
+            guard let project = store.project(projectID) else { return }
+            store.dismissPopup(restoreFocus: false)
+            guard !place.isFolder else { return store.goToFolder(place.path, isIgnored: place.isIgnored, in: project) }
+            store.openFile(in: project, path: place.path, line: line)
             store.viewer.focusCanvas()
         case .action(let command, _):
             store.dismissPopup()

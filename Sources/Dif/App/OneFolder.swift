@@ -294,6 +294,32 @@ extension AppStore {
         }
     }
 
+    /// Goes to a folder picked in Find File…: its row in the file tree, opened. "" is the project's own.
+    func goToFolder(_ path: String, isIgnored: Bool = false, in project: Project) {
+        if selectedProjectID != project.id { select(project) }
+        guard !path.isEmpty else { return focusTree() }
+        if let folder = project.onlyFolder, folder != path, !OneFolder.holds(folder, path) {
+            showToast(L("This folder is outside \(folder)", "这个文件夹在 \(folder) 之外"),
+                      action: ToastAction(title: L("Show Whole Repository", "显示整个仓库")) { [weak self, weak project] in
+                          guard let self, let project else { return }
+                          self.showWholeRepository(project)
+                          self.goToFolder(path, isIgnored: isIgnored, in: project)
+                      })
+            return
+        }
+        if isIgnored, !settings.showIgnoredFiles {
+            toggleIgnoredFiles()
+            showToast(L("The file tree shows ignored files now", "文件树里现在也显示忽略的文件"),
+                      action: ToastAction(title: L("Undo", "撤销")) { [weak self] in
+                          if self?.settings.showIgnoredFiles == true { self?.toggleIgnoredFiles() }
+                      })
+        }
+        focusTree()
+        project.revealFolder(path) { [weak self] in
+            self?.showToast(L("The file tree does not list \(path)", "文件树里没有列出 \(path)"))
+        }
+    }
+
     /// Picks a file in the tree, its folders opened. One outside the folder the project is narrowed to is a click away.
     func locate(_ path: String, in project: Project) {
         if project.revealInTree(path, flash: true) {
