@@ -263,6 +263,7 @@ pub fn run(program: Box<dyn Program>) {
             platform: None,
             dark: system_dark(),
             dpi,
+            laid_out: Size::new(0.0, 0.0),
             busy: Cell::new(false),
             missed: Cell::new(false),
             last_click: None,
@@ -383,6 +384,8 @@ struct Window {
     platform: Option<WinPlatform>,
     dark: bool,
     dpi: u32,
+    /// The size of the last frame, kept while the window is minimized.
+    laid_out: Size,
     /// Inside a frame: messages that arrive from a nested loop (a modal dialog) must not touch the state.
     busy: Cell<bool>,
     /// A paint or a wake came while `busy`: the next frame takes it in.
@@ -434,9 +437,14 @@ impl Window {
                 }
             }
         }
+        // A minimized window has no size, nor for a moment does one coming back, which no longer counts as minimized. Laid
+        // out at none, a terminal would tell its shell of a screen two columns wide, and the prompt came back with its end
+        // alone (#200).
         let pixels = self.client_pixels();
         let scale = self.scale();
-        let size = Size::new(pixels.0 as f32 / scale, pixels.1 as f32 / scale);
+        let hidden = pixels.0 == 0 || pixels.1 == 0;
+        let size = if hidden { self.laid_out } else { Size::new(pixels.0 as f32 / scale, pixels.1 as f32 / scale) };
+        self.laid_out = size;
         let theme = self.program.theme(self.dark);
         // While input is queued, intermediate frames handle their event without drawing.
         let behind = event.is_some() && unsafe { GetQueueStatus(QS_INPUT) } >> 16 != 0;
