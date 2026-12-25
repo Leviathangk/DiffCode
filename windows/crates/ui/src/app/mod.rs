@@ -296,6 +296,8 @@ pub enum PlatformRequest {
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
+    /// Files themselves onto the clipboard, as Explorer's Ctrl+C does.
+    CopyFiles(Vec<PathBuf>),
     /// Flash the taskbar button: a terminal rang while DiffCode was behind other windows.
     Attention,
     /// Drag these files out of the window.
@@ -3059,6 +3061,33 @@ impl App {
         self.show_toast(toast);
     }
 
+    /// Copies the files at `paths` onto the clipboard as files, as Explorer's Ctrl+C does. A path that is no longer on
+    /// disk (a deleted file) is left out; a repository on another computer has no files of this machine, so it copies
+    /// their paths instead.
+    pub fn copy_files(&mut self, paths: &[String], id: ProjectId) {
+        let Some(p) = self.project(id) else { return };
+        if crate::core::ssh::is_remote(&p.url) {
+            let root = p.url.clone();
+            self.copy_paths(paths, Some(&root));
+            return;
+        }
+        let files: Vec<PathBuf> = paths.iter().map(|path| p.url.join(path)).filter(|path| path.exists()).collect();
+        if files.is_empty() {
+            self.show_toast(l("Nothing to copy: these files are gone", "没有可复制的：这些文件已经不在了"));
+            return;
+        }
+        let toast = if files.len() == 1 {
+            // The name of the file that went, not of the first one asked for: with two picked and the first one gone,
+            // it is the second that is on the clipboard.
+            let path = files[0].file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            lf!("Copied {path}", "已复制 {path}")
+        } else {
+            let count = files.len();
+            lf!("Copied {count} files", "已复制 {count} 个文件")
+        };
+        self.requests.push(PlatformRequest::CopyFiles(files));
+        self.show_toast(toast);
+    }
 
     /// The path of the file on screen in its repository, with the line at the caret if asked.
     pub fn copy_path(&mut self, with_line: bool) {
@@ -3530,6 +3559,7 @@ impl Program for App {
                     let result = std::fs::write(&path, document.html(ui.backend)).map_err(|e| e.to_string());
                     then(self, result);
                 }
+                PlatformRequest::CopyFiles(paths) => platform.clipboard().put_files(&paths),
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),
                 PlatformRequest::NewTextComparison(files) => platform.open_text_comparison(&files),

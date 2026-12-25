@@ -876,6 +876,33 @@ impl Clipboard for LinuxClipboard {
         board.wait_for_image()?.save_to_bufferv("png", &[]).ok()
     }
 
+    fn put_files(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else {
+            return;
+        };
+        // A file manager's Copy: the files as URIs, which every other app reads, and their names as plain text.
+        let uris: Vec<String> = paths.iter().map(|path| gtk::gio::File::for_path(path).uri().to_string()).collect();
+        let text = paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n");
+        let targets = [
+            gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0),
+            gtk::TargetEntry::new("text/plain", gtk::TargetFlags::empty(), 1),
+        ];
+        // gtk 0.18 hands one closure, called once per requested target: `info` says which of the two it wants.
+        board.set_with_data(&targets, move |_, selection, info| {
+            if info == 0 {
+                let list: Vec<&str> = uris.iter().map(String::as_str).collect();
+                selection.set_uris(&list);
+            } else {
+                selection.set_text(&text);
+            }
+            true
+        });
+        board.store();
+    }
+
     fn files(&mut self) -> Vec<PathBuf> {
         let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else {
             return Vec::new();
