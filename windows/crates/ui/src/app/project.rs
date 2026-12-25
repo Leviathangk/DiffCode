@@ -939,6 +939,23 @@ impl Project {
                             fresh.changes.iter().map(|c| (c.path.as_str(), c.kind != ChangeKind::Untracked)).collect();
                         p.commit_overrides.retain(|k, v| standard.get(k.as_str()).is_some_and(|s| s != v));
                         p.excluded_lines.retain(|k, _| paths.contains(k.as_str()));
+                        // The details column follows the repository: any file the status names before or after — a
+                        // save, a rollback that takes it out of the list, a delete — has had its size and write time
+                        // changed, so what was read of it is dropped whether or not the two lists differ.
+                        {
+                            use crate::app::file_details;
+                            let moved = fresh.head_oid != p.status.head_oid;
+                            let mut touched: Vec<std::path::PathBuf> =
+                                fresh.changes.iter().chain(p.status.changes.iter()).map(|c| p.url.join(&c.path)).collect();
+                            touched.sort();
+                            touched.dedup();
+                            if moved {
+                                file_details::forget_commits(&p.url);
+                                file_details::invalidate_all(&p.url);
+                            } else if !touched.is_empty() {
+                                file_details::invalidate(&touched, &p.url);
+                            }
+                        }
                         if fresh != *p.status {
                             // Unwatched, a different status is the only sign that files came or went, or that HEAD
                             // moved (a commit or a checkout in a terminal).
@@ -1598,6 +1615,12 @@ impl Project {
     }
 
     /// What `tree_rows` is made from: while none of it is written to, the rows are the same.
+    /// Whether this repository's tree shows the details column: never for one on another computer, whose files are not
+    /// files of this machine and could not be read.
+    pub fn shows_details(&self) -> bool {
+        self.shows_file_details && !crate::core::ssh::is_remote(&self.url)
+    }
+
     pub fn tree_rows_key(&self) -> [u64; 8] {
         let filtering = !self.tree_filter.text.trim().is_empty();
         // The details switch shows or hides the columns, and the commit times arrive after the rows were built.
@@ -1608,8 +1631,8 @@ impl Project {
             self.status.version(),
             self.narrowed_version(),
             filtering.into(),
-            self.shows_file_details.into(),
-            crate::app::file_details::version(),
+            self.shows_details().into(),
+            if self.shows_details() { crate::app::file_details::read_version(&self.url) } else { 0 },
         ]
     }
 
@@ -1622,7 +1645,7 @@ impl Project {
         } else {
             file_tree::rows_from(self.only_folder().unwrap_or(""), index, &self.tree_expanded, self.changed_files())
         };
-        if self.shows_file_details {
+        if self.shows_details() {
             self.rows_with_details(rows)
         } else {
             rows
@@ -1638,7 +1661,7 @@ impl Project {
         let rows: Vec<TreeRow> = rows
             .into_iter()
             .map(|row| {
-                if row.is_directory {
+                if row.is_directory || row.ignored {
                     return row;
                 }
                 let path = self.url.join(&row.path);
@@ -1647,15 +1670,17 @@ impl Project {
                         detail: Some(file_tree::TreeDetail { size, modified, committed: dates.as_ref().and_then(|d| d.get(&row.path).copied()) }),
                         ..row
                     },
-                    None => {
+                    None if !file_details::is_unreadable(&path) => {
                         unread.push(path);
                         row
                     }
+                    None => row,
                 }
             })
             .collect();
         if !unread.is_empty() || dates.is_none() {
-            file_details::request(unread, &self.url);
+            // Woken once, when the answer arrives, rather than by a frame every frame while it is being read.
+            file_details::request(unread, &self.url, self.jobs.waker());
         }
         rows
     }

@@ -82,11 +82,6 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         app.focus_request = Some(ids::tree());
     }
 
-    // The details column's numbers are read on threads of their own: keep drawing frames until they land, so the
-    // rows are built again with them.
-    if app.settings.tree_file_details && crate::app::file_details::busy() {
-        ui.request_repaint();
-    }
     if vs.appeared(Id::new("file-tree").with(id)) {
         if let Some(p) = app.project_mut(id) {
             p.load_tree();
