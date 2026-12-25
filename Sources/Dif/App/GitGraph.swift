@@ -916,10 +916,12 @@ final class GitGraphModel {
         return rows
     }
 
-    /// Local branches checked out most recently that still exist, capped at `maxRecentBranches`.
+    /// Local branches checked out most recently that still exist, capped at `maxRecentBranches`. None while there are no
+    /// more local branches than that: right below, the same ones are listed (#202).
     private var recentLocalRefs: [GitRef] {
         guard !recentCheckouts.isEmpty else { return [] }
         let locals = Dictionary(refs.filter { $0.kind == .local }.map { (pathName($0), $0) }, uniquingKeysWith: { first, _ in first })
+        guard locals.count > Self.maxRecentBranches else { return [] }
         var result: [GitRef] = []
         result.reserveCapacity(Self.maxRecentBranches)
         for name in recentCheckouts {

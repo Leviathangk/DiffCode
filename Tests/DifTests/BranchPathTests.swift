@@ -172,6 +172,13 @@ final class BranchPathTests: XCTestCase {
         XCTAssertEqual(model.branchRows.filter { $0.id.hasPrefix("recent:ref:") }.map(\.id), ["recent:ref:refs/heads/feature/team/beta"])
         model.branchFilter = ""
         XCTAssertFalse(model.branchRows.contains { $0.id.hasPrefix("recent:ref:") })
+
+        // With five local branches it would only repeat the list below (#202); remote ones and tags do not count.
+        model.pick(rows[1])
+        model.refs.removeAll { $0.name == "refs/heads/release/v2" }
+        model.refs += [ref("origin/develop", kind: .remote), ref("v1.0", kind: .tag)]
+        XCTAssertFalse(model.branchRows.contains { $0.id.hasPrefix("section:recent") || $0.id.hasPrefix("recent:ref:") })
+        XCTAssertTrue(model.branchRows.contains { $0.id == "section:local" })
     }
 
     @MainActor

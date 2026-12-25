@@ -390,6 +390,9 @@ impl GitGraph {
         for r in self.refs.iter().filter(|r| r.kind == RefKind::Local) {
             locals.entry(ref_path(r)).or_insert(r);
         }
+        if locals.len() <= MAX_RECENT_BRANCHES {
+            return Vec::new();
+        }
         let mut result = Vec::with_capacity(MAX_RECENT_BRANCHES);
         for name in &self.recent_checkouts {
             if let Some(r) = locals.get(name.as_str()) {
@@ -2041,5 +2044,14 @@ mod tests {
         );
         g.branch_filter.text.clear();
         assert!(!g.branch_rows().iter().any(|r| r.id.starts_with("recent:ref:")));
+
+        // With five local branches it would only repeat the list below (#202); remote ones do not count.
+        g.collapsed_sections.remove("recent");
+        let mut refs: Vec<GitRef> = g.refs.iter().filter(|r| r.name != "refs/heads/release/v2").cloned().collect();
+        assert_eq!(refs.len(), 5);
+        refs.push(GitRef { kind: RefKind::Remote, name: "refs/remotes/origin/develop".into(), short_name: "origin/develop".into(), ..branch("develop", None) });
+        g.refs = refs.into();
+        assert!(!g.branch_rows().iter().any(|r| r.id == "section:recent" || r.id.starts_with("recent:ref:")));
+        assert!(g.branch_rows().iter().any(|r| r.id == "section:local"));
     }
 }
