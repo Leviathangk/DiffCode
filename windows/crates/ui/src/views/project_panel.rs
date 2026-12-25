@@ -565,15 +565,31 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     }
     let Some(p) = app.project(id) else { return };
     let operation = p.status.operation;
-    let has_banner = operation.is_some() || (p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0));
-    let banner_h = t.s(if operation.is_some() { 52.0 } else { 42.0 });
-    // Not over the commit box, in a list too low for more than that.
-    if has_banner && area.h >= banner_h {
-        let banner = area.take_top(banner_h).inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0);
-        match operation {
-            Some(operation) => operation_banner(app, ui, id, operation, banner),
-            None => sync_bar(app, ui, id, banner),
+    let conflicts = p.status.conflict_count();
+    let has_sync_bar = operation.is_none() && p.status.upstream.is_some() && (p.status.ahead > 0 || p.status.behind > 0);
+    // What the banner's link shows when clicked (#195); there is none when every file is in conflict.
+    let link = (conflicts > 0 && conflicts < p.listed().len()).then(|| {
+        if p.shows_only_conflicts() {
+            let count = p.listed_files().len();
+            lf!("Show all {count} files", "显示全部 {count} 个文件")
+        } else {
+            l("Show only conflicts", "只看冲突")
         }
+    });
+    // Not over the commit box, in a list too low for more than that.
+    let mut banner = |app: &mut App, ui: &mut Ui, h: f32, draw: &dyn Fn(&mut App, &mut Ui, Rect)| {
+        if area.h >= h {
+            let rect = area.take_top(h).inset_by(t.s(8.0), t.s(8.0), t.s(8.0), 0.0);
+            draw(app, ui, rect);
+        }
+    };
+    // Conflicts without an operation: a stash brought back, or a squashed merge.
+    if operation.is_some() || conflicts > 0 {
+        let h = t.s(if link.is_some() { 69.0 } else { 52.0 });
+        banner(app, ui, h, &|app, ui, rect| operation_banner(app, ui, id, operation, link.as_deref(), rect));
+    }
+    if has_sync_bar {
+        banner(app, ui, t.s(42.0), &|app, ui, rect| sync_bar(app, ui, id, rect));
     }
     let Some(p) = app.project(id) else { return };
     if p.listed().len() > 8 || !p.filter.text.is_empty() {
@@ -611,8 +627,10 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     }
     let list_id = ids::list();
     let from = p.listed_from().to_string();
-    let key = listing_key(app, id, p.listed_version(), &p.collapsed, &p.filter.text, &from);
-    let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(p.listed(), key, true));
+    let mut key = listing_key(app, id, p.listed_version(), &p.collapsed, &p.filter.text, &from);
+    key.parts[0].only_conflicts = p.shows_only_conflicts();
+    let shown = p.shown();
+    let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(&shown, key, true));
     let rows = &listing.rows;
     if rows.is_empty() {
         components::empty_state(ui, area, Icon::Filter, &l("No files match", "没有匹配的文件"), "");
@@ -621,7 +639,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     // A row's tick: a file's own, or for a folder or group whether all, some or none of the files under it go in.
     let tick = |row: &ChangeRow| match row.file() {
         Some(file) => p.inclusion(file),
-        None => listing.files[0].inclusion(Some(&row.id), p.listed(), |c| p.inclusion(c)),
+        None => listing.files[0].inclusion(Some(&row.id), &shown, |c| p.inclusion(c)),
     };
     let selected = p.selected_change_id.clone();
     let multi = p.selected_change_ids.clone();
@@ -689,12 +707,15 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         let handled = match key {
             Key::Escape => {
                 let had = app.project(id).is_some_and(|p| !p.filter.text.is_empty());
+                let only_conflicts = app.project(id).is_some_and(|p| p.shows_only_conflicts());
                 if had {
                     if let Some(p) = app.project_mut(id) {
                         p.filter.set_text("");
                     }
+                } else if only_conflicts {
+                    app.show_only_conflicts(false, id);
                 }
-                had
+                had || only_conflicts
             }
             // Backspace and Delete: new files go to the Recycle Bin.
             Key::Backspace => {
@@ -734,7 +755,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
 fn listing_key(app: &App, id: ProjectId, version: u64, collapsed: &HashSet<String>, filter: &str, from: &str) -> ListingKey {
     let staging = app.project(id).is_some_and(|p| p.staging());
     ListingKey {
-        parts: vec![ListingPart { project: id, version, staging, title: String::new(), collapsed: collapsed.clone(), from: from.to_string() }],
+        parts: vec![ListingPart { project: id, version, staging, title: String::new(), collapsed: collapsed.clone(), from: from.to_string(), only_conflicts: false }],
         flat: app.settings.flat_list,
         filter: filter.to_string(),
         folded: HashSet::new(),
@@ -974,9 +995,10 @@ fn sync_bar(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     ui.tooltip(&r, &lf!("Compared with {upstream} as of the last fetch", "与 {upstream} 比较，以上次获取为准"));
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
-fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOperation, rect: Rect) {
+/// Over the Changes list while git is in the middle of a merge or rebase, or files are in conflict without one: how many
+/// still are, the `link` to those alone in the list (#195), and the way out either side (Continue, or Abort back to the
+/// start).
+fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: Option<RepoOperation>, link: Option<&str>, rect: Rect) {
     let t = ui.theme;
     let Some(p) = app.project(id) else { return };
     let conflicts = p.status.conflict_count();
@@ -992,7 +1014,7 @@ fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOp
         } else {
             lf!("{conflicts} files in conflict · open each to pick a side", "{conflicts} 个文件有冲突 · 逐个打开选择保留哪一边")
         }
-    } else if operation == RepoOperation::Merge {
+    } else if operation == Some(RepoOperation::Merge) {
         l("All resolved · commit to finish the merge", "冲突已全部解决 · 提交即可完成合并")
     } else {
         l("All resolved · continue", "冲突已全部解决 · 可以继续")
@@ -1000,14 +1022,16 @@ fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOp
     // Buttons from the right.
     let cy = rect.center().y;
     let mut right = rect.right() - t.s(10.0);
-    let abort = l("Abort", "中止");
-    let w = banner_width(ui, &abort);
-    right -= w;
-    if banner_button(ui, Id::new("op-abort"), right, cy, &abort, false, !busy, "").0 {
-        app.abort_operation_in(id);
-        return;
+    if operation.is_some() {
+        let abort = l("Abort", "中止");
+        let w = banner_width(ui, &abort);
+        right -= w;
+        if banner_button(ui, Id::new("op-abort"), right, cy, &abort, false, !busy, "").0 {
+            app.abort_operation_in(id);
+            return;
+        }
     }
-    if operation != RepoOperation::Merge {
+    if operation.is_some_and(|o| o != RepoOperation::Merge) {
         let skip = l("Skip", "跳过");
         let w = banner_width(ui, &skip);
         right -= w + t.s(6.0);
@@ -1025,8 +1049,23 @@ fn operation_banner(app: &mut App, ui: &mut Ui, id: ProjectId, operation: RepoOp
     }
     let tx = x + icon + t.s(8.0);
     let tw = (right - t.s(6.0) - tx).max(0.0);
-    ui.label(Rect::new(tx, rect.y + t.s(6.0), tw, t.s(16.0)), &operation.title(), t.font_w(11.5, Weight::Semibold), t.text);
+    let title = operation.map_or_else(|| l("Unresolved conflicts", "有冲突没有解决"), |o| o.title());
+    ui.label(Rect::new(tx, rect.y + t.s(6.0), tw, t.s(16.0)), &title, t.font_w(11.5, Weight::Semibold), t.text);
     ui.label(Rect::new(tx, rect.y + t.s(23.0), tw, t.s(15.0)), &detail, t.font(10.5), t.text2);
+    // On a line of its own, which the buttons leave no room for beside them.
+    let Some(link) = link else { return };
+    let font = t.font_w(10.5, Weight::Medium);
+    let room = (rect.right() - t.s(10.0) - tx).max(0.0);
+    let at = Rect::new(tx, rect.y + t.s(40.0), ui.text_width(link, font).ceil().min(room), t.s(15.0));
+    let r = ui.interact(Id::new("only-conflicts").with(id), at);
+    ui.label(at, link, font, t.accent);
+    if r.hovered {
+        ui.hline(at.x, at.bottom() - 1.0, at.w, t.accent);
+    }
+    if r.clicked {
+        let only = app.project(id).is_some_and(|p| p.shows_only_conflicts());
+        app.show_only_conflicts(!only, id);
+    }
 }
 
 const LEFT_OUT_ROW: f32 = 28.0;

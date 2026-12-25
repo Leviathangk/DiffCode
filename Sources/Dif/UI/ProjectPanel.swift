@@ -153,9 +153,9 @@ struct ChangesList: View {
         let key = ListingKey(parts: [project.changesPart], flat: store.settings.flatList, filter: project.filter)
         let from = project.listedFrom
         let listing = kept.value(for: key) {
-            ChangeListing(rows: ChangeTree.rows(from: from, changes: project.listed, flat: key.flat, collapsed: project.collapsed, filter: key.filter,
+            ChangeListing(rows: ChangeTree.rows(from: from, changes: project.shown, flat: key.flat, collapsed: project.collapsed, filter: key.filter,
                                                 splitUnversioned: true),
-                          files: [FilesByPlace(changes: project.listed, filter: key.filter, split: true, from: from)])
+                          files: [FilesByPlace(changes: project.shown, filter: key.filter, split: true, from: from)])
         }
         let rows = listing.rows
         // Read here, so that a tick changing draws the rows again: each works its own out when it comes on screen.
@@ -163,9 +163,11 @@ struct ChangesList: View {
         let across = store.settings.layout.listAcross
         GeometryReader { proxy in
         VStack(spacing: 0) {
-            if let operation = project.status.operation {
-                OperationBanner(project: project, operation: operation)
-            } else if project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
+            // Conflicts without an operation: a stash brought back, or a squashed merge.
+            if project.status.operation != nil || project.status.conflictCount > 0 {
+                OperationBanner(project: project, operation: project.status.operation)
+            }
+            if project.status.operation == nil, project.status.upstream != nil, project.status.ahead > 0 || project.status.behind > 0 {
                 SyncBar(project: project)
             }
             // Across the window (#43), the commit box stands beside the files rather than under them.
@@ -260,6 +262,7 @@ struct ChangesList: View {
             return true
         case 53:
             if !project.filter.isEmpty { project.filter = ""; return true }
+            if project.showsOnlyConflicts { store.showOnlyConflicts(false, in: project); return true }
             return false
         case 51, 117: // ⌫ and ⌦: new files go to the Trash
             store.deleteInContext()
@@ -428,47 +431,66 @@ private struct SyncBar: View {
 
 }
 
-/// Over the Changes list while git is in the middle of a merge or rebase: how many files are still in conflict, and
-/// the way out either side (Continue, or Abort back to the start).
+/// Over the Changes list while git is in the middle of a merge or rebase, or files are in conflict without one: how many
+/// still are, those alone in the list (#195), and the way out either side (Continue, or Abort back to the start).
 private struct OperationBanner: View {
     let project: Project
-    let operation: RepoOperation
+    let operation: RepoOperation?
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let conflicts = project.status.conflictCount
-        HStack(alignment: .center, spacing: 8) {
-            Image(systemName: conflicts > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.ui(size: 12, weight: .semibold))
-                .foregroundStyle(conflicts > 0 ? Color.orange : Color.difAdded)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(operation.title)
-                    .font(.ui(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Color.difText)
-                Text(detail(conflicts))
-                    .font(.ui(size: 10.5))
-                    .foregroundStyle(Color.difText2)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 8) {
+                icon(conflicts)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(operation?.title ?? L("Unresolved conflicts", "有冲突没有解决"))
+                        .font(.ui(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.difText)
+                    Text(detail(conflicts))
+                        .font(.ui(size: 10.5))
+                        .foregroundStyle(Color.difText2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                if let operation, operation != .merge {
+                    BannerButton(title: L("Continue", "继续"), prominent: true) { store.continueOperation(in: project) }
+                        .disabled(conflicts > 0 || project.activity != nil)
+                        .opacity(conflicts > 0 ? 0.45 : 1)
+                    BannerButton(title: L("Skip", "跳过"), prominent: false) { store.skipOperation(in: project) }
+                        .disabled(project.activity != nil)
+                        .help(L("Leave out the commit it stopped at, and go on", "略过停下的这个提交，继续后面的"))
+                }
+                if operation != nil {
+                    BannerButton(title: L("Abort", "中止"), prominent: false) { store.abortOperation(in: project) }
+                        .disabled(project.activity != nil)
+                }
             }
-            Spacer(minLength: 4)
-            if operation != .merge {
-                BannerButton(title: L("Continue", "继续"), prominent: true) { store.continueOperation(in: project) }
-                    .disabled(conflicts > 0 || project.activity != nil)
-                    .opacity(conflicts > 0 ? 0.45 : 1)
-                BannerButton(title: L("Skip", "跳过"), prominent: false) { store.skipOperation(in: project) }
-                    .disabled(project.activity != nil)
-                    .help(L("Leave out the commit it stopped at, and go on", "略过停下的这个提交，继续后面的"))
+            // On a line of its own, which the buttons leave no room for beside them.
+            if conflicts > 0, conflicts < project.listed.count {
+                let only = project.showsOnlyConflicts, count = project.listedFiles.count
+                HStack(spacing: 8) {
+                    icon(conflicts).hidden()
+                    BannerLink(title: only ? L("Show all \(count) files", "显示全部 \(count) 个文件") : L("Show only conflicts", "只看冲突")) {
+                        store.showOnlyConflicts(!only, in: project)
+                    }
+                }
             }
-            BannerButton(title: L("Abort", "中止"), prominent: false) { store.abortOperation(in: project) }
-                .disabled(project.activity != nil)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill((conflicts > 0 ? Color.orange : Color.difAdded).opacity(0.13)))
         .padding(.horizontal, 8)
         .padding(.top, 8)
+    }
+
+    private func icon(_ conflicts: Int) -> some View {
+        Image(systemName: conflicts > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+            .font(.ui(size: 12, weight: .semibold))
+            .foregroundStyle(conflicts > 0 ? Color.orange : Color.difAdded)
     }
 
     private func detail(_ conflicts: Int) -> String {
@@ -478,6 +500,27 @@ private struct OperationBanner: View {
         }
         return operation == .merge ? L("All resolved · commit to finish the merge", "冲突已全部解决 · 提交即可完成合并")
                                    : L("All resolved · continue", "冲突已全部解决 · 可以继续")
+    }
+}
+
+/// Words in a banner that do something, below what it says.
+private struct BannerLink: View {
+    var title: String
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.ui(size: 10.5, weight: .medium))
+                .foregroundStyle(Color.difAccent)
+                .underline(hovering)
+                .lineLimit(1)
+                .padding(.vertical, 1)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 

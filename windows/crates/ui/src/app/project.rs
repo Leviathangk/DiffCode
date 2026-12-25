@@ -268,6 +268,8 @@ pub struct Project {
     pub selected_change_ids: HashSet<String>,
     pub collapsed: HashSet<String>,
     pub filter: crate::text_field::TextField,
+    /// "Show Only Conflicts" was clicked (#195): `shows_only_conflicts` says whether there are any to show.
+    pub only_conflicts: bool,
 
     // Commit.
     /// Ticks the user changed. Everything else follows the default: tracked changes ticked, unversioned files not.
@@ -485,6 +487,7 @@ impl Project {
             selected_change_ids: HashSet::new(),
             collapsed: HashSet::new(),
             filter: Default::default(),
+            only_conflicts: false,
             commit_overrides: HashMap::new(),
             uses_staging_area: false,
             tracks_last_change: false,
@@ -957,6 +960,8 @@ impl Project {
                             }
                             p.status = fresh.into();
                             p.narrow();
+                            // The next merge starts with the whole list.
+                            p.only_conflicts = p.shows_only_conflicts();
                         }
                         p.error_message = None;
                     }

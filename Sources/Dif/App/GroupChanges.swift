@@ -134,6 +134,7 @@ extension AppStore {
         ListingKey(parts: projects.map { project in
             var part = project.changesPart
             part.title = groupHeading(project, in: folder)
+            part.onlyConflicts = false
             return part
         }, flat: settings.flatList, filter: groupFilter, folded: groupFolded)
     }

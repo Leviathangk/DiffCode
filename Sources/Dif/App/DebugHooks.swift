@@ -1866,6 +1866,8 @@ enum DebugHooks {
             case "theirs": store.takeSide(.theirs, path: bits[0], in: project)
             default: store.markResolved(bits[0], in: project)
             }
+        case "onlyconflicts":
+            if let project = store.currentProject { store.showOnlyConflicts(argument != "off", in: project) }
         case "conflictpick":
             // "conflictpick:0|theirs": a conflict's button, as if clicked.
             let bits = argument.split(separator: "|").map(String.init)

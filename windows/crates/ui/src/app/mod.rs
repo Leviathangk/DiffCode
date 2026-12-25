@@ -36,6 +36,7 @@ pub mod project_drop;
 pub mod project_groups;
 pub mod project_icons;
 pub mod one_folder;
+pub mod only_conflicts;
 pub mod project_names;
 pub mod project_order;
 pub mod project_folding;
@@ -2112,7 +2113,7 @@ impl App {
                         return;
                     }
                 }
-                let ordered = change_tree::ordered_files_from(p.listed_from(), p.listed(), self.settings.flat_list, &p.filter.text, true);
+                let ordered = change_tree::ordered_files_from(p.listed_from(), &p.shown(), self.settings.flat_list, &p.filter.text, true);
                 if let Some(first) = ordered.first().cloned() {
                     self.project_mut(id).expect("project").selected_change_id = Some(ChangeRow::change_id(&first));
                     self.show_change(&first, id);
@@ -2424,7 +2425,7 @@ impl App {
                 neighbour(&files, p.compare_selected_id.as_deref(), delta).map(FileStep::Compare)
             }
             ProjectTab::Changes => {
-                let files = change_tree::ordered_files_from(p.listed_from(), p.listed(), flat, &p.filter.text, true);
+                let files = change_tree::ordered_files_from(p.listed_from(), &p.shown(), flat, &p.filter.text, true);
                 neighbour(&files, p.selected_change_id.as_deref(), delta).map(FileStep::Changes)
             }
             ProjectTab::Log => {

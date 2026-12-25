@@ -227,7 +227,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platf
     let list_id = ids::list();
     let memory = list_id.with("folders");
     let key = ListingKey {
-        parts: vec![ListingPart { project: 0, version: folders.outcome.version(), staging: false, title: String::new(), collapsed: folders.collapsed.clone(), from: String::new() }],
+        parts: vec![ListingPart { project: 0, version: folders.outcome.version(), staging: false, title: String::new(), collapsed: folders.collapsed.clone(), from: String::new(), only_conflicts: false }],
         flat: app.settings.flat_list,
         filter: folders.filter.text.clone(),
         folded: HashSet::new(),

@@ -156,7 +156,7 @@ impl App {
             return;
         }
         let listed = |folded: &HashSet<String>| -> Vec<String> {
-            let rows = change_tree::rows_from(p.listed_from(), p.listed(), self.settings.flat_list, folded, &p.filter.text, true);
+            let rows = change_tree::rows_from(p.listed_from(), &p.shown(), self.settings.flat_list, folded, &p.filter.text, true);
             rows.iter().filter_map(ChangeRow::file).filter(|c| c.stage == stage).map(ChangeRow::change_id).collect()
         };
         let (all, on_screen) = (listed(&HashSet::new()), listed(&p.collapsed));

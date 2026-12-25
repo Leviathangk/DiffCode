@@ -663,9 +663,11 @@ extension AppStore {
         guard viewer.saveEdits() else { return }
         let url = project.url.appendingPathComponent(path)
         let resolve: () -> Void = { [weak self] in
+            let next = self?.conflictAfter(path, in: project)
             Task { @MainActor [weak self] in
                 do {
                     try await Git.markResolved([path], in: project.url)
+                    self?.goOn(to: next, from: path, in: project)
                     project.refresh()
                     self?.showToast(L("Marked \((path as NSString).lastPathComponent) as resolved", "已将 \((path as NSString).lastPathComponent) 标记为已解决"))
                 } catch {
@@ -725,9 +727,11 @@ extension AppStore {
                                             "另一边对这个文件的改动会被丢弃，合并过程中对它的编辑也会丢弃。"),
                                     confirmTitle: side == .ours ? L("Keep HEAD’s", "保留 HEAD 的") : L("Take Incoming", "采用传入的"))
         request.onConfirm = { [weak self] in
+            let next = self?.conflictAfter(path, in: project)
             Task { @MainActor [weak self] in
                 do {
                     try await Git.takeSide(side, path: path, in: project.url)
+                    self?.goOn(to: next, from: path, in: project)
                     project.refresh()
                     self?.syncViewer()
                     self?.showToast(L("Resolved \(name)", "已解决 \(name)"))

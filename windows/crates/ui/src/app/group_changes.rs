@@ -207,6 +207,7 @@ impl App {
                 title: self.group_heading(id, folder),
                 collapsed: p.collapsed.clone(),
                 from: p.listed_from().to_string(),
+                only_conflicts: false,
             })
         };
         ListingKey {

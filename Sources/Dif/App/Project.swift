@@ -281,6 +281,8 @@ final class Project: Identifiable {
     @ObservationIgnored private(set) var gitDirectory: URL?
     /// What the left side shows for a file in conflict.
     var conflictBase: ConflictBase = .head
+    /// "Show Only Conflicts" was clicked (#195): `showsOnlyConflicts` says whether there are any to show.
+    var onlyConflicts = false
     /// The merge message put in the box, so that it goes again if the merge is abandoned rather than committed.
     @ObservationIgnored private var prefilledMessage: String?
 
@@ -523,7 +525,7 @@ final class Project: Identifiable {
     var changesPart: ListingKey.Part {
         _ = (status, narrowed)
         return ListingKey.Part(project: id, version: narrowsChanges ? versions.narrowed : versions.status, isStaging: isStaging,
-                               collapsed: collapsed, from: listedFrom)
+                               collapsed: collapsed, from: listedFrom, onlyConflicts: showsOnlyConflicts)
     }
 
     var comparePart: ListingKey.Part {
@@ -756,6 +758,8 @@ final class Project: Identifiable {
                         }
                     }
                     self.status = fresh
+                    // The next merge starts with the whole list.
+                    if self.onlyConflicts, fresh.conflictCount == 0 { self.onlyConflicts = false }
                 }
                 // Ticks of files that are no longer changed mean nothing, and must not come back if the file changes again.
                 // A tick that is what the file's state says anyway (a file just added to git) is let go of, so it does not

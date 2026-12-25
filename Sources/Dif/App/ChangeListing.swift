@@ -26,6 +26,7 @@ struct ListingKey: Equatable {
         var collapsed: Set<String>
         /// The folder the rows start at, "" for the repository's top.
         var from = ""
+        var onlyConflicts = false
     }
 
     var parts: [Part]

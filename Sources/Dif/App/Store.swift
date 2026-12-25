@@ -1225,7 +1225,7 @@ final class AppStore {
                     return
                 }
             }
-            let ordered = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.listed, flat: settings.flatList,
+            let ordered = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.shown, flat: settings.flatList,
                                                   filter: project.filter, splitUnversioned: true)
             if let first = ordered.first {
                 project.selectedChangeID = ChangeRow.fileID(first)
@@ -1460,7 +1460,7 @@ final class AppStore {
                                                 filter: project.filter, splitUnversioned: true)
             return neighbour(in: files, of: project.compareSelectedID, delta: delta).map { .compare($0) }
         case .changes:
-            let files = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.listed, flat: settings.flatList,
+            let files = ChangeTree.orderedFiles(from: project.listedFrom, changes: project.shown, flat: settings.flatList,
                                                 filter: project.filter, splitUnversioned: true)
             return neighbour(in: files, of: project.selectedChangeID, delta: delta).map { .changes($0) }
         case .log:

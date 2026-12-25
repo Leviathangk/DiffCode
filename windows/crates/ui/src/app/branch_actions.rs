@@ -974,10 +974,12 @@ impl App {
         let resolve = move |app: &mut App| {
             let p = path.clone();
             let root = url.clone();
+            let next = app.conflict_after(&path, id);
             app.jobs.spawn(
                 move || remote::mark_resolved(&[p], &root),
                 move |app: &mut App, result| match result {
                     Ok(()) => {
+                        app.go_on_to(next, &path, id);
                         if let Some(project) = app.project_mut(id) {
                             project.refresh();
                         }
@@ -1070,10 +1072,13 @@ impl App {
         )
         .message(message)
         .confirm(move |app| {
+            let next = app.conflict_after(&path, id);
+            let resolved = path.clone();
             app.jobs.spawn(
                 move || remote::take_side(side, &path, &url),
                 move |app: &mut App, result| match result {
                     Ok(()) => {
+                        app.go_on_to(next, &resolved, id);
                         if let Some(p) = app.project_mut(id) {
                             p.refresh();
                         }

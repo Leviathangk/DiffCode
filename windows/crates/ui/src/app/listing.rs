@@ -78,6 +78,7 @@ pub struct ListingPart {
     pub collapsed: HashSet<String>,
     /// The folder the rows start at, "" for the repository's top.
     pub from: String,
+    pub only_conflicts: bool,
 }
 
 /// A list's rows, and which files are under each.

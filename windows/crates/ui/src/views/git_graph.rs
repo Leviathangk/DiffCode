@@ -541,7 +541,7 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     // The files as they are listed, kept while they are this commit's.
     let list_id = ids::graph_files();
     let listing = loaded.zip(g.project).map(|(d, project)| {
-        let part = ListingPart { project, version: d.files.version(), staging: false, title: String::new(), collapsed: HashSet::new(), from: String::new() };
+        let part = ListingPart { project, version: d.files.version(), staging: false, title: String::new(), collapsed: HashSet::new(), from: String::new(), only_conflicts: false };
         let key = ListingKey { parts: vec![part], flat: true, filter: String::new(), folded: HashSet::new(), chinese: false };
         let make = |_: &ListingKey| Listing::new(change_tree::rows(&d.files, true, &HashSet::new(), "", false), Vec::new());
         (d.files.len(), vs.listing(list_id.with("rows"), key, make))
