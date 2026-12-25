@@ -40,6 +40,9 @@ final class AppStore {
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
     let finder = FindInPathModel()
+    /// Bumped when the details column's numbers arrive from the background (and when the column is switched), so the
+    /// tree draws again with them.
+    var detailsArrived = 0
     let terminals = TerminalManager()
     let gitGraph = GitGraphModel()
     /// Waits for the keys of a command's new shortcut in the keymap (#74).
@@ -230,6 +233,8 @@ final class AppStore {
         // Typing in the preview tab keeps it open (#120); each tab comes back scrolled where it was left.
         viewer.onEdit = { [weak self] in self?.pinPreview() }
         viewer.onLeave = { [weak self] request, origin in self?.noteTabOrigin(request, origin) }
+        // The details column's numbers arrive off the main thread: redraw the tree once they are in.
+        FileDetails.onArrive = { [weak self] _ in self?.detailsArrived += 1 }
         quickOpen.store = self
         finder.store = self
         terminals.store = self
@@ -1372,6 +1377,14 @@ final class AppStore {
         updateCommitTicks()
         showToast(on ? L("Using the staging area: a tick stages, Commit takes what is staged", "使用暂存区：勾选即暂存，提交的是暂存区里的内容")
                      : L("Not using the staging area: ticks pick what to commit", "不使用暂存区：勾选决定提交哪些内容"))
+    }
+
+    /// File Details on or off: the tree's rows gain a file's size, write time and last commit, or lose them. Off until
+    /// asked for; the numbers are read on a background task the first time a row needs them.
+    func toggleFileDetails() {
+        settings.treeFileDetails.toggle()
+        settings.save()
+        detailsArrived += 1
     }
 
     /// Shows the files `.gitignore` leaves out in the file tree, or hides them again (#24, #34).

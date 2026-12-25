@@ -17,6 +17,8 @@ struct TreeRow: Identifiable, Equatable {
     var positions: [Int] = []
     /// Left out by `.gitignore` (shown only with Show Ignored Files on).
     var isIgnored = false
+    /// Size, write time and last commit, shown beside the name while File Details is on.
+    var detail: TreeFileDetail?
 
     static func fileID(_ path: String) -> String { "f:" + path }
     static func directoryID(_ path: String) -> String { "d:" + path }

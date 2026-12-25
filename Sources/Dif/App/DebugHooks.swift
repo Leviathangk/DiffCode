@@ -610,11 +610,19 @@ enum DebugHooks {
             }
         case "treefilter": store.currentProject?.treeFilter = argument
         case "ignoredfiles": if store.settings.showIgnoredFiles != (argument != "off") { store.toggleIgnoredFiles() } // "ignoredfiles:on|off"
+        case "filedetails": if store.settings.treeFileDetails != (argument != "off") { store.toggleFileDetails() } // "filedetails:on|off"
         case "treerows":
-            // The tree's visible rows: "~" marks an ignored one, "/" a folder.
+            // The tree's visible rows: "~" marks an ignored one, "/" a folder; " · " follows a file's details.
             let rows = store.currentProject?.treeRows() ?? []
-            let text = rows.map { String(repeating: "  ", count: $0.depth) + ($0.isIgnored ? "~" : "") + $0.name + ($0.isDirectory ? "/" : "") }
-            FileHandle.standardError.write(Data("tree rows (ignored shown=\(store.settings.showIgnoredFiles)):\n\(text.joined(separator: "\n"))\n".utf8))
+            let text = rows.map { row -> String in
+                var line = String(repeating: "  ", count: row.depth) + (row.isIgnored ? "~" : "") + row.name + (row.isDirectory ? "/" : "")
+                if let detail = row.detail {
+                    line += " · " + FileDetails.sizeText(detail.size) + " · " + FileDetails.dateText(detail.modified)
+                    if let committed = detail.committed { line += " · " + FileDetails.dateText(committed) }
+                }
+                return line
+            }
+            FileHandle.standardError.write(Data("tree rows (ignored shown=\(store.settings.showIgnoredFiles), details=\(store.settings.treeFileDetails)):\n\(text.joined(separator: "\n"))\n".utf8))
         case "terminal": store.terminals.toggle()
         case "termpanel": store.terminals.isVisible.toggle()
         case "newterm": store.terminals.openInCurrentProject()

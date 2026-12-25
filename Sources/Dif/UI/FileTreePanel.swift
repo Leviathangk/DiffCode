@@ -20,6 +20,7 @@ struct FileTreePanel: View {
     static let rowHeight: CGFloat = 22
 
     var body: some View {
+        let _ = store.detailsArrived // the details column's numbers arrived: draw again with them
         let rows = kept.value(for: project.treeRowsKey) { project.treeRows() }
         let filtering = isFiltering
         let indent = Self.indent(for: rows, width: store.treeWidth)
@@ -31,6 +32,14 @@ struct FileTreePanel: View {
                 FilterField(text: $project.treeFilter, placeholder: L("Filter files", "筛选文件"), trailingPadding: 4)
                     .help(L("Filter files — or click in the tree and just type", "筛选文件 — 也可以点一下文件树后直接打字"))
                 Group {
+                    // Size, write time and last commit beside each file's name.
+                    IconButton(symbol: "list.bullet.rectangle", help: L("File Details", "文件详情"),
+                               isActive: store.settings.treeFileDetails, size: 12) { store.toggleFileDetails() }
+                        .contextMenu {
+                            Toggle(L("Show File Details", "显示文件详情"), isOn: Binding(
+                                get: { store.settings.treeFileDetails },
+                                set: { _ in store.toggleFileDetails() }))
+                        }
                     IconButton(symbol: "eye", help: L("Show Ignored Files", "显示被忽略的文件"),
                                isActive: store.settings.showIgnoredFiles, size: 12) { store.toggleIgnoredFiles() }
                     IconButton(symbol: "scope", help: store.tip(L("Select Opened File", "定位当前文件"), "nav.locate"),
@@ -454,6 +463,9 @@ private struct TreeRowView: View {
                         .foregroundStyle(Color.status(change.kind))
                         .frame(width: UI.s(12))
                 }
+                if let detail = row.detail {
+                    TreeDetailColumn(detail: detail)
+                }
             }
         }
         .padding(.leading, Self.leading + CGFloat(row.depth) * indent)
@@ -483,6 +495,39 @@ private struct TreeRowView: View {
             .font(.ui(size: 12.5, weight: .medium))
             .lineLimit(1)
             .truncationMode(.head)
+    }
+}
+
+/// A file's size, write time and last commit, right-aligned beside its name. The first form that fits the row wins —
+/// three columns, then the size and the write time, then the size alone — so the name keeps its room and no number is
+/// cut in half.
+private struct TreeDetailColumn: View {
+    var detail: TreeFileDetail
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            columns(size: true, modified: true, committed: true)
+            columns(size: true, modified: true, committed: false)
+            columns(size: true, modified: false, committed: false)
+        }
+        .font(.ui(size: 10.5))
+        .monospacedDigit()
+        .lineLimit(1)
+        .foregroundStyle(Color.difText3)
+        .allowsHitTesting(false)
+    }
+
+    private func columns(size: Bool, modified: Bool, committed: Bool) -> some View {
+        HStack(spacing: 7) {
+            if size { Text(FileDetails.sizeText(detail.size)) }
+            if modified { Text(FileDetails.dateText(detail.modified)) }
+            if committed, let date = detail.committed {
+                Text(FileDetails.dateText(date))
+                    .foregroundStyle(Color.difText3.opacity(0.75))
+                    .help(L("Last commit", "最后一次提交"))
+            }
+        }
+        .fixedSize()
     }
 }
 
