@@ -105,6 +105,8 @@ struct FileTreePanel: View {
                                  let targets = FileTree.targets(row, picked: project.treeSelectedIDs, in: rows)
                                  return targets.count > 1 ? menu(of: targets) : menu(row)
                              },
+                             // ⌘C: the Edit menu's Copy reaches this list while it has the keyboard (see `copy(_:)`).
+                             onCopy: { store.copyFiles(copiedPaths(), in: project) },
                              dragURLs: { row in
                                  FileTree.outermost(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows))
                                      .map { project.url.appendingPathComponent($0.path) }
@@ -132,6 +134,16 @@ struct FileTreePanel: View {
             }
         }
         .onAppear { project.loadTree() }
+    }
+
+    /// The rows ⌘C copies: every picked row when several are, else the row under the selection.
+    private func copiedPaths() -> [String] {
+        let rows = kept.value(for: project.treeRowsKey) { project.treeRows() }
+        if project.treeSelectedIDs.count > 1 {
+            return rows.filter { project.treeSelectedIDs.contains($0.id) }.map(\.path)
+        }
+        guard let id = project.treeSelectedID, let row = rows.first(where: { $0.id == id }) else { return [] }
+        return [row.path]
     }
 
     private var isFiltering: Bool {
@@ -286,6 +298,7 @@ struct FileTreePanel: View {
     private func menu(of rows: [TreeRow]) -> NSMenu {
         let menu = NSMenu()
         let paths = rows.map(\.path)
+        store.addCopyFilesItem(to: menu, rows: rows, in: project)
         if let compare = store.compareItem(for: rows, in: project) {
             menu.addItem(compare)
             menu.addItem(.separator())
@@ -325,6 +338,7 @@ struct FileTreePanel: View {
             addFileItems(row, to: menu)
         } else {
             add(L("Open", "打开")) { open(row) }
+            store.addCopyFilesItem(to: menu, rows: [row], in: project)
             store.addOpenInEditorItem(to: menu, root: project.url, path: row.path)
             if !row.isIgnored, row.change?.kind != .untracked, row.change?.kind != .added {
                 add(L("Show History", "查看历史")) { store.showHistory(path: row.path, in: project) }
