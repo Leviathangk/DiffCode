@@ -323,6 +323,19 @@ pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// How long a test, in any of the crates, waits for what a thread or a program is to do. It goes on as soon as that is
+/// done, so only something broken takes this long: the computers the tests run on may stand still, as one of GitHub's
+/// did for up to 24 seconds at a time.
+#[doc(hidden)]
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The turns of a loop that waits so: `for _ in patience() { … }`.
+#[doc(hidden)]
+pub fn patience() -> impl Iterator<Item = ()> {
+    let start = std::time::Instant::now();
+    std::iter::from_fn(move || (start.elapsed() < PATIENCE).then_some(()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

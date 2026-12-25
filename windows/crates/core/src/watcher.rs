@@ -128,7 +128,7 @@ mod tests {
         .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         std::fs::write(root.join("a.txt"), "x").unwrap();
-        let (paths, _) = rx.recv_timeout(Duration::from_secs(5)).expect("no event");
+        let (paths, _) = rx.recv_timeout(crate::util::PATIENCE).expect("no event");
         assert!(paths.iter().any(|p| p.ends_with("a.txt")), "{paths:?}");
     }
 }

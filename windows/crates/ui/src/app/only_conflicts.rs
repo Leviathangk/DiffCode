@@ -139,7 +139,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + crate::PATIENCE;
         loop {
             app.tick();
             app.drain_events();

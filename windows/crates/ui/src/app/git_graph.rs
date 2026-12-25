@@ -1594,7 +1594,7 @@ mod tests {
     }
 
     fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
-        for _ in 0..1000 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if done(app) {
@@ -1646,7 +1646,7 @@ mod tests {
         app.open_git_graph(1, None);
         app.dismiss_popup(true);
         app.open_git_graph(2, None);
-        for _ in 0..1000 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             assert!(!local_branches(&app).contains(&"feature/cart"), "shop's branches in blog's graph");

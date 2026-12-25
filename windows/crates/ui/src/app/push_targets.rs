@@ -349,7 +349,7 @@ mod tests {
 
     impl Shop {
         fn wait(&mut self, what: &str, done: impl Fn(&App) -> bool) {
-            for _ in 0..750 {
+            for _ in crate::patience() {
                 self.app.tick();
                 self.app.drain_events();
                 if done(&self.app) {
@@ -357,7 +357,11 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            panic!("timed out: {what}");
+            // What the window says instead: a failure met once on a slow computer is not met again soon.
+            let (app, p) = (&self.app, &self.app.projects[0]);
+            let toast = app.toast.as_ref().map(|t| t.text.clone());
+            let dialog = app.dialog.as_ref().map(|d| (d.title.clone(), d.message.clone(), d.output.clone()));
+            panic!("timed out: {what}; doing {:?}, committing {}, follows {:?}, toast {toast:?}, dialog {dialog:?}", p.activity, p.is_committing, p.status.upstream);
         }
 
         fn read(&mut self) {

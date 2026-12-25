@@ -162,7 +162,7 @@ mod tests {
 
     /// Runs what the frames would until the order has been read again.
     fn settle(app: &mut App) {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + crate::PATIENCE;
         while app.reorder.is_some() || app.projects.iter().any(|p| p.is_being_read()) {
             assert!(Instant::now() < end, "every project is looked at");
             app.tick();

@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(std::fs::read(scratch.arg("copy")).unwrap(), b"hello");
         let made = PathBuf::from(scratch.arg(""));
         drop(scratch);
-        for _ in 0..100 {
+        for _ in crate::util::patience() {
             if !made.exists() {
                 break;
             }

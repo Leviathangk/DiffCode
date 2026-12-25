@@ -296,7 +296,7 @@ mod tests {
     fn wait(what: &str, mut is_there: impl FnMut() -> bool) {
         let start = Instant::now();
         while !is_there() {
-            assert!(start.elapsed() < Duration::from_secs(10), "waited in vain for {what}");
+            assert!(start.elapsed() < crate::PATIENCE, "waited in vain for {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -341,7 +341,7 @@ mod tests {
         fill(&mut rows, root, Some(waker.clone()));
         assert!(rows.iter().all(|r| r.detail.is_none()), "nothing is read while rows are made");
         while rows[0].detail.is_none_or(|d| d.committed.is_none()) || rows[1].detail.is_none() {
-            woken.recv_timeout(Duration::from_secs(10)).expect("woken when there is something new");
+            woken.recv_timeout(crate::PATIENCE).expect("woken when there is something new");
             fill(&mut rows, root, Some(waker.clone()));
         }
         assert_eq!([0, 1].map(|i| rows[i].detail.unwrap().size), [7, 4]);

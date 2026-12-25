@@ -230,7 +230,7 @@ mod tests {
         }
 
         fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
-            for _ in 0..2000 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if done(app) {

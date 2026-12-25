@@ -177,7 +177,7 @@ mod tests {
     }
 
     fn wait_for_fetches(app: &mut App) {
-        for _ in 0..500 {
+        for _ in crate::patience() {
             Jobs::run(app, |a| &mut a.jobs);
             if app.auto_fetch.running() == 0 {
                 return;

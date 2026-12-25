@@ -32,3 +32,5 @@ pub mod views;
 pub mod widgets;
 
 pub use diffcode_core as core;
+#[cfg(test)]
+pub(crate) use diffcode_core::util::{patience, PATIENCE};

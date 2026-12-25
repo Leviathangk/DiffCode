@@ -906,7 +906,7 @@ mod tests {
             app.start_scripts(&mut Desk::default());
             let id = app.terminals.sessions[0].id;
             app.terminals.session_mut(id).unwrap().start(80, 24, (8.0, 16.0));
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + crate::PATIENCE;
             loop {
                 app.drain_terminal_events();
                 let session = app.terminals.session(id).unwrap_or_else(|| panic!("{command} by {usual:?}: ended"));

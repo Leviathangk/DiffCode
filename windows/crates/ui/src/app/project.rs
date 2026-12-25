@@ -1861,7 +1861,7 @@ mod tests {
         app.next_project_id = 2;
         app.selected = Some(1);
         let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
-            for _ in 0..300 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if done(app) {

@@ -405,7 +405,7 @@ mod tests {
 
     /// Runs what finished in the background until nothing is under way and the list says `expected`.
     fn settle(app: &mut App, expected: &[&str]) {
-        for _ in 0..1500 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if !app.tracking_busy && !app.projects[0].is_refreshing && listed(app) == expected {
@@ -470,7 +470,7 @@ mod tests {
             out
         };
         let wait = |app: &mut App, expected: &[&str]| {
-            for _ in 0..300 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if !app.is_applying_edit && !app.projects[0].is_refreshing && app.projects[0].staging() && staged(app) == expected {

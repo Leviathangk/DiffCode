@@ -185,7 +185,7 @@ mod tests {
         /// Waits until the files are listed and the one on screen is read, and `done`.
         fn settle(&mut self, what: &str, done: impl Fn(&App) -> bool) {
             self.app.projects[0].refresh();
-            for _ in 0..1500 {
+            for _ in crate::patience() {
                 self.app.tick();
                 self.app.drain_events();
                 if !self.app.projects[0].is_refreshing && !self.app.is_applying_edit {

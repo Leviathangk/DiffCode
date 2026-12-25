@@ -656,7 +656,7 @@ mod tests {
         let failing = ExternalEditor { name: "f".into(), command: "/bin/sh -c 'echo boom >&2; exit 3' {file}".into() };
         let (tx, rx) = std::sync::mpsc::channel();
         open(&failing, Path::new("/tmp/x"), 1, 1, dir.path(), move |e| tx.send(e).unwrap()).unwrap();
-        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), "boom");
+        assert_eq!(rx.recv_timeout(crate::util::PATIENCE).unwrap(), "boom");
 
         let missing = ExternalEditor { name: "m".into(), command: "/no/such/editor {file}".into() };
         assert!(open(&missing, Path::new("/tmp/x"), 1, 1, dir.path(), |_| {}).is_err());

@@ -157,7 +157,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + crate::PATIENCE;
         while Instant::now() < until {
             app.tick();
             app.drain_events();

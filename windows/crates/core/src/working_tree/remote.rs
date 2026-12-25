@@ -318,7 +318,7 @@ mod tests {
             assert!(!root.join("docs.md").exists());
             assert!(changes(&there).iter().any(|c| c.path == "guide.md" && c.kind == ChangeKind::Renamed));
             record.discard();
-            for _ in 0..100 {
+            for _ in crate::util::patience() {
                 if !copies_here.exists() {
                     break;
                 }

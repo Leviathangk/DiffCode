@@ -346,7 +346,7 @@ mod tests {
     }
 
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..1500 {
+        for _ in crate::patience() {
             Jobs::run(app, |a| &mut a.jobs);
             if done(app) {
                 return;

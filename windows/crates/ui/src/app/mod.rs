@@ -3868,7 +3868,7 @@ mod tests {
         app.projects = vec![p];
         app.next_project_id = 2;
         app.selected = Some(1);
-        for _ in 0..300 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if app.projects[0].has_loaded && !app.projects[0].is_refreshing {
@@ -3908,7 +3908,7 @@ mod tests {
     #[test]
     fn several_rows_of_the_tree_go_together() {
         fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-            for _ in 0..1500 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if done(app) {
@@ -4022,7 +4022,7 @@ mod tests {
     #[test]
     fn a_dropped_file_opens_in_its_repository_or_on_its_own() {
         fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-            for _ in 0..1500 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if done(app) {
@@ -4143,7 +4143,7 @@ mod tests {
         use crate::core::text_editing::TextPosition;
 
         fn settle(app: &mut App) {
-            for _ in 0..1500 {
+            for _ in crate::patience() {
                 app.viewer.tick();
                 if !app.viewer.is_loading && app.viewer.document().is_some() {
                     return;
@@ -4177,7 +4177,7 @@ mod tests {
         app.projects = vec![p];
         app.next_project_id = 2;
         app.selected = Some(1);
-        for _ in 0..300 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if app.projects[0].has_loaded && !app.projects[0].is_refreshing {

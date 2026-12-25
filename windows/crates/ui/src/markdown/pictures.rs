@@ -416,7 +416,7 @@ mod tests {
         assert!(store.set_sources(Some(revision.clone()), None, None));
         assert!(!store.set_sources(Some(revision), None, None), "nothing changed");
         let mut found = store.resolve("img/dot.png");
-        for _ in 0..500 {
+        for _ in crate::patience() {
             if found.is_some() {
                 break;
             }

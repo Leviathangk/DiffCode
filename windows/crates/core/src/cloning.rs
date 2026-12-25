@@ -448,7 +448,7 @@ mod tests {
             let (at, stop, from) = (target.clone(), token.clone(), address.clone());
             let work = std::thread::spawn(move || clone(&from, &at, &stop, |_| {}));
             let begun = Instant::now();
-            while !target.join(".git").exists() && begun.elapsed() < Duration::from_secs(20) {
+            while !target.join(".git").exists() && begun.elapsed() < crate::util::PATIENCE {
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert!(target.join(".git").exists(), "it waits for the server");
@@ -457,7 +457,7 @@ mod tests {
             let stopped = Instant::now();
             token.cancel();
             assert!(matches!(work.join().unwrap(), Err(Error::Cancelled)));
-            assert!(stopped.elapsed() < Duration::from_secs(5), "{:?}", stopped.elapsed());
+            assert!(stopped.elapsed() < crate::util::PATIENCE, "{:?}", stopped.elapsed());
         }
         assert_eq!(names(dir.path()), ["empty"], "that one was there before");
         assert!(names(&empty).is_empty());

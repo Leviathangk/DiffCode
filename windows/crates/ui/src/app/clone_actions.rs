@@ -225,7 +225,7 @@ mod tests {
     fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
         let start = Instant::now();
         while !done(app) {
-            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            assert!(start.elapsed() < crate::PATIENCE, "{what}");
             std::thread::sleep(Duration::from_millis(10));
             app.tick();
             app.drain_events();

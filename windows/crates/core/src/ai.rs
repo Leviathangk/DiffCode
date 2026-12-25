@@ -806,7 +806,7 @@ mod tests {
             };
             run(line, b"prompt", &folder, &stop, &progress)
         });
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + crate::util::PATIENCE;
         while seen.line().is_none() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }

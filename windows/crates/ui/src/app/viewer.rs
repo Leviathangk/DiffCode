@@ -2224,7 +2224,7 @@ mod tests {
         };
         let sides = |step: usize| Some((format!("Subproject commit {}", steps[2]), format!("Subproject commit {}", steps[step])));
         let settle = |viewer: &mut Viewer, step: usize| {
-            for _ in 0..500 {
+            for _ in crate::patience() {
                 viewer.tick();
                 if !viewer.is_loading && shown(viewer) == sides(step) {
                     return;
@@ -2282,7 +2282,7 @@ mod tests {
         };
         let local = || request(Source::Worktree { base: "HEAD".to_string() });
         let settled = |viewer: &mut Viewer| {
-            for _ in 0..2000 {
+            for _ in crate::patience() {
                 viewer.tick();
                 if !viewer.is_loading {
                     let doc = viewer.document().expect("a document");
@@ -2334,7 +2334,7 @@ mod tests {
         let by_itself = |viewer: &mut Viewer, expected: &str| {
             let started = Instant::now();
             while settled(viewer) != expected {
-                assert!(started.elapsed() < Duration::from_secs(20), "still {}", settled(viewer));
+                assert!(started.elapsed() < crate::PATIENCE, "still {}", settled(viewer));
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
@@ -2380,7 +2380,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(250));
         std::fs::write(root.join("notes.txt"), "one\ntwo\n").unwrap();
         let settle = |viewer: &mut Viewer| {
-            for _ in 0..2000 {
+            for _ in crate::patience() {
                 viewer.tick();
                 if !viewer.is_loading {
                     return;
@@ -2439,7 +2439,7 @@ mod tests {
         app.selected = Some(1);
         let settle = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
             app.projects[0].refresh();
-            for _ in 0..500 {
+            for _ in crate::patience() {
                 app.tick();
                 app.drain_events();
                 if !app.projects[0].is_refreshing && !app.is_applying_edit {

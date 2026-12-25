@@ -233,7 +233,7 @@ mod tests {
             names.join(" ")
         };
         let settle = |app: &mut App| {
-            for _ in 0..500 {
+            for _ in crate::patience() {
                 crate::app::Jobs::run(app, |a| &mut a.jobs);
                 if !app.jobs.busy() {
                     return;

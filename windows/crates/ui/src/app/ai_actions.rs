@@ -734,7 +734,7 @@ mod tests {
     }
 
     fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
-        for _ in 0..500 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if done(app) {
@@ -798,7 +798,7 @@ mod tests {
             let body = String::from_utf8(request.body.clone()).unwrap();
             let name = ["shop", "blog"].into_iter().find(|n| body.contains(&format!("+this is {n}"))).unwrap();
             service.asked.lock().unwrap().push(name);
-            for _ in 0..2000 {
+            for _ in crate::patience() {
                 if cancel.is_cancelled() {
                     service.stopped.lock().unwrap().push(name);
                     break;

@@ -1397,7 +1397,7 @@ pub(crate) mod tests {
         // Left alone it is closed, and the next command makes another; one to any other computer stays open.
         let start = Instant::now();
         while open(&old) > 0 {
-            assert!(start.elapsed() < Duration::from_secs(10), "still open");
+            assert!(start.elapsed() < crate::util::PATIENCE, "still open");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(start.elapsed() > CLOSE_AFTER / 2, "closed at once");
@@ -1750,7 +1750,7 @@ pub(crate) mod tests {
             })
             .collect();
         let start = Instant::now();
-        while folders.iter().any(|f| f.exists()) && start.elapsed() < Duration::from_secs(10) {
+        while folders.iter().any(|f| f.exists()) && start.elapsed() < crate::util::PATIENCE {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(folders.iter().filter(|f| f.exists()).count(), 0, "of {}", folders.len());

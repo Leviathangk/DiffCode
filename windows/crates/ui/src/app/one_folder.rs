@@ -412,7 +412,7 @@ mod tests {
     /// Waits for the background work of the app and of its projects.
     fn settle(app: &mut App) {
         let mut quiet = 0;
-        for _ in 0..1000 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             let busy = app.jobs.busy() || app.tracking_busy || app.projects.iter().any(|p| p.jobs.busy() || p.is_refreshing || p.is_committing);

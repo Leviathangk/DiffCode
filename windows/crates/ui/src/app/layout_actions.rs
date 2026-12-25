@@ -435,7 +435,7 @@ mod tests {
 
     /// Goes on as the window does, frame by frame, until `done`.
     fn wait(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
-        for _ in 0..4000 {
+        for _ in crate::patience() {
             frame(app);
             if done(app) {
                 return;
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(shown(&app).as_deref(), Some("a.txt"));
         app.set_tab(ProjectTab::Changes);
         assert_eq!(app.projects[0].browsed_path, None);
-        for _ in 0..1000 {
+        for _ in crate::patience() {
             frame(&mut app);
             app.sync_viewer();
             if shown(&app).as_deref() == Some("notes.md") {

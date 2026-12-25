@@ -1143,7 +1143,7 @@ mod tests {
         let mut asked = |files: &[FileChange]| {
             (app.dialog, app.toast) = (None, None);
             app.rollback(files.to_vec(), 1, true);
-            for _ in 0..500 {
+            for _ in crate::patience() {
                 app.tick();
                 if app.dialog.is_some() || app.toast.is_some() {
                     break;

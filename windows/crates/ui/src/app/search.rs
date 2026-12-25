@@ -842,7 +842,7 @@ mod tests {
 
     /// Runs what finished in the background until `done` holds.
     fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
-        for _ in 0..1500 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if done(app) {
@@ -1046,7 +1046,7 @@ mod tests {
 
     /// Runs what finished in the background until the search is done.
     fn finish(app: &mut App) {
-        for _ in 0..300 {
+        for _ in crate::patience() {
             app.tick();
             app.drain_events();
             if !app.find_in_path.is_searching {

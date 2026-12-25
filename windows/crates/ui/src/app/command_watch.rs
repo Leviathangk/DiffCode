@@ -562,7 +562,7 @@ mod tests {
             term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().contains("on the screen$")
                 || term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().matches("on the screen").count() > 1
         };
-        while (app.notes.is_empty() || !on_screen(&app)) && start.elapsed() < Duration::from_secs(20) {
+        while (app.notes.is_empty() || !on_screen(&app)) && start.elapsed() < crate::PATIENCE {
             std::thread::sleep(Duration::from_millis(20));
             app.drain_terminal_events();
         }
@@ -598,7 +598,7 @@ mod tests {
             let term = app.terminals.session(id).unwrap().term.lock();
             term.renderable_content().display_iter.map(|cell| cell.c).collect::<String>().contains("on the screen")
         };
-        while !on_screen(&app) && start.elapsed() < Duration::from_secs(60) {
+        while !on_screen(&app) && start.elapsed() < crate::PATIENCE {
             std::thread::sleep(Duration::from_millis(50));
             app.drain_terminal_events();
             app.looked_at_terminal(id, Instant::now());
