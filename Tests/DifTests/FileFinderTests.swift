@@ -99,6 +99,11 @@ final class FileFinderTests: XCTestCase {
         try await type("vendor/kit/lib/kit.c", first: "1:lib/kit.c")
         try await type(base.path + "/other", first: "2:/")
 
+        // In quotes, and with the line behind it.
+        try await type("\"\(root.path)/src/pay/Pay.kt:3\"", first: "0:src/pay/Pay.kt")
+        store.quickOpen.activate()
+        XCTAssertEqual(store.viewer.pendingLine, 3)
+
         // By way of a link.
         let link = base.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: base)

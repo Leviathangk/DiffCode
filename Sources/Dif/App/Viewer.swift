@@ -51,7 +51,7 @@ final class ViewerModel: CodeCanvasDelegate {
     /// Asks again for a file that could not be read, and how often that was in vain (#172).
     @ObservationIgnored private var unreadTask: Task<Void, Never>?
     @ObservationIgnored private var unreadTries = 0
-    @ObservationIgnored private var pendingLine: Int?
+    @ObservationIgnored private(set) var pendingLine: Int?
     @ObservationIgnored private var landOnLastHunk = false
     @ObservationIgnored var detachedFromFocus = false
     @ObservationIgnored var armed: (delta: Int, at: Date)?

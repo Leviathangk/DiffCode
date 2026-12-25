@@ -647,7 +647,7 @@ impl App {
     pub fn activate_quick_item(&mut self, index: Option<usize>) {
         let target = index.unwrap_or(self.quick_open.selected);
         let Some(item) = self.quick_open.items.get(target).cloned() else { return };
-        let (_, line) = parse_query(&self.quick_open.field.text);
+        let line = TypedPath::new(&self.quick_open.field.text).line;
         match item {
             QuickItem::Place { project, place } if place.is_folder => {
                 if self.project(project).is_none() {
@@ -1415,6 +1415,10 @@ mod tests {
         found_first(&mut app, &whole("shop/vendor/kit/lib/kit.c"), "1:lib/kit.c");
         found_first(&mut app, "vendor/kit/lib/kit.c", "1:lib/kit.c");
         found_first(&mut app, &whole("other"), "2:/");
+        // As a file manager copies it, in quotes, and with the line behind it.
+        found_first(&mut app, &format!("\"{}:3\"", whole("shop/src/pay/Pay.kt")), "0:src/pay/Pay.kt");
+        app.activate_quick_item(None);
+        assert_eq!(app.viewer.waiting_line(), Some(3));
         #[cfg(windows)]
         found_first(&mut app, &whole("shop/src/pay/Pay.kt").replace('/', "\\").to_lowercase(), "0:src/pay/Pay.kt");
 

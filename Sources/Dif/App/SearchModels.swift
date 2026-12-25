@@ -350,7 +350,7 @@ final class QuickOpenModel {
         guard let store else { return }
         let target = index ?? selected
         guard target >= 0, target < items.count else { return }
-        let (_, line) = parse(query)
+        let line = TypedPath(query).line
         switch items[target] {
         case .file(let projectID, let path, _, _):
             guard let project = store.project(projectID) else { return }

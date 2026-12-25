@@ -365,6 +365,12 @@ impl Viewer {
 
     // MARK: Loading
 
+    /// The line gone to once the file is read.
+    #[cfg(test)]
+    pub fn waiting_line(&self) -> Option<usize> {
+        self.pending_line
+    }
+
     /// Shows `request`. A request that is already on screen is left alone unless a line is given.
     pub fn open(&mut self, request: DiffRequest, line: Option<usize>, preserve_scroll: bool) {
         self.open_at(request, line, preserve_scroll, None);
