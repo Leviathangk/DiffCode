@@ -4,7 +4,8 @@
 
 use super::components::{self, ListView, ViewState, LIST_PAD};
 use crate::app::edits::can_rollback;
-use crate::app::file_tree::{self, TreeRow};
+use crate::app::file_details;
+use crate::app::file_tree::{self, TreeDetail, TreeRow};
 use crate::app::project::ProjectId;
 use crate::app::{copy_path_items, ids, App, MenuItem, PlatformRequest};
 use crate::core::git::ChangeKind;
@@ -33,7 +34,20 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     let collapse = Rect::new(top.right() - t.s(6.0) - b, top.y + t.s(9.0), b, t.s(24.0));
     let locate = collapse.offset(-(b + t.s(1.0)), 0.0);
     let ignored = locate.offset(-(b + t.s(1.0)), 0.0);
-    let field_rect = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), ignored.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    let details = ignored.offset(-(b + t.s(1.0)), 0.0);
+    let field_rect = Rect::new(top.x + t.s(8.0), top.y + t.s(8.0), details.x - t.s(4.0) - top.x - t.s(8.0), t.s(26.0));
+    // Size, write time and last commit beside each file's name, as IntelliJ's project view shows them.
+    let showing_details = app.settings.tree_file_details;
+    let d = icon_button(ui, Id::new("tree-details"), details, Icon::TextBulletListSquare, &l("File Details", "文件详情"), true, showing_details);
+    if d.clicked {
+        app.toggle_tree_details();
+    }
+    if d.secondary {
+        app.open_menu(
+            ui.mouse(),
+            vec![MenuItem::new(l("Show File Details", "显示文件详情"), |app| app.toggle_tree_details()).checked(showing_details)],
+        );
+    }
     let showing = app.settings.show_ignored_files;
     if icon_button(ui, Id::new("tree-ignored"), ignored, Icon::Eye, &l("Show Ignored Files", "显示被忽略的文件"), true, showing).clicked {
         app.toggle_ignored_files();
@@ -547,6 +561,37 @@ fn path_bar(ui: &mut Ui, rect: Rect, rows: &[TreeRow], top: usize, root: &str, o
 }
 
 /// `directories_from`: filtered, a file says the folder it is in, from this place in its path on.
+///
+/// A file's size, write time and last commit, right-aligned beside its name; returns where the row's other text must
+/// stop. The name keeps its room: a column too narrow for all three keeps the size and the write time.
+fn draw_details(ui: &mut Ui, detail: &TreeDetail, rect: Rect, right: f32, wide: bool) -> f32 {
+    let t = ui.theme;
+    let font = t.font(10.5);
+    let mut parts: Vec<(String, crate::geom::Color)> = vec![
+        (file_details::size_text(detail.size), t.text3),
+        (file_details::date_text(detail.modified), t.text3),
+    ];
+    if wide {
+        if let Some(committed) = detail.committed {
+            parts.push((file_details::date_text(committed), t.text3.alpha(0.75)));
+        }
+    }
+    let gap = t.s(7.0);
+    // As on the Mac: the size and the write time always, the last commit only when the column is wide enough; the name
+    // truncates rather than the numbers going.
+    let mut x = right;
+    for (text, color) in parts.into_iter().rev() {
+        let w = ui.text_width(&text, font).ceil();
+        if x - w < rect.x + t.s(60.0) {
+            break;
+        }
+        x -= w;
+        ui.label_with(Rect::new(x, rect.y, w, rect.h), &text, font, color, Align::Left, Overflow::Clip);
+        x -= gap;
+    }
+    x
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_from: Option<usize>, guide_level: Option<usize>, flashing: bool, on_screen: bool) {
     let t = ui.theme;
@@ -596,10 +641,14 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, directories_fro
     }
     components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
     let mut end = right;
+    // File Details: the size, the write time, and the last commit when the column is wide enough — right-aligned.
+    if let Some(detail) = row.detail.as_ref() {
+        end = draw_details(ui, detail, rect, end, rect.w >= t.s(460.0));
+    }
     if let Some(change) = &row.change {
         let font = t.font_w(10.5, Weight::Bold);
-        ui.label_with(Rect::new(right - slot, rect.y, slot, rect.h), change.kind.letter(), font, t.status(Some(change.kind)), Align::Center, Overflow::Clip);
-        end = right - slot - t.s(4.0);
+        ui.label_with(Rect::new(end - slot, rect.y, slot, rect.h), change.kind.letter(), font, t.status(Some(change.kind)), Align::Center, Overflow::Clip);
+        end -= slot + t.s(4.0);
     }
     let name_x = x + slot + t.s(5.0);
     let font = t.font_w(12.5, if on_screen { Weight::Semibold } else { Weight::Regular });

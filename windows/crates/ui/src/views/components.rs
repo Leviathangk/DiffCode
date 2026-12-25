@@ -37,7 +37,7 @@ pub struct ViewState {
     /// The rows of the file lists on screen, with what they were made from and whether this frame drew them.
     listings: HashMap<Id, (ListingKey, Rc<Listing>, bool)>,
     /// The file tree's rows and their ids, the same way.
-    tree: Option<([u64; 6], Rc<TreeRows>, bool)>,
+    tree: Option<([u64; 8], Rc<TreeRows>, bool)>
 }
 
 impl ViewState {
