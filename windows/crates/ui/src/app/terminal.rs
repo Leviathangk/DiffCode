@@ -1237,6 +1237,7 @@ impl App {
         let mut request = DialogRequest::new(DialogStyle::Caution, Icon::Warning, title, if restarting { l("Restart", "重启") } else { l("Quit", "退出") })
             .message(if restarting { l("Restarting terminates them.", "重启会终止它们。") } else { l("Quitting terminates them.", "退出会终止它们。") });
         request.items = items;
+        request.items.extend(self.clone_items());
         Some(request)
     }
 }

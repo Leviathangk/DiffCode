@@ -3,6 +3,7 @@
 
 use super::dialog::{DialogRequest, DialogStyle};
 use super::App;
+use crate::core::cloning;
 use crate::core::git;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -19,9 +20,34 @@ impl App {
                 "电脑和文件夹，写法和 scp 一样：me@server:/srv/app（Windows 电脑写成 me@pc:D:/code/app）。带端口时写成 ssh://me@server:2222/srv/app。填一个装着几个仓库的文件夹，会把它们都加进来。DiffCode 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。",
             ))
             .with_input("me@server:/srv/app", &last, |text| {
-                Typed::parse(text).is_none().then(|| l("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app"))
+                (Typed::parse(text).is_none() && !cloning::is_hosted(text)).then(|| l("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app"))
             })
-            .answer(|app, answer| app.add_ssh_project(&answer.text));
+            .answer(|app, answer| {
+                // GitHub and its like let nobody into a folder there (#196).
+                if cloning::is_hosted(&answer.text) {
+                    app.offer_clone(&answer.text);
+                } else {
+                    app.add_ssh_project(&answer.text);
+                }
+            });
+        self.ask(request);
+    }
+
+    /// An address of GitHub or its like, typed for a repository on another computer: it can only be cloned.
+    fn offer_clone(&mut self, text: &str) {
+        let address = cloning::address(text);
+        let site = cloning::site(&address);
+        let request = DialogRequest::new(
+            DialogStyle::Info,
+            Icon::ArrowDownload,
+            l("Clone this repository instead?", "改为克隆这个仓库？"),
+            l("Clone…", "克隆…"),
+        )
+        .message(lf!(
+            "{site} stores repositories, but no folder can be opened there. Clone it to this computer to work on it.",
+            "{site} 只存放仓库，不能直接打开上面的文件夹。克隆到这台电脑上就能用了。"
+        ))
+        .confirm(move |app| app.present_clone(&address, None));
         self.ask(request);
     }
 
@@ -38,6 +64,7 @@ impl App {
         // shell's.
         let folder = typed.shell_word();
         let depth = self.settings.scan_depth as usize;
+        let address = typed.looks_cloned().then(|| text.trim().to_string());
         let script = format!("[ -d {folder} ] || exit 3; cd -- {folder} 2>/dev/null || exit 4; git rev-parse --show-toplevel --show-prefix");
         let target = typed.target.clone();
         let folder_there = Self::folder_there(&typed);
@@ -53,15 +80,16 @@ impl App {
                 (reply, inside)
             },
             move |app: &mut App, (reply, inside): (Result<ssh::Reply, ssh::Error>, Vec<PathBuf>)| {
-                app.ssh_project_found(typed, reply, inside)
+                app.ssh_project_found(typed, reply, inside, address)
             },
         );
     }
 
-    fn ssh_project_found(&mut self, typed: Typed, reply: Result<ssh::Reply, ssh::Error>, inside: Vec<PathBuf>) {
+    /// `address` is what was typed, where it may be a server that only stores repositories: cloning it is offered (#196).
+    fn ssh_project_found(&mut self, typed: Typed, reply: Result<ssh::Reply, ssh::Error>, inside: Vec<PathBuf>, address: Option<String>) {
         let reply = match reply {
             Ok(reply) => reply,
-            Err(error) => return self.show_ssh_problem(error.message(), String::new(), Some(&typed.target)),
+            Err(error) => return self.show_ssh_problem(error.message(), String::new(), Some(&typed.target), address),
         };
         // The repository, and on a line of its own where in it the folder is: nothing for its own.
         let found = reply.output_text();
@@ -86,7 +114,7 @@ impl App {
             } else {
                 (lf!("No Git repository at {label}.", "{label} 没有 Git 仓库。"), String::new())
             };
-            return self.show_ssh_problem(message, detail, None);
+            return self.show_ssh_problem(message, detail, None, address);
         }
         let root = ssh::Location { target: typed.target, path: top }.to_path();
         if let Some(p) = self.projects.iter_mut().find(|p| ssh::location(&p.url) == ssh::location(&root)) {
@@ -167,7 +195,7 @@ impl App {
     }
 
     /// Why a repository over SSH could not be added, in a dialog: the reason can be long, and may hold a command to copy.
-    fn show_ssh_problem(&mut self, message: String, detail: String, target: Option<&ssh::Target>) {
+    fn show_ssh_problem(&mut self, message: String, detail: String, target: Option<&ssh::Target>, address: Option<String>) {
         let mut request =
             DialogRequest::new(DialogStyle::Caution, Icon::Warning, l("Could not add the repository", "无法添加这个仓库"), l("OK", "好"))
                 .message(message)
@@ -175,7 +203,10 @@ impl App {
         if !detail.is_empty() {
             request.output = Some(detail);
         }
-        if let Some(target) = target {
+        if let Some(address) = address {
+            request.alternate_title = Some(l("Clone It Instead…", "改为克隆…"));
+            request.on_alternate = Some(Box::new(move |app: &mut App| app.present_clone(&address, None)));
+        } else if let Some(target) = target {
             // Connecting once in a terminal is how a new computer's key is checked and accepted.
             let command = format!("ssh {}", target.arguments().join(" "));
             request.alternate_title = Some(lf!("Copy “{command}”", "复制“{command}”"));

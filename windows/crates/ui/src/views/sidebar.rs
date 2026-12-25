@@ -86,6 +86,10 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let footer = area.take_bottom(t.s(34.0));
     ui.hline(footer.x, footer.y, footer.w, t.hairline.alpha(0.5));
     sidebar_footer(app, ui, footer);
+    for i in (0..app.clones.len()).rev() {
+        let row = area.take_bottom(t.s(50.0));
+        clone_row(app, ui, row, i);
+    }
 
     let shows_tree = app.current_project().is_some() && !app.needs_missing_git() && !app.settings.tree_in_list;
     if tabs {
@@ -140,19 +144,28 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
 }
 
-/// The button that adds a project; right-click for one over SSH.
+/// What a right-click on a + offers: every way a project gets into the list.
+pub(super) fn add_items() -> Vec<MenuItem> {
+    vec![
+        MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
+        MenuItem::new(l("Clone Repository…", "克隆仓库…"), |app| app.present_clone("", None)),
+        MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
+    ]
+}
+
+pub(super) fn add_tip(app: &App) -> String {
+    app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click to clone, or for SSH", " · 右键可克隆仓库、通过 SSH 添加")
+}
+
+/// The button that adds a project; right-click for the other ways.
 pub(super) fn add_button(app: &mut App, ui: &mut Ui, b: Rect) {
-    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加");
+    let tip = add_tip(app);
     let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &tip, true, false);
     if add.clicked {
         app.present_add_project();
     }
     if add.secondary {
-        let items = vec![
-            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
-            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
-        ];
-        app.open_menu(ui.mouse(), items);
+        app.open_menu(ui.mouse(), add_items());
     }
 }
 
@@ -1000,6 +1013,33 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     app.open_menu(at, items);
 }
 
+/// A repository being cloned (#196): its name, how far it is, and a button to stop it.
+fn clone_row(app: &mut App, ui: &mut Ui, rect: Rect, index: usize) {
+    let t = ui.theme;
+    let Some(job) = app.clones.get(index) else { return };
+    let id = Id::new("clone").with(job.id);
+    let side = t.s(22.0);
+    let stop = Rect::new(rect.right() - t.s(8.0) - side, rect.y + t.s(6.0) + (t.s(31.0) - side) / 2.0, side, side);
+    let x = rect.x + t.s(14.0);
+    let w = stop.x - t.s(6.0) - x;
+    let name = &job.name;
+    let title = Rect::new(x, rect.y + t.s(6.0), w, t.s(16.0));
+    ui.label_with(title, &lf!("Cloning {name}", "正在克隆 {name}"), t.font_w(11.5, Weight::Medium), t.text, Align::Left, Overflow::Ellipsis);
+    let detail = Rect::new(x, title.bottom(), w, t.s(15.0));
+    ui.label_with(detail, &job.detail(), t.font(10.5), t.text2, Align::Left, Overflow::Ellipsis);
+    let bar = Rect::new(x, detail.bottom() + t.s(4.0), w, t.s(3.0));
+    ui.round(bar, bar.h / 2.0, t.chip);
+    ui.push_clip(Rect::new(bar.x, bar.y, bar.w * job.fraction(), bar.h));
+    ui.round(bar, bar.h / 2.0, t.accent);
+    ui.pop_clip();
+    let hover = ui.interact(id, Rect::new(x, rect.y, w, rect.h));
+    ui.tooltip(&hover, &format!("{}\n{}", job.address, job.folder.display()));
+    let stops = !job.is_stopping();
+    if icon_button(ui, id.with("stop"), stop, Icon::Dismiss, &l("Stop, and delete what has arrived", "停止，并删掉已下载的部分"), stops, false).clicked {
+        app.clones[index].stop();
+    }
+}
+
 fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     // The whole point of DiffCode is being light; keep the number honest and visible.
@@ -1114,10 +1154,14 @@ pub fn welcome(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area: Re
         Align::Center,
         Overflow::Ellipsis,
     );
-    // A repository on another computer (#13).
+    // One not here yet (#196), or on another computer (#13).
     let y = b.bottom() + t.s(38.0);
-    if links(ui, area.center().x, y, &[("welcome-add-ssh", l("Add a repository over SSH…", "通过 SSH 添加仓库…"))]).is_some() {
-        app.present_add_ssh_project();
+    let elsewhere =
+        [("welcome-clone", l("Clone Repository…", "克隆仓库…")), ("welcome-add-ssh", l("Add Repository over SSH…", "通过 SSH 添加仓库…"))];
+    match links(ui, area.center().x, y, &elsewhere) {
+        Some(0) => app.present_clone("", None),
+        Some(_) => app.present_add_ssh_project(),
+        None => {}
     }
     // Neither needs a repository (#174).
     let compare = [("welcome-files", l("Compare Files…", "比较文件…")), ("welcome-folders", l("Compare Folders…", "比较文件夹…"))];

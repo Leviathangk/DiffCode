@@ -187,6 +187,9 @@ extension AppStore {
             // File
             AppCommand(id: "project.add", title: L("Add Project…", "添加项目…"), symbol: "plus.rectangle.on.folder", group: .file,
                        key: "n", modifiers: .command) { [weak self] in self?.presentAddProject() },
+            // One not on this Mac yet, from its address (#196).
+            AppCommand(id: "project.clone", title: L("Clone Repository…", "克隆仓库…"), symbol: "arrow.down.circle",
+                       group: .file) { [weak self] in self?.presentClone() },
             // A repository on another computer, over SSH (#13).
             AppCommand(id: "project.addSSH", title: L("Add Repository over SSH…", "通过 SSH 添加仓库…"), symbol: "network",
                        group: .file) { [weak self] in self?.presentAddSSHProject() },
@@ -554,8 +557,8 @@ extension AppStore {
         // The whole list, not only the last part added to it.
         return all
         .filter { AppEnvironment.hasTerminal || ($0.group != .terminal && $0.id != "view.terminal") }
-        // The sandbox runs no ssh.
-        .filter { !AppEnvironment.isAppStore || $0.id != "project.addSSH" }
+        // The sandbox runs no ssh, and writes only in folders granted one by one.
+        .filter { !AppEnvironment.isAppStore || !["project.addSSH", "project.clone"].contains($0.id) }
         .filter { AppEnvironment.canOpenEditors || !["file.openInEditor", "project.openInEditor"].contains($0.id) }
         .filter { AppEnvironment.canRunAI || !["git.generateMessage", "git.reviewHead"].contains($0.id) }
         .filter { settings.offersReview || $0.id != "git.reviewHead" }

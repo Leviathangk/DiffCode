@@ -79,7 +79,7 @@ pub struct DialogOption {
     pub is_on: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DialogAnswer {
     pub text: String,
     pub choice: usize,

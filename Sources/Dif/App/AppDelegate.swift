@@ -210,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // Every window's terminals; the question goes to the first window running one.
         let busy = stores.flatMap { store in store.terminals.busySessions.map { (store, $0) } }
-        guard let store = busy.first?.0 else { return .terminateNow }
+        guard let store = busy.first?.0 else { return cloningAgreed(restarting: restarting) }
         relaunchAfterQuit = false
         busy.forEach { $0.1.pollForeground() }
         // The question is asked in the window, so the window has to be where the user can see it.
@@ -219,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let items = busy.map { owner, session in
             DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(owner.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
-        }
+        } + stores.flatMap(\.cloneItems)
         let title: String
         switch (restarting, busy.count == 1) {
         case (false, true): title = L("Quit \(appName)? A terminal is still running a program.", "退出 \(appName)？还有一个终端正在运行程序。")
@@ -230,6 +230,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.ask(DialogRequest(style: .caution, symbol: "power", title: title,
                                 message: restarting ? L("Restarting terminates them.", "重启会终止它们。") : L("Quitting terminates them.", "退出会终止它们。"),
                                 items: items,
+                                confirmTitle: restarting ? L("Restart", "重启") : L("Quit", "退出"),
+                                onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
+        return .terminateCancel
+    }
+
+    /// With no terminal busy: whether a repository still being cloned (#196) may be given up, asked in its window.
+    private func cloningAgreed(restarting: Bool) -> NSApplication.TerminateReply {
+        guard let store = stores.first(where: { !$0.clones.isEmpty }) else { return .terminateNow }
+        relaunchAfterQuit = false
+        NSApp.unhide(nil)
+        bringForward(store)
+        store.ask(DialogRequest(style: .caution, symbol: "power",
+                                title: restarting ? L("Restart \(appName)? A repository is still being cloned.", "重启 \(appName)？还有仓库正在克隆。")
+                                                  : L("Quit \(appName)? A repository is still being cloned.", "退出 \(appName)？还有仓库正在克隆。"),
+                                message: AppStore.stoppingClones,
+                                items: stores.flatMap(\.cloneItems),
                                 confirmTitle: restarting ? L("Restart", "重启") : L("Quit", "退出"),
                                 onConfirm: { [weak self] in self?.quitAgreed(restarting: restarting) }))
         return .terminateCancel
@@ -324,7 +340,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         mainStore.settings.save()
-        for store in stores { store.terminals.terminateAll() }
+        for store in stores {
+            store.stopClones()
+            store.terminals.terminateAll()
+        }
         CommandNotifier.shared.clear()
         DiffLoader.cleanup()
         // Here, not when Restart is clicked: by now nothing can call the quit off.
@@ -536,12 +555,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return false
         }
         let busy = store.terminals.busySessions
+        if busy.isEmpty, !store.clones.isEmpty {
+            store.ask(DialogRequest(style: .caution, symbol: "xmark.square",
+                                    title: L("Close this window? A repository is still being cloned.", "关闭这个窗口？还有仓库正在克隆。"),
+                                    message: AppStore.stoppingClones,
+                                    items: store.cloneItems,
+                                    confirmTitle: L("Close", "关闭"),
+                                    onConfirm: agree))
+            return false
+        }
         guard !busy.isEmpty else { return true }
         busy.forEach { $0.pollForeground() }
         let items = busy.map { session in
             DialogRequest.Item(title: session.processName, detail: session.projectID.flatMap(store.project)?.name ?? session.directory.lastPathComponent,
                                symbol: "terminal")
-        }
+        } + store.cloneItems
         store.ask(DialogRequest(style: .caution, symbol: "xmark.square",
                                 title: busy.count == 1 ? L("Close this window? A terminal is still running a program.", "关闭这个窗口？还有一个终端正在运行程序。")
                                                        : L("Close this window? \(busy.count) terminals are still running programs.", "关闭这个窗口？还有 \(busy.count) 个终端正在运行程序。"),

@@ -1658,6 +1658,19 @@ enum DebugHooks {
                     NSApp.postEvent(event, atStart: false)
                 }
             }
+        case "clone":
+            // "clone:https://…|/folder" clones a repository (#196), "clone:https://…" opens the dialog with it, "clone"
+            // alone empty; "clone:42" shows the first one being cloned 42% downloaded, "clone:stop" stops it.
+            let parts = argument.split(separator: "|").map(String.init)
+            if argument == "stop" {
+                store.clones.first?.stop()
+            } else if let percent = Int(argument) {
+                store.clones.first?.progress = .init(phase: .receiving, percent: percent, amount: "18.40 MiB, 3.20 MiB/s")
+            } else if parts.count == 2 {
+                store.clone(parts[0], into: URL(fileURLWithPath: parts[1]))
+            } else {
+                store.presentClone(argument)
+            }
         case "addssh":
             // "addssh:me@server:/srv/app" adds a repository over SSH (#13), as the dialog does; "addssh" alone opens it.
             if argument.isEmpty { store.presentAddSSHProject() } else { store.addSSHProject(argument) }

@@ -635,6 +635,8 @@ pub struct Settings {
     pub scroll_into_next_file: bool,
     /// What was last typed to add a repository over SSH (#13): `me@server:/srv/app`.
     pub last_ssh_location: Option<String>,
+    /// The folder the last clone went in (#196), where the next one is proposed.
+    pub clone_folder: Option<PathBuf>,
     /// A window of one folder's repositories: what it saves leaves the project list, the selected and folded
     /// projects and the window's place to the main window.
     pub single_repository: bool,
@@ -827,6 +829,7 @@ impl Default for Settings {
             show_minimap: false,
             scroll_into_next_file: false,
             last_ssh_location: None,
+            clone_folder: None,
             single_repository: false,
             file: None,
             written: Written::default(),
@@ -1073,6 +1076,7 @@ impl Settings {
             .filter(|d| SCAN_DEPTHS.contains(d))
             .unwrap_or(DEFAULT_SCAN_DEPTH);
         s.last_ssh_location = name("lastSSHLocation");
+        s.clone_folder = name("cloneFolder").map(PathBuf::from);
         s.selected_project = map.get("selectedProject").map(PathBuf::from);
         if let Some(v) = map.get("window") {
             let parts: Vec<&str> = v.split(',').collect();
@@ -1271,6 +1275,9 @@ impl Settings {
         put("scanDepth", self.scan_depth.to_string());
         if let Some(t) = &self.last_ssh_location {
             put("lastSSHLocation", t.clone());
+        }
+        if let Some(p) = &self.clone_folder {
+            put("cloneFolder", p.display().to_string());
         }
         if let Some(p) = &self.selected_project {
             put("selectedProject", p.display().to_string());

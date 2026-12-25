@@ -288,6 +288,8 @@ pub struct CancelToken(Arc<CancelInner>);
 struct CancelInner {
     cancelled: AtomicBool,
     pid: Mutex<Option<u32>>,
+    #[cfg(windows)]
+    together: Mutex<Option<Together>>,
 }
 
 impl CancelToken {
@@ -297,8 +299,25 @@ impl CancelToken {
 
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
+        self.end_together();
         if let Some(pid) = *self.0.pid.lock().unwrap() {
             terminate(pid);
+        }
+    }
+
+    /// Stops what the process starts along with it.
+    #[cfg(windows)]
+    fn attach_together(&self, child: &std::process::Child) {
+        *self.0.together.lock().unwrap() = Together::of(child);
+        if self.is_cancelled() {
+            self.end_together();
+        }
+    }
+
+    fn end_together(&self) {
+        #[cfg(windows)]
+        if let Some(together) = self.0.together.lock().unwrap().take() {
+            together.end();
         }
     }
 
@@ -315,6 +334,41 @@ impl CancelToken {
 
     fn detach(&self) {
         *self.0.pid.lock().unwrap() = None;
+    }
+}
+
+/// A program with all it starts, to be ended as one. Windows ends only the program named: git's helper at the server
+/// (`git-remote-https`) and `index-pack` would go on, holding their files. Elsewhere git ends them itself.
+#[cfg(windows)]
+struct Together(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for Together {}
+
+#[cfg(windows)]
+impl Together {
+    fn of(child: &std::process::Child) -> Option<Together> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let together = Together(job);
+            (AssignProcessToJobObject(job, child.as_raw_handle()) != 0).then_some(together)
+        }
+    }
+
+    fn end(self) {
+        unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Together {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 
@@ -359,7 +413,10 @@ pub struct Cmd {
     env: Vec<(String, String)>,
     stdin: Option<Vec<u8>>,
     cancel: Option<CancelToken>,
+    on_error_text: Option<OnText>,
 }
+
+type OnText = Box<dyn FnMut(&str) + Send>;
 
 pub fn cmd<I, S>(dir: &Path, args: I) -> Cmd
 where
@@ -373,6 +430,7 @@ where
         env: Vec::new(),
         stdin: None,
         cancel: None,
+        on_error_text: None,
     }
 }
 
@@ -396,6 +454,13 @@ impl Cmd {
 
     pub fn cancel(mut self, token: &CancelToken) -> Self {
         self.cancel = Some(token.clone());
+        self
+    }
+
+    /// Hands over what git writes to its standard error as it does (its progress), and stops what git starts along with
+    /// it. On this computer only.
+    pub fn on_error_text(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
+        self.on_error_text = Some(Box::new(f));
         self
     }
 
@@ -459,7 +524,7 @@ impl Cmd {
     }
 
     /// Runs git and returns stdout. Fails unless the exit status is one of the accepted ones.
-    pub fn run(self) -> Result<Vec<u8>> {
+    pub fn run(mut self) -> Result<Vec<u8>> {
         if let Some(at) = ssh::location(&self.dir) {
             return self.run_remote(&at);
         }
@@ -469,7 +534,12 @@ impl Cmd {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| self.spawn_error(e))?;
+        let mut on_text = self.on_error_text.take();
         if let Some(token) = &self.cancel {
+            #[cfg(windows)]
+            if on_text.is_some() {
+                token.attach_together(&child);
+            }
             token.attach(child.id());
         }
         let writer = match (self.stdin, child.stdin.take()) {
@@ -482,6 +552,13 @@ impl Cmd {
         let mut stderr = child.stderr.take();
         let err_reader = std::thread::spawn(move || {
             let mut buf = Vec::new();
+            if let (Some(e), Some(on_text)) = (stderr.as_mut(), on_text.as_mut()) {
+                let mut piece = [0u8; 4096];
+                while let Ok(n @ 1..) = e.read(&mut piece) {
+                    buf.extend_from_slice(&piece[..n]);
+                    on_text(&String::from_utf8_lossy(&piece[..n]));
+                }
+            }
             if let Some(e) = stderr.as_mut() {
                 let _ = e.read_to_end(&mut buf);
             }

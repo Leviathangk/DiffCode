@@ -101,12 +101,11 @@ struct ProjectTabBar: View {
                         }
                         .onEnded { _ in endDrag(shown: shown) })
             }
-            IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
+            IconButton(symbol: "plus", help: AddProjectMenu.help, size: 12) {
                 store.presentAddProject()
             }
             .contextMenu {
-                Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
-                Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                AddProjectMenu()
             }
         }
         .padding(.vertical, 2)

@@ -183,13 +183,18 @@ enum Git {
         var data = Data()
         var error: POSIXError?
 
-        init(_ handle: FileHandle, group: DispatchGroup, queue: DispatchQueue) {
+        /// - Parameter onText: handed each piece as it arrives, one after another.
+        init(_ handle: FileHandle, group: DispatchGroup, queue: DispatchQueue, onText: (@Sendable (String) -> Void)? = nil) {
             let channel = DispatchIO(type: .stream, fileDescriptor: handle.fileDescriptor, queue: queue) { _ in
                 try? handle.close()
             }
             group.enter()
+            if onText != nil { channel.setLimit(lowWater: 1) }
             channel.read(offset: 0, length: Int.max, queue: queue) { done, data, error in
-                if let data { self.data.append(contentsOf: data) }
+                if let data {
+                    self.data.append(contentsOf: data)
+                    if let onText, !data.isEmpty { onText(String(decoding: data, as: UTF8.self)) }
+                }
                 if done {
                     if error != 0 { self.error = POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO) }
                     group.leave()
@@ -241,8 +246,9 @@ enum Git {
     /// Runs git and returns stdout. Throws `Failure` unless the exit status is in `okStatuses`.
     /// - Parameter environment: added to git's usual environment (`GIT_INDEX_FILE`, `GIT_EDITOR`).
     /// - Parameter input: what git reads on its standard input (`update-ref --stdin`); nothing when nil.
-    static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0],
-                    environment extra: [String: String] = [:], input: Data? = nil) async throws -> Data {
+    /// - Parameter onErrorText: what git writes to its standard error, as it does (its progress); on this Mac only.
+    static func run(_ args: [String], in dir: URL, okStatuses: Set<Int32> = [0], environment extra: [String: String] = [:],
+                    input: Data? = nil, onErrorText: (@Sendable (String) -> Void)? = nil) async throws -> Data {
         if let target = dir.sshTarget {
             return try await runRemote(args, in: dir.remotePath, on: target, okStatuses: okStatuses, environment: extra, input: input)
         }
@@ -282,7 +288,7 @@ enum Git {
 
                     // A burst of refreshes can exhaust GCD's workers if they block waiting for pipe I/O.
                     let output = OutputBuffer(out.fileHandleForReading, group: finished, queue: queue)
-                    let errors = OutputBuffer(err.fileHandleForReading, group: finished, queue: queue)
+                    let errors = OutputBuffer(err.fileHandleForReading, group: finished, queue: queue, onText: onErrorText)
                     finished.notify(queue: queue) {
                         if box.cancelled {
                             cont.resume(throwing: CancellationError())

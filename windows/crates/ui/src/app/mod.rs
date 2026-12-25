@@ -8,6 +8,7 @@ pub mod ai_actions;
 pub mod annotation_menu;
 pub mod auto_fetch;
 pub mod branch_actions;
+pub mod clone_actions;
 pub mod change_tree;
 pub mod command_watch;
 pub mod commands;
@@ -373,6 +374,8 @@ pub struct App {
     pub dialog: Option<DialogRequest>,
     pub dialog_focus: bool,
     pub menu: Option<Menu>,
+    /// The repositories being cloned (#196), in the order they were asked for.
+    pub clones: Vec<clone_actions::CloneJob>,
     pub memory_mb: f64,
     memory_read: Option<Instant>,
     pub recent: Vec<RecentFile>,
@@ -543,6 +546,7 @@ impl App {
             dialog: None,
             dialog_focus: false,
             menu: None,
+            clones: Vec::new(),
             memory_mb: 0.0,
             memory_read: None,
             recent: Vec::new(),
@@ -1051,6 +1055,11 @@ impl App {
     /// Adds the folders chosen or dropped on the window: the repositories they stand for, with a plain folder as their
     /// group. Of the files among them, the first opens: in the repository it is in, added with it, or on its own.
     pub fn add_projects(&mut self, paths: Vec<PathBuf>) {
+        self.add_and_select(paths, true);
+    }
+
+    /// The same, and the project on screen stays there when not `selecting` (#196).
+    pub fn add_and_select(&mut self, paths: Vec<PathBuf>, selecting: bool) {
         let depth = self.settings.scan_depth as usize;
         let (folders, file) = dropped_paths(paths);
         let removed = self.settings.removed.clone();
@@ -1101,7 +1110,7 @@ impl App {
                 });
                 added
             },
-            |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut }: AddedProjects| {
+            move |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut }: AddedProjects| {
                 // In the main window: a window of one folder is that group already.
                 if app.single.is_none() {
                     for folder in groups {
@@ -1152,7 +1161,9 @@ impl App {
                     }
                     None => {
                         if let Some(id) = landed {
-                            app.select(id);
+                            if selecting {
+                                app.select(id);
+                            }
                         } else if let Some(refusal) = refusal {
                             app.show_refusal(refusal);
                         } else if rejected > 0 {
@@ -3567,6 +3578,7 @@ impl Program for App {
                 PlatformRequest::DragFiles(paths) => platform.drag_files(paths),
                 PlatformRequest::Quit => {
                     self.closing = true;
+                    self.stop_clones();
                     self.terminals.terminate_all();
                     platform.quit();
                 }
@@ -3621,6 +3633,7 @@ impl Program for App {
         let allowed = self.quit_requested();
         if allowed {
             self.closing = true;
+            self.stop_clones();
             self.terminals.terminate_all();
         }
         allowed
@@ -3752,8 +3765,8 @@ impl App {
         }
         let restarting = self.restarting;
         if unsaved.is_empty() {
-            // Terminals still running a program are asked about next.
-            if let Some(request) = self.busy_terminals_question(restarting) {
+            // Terminals still running a program are asked about next, and repositories still being cloned.
+            if let Some(request) = self.busy_terminals_question(restarting).or_else(|| self.clones_question(restarting)) {
                 self.ask(request.confirm(|app| app.quit_agreed()).cancel(|app| app.restarting = false));
                 return false;
             }

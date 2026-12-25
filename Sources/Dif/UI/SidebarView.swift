@@ -54,12 +54,11 @@ struct SidebarView: View {
                                     endSearch(refocus: false)
                                 }
                             }
-                            IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
+                            IconButton(symbol: "plus", help: AddProjectMenu.help, size: 12) {
                                 store.presentAddProject()
                             }
                             .contextMenu {
-                                Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
-                                Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                                AddProjectMenu()
                             }
                         }
                     }
@@ -127,6 +126,7 @@ struct SidebarView: View {
                 }
 
                 Divider().opacity(0.5)
+                ForEach(store.clones) { CloneRow(job: $0) }
                 SidebarFooter()
             }
         }
@@ -1201,6 +1201,65 @@ struct ProjectAvatar: View {
     }
 }
 
+/// A repository being cloned (#196): its name, how far it is, and a button to stop it.
+private struct CloneRow: View {
+    let job: CloneJob
+
+    var body: some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("Cloning \(job.name)", "正在克隆 \(job.name)"))
+                    .font(.ui(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.difText)
+                    .truncationMode(.middle)
+                Text(job.detail)
+                    .font(.ui(size: 10.5).monospacedDigit())
+                    .foregroundStyle(Color.difText2)
+                CloneBar(fraction: job.fraction)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            IconButton(symbol: "xmark", help: L("Stop, and delete what has arrived", "停止，并删掉已下载的部分"), size: 10, isEnabled: !job.isStopping) { job.stop() }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.top, 7)
+        .padding(.bottom, 3)
+        .help(job.address + "\n" + (job.folder.path as NSString).abbreviatingWithTildeInPath)
+    }
+}
+
+/// How far a clone is; empty until git says.
+struct CloneBar: View {
+    let fraction: Double
+
+    var body: some View {
+        Capsule().fill(Color.difChip)
+            .overlay(alignment: .leading) {
+                GeometryReader { bar in Capsule().fill(Color.difAccent).frame(width: bar.size.width * fraction) }
+            }
+            .clipShape(Capsule())
+            .frame(height: UI.s(3))
+    }
+}
+
+/// What a right-click on a + offers: every way a project gets into the list.
+struct AddProjectMenu: View {
+    @Environment(AppStore.self) private var store
+    static var help: String {
+        AppEnvironment.isAppStore ? L("Add Project (⌘N)", "添加项目 (⌘N)")
+            : L("Add Project (⌘N) · right-click to clone, or for SSH", "添加项目 (⌘N) · 右键可克隆仓库、通过 SSH 添加")
+    }
+
+    var body: some View {
+        Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
+        if !AppEnvironment.isAppStore {
+            Button(L("Clone Repository…", "克隆仓库…")) { store.presentClone() }
+            Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+        }
+    }
+}
+
 private struct SidebarFooter: View {
     @Environment(AppStore.self) private var store
 
@@ -1261,9 +1320,13 @@ struct WelcomeView: View {
                 .font(.ui(size: 12))
                 .foregroundStyle(Color.difText3)
             if !AppEnvironment.isAppStore {
-                Button(L("Add a repository on another computer, over SSH…", "添加另一台电脑上的仓库（通过 SSH）…")) { store.presentAddSSHProject() }
-                    .buttonStyle(.link)
-                    .font(.ui(size: 12))
+                // One not here yet (#196), or on another computer (#13).
+                HStack(spacing: 20) {
+                    Button(L("Clone Repository…", "克隆仓库…")) { store.presentClone() }
+                    Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                }
+                .buttonStyle(.link)
+                .font(.ui(size: 12))
             }
             // Neither needs a repository (#174).
             HStack(spacing: 20) {

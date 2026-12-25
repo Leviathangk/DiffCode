@@ -138,6 +138,8 @@ final class AppStore {
     var toast: String?
     /// A button shown with the toast ("Undo"); the toast stays up longer while it has one.
     var toastAction: ToastAction?
+    /// The repositories being cloned (#196), in the order they were asked for.
+    var clones: [CloneJob] = []
     var memoryMB: Double = 0
     var titlebarHeight: CGFloat = 38
     var listFocusToken = 0
@@ -337,6 +339,7 @@ final class AppStore {
     /// for it end, and nothing of it keeps watching or ticking.
     func closeDown() {
         stopComparingFolders()
+        stopClones()
         _ = viewer.saveEdits()
         terminals.terminateAll()
         messageGenerations.keys.forEach { stopGeneratingMessage(for: $0) }
@@ -525,7 +528,8 @@ final class AppStore {
         }
     }
 
-    func addProjects(_ urls: [URL]) {
+    /// - Parameter selecting: off, the project on screen stays there (#196).
+    func addProjects(_ urls: [URL], selecting: Bool = true) {
         // In the sandbox the folders just chosen are open only now: keep them open for the next launches too.
         let access = FolderAccess.shared
         urls.forEach { access.remember($0) }
@@ -613,7 +617,7 @@ final class AppStore {
             if let file, self.openDropped(file.url, in: file.root) {
                 // The file dropped is on screen, in its repository or on its own.
             } else if let landed {
-                self.select(landed)
+                if selecting { self.select(landed) }
             } else if rejected > 0 {
                 if let refusal {
                     self.showRefusal(refusal)

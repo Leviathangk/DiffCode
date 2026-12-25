@@ -13,13 +13,17 @@ extension AppStore {
                             "电脑和文件夹，写法和 scp 一样：me@server:/srv/app（Windows 电脑写成 me@pc:D:/code/app）。带端口时写成 ssh://me@server:2222/srv/app。填一个装着几个仓库的文件夹，会把它们都加进来。\(appName) 用你的 SSH 密钥、agent 和 ~/.ssh/config 登录。")
         request.input = .init(placeholder: "me@server:/srv/app",
                               text: UserDefaults.standard.string(forKey: Self.lastSSHLocationKey) ?? "",
-                              problem: { SSHLocation(parsing: $0) == nil ? L("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app") : nil })
-        request.onSubmit = { [weak self] text in self?.addSSHProject(text) }
+                              problem: { SSHLocation(parsing: $0) == nil && !Cloning.isHosted($0) ? L("Type a computer and a folder: me@server:/srv/app", "请写电脑和文件夹：me@server:/srv/app") : nil })
+        request.onSubmit = { [weak self] text in
+            // GitHub and its like let nobody into a folder there (#196).
+            if Cloning.isHosted(text) { self?.offerClone(text) } else { self?.addSSHProject(text) }
+        }
         ask(request)
     }
 
     func addSSHProject(_ text: String) {
         guard let location = SSHLocation(parsing: text) else { return }
+        let address = location.looksCloned ? text : nil
         UserDefaults.standard.set(text.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.lastSSHLocationKey)
         showToast(L("Connecting to \(location.target.label)…", "正在连接 \(location.target.label)…"))
         // Asked for now: whatever failed before is tried again.
@@ -43,17 +47,17 @@ extension AppStore {
                         if !inside.isEmpty { return self.addSSHWorkspace(folder, repositories: inside, label: location.label) }
                     }
                     if reply.status == 3 {
-                        self.showSSHProblem(L("There is no folder \(location.label).", "没有文件夹 \(location.label)。"), detail: "")
+                        self.showSSHProblem(L("There is no folder \(location.label).", "没有文件夹 \(location.label)。"), detail: "", cloning: address)
                     } else if reply.status == 4 {
                         self.showSSHProblem(L("No permission to open the folder \(location.label).", "没有权限打开文件夹 \(location.label)。"), detail: "")
                     } else if reply.status == 127 {
                         self.showSSHProblem(L("git is not installed on \(location.target.label), or not on the PATH.",
-                                              "\(location.target.label) 上没有安装 git，或者它不在 PATH 里。"), detail: said)
+                                              "\(location.target.label) 上没有安装 git，或者它不在 PATH 里。"), detail: said, cloning: address)
                     } else if let refusal = Git.parseRefusal(said) {
                         self.showSSHProblem(L("Git can't open \(location.label): \(refusal.message)", "Git 无法打开 \(location.label)：\(refusal.message)"),
                                             detail: refusal.trustCommand ?? "")
                     } else {
-                        self.showSSHProblem(L("No Git repository at \(location.label).", "\(location.label) 没有 Git 仓库。"), detail: "")
+                        self.showSSHProblem(L("No Git repository at \(location.label).", "\(location.label) 没有 Git 仓库。"), detail: "", cloning: address)
                     }
                     return
                 }
@@ -80,7 +84,7 @@ extension AppStore {
                 // may be slow and the repository asked for is here already.
                 self.lookInside([project])
             } catch {
-                self.showSSHProblem(error.localizedDescription, detail: "", target: location.target)
+                self.showSSHProblem(error.localizedDescription, detail: "", target: location.target, cloning: address)
             }
         }
     }
@@ -113,15 +117,31 @@ extension AppStore {
                              : L("Added \(added) repositories in \(label)", "已添加 \(label) 里的 \(added) 个仓库"))
     }
 
+    /// An address of GitHub or its like, typed for a repository on another computer: it can only be cloned.
+    private func offerClone(_ text: String) {
+        let address = Cloning.address(text), site = Cloning.site(of: address)
+        var request = DialogRequest(style: .info, symbol: "arrow.down.circle",
+                                    title: L("Clone this repository instead?", "改为克隆这个仓库？"),
+                                    message: L("\(site) stores repositories, but no folder can be opened there. Clone it to this Mac to work on it.",
+                                               "\(site) 只存放仓库，不能直接打开上面的文件夹。克隆到这台 Mac 上就能用了。"),
+                                    confirmTitle: L("Clone…", "克隆…"))
+        request.onConfirm = { [weak self] in self?.presentClone(address) }
+        ask(request)
+    }
+
     /// Why a repository over SSH could not be added, in a dialog: the reason can be long, and may hold a command to copy.
-    private func showSSHProblem(_ message: String, detail: String, target: SSHTarget? = nil) {
+    /// - Parameter address: what was typed, where it may be a server that only stores repositories: cloning it is offered (#196).
+    private func showSSHProblem(_ message: String, detail: String, target: SSHTarget? = nil, cloning address: String? = nil) {
         var request = DialogRequest(style: .caution, symbol: "network.slash",
                                     title: L("Could not add the repository", "无法添加这个仓库"),
                                     confirmTitle: L("OK", "好"))
         request.message = message
         request.cancelTitle = nil
         if !detail.isEmpty { request.output = detail }
-        if let target {
+        if let address {
+            request.alternateTitle = L("Clone It Instead…", "改为克隆…")
+            request.onAlternate = { [weak self] in self?.presentClone(address) }
+        } else if let target {
             // Connecting once in a terminal is how a new computer's key is checked and accepted.
             let command = "ssh " + target.arguments.map { $0.contains(" ") ? SSH.quote($0) : $0 }.joined(separator: " ")
             request.alternateTitle = L("Copy “\(command)”", "复制“\(command)”")

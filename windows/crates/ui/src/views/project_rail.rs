@@ -315,17 +315,13 @@ fn add_tile(app: &mut App, ui: &mut Ui, tile: Rect) {
     }
     let icon = t.s(14.0);
     ui.icon(Icon::Add, tile.centered(Size::new(icon, icon)), if hit.hovered { t.text } else { t.text2 });
-    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加");
+    let tip = super::sidebar::add_tip(app);
     ui.tooltip(&hit, &tip);
     if hit.clicked {
         app.present_add_project();
     }
     if hit.secondary {
-        let items = vec![
-            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
-            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
-        ];
-        app.open_menu(ui.mouse(), items);
+        app.open_menu(ui.mouse(), super::sidebar::add_items());
     }
 }
 
