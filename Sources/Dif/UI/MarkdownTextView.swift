@@ -232,8 +232,20 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
 
     // MARK: Text
 
-    /// The source.
+    /// The source; where the page is only read, without what is too long for it (`excerpt`).
     var source: String { storage.string }
+
+    /// What the text to come next leaves out: set just before that text, and never for a page that is typed in.
+    var excerpt: MarkdownExcerpt? {
+        didSet { images.data = excerpt?.data ?? [:] }
+    }
+
+    /// What is copied (or dragged out) is the file's text, also where the page holds less of it.
+    override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string, let excerpt else { return super.writeSelection(to: pasteboard, type: type) }
+        let page = storage.string as NSString
+        return pasteboard.setString(selectedRanges.map { excerpt.whole($0.rangeValue, of: page) }.joined(separator: "\n"), forType: .string)
+    }
 
     /// Shows a new document.
     /// - Parameter revision: the commit the document is the version of, whose pictures it shows; nil for the

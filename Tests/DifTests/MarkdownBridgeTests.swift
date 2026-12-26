@@ -442,6 +442,99 @@ final class MarkdownBridgeTests: XCTestCase {
         XCTAssertLessThan(color.blueComponent, 0.1)
     }
 
+    /// Data no compression makes small, written as a picture's: the page only needs it to be long.
+    private func picture(_ letter: String) -> String { "iVBORw0KGgoAAAANSUhEUgAA" + String(repeating: letter + "kQ3", count: 3000) }
+
+    /// A file with lines far too long is only read, and its page does not hold them whole; the rest works as on any page.
+    @MainActor
+    func testAPageOfLinesFarTooLongIsShortAndTheFileIsNot() async throws {
+        let answer = String(repeating: "{\"名\":\"甲乙\"},", count: 12_000) + "{\"last\":1}"
+        let source = "# 标题\n\n图 ![图](data:image/png;base64,\(picture("a"))) 之后\n\n```json\n\(answer)\n```\n\n## 结尾"
+        try write("notes.md", source + "\n")
+        let h = Harness(defaults: defaultsName)
+        try await h.open(file("notes.md"))
+        XCTAssertEqual(h.viewer.markdownMode, .rendered)
+        XCTAssertNil(h.viewer.editor)
+        XCTAssertFalse(h.text.isEditable)
+        XCTAssertLessThan((h.text.source as NSString).length, MarkdownExcerpt.longestLine + 200)
+        XCTAssertEqual(h.viewer.markdownOutline().entries.map(\.title), ["标题", "结尾"])
+        XCTAssertEqual(h.viewer.markdownOutline().entries.map(\.line), [0, 8])
+        // What is exported is the file.
+        let exported = try XCTUnwrap(h.viewer.markdownForExport())
+        XCTAssertEqual(String(decoding: exported.text, as: UTF16.self), source)
+
+        // Find goes by the file, and marks what it is at where that is in the page.
+        func marked(_ query: String) -> [(text: String, current: Bool)] {
+            h.viewer.findVisible = true
+            h.viewer.findQuery = query
+            h.viewer.runFind(reveal: false)
+            var found: [(String, Bool)] = []
+            let page = h.text.source as NSString, manager = h.text.layoutManager!
+            var at = 0
+            while at < page.length {
+                var run = NSRange()
+                let color = manager.temporaryAttribute(.backgroundColor, atCharacterIndex: at, longestEffectiveRange: &run, in: NSRange(location: 0, length: page.length)) as? NSColor
+                if let color { found.append((page.substring(with: run), color == h.text.theme.searchCurrent)) }
+                at = NSMaxRange(run)
+            }
+            return found
+        }
+        XCTAssertEqual(marked("之后").map(\.text), ["之后"], "behind the picture")
+        XCTAssertEqual(h.viewer.findCount, 1)
+        let last = marked("\"last\"")
+        XCTAssertEqual(last.map(\.text), [" …"], "in the rest of the line, which the page does not show")
+        XCTAssertEqual(last.map(\.current), [true])
+        XCTAssertEqual(marked("{\"名\"").count, h.text.source.components(separatedBy: "{\"名\"").count - 1, "none for those in the rest of the line")
+        XCTAssertEqual(h.viewer.findCount, 12_000)
+    }
+
+    /// Two versions of a file that differ in the data of a picture alone: the page shows each one's.
+    @MainActor
+    func testAnotherVersionsPictureTakesThePlaceOfTheLast() async throws {
+        try write("notes.md", "![图](data:image/png;base64,\(picture("a")))\n")
+        try git("add", ".")
+        try git("commit", "-q", "-m", "first")
+        let first = try gitOutput("rev-parse", "HEAD")
+        try write("notes.md", "![图](data:image/png;base64,\(picture("b")))\n")
+        try git("commit", "-q", "-a", "-m", "second")
+        let second = try gitOutput("rev-parse", "HEAD")
+        let h = Harness(defaults: defaultsName)
+        h.viewer.settings.markdownDiffView = "rendered"
+        try await h.open(DiffRequest(root: root, path: "notes.md", kind: .added, source: .commit(hash: first, parent: nil)))
+        XCTAssertEqual(h.text.excerpt.map { Array($0.data.values) }, [picture("a")])
+        let before = h.text.source
+        try await h.open(DiffRequest(root: root, path: "notes.md", kind: .modified, source: .commit(hash: second, parent: first)))
+        XCTAssertEqual(h.text.excerpt.map { Array($0.data.values) }, [picture("b")])
+        XCTAssertNotEqual(h.text.source, before)
+        // And a file without any afterwards has nothing of it.
+        try write("plain.md", "Text.\n")
+        try await h.open(file("plain.md"))
+        XCTAssertNil(h.text.excerpt)
+        XCTAssertTrue(h.text.images.data.isEmpty)
+        XCTAssertTrue(h.text.isEditable)
+    }
+
+    /// A line that gets far too long while the file is being edited is on the page whole: the page hands back what it holds.
+    @MainActor
+    func testAPageThatIsTypedInHoldsAllOfTheText() async throws {
+        try write("notes.md", "# Title\n\nText.\n")
+        let h = Harness(defaults: defaultsName)
+        try await h.open(file("notes.md"))
+        XCTAssertTrue(h.text.isEditable)
+        let long = "![图](data:image/png;base64,\(picture("a")))"
+        h.focusRendered()
+        h.caret(after: "Text.")
+        h.text.insertText(long, replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(h.lines, ["# Title", "", "Text." + long])
+        XCTAssertNil(h.text.excerpt)
+        XCTAssertEqual(h.text.source, "# Title\n\nText." + long)
+        h.viewer.syncMarkdown()
+        XCTAssertNil(h.text.excerpt)
+        XCTAssertEqual(h.text.source, "# Title\n\nText." + long)
+        h.type("!")
+        XCTAssertEqual(h.lines.last, "Text." + long + "!")
+    }
+
     @MainActor
     func testTypingInTheRenderedViewIsTypingInTheFile() async throws {
         try write("notes.md", "# Title\n\nSome text.\n")

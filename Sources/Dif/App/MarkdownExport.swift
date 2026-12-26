@@ -20,7 +20,7 @@ extension ViewerModel {
         let file = request.root.appendingPathComponent(request.path)
         let local = request.root.isFileURL && !request.root.isSSH
         let name = (request.path as NSString).lastPathComponent
-        if let page = markdownView?.textView, markdownMode != .source {
+        if let page = markdownView?.textView, markdownMode != .source, page.excerpt == nil {
             return (Array(page.source.utf16), page.document, page.images, name, local ? file.deletingLastPathComponent() : nil)
         }
         let text = Array(doc.right.lines.joined(separator: "\n").utf16)

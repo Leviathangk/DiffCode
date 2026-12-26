@@ -159,6 +159,8 @@ final class MarkdownImages {
     /// Whether pictures on the web are fetched. A setting, off by default: fetching one tells its server that the
     /// file was opened.
     var fetchesWeb = false
+    /// The data of pictures written into their references, where the page holds only a name for it (`MarkdownExcerpt`).
+    var data: [String: String] = [:]
     /// A picture read in the background has arrived.
     var onArrival: (() -> Void)?
 
@@ -188,8 +190,8 @@ final class MarkdownImages {
     func resolve(_ reference: String) -> URL? {
         let trimmed = reference.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
+        if trimmed.prefix(5).lowercased() == "data:" { return inlinePicture(trimmed) }
         let lower = trimmed.lowercased()
-        if lower.hasPrefix("data:") { return inlinePicture(trimmed) }
         if Self.isRemote(trimmed) {
             guard fetchesWeb, let url = URL(string: lower.hasPrefix("//") ? "https:" + trimmed : trimmed),
                   let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
@@ -223,7 +225,7 @@ final class MarkdownImages {
     }
 
     static func isRemote(_ reference: String) -> Bool {
-        let lower = reference.lowercased()
+        let lower = reference.prefix(8).lowercased()
         return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//") || lower.hasPrefix("data:")
     }
 
@@ -290,10 +292,15 @@ final class MarkdownImages {
         let key = "data " + SHA256.hash(data: Data(reference.utf8)).map { String(format: "%02x", $0) }.joined()
         if let url = Self.fetched[key] { return url }
         guard !Self.failed.contains(key) else { return nil }
-        let payload = String(reference[reference.index(after: comma)...])
-        let data = header.hasSuffix(";base64") ? Data(base64Encoded: payload, options: .ignoreUnknownCharacters) : payload.removingPercentEncoding.map { Data($0.utf8) }
+        var payload = String(reference[reference.index(after: comma)...])
+        if payload.contains("…") {
+            // The name of the data; one that is not known (yet) is no picture, and says nothing about the next try.
+            guard let whole = data[payload] else { return nil }
+            payload = whole
+        }
+        let picture = header.hasSuffix(";base64") ? Data(base64Encoded: payload, options: .ignoreUnknownCharacters) : payload.removingPercentEncoding.map { Data($0.utf8) }
         let file = Self.file(for: key, extension: ext)
-        guard let data, !data.isEmpty, data.count <= Self.maxBytes, (try? data.write(to: file)) != nil else {
+        guard let picture, !picture.isEmpty, picture.count <= Self.maxBytes, (try? picture.write(to: file)) != nil else {
             Self.failed.insert(key)
             return nil
         }

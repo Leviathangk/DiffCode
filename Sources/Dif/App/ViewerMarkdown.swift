@@ -151,7 +151,10 @@ extension ViewerModel {
     func syncMarkdown(takingCaret: Bool = false) {
         guard let view = markdownView, let mode = markdownMode, mode != .source, let doc = document, let request else { return }
         let text = view.textView
-        let source = doc.right.lines.joined(separator: "\n")
+        // A page that is only read does not hold what would keep the window from answering (`MarkdownExcerpt`).
+        let excerpt = editor == nil ? MarkdownExcerpt(doc.right.lines) : nil
+        let source = excerpt?.text ?? doc.right.lines.joined(separator: "\n")
+        text.excerpt = excerpt
         if markdownDocument !== doc {
             markdownDocument = doc
             // A commit's version (and a file at a commit, #119) shows the pictures of the same commit, read with git (on the other computer too, for a
@@ -213,7 +216,8 @@ extension ViewerModel {
 
     /// A change typed in the rendered view becomes a change of the text being edited.
     private func applyMarkdownEdit(_ edit: MarkdownEdit) -> Bool {
-        guard let editor, let canvas = container?.canvas, canvas.editor === editor, editor.marked == nil else { return false }
+        guard let editor, let canvas = container?.canvas, canvas.editor === editor, editor.marked == nil,
+              markdownView?.textView.excerpt == nil else { return false }
         let lines = editor.buffer.lines
         func position(_ offset: Int) -> TextPosition {
             var left = offset
@@ -339,13 +343,20 @@ extension ViewerModel {
     /// Marks in the rendered view what Find found in the text it shows.
     func showMarkdownMatches(_ matches: [SearchMatch], current: Int, reveal: Bool) {
         guard let text = markdownView?.textView, let mode = markdownMode, mode != .source else { return }
-        func range(_ match: SearchMatch) -> NSRange? {
+        func range(_ match: SearchMatch, isCurrent: Bool = false) -> NSRange? {
             guard match.side == .right else { return nil }
-            let start = text.offset(of: TextPosition(row: match.line, column: match.range.lowerBound))
-            return NSRange(location: start, length: match.range.count)
+            var columns = match.range
+            if let excerpt = text.excerpt {
+                // In what the page leaves out, only the match Find is at is marked: on what stands for it.
+                let place = excerpt.place(of: columns, line: match.line)
+                guard place.held || isCurrent else { return nil }
+                columns = place.columns
+            }
+            let start = text.offset(of: TextPosition(row: match.line, column: columns.lowerBound))
+            return NSRange(location: start, length: columns.count)
         }
-        let currentRange = current >= 0 && current < matches.count ? range(matches[current]) : nil
-        text.showMatches(matches.compactMap(range), current: currentRange, reveal: reveal)
+        let currentRange = current >= 0 && current < matches.count ? range(matches[current], isCurrent: true) : nil
+        text.showMatches(matches.compactMap { range($0) }, current: currentRange, reveal: reveal)
     }
 
     // MARK: Scrolling together
