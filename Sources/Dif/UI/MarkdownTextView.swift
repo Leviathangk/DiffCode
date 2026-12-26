@@ -81,6 +81,11 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
     var onOutline: (() -> Void)?
     /// Export as HTML or as PDF was picked from the menu.
     var onExport: ((MarkdownExportFormat) -> Void)?
+    /// Files that are none to put in the page are held over it, or no longer (`dropped` nil), or were let go there: they are the
+    /// window's to take.
+    var onFiles: ((_ over: Bool, _ dropped: [URL]?) -> Void)?
+    /// Those being held over the page now.
+    private var filesOver: [URL]?
 
     /// The text is being set from outside: not a change to report.
     private var isSyncing = false
@@ -833,7 +838,46 @@ final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate,
         if !pasteLink() { pasteAsPlainText(sender) }
     }
 
+    /// The files being dragged, when the page has no use for them. A text view would type their paths; pictures go into the page
+    /// (`insertPictures`), and rows of the window's own lists are left as they are.
+    private func filesForWindow(_ sender: NSDraggingInfo) -> [URL]? {
+        guard onFiles != nil, RowDrag.current == nil,
+              let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !files.isEmpty, !isEditable || !files.allSatisfy(MarkdownAssets.isPicture) else { return nil }
+        return files
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        filesOver = filesForWindow(sender)
+        guard filesOver != nil else { return super.draggingEntered(sender) }
+        onFiles?(true, nil)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        filesOver != nil ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        guard filesOver != nil else { return super.draggingExited(sender) }
+        filesOver = nil
+        onFiles?(false, nil)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        filesOver != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        guard filesOver != nil else { return super.concludeDragOperation(sender) }
+        filesOver = nil
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let filesOver {
+            onFiles?(false, filesOver)
+            return true
+        }
         let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
         if insertPictures(from: sender.draggingPasteboard, at: index) {
             window?.makeFirstResponder(self)

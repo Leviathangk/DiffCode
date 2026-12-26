@@ -494,7 +494,6 @@ impl App {
         let Some(comparison) = p.comparison.clone() else { return };
         let Some(sel) = p.compare_selected_id.clone() else { return };
         let Some(change) = p.compare_changes.iter().find(|c| ChangeRow::change_id(c) == sel).cloned() else { return };
-        self.leave_loose_file();
         let p = self.project_mut(id).expect("project");
         p.revision_view = None;
         // A pick: the viewer follows the list again, in the preview tab (#120).

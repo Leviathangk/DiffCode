@@ -1,5 +1,5 @@
-//! Recursive file watcher for one repository (ReadDirectoryChangesW on Windows, inotify on Linux, FSEvents on the Mac
-//! harness).
+//! Recursive file watcher for one repository, or for one file (ReadDirectoryChangesW on Windows, inotify on Linux,
+//! FSEvents on the Mac harness).
 //!
 //! Events are coalesced over a quarter second. Events from inside `.git` are filtered down to the few files that
 //! actually signal a state change (HEAD, index, refs), which keeps git's own object churn from triggering refresh
@@ -8,6 +8,7 @@
 //! The system notes changes down in a buffer. When more happens than fits before we read it, as while a compiler keeps
 //! every core busy, it drops them and says no more than that (#202): anything may have changed then, git's state too.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -85,6 +86,19 @@ fn told(result: notify::Result<notify::Event>, root: &Path) -> Option<Told> {
     }
 }
 
+/// The same for one file, of which the folder it is in is watched: what happens to the others there is nothing.
+fn told_of_file(result: notify::Result<notify::Event>, folder: &Path, name: &OsStr) -> Option<Told> {
+    match told(result, folder)? {
+        // By its name alone: wherever the file is, in a `.git` too, it is the one that was asked for.
+        Told::Paths(paths) => paths.iter().any(|p| p.file_name().is_some_and(|n| is_same_name(n, name))).then(|| Told::Paths(vec![name.into()])),
+        other => Some(other),
+    }
+}
+
+fn is_same_name(a: &OsStr, b: &OsStr) -> bool {
+    a == b || (cfg!(any(windows, target_os = "macos")) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+}
+
 /// What was said within `LATENCY`, in one.
 fn sum_up(all: Vec<Told>) -> Changes {
     let mut changes = Changes::default();
@@ -113,14 +127,31 @@ fn sum_up(all: Vec<Told>) -> Changes {
 impl FileWatcher {
     /// Starts watching `root`. `callback` runs on the watcher's own thread; never with nothing changed.
     pub fn new(root: &Path, callback: impl Fn(Changes) + Send + 'static) -> notify::Result<Self> {
-        let (tx, rx) = mpsc::channel::<Told>();
         let watched = root.to_path_buf();
+        Self::start(root, RecursiveMode::Recursive, move |result| told(result, &watched), callback)
+    }
+
+    /// Starts watching one file, by its real path: written, replaced, deleted, there again. The system watches the
+    /// folder it is in, as most programs replace a file they save, and a watch on the file would go with the old one.
+    pub fn of_file(file: &Path, callback: impl Fn(Changes) + Send + 'static) -> notify::Result<Self> {
+        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return Err(notify::Error::path_not_found()) };
+        let (watched, name) = (folder.to_path_buf(), name.to_os_string());
+        Self::start(folder, RecursiveMode::NonRecursive, move |result| told_of_file(result, &watched, &name), callback)
+    }
+
+    fn start(
+        root: &Path,
+        mode: RecursiveMode,
+        told: impl Fn(notify::Result<notify::Event>) -> Option<Told> + Send + 'static,
+        callback: impl Fn(Changes) + Send + 'static,
+    ) -> notify::Result<Self> {
+        let (tx, rx) = mpsc::channel::<Told>();
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            if let Some(told) = told(result, &watched) {
+            if let Some(told) = told(result) {
                 let _ = tx.send(told);
             }
         })?;
-        watcher.watch(root, RecursiveMode::Recursive)?;
+        watcher.watch(root, mode)?;
         std::thread::Builder::new()
             .name("diffcode-watcher".into())
             .spawn(move || {
@@ -175,6 +206,59 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         std::fs::write(root.join("a.txt"), "x").unwrap();
         assert!(rx.recv_timeout(crate::util::PATIENCE).expect("no event").files);
+    }
+
+    /// Written in place, replaced as most programs save, deleted, there again: each is told of. The files beside it and
+    /// in folders below are not.
+    #[test]
+    fn one_file_is_watched_and_those_beside_it_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let file = folder.join("plan.md");
+        std::fs::write(&file, "one").unwrap();
+        std::fs::create_dir(folder.join("sub")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _w = FileWatcher::of_file(&file, move |changes| {
+            let _ = tx.send(changes);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        // What was written just before the watch began may still be told of.
+        while rx.recv_timeout(LATENCY * 3).is_ok() {}
+        std::fs::write(folder.join("other.md"), "x").unwrap();
+        std::fs::write(folder.join("sub").join("plan.md"), "x").unwrap();
+        assert!(rx.recv_timeout(LATENCY * 3).is_err(), "another file is none of its business");
+        let steps: [(&str, &dyn Fn()); 4] = [
+            ("written", &|| std::fs::write(&file, "two").unwrap()),
+            ("replaced", &|| {
+                std::fs::write(folder.join("plan.md.tmp"), "three").unwrap();
+                std::fs::rename(folder.join("plan.md.tmp"), &file).unwrap();
+            }),
+            ("deleted", &|| std::fs::remove_file(&file).unwrap()),
+            ("there again", &|| std::fs::write(&file, "four").unwrap()),
+        ];
+        for (what, step) in steps {
+            step();
+            let changes = rx.recv_timeout(crate::util::PATIENCE).expect(what);
+            assert!(changes.files && !changes.ended, "{what}: {changes:?}");
+            while rx.recv_timeout(LATENCY * 2).is_ok() {}
+        }
+    }
+
+    #[test]
+    fn a_watched_file_is_known_by_its_name_alone() {
+        use notify::event::{CreateKind, EventKind, Flag, RemoveKind};
+        use notify::Event;
+        let (folder, name) = (Path::new("/repo/.git"), OsStr::new("config"));
+        let hear = |event: Event| told_of_file(Ok(event), folder, name).map(|told| sum_up(vec![told]));
+        let at = |kind: EventKind, path: &str| Event::new(kind).add_path(path.into());
+        let (made, gone) = (EventKind::Create(CreateKind::Any), EventKind::Remove(RemoveKind::Any));
+        let written = Some(Changes { files: true, ..Default::default() });
+        assert_eq!(hear(at(made, "/repo/.git/config")), written, "though nothing in .git is a file of the working tree");
+        assert_eq!(hear(at(made, "/repo/.git/HEAD")), None);
+        assert_eq!(hear(at(gone, "/repo/.git/config")), written);
+        assert_eq!(hear(at(gone, "/repo/.git")), Some(Changes { files: true, git_state: true, ended: true }), "with its folder");
+        assert!(hear(Event::new(EventKind::Other).set_flag(Flag::Rescan)).is_some_and(|c| c.files), "what was dropped may have been this");
     }
 
     #[test]

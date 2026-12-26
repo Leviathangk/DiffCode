@@ -227,7 +227,7 @@ impl App {
 
     pub fn set_quick_open_scope(&mut self, scope: QuickOpenMode) {
         // With no project there are only actions to find.
-        if scope != self.quick_open.scope && !self.is_comparison_window() {
+        if scope != self.quick_open.scope && !self.has_no_projects() {
             self.quick_open.scope = scope;
             self.update_quick_open();
         }
@@ -1112,7 +1112,7 @@ mod tests {
     }
 
     fn commands_in(app: &App, chinese: bool) -> Vec<String> {
-        speaking(chinese, || commands(app)).into_iter().map(|c| c.title).collect()
+        speaking(chinese, || commands(app)).into_iter().filter(|c| belongs(app, c.id)).map(|c| c.title).collect()
     }
 
     fn listed(app: &App) -> Vec<String> {

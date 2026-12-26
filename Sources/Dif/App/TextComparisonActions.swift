@@ -12,12 +12,14 @@ extension AppStore {
 
     /// Whether a command does something in this window.
     func offers(_ command: String) -> Bool {
+        if command == Self.showInProjectCommand { return canShowInProject }
+        if singleFile != nil { return Self.singleFileCommands.contains(command) }
         if folders != nil { return Self.folderComparisonCommands.contains(command) }
         return !comparesTexts || Self.textComparisonCommands.contains(command)
     }
 
     /// The commands of this window, for Find Action.
-    var offeredCommands: [AppCommand] { isComparisonWindow ? commands.filter { offers($0.id) } : commands + scriptCommands }
+    var offeredCommands: [AppCommand] { (commands + scriptCommands).filter { offers($0.id) } }
 
     /// File ▸ Compare Text…: two texts of the user's own compared, in a new window.
     func presentTextComparison() {
@@ -124,8 +126,8 @@ extension AppStore {
         return ClosureMenuItem(L("Compare These Two Files", "比较这两个文件")) { [weak self] in self?.compareFiles(urls[0], urls[1]) }
     }
 
-    /// The viewer of such a window asks nothing of the lists and panels the others have beside it.
-    func setUpTextComparison() {
+    /// The viewer of a window without projects asks nothing of the lists and panels the others have beside it.
+    func leaveViewerAlone() {
         viewer.onExit = nil
         viewer.onStepFile = nil
         viewer.onPeekFile = nil

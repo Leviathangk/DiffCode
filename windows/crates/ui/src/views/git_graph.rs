@@ -1217,13 +1217,13 @@ fn summary(app: &App) -> String {
 }
 
 /// How wide `bar_button` draws a button.
-fn bar_button_width(ui: &mut Ui, title: &str) -> f32 {
+pub(super) fn bar_button_width(ui: &mut Ui, title: &str) -> f32 {
     let t = ui.theme;
     t.s(28.0) + ui.text_width(title, t.font_w(11.5, Weight::Medium)).ceil()
 }
 
 /// A small text button in the toolbar, laid out left to right. Returns whether it was clicked.
-fn bar_button(ui: &mut Ui, id: Id, x: &mut f32, cy: f32, icon: Icon, title: &str, tip: &str) -> bool {
+pub(super) fn bar_button(ui: &mut Ui, id: Id, x: &mut f32, cy: f32, icon: Icon, title: &str, tip: &str) -> bool {
     let t = ui.theme;
     let f = t.font_w(11.5, Weight::Medium);
     let tw = ui.text_width(title, f).ceil();

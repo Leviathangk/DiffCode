@@ -9,8 +9,7 @@ import Observation
 @Observable
 final class ViewerModel: CodeCanvasDelegate {
     var request: DiffRequest?
-    /// The file on screen is one in no repository, shown on its own (a file dropped on the window): the lists leave it
-    /// alone, and no git command asks about it. Anything else opened, or clearing, ends it.
+    /// The file on screen is on its own, in a window that shows nothing else (`SingleFile`): no git command asks about it.
     private(set) var isStandalone = false
     var document: DiffDocument?
     /// Where the left side ends in the canvas, side by side (nil otherwise): the titles above the sides follow it.
@@ -121,6 +120,10 @@ final class ViewerModel: CodeCanvasDelegate {
     @ObservationIgnored var isSyncingMarkdown = false
     /// A link of the rendered view leads to a file of the repository (its path from the root).
     @ObservationIgnored var onOpenRepositoryFile: ((String) -> Void)?
+    /// The same from a file on its own, whose links may lead anywhere.
+    @ObservationIgnored var onOpenLinkedFile: ((URL) -> Void)?
+    /// Files are held over the rendered view, or were dropped there, that are the window's to take.
+    @ObservationIgnored var onFiles: ((_ over: Bool, _ dropped: [URL]?) -> Void)?
     /// Whether files of the repository at a folder can be run in a terminal, and ▶ clicked in one: its path and its first
     /// line (#121).
     @ObservationIgnored var canRunFiles: ((URL) -> Bool)?
@@ -259,9 +262,9 @@ final class ViewerModel: CodeCanvasDelegate {
         load(request, line: line, preserveScroll: preserveScroll)
     }
 
-    /// Shows a file in no repository on its own; see `isStandalone`.
-    func openStandalone(_ file: URL) {
-        open(DiffRequest(root: file.deletingLastPathComponent(), path: file.lastPathComponent, oldPath: nil, kind: nil, source: .file))
+    /// Shows a file on its own; see `isStandalone`.
+    func openStandalone(_ request: DiffRequest) {
+        open(request)
         isStandalone = true
     }
 
@@ -533,7 +536,8 @@ final class ViewerModel: CodeCanvasDelegate {
     }
 
     static func signature(for request: DiffRequest, base: String?) -> String {
-        "\(HostFiles.stamp(of: request.root, path: request.path))|\(base ?? "")"
+        // A link's diff is where it leads; read as a file, it shows the file there, which changes without the link.
+        "\(HostFiles.stamp(of: request.root, path: request.path, followsLink: request.source == .file))|\(base ?? "")"
     }
 
     // MARK: Navigation

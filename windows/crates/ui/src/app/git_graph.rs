@@ -1360,7 +1360,6 @@ impl App {
             return;
         }
         self.selected_group = None;
-        self.leave_loose_file();
         let Some(p) = self.project_mut(id) else { return };
         // It listed a file's commits, or a comparison's: back to the branch's.
         if p.history.take().is_some() | p.log_range.take().is_some() {

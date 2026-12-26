@@ -1,4 +1,4 @@
-//! One DiffCode for each window (#27): the main window, and one for each folder opened in a window of its own. A
+//! One DiffCode for each window (#27): the main window, and one for each folder or file opened in a window of its own. A
 //! launch for a window that is open already hands over to it through a socket in the user's runtime folder, and ends.
 
 use std::fs::{File, OpenOptions};
@@ -16,33 +16,32 @@ pub struct Message {
     /// The desktop's startup notification (Wayland's activation token, or X11's startup id): the window it brings
     /// forward is let to take the focus.
     pub startup: Option<String>,
-    /// A folder with no repository, for the main window to say so of, or a file for it to open.
-    pub folder: Option<PathBuf>,
+    /// For the main window: a folder with no repository, to say so of, or what another window has it show.
+    pub paths: Vec<PathBuf>,
 }
 
 impl Message {
     /// The launch's own message: its startup notification, which GTK would otherwise have used.
-    pub fn new(folder: Option<PathBuf>) -> Message {
-        let startup = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
-            .iter()
-            .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
-        Message { startup, folder }
+    pub fn new(paths: Vec<PathBuf>) -> Message {
+        let startup = diffcode_ui::platform::ACTIVATION_TOKEN.iter().find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+        Message { startup, paths }
     }
 
+    /// The parts with a zero byte before each path, which no path has in it.
     fn encode(&self) -> Vec<u8> {
         let mut out = self.startup.clone().unwrap_or_default().into_bytes();
-        out.push(0);
-        if let Some(folder) = &self.folder {
-            out.extend_from_slice(folder.as_os_str().as_bytes());
+        for path in &self.paths {
+            out.push(0);
+            out.extend_from_slice(path.as_os_str().as_bytes());
         }
         out
     }
 
     fn decode(bytes: Vec<u8>) -> Message {
-        let mut parts = bytes.splitn(2, |b| *b == 0);
+        let mut parts = bytes.split(|b| *b == 0);
         let startup = parts.next().map(|s| String::from_utf8_lossy(s).into_owned()).filter(|s| !s.is_empty());
-        let folder = parts.next().filter(|f| !f.is_empty()).map(|f| PathBuf::from(std::ffi::OsString::from_vec(f.to_vec())));
-        Message { startup, folder }
+        let paths = parts.filter(|p| !p.is_empty()).map(|p| PathBuf::from(std::ffi::OsString::from_vec(p.to_vec()))).collect();
+        Message { startup, paths }
     }
 }
 
@@ -153,14 +152,15 @@ fn runtime_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// A message comes through whole: no notification, a notification, a folder with any bytes in its name.
+    /// A message comes through whole: no notification, a notification, a folder with any bytes in its name, several.
     #[test]
     fn messages_round_trip() {
         for message in [
-            Message { startup: None, folder: None },
-            Message { startup: Some("gnome-shell/DiffCode/1234-0-host_TIME5678".into()), folder: None },
-            Message { startup: None, folder: Some(PathBuf::from("/home/me/work/notes")) },
-            Message { startup: Some("token".into()), folder: Some(PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/a\tb\n\xff".to_vec()))) },
+            Message { startup: None, paths: vec![] },
+            Message { startup: Some("gnome-shell/DiffCode/1234-0-host_TIME5678".into()), paths: vec![] },
+            Message { startup: None, paths: vec!["/home/me/work/notes".into()] },
+            Message { startup: Some("token".into()), paths: vec![PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/a\tb\n\xff".to_vec()))] },
+            Message { startup: None, paths: vec!["/home/me/work/shop".into(), "/home/me/work/site".into()] },
         ] {
             assert_eq!(Message::decode(message.encode()), message);
         }
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn a_second_launch_hands_over() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Instance::take_in(dir.path(), "main", false, &Message { startup: None, folder: None }).unwrap();
-        let message = Message { startup: Some("token".into()), folder: Some(PathBuf::from("/home/me/notes")) };
+        let first = Instance::take_in(dir.path(), "main", false, &Message { startup: None, paths: vec![] }).unwrap();
+        let message = Message { startup: Some("token".into()), paths: vec!["/home/me/notes".into()] };
         assert!(Instance::take_in(dir.path(), "main", false, &message).is_none());
         let (mut stream, _) = first.listener.as_ref().unwrap().accept().unwrap();
         let mut bytes = Vec::new();

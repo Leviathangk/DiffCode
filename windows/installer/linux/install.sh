@@ -30,8 +30,8 @@ mkdir -p "$bin" "$(dirname "$icon")" "$(dirname "$entry")"
 install -m 755 "$here/DiffCode" "$bin/DiffCode"
 install -m 644 "$here/DiffCode.png" "$icon"
 
-# The desktop entry. The kinds in $kinds have DiffCode in their Open With: a folder opens in a window of its own, a file
-# in the main one, and two of either are compared.
+# The desktop entry. The kinds in $kinds have DiffCode in their Open With: a folder or a file opens in a window of its
+# own, and two of either are compared.
 write_entry() {
     {
         echo "[Desktop Entry]"

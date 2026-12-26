@@ -304,10 +304,12 @@ enum HostFiles {
     }
 
     /// What tells whether a file changed since a diff of it was made, without asking anyone: on this Mac its date and
-    /// size; on another computer what the last refresh found (nothing for a file that is not a change).
-    static func stamp(of root: URL, path: String) -> String {
+    /// size; on another computer what the last refresh found (nothing for a file that is not a change). `followsLink`: of the
+    /// file a link leads to.
+    static func stamp(of root: URL, path: String, followsLink: Bool = false) -> String {
         guard root.isSSH else {
-            let values = try? root.appendingPathComponent(path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let url = root.appendingPathComponent(path)
+            let values = try? (followsLink ? url.resolvingSymlinksInPath() : url).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
             return "\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(values?.fileSize ?? -1)"
         }
         stampLock.lock()

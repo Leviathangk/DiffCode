@@ -66,9 +66,9 @@ pub enum LinkTarget {
     File(String),
 }
 
-/// Where `link`, as written in the Markdown file at `file` (its path from the repository's root), leads. None
-/// for what cannot be opened: a place in the same page, another kind of address, a path that leaves the repository.
-pub fn link_target(file: &str, link: &str) -> Option<LinkTarget> {
+/// What `link` names, as it is written: an address, or the path of a file. None for what cannot be opened: a place in
+/// the same page, another kind of address.
+pub fn link_as_written(link: &str) -> Option<LinkTarget> {
     let link = link.trim();
     if link.is_empty() {
         return None;
@@ -81,6 +81,16 @@ pub fn link_target(file: &str, link: &str) -> Option<LinkTarget> {
         return None;
     }
     let path = pictures::percent_decoded(link.split(['#', '?']).next().unwrap_or_default());
+    (!path.is_empty()).then_some(LinkTarget::File(path))
+}
+
+/// Where `link`, as written in the Markdown file at `file` (its path from the repository's root), leads. None
+/// for what cannot be opened, and for a path that leaves the repository.
+pub fn link_target(file: &str, link: &str) -> Option<LinkTarget> {
+    let path = match link_as_written(link)? {
+        LinkTarget::File(path) => path,
+        address => return Some(address),
+    };
     let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
     let joined = match path.strip_prefix('/') {
         Some(rooted) => rooted.to_string(),

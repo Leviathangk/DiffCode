@@ -1,7 +1,7 @@
 import Foundation
 import CoreServices
 
-/// Recursive FSEvents watcher for one repository.
+/// Recursive FSEvents watcher for one repository, or for one file.
 ///
 /// FSEvents is kernel-coalesced, so an idle repo costs nothing. Events from inside `.git`
 /// are filtered down to the few files that actually signal a state change (HEAD, index, refs),
@@ -20,9 +20,12 @@ final class FileWatcher {
     private let callback: @Sendable (Changes) -> Void
     private let queue = DispatchQueue(label: "dif.filewatcher", qos: .utility)
     private let root: String
+    /// `root` is a file, by its real path: whatever is told is of it, when it is written, replaced, deleted or back again.
+    private let isFile: Bool
 
-    init(root: URL, callback: @escaping @Sendable (Changes) -> Void) {
+    init(root: URL, isFile: Bool = false, callback: @escaping @Sendable (Changes) -> Void) {
         self.root = root.path
+        self.isFile = isFile
         self.callback = callback
         start()
     }
@@ -37,7 +40,8 @@ final class FileWatcher {
             guard let info else { return }
             let watcher = Unmanaged<FileWatcher>.fromOpaque(info).takeUnretainedValue()
             let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            let changes = FileWatcher.changes(Array(list.prefix(count)), flags: Array(UnsafeBufferPointer(start: flags, count: count)))
+            let changes = watcher.isFile ? Changes(files: true)
+                : FileWatcher.changes(Array(list.prefix(count)), flags: Array(UnsafeBufferPointer(start: flags, count: count)))
             if changes != Changes() { watcher.callback(changes) }
         }, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.25, flags) else { return }
         self.stream = stream

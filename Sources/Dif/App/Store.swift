@@ -28,14 +28,18 @@ struct RecentFile: Hashable {
 final class AppStore {
     /// The folder this window lists the repositories of; nil for the main window.
     let single: SingleRepository?
+    /// The file this window shows, and nothing beside it: it has no projects. Nil for every other.
+    let singleFile: SingleFile?
     /// This window compares two texts of the user's own (#135): it has no projects.
     let comparesTexts: Bool
     /// This window compares two folders (#146), and has no projects either; nil for every other.
     let folders: FolderComparisonModel?
     /// Two texts or two folders beside each other: no projects, no terminals.
     var isComparisonWindow: Bool { comparesTexts || folders != nil }
-    /// The window with the user's project list, which alone saves it: not one folder's, nor one comparing things.
-    var isMainWindow: Bool { single == nil && !isComparisonWindow }
+    /// A window without projects: one file's, or one comparing things.
+    var hasNoProjects: Bool { singleFile != nil || isComparisonWindow }
+    /// The window with the user's project list, which alone saves it: not one folder's, nor one without projects.
+    var isMainWindow: Bool { single == nil && !hasNoProjects }
     let settings = Settings.shared
     let viewer = ViewerModel()
     let quickOpen = QuickOpenModel()
@@ -186,6 +190,10 @@ final class AppStore {
     @ObservationIgnored private var memoryTimer: Timer?
     /// When the next look at a repository on another computer is due (`pollRepositories`).
     @ObservationIgnored var pollTimer: Timer?
+    /// Files or folders are held over the window that it takes.
+    var isDropTargeted = false
+    /// Tells when another program writes the file of this window.
+    @ObservationIgnored var singleFileWatcher: FileWatcher?
     /// A test's window works as one in front of the user, though others cover it.
     @ObservationIgnored var countsAsInFront = false
     /// Fetches every project's remotes now and then while the window shows (#51).
@@ -194,8 +202,9 @@ final class AppStore {
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
 
-    init(single: SingleRepository? = nil, comparesTexts: Bool = false, comparesFolders: Bool = false) {
+    init(single: SingleRepository? = nil, file: SingleFile? = nil, comparesTexts: Bool = false, comparesFolders: Bool = false) {
         self.single = single
+        singleFile = file
         self.comparesTexts = comparesTexts
         folders = comparesFolders ? FolderComparisonModel() : nil
         Git.proxy = settings.networkProxy
@@ -217,6 +226,10 @@ final class AppStore {
         viewer.onWantsKeyboard = { [weak self] in self?.revealViewer() }
         viewer.onToast = { [weak self] text in self?.showToast(text) }
         viewer.contextMenuProvider = { [weak self] in self?.viewerContextMenu() }
+        viewer.onFiles = { [weak self] over, dropped in
+            self?.isDropTargeted = over
+            if let dropped { self?.takeDropped(dropped) }
+        }
         viewer.onRevertHunk = { [weak self] index in self?.rollbackHunk(index) }
         viewer.onToggleCommitHunk = { [weak self] index in self?.toggleCommitHunk(index) }
         viewer.onDocumentChanged = { [weak self] in self?.viewerDocumentChanged() }
@@ -245,7 +258,7 @@ final class AppStore {
         finder.store = self
         terminals.store = self
         gitGraph.store = self
-        if comparesTexts { setUpTextComparison() }
+        if comparesTexts { leaveViewerAlone() }
     }
 
     var currentProject: Project? {
@@ -277,6 +290,7 @@ final class AppStore {
         // Two texts (#135): no projects, no terminals, nothing to fetch.
         guard !comparesTexts else { return viewer.compareTexts() }
         guard folders == nil else { return }
+        if let singleFile { return openSingleFile(singleFile) }
         if let single {
             bootstrapSingle(single)
         } else {
@@ -361,6 +375,8 @@ final class AppStore {
     func closeDown() {
         stopComparingFolders()
         stopClones()
+        singleFileWatcher?.stop()
+        singleFileWatcher = nil
         _ = viewer.saveEdits()
         terminals.terminateAll()
         messageGenerations.keys.forEach { stopGeneratingMessage(for: $0) }
@@ -379,7 +395,7 @@ final class AppStore {
     /// The app came to the front or went to the back, or the window was covered or uncovered. Periodic work runs
     /// only while it can be seen, so an idle DiffCode in the background never wakes up.
     func visibilityChanged() {
-        guard !isComparisonWindow else { return }
+        guard !hasNoProjects else { return }
         let visible = isWindowVisible
         // The memory readout: live while DiffCode is in front, one last reading when it goes to the back.
         if visible, NSApp.isActive {
@@ -560,8 +576,8 @@ final class AppStore {
             var landed: Project?
             var rejected = 0
             var refusal: Git.Refusal?
-            // The first file dropped (rather than a folder), and the repository it is in: it opens once all are in.
-            var file: (url: URL, root: URL?)?
+            // A file to be shown in its repository (`showInProject`): it opens once that is in the list.
+            var file: (url: URL, root: URL)?
             // A folder held more repositories than one adds (#113).
             var cut = false
             // The folders that stand for the repository they are in, with that and their path there.
@@ -588,16 +604,14 @@ final class AppStore {
                         cut = cut || found.cut
                     }
                 } else {
-                    // A file: the repository it is in, never the ones beside it; in none, it shows on its own. In
-                    // one git will not open (another user's), git's reason, as for a folder.
-                    let root = await Git.repositoryRoot(for: directory)
-                    if root == nil, let reason = await Git.refusal(at: directory) {
+                    // A file: the repository it is in, never the ones beside it. In one git will not open (another
+                    // user's), git's reason, as for a folder.
+                    guard let root = await Git.repositoryRoot(for: directory) else {
                         rejected += 1
-                        refusal = refusal ?? reason
+                        if refusal == nil { refusal = await Git.refusal(at: directory) }
                         continue
                     }
                     if file == nil { file = (url, root) }
-                    guard let root else { continue }
                     // Those in it that were taken out of the list stay out: it is the file that was asked for.
                     roots = await Git.repositories(for: root, depth: self.settings.scanDepth)
                         .filter { $0.projectKey == root.projectKey || !self.removedProjects.contains($0.projectKey) }
@@ -637,8 +651,8 @@ final class AppStore {
             // other computer is asked.
             for project in self.projects where project.worktreeOf == nil && !project.isRemote { self.syncWorktrees(of: project, force: true) }
             self.narrow(toChosen: chosen)
-            if let file, self.openDropped(file.url, in: file.root) {
-                // The file dropped is on screen, in its repository or on its own.
+            if let file, self.open(file.url, in: file.root) {
+                // The file is on screen, in its repository.
             } else if let landed {
                 if selecting { self.select(landed) }
             } else if rejected > 0 {
@@ -1076,14 +1090,9 @@ final class AppStore {
         }
     }
 
-    /// Opens a file dropped on the window: in its repository's project, picked in the tree as a click there would; in no
-    /// repository, on its own. False when its repository is not in the list after all (access refused).
-    private func openDropped(_ url: URL, in root: URL?) -> Bool {
-        guard let root else {
-            viewer.openStandalone(url)
-            focusViewer()
-            return true
-        }
+    /// Opens a file in its repository's project, picked in the tree as a click there would. False when its repository is not in
+    /// the list after all (access refused).
+    private func open(_ url: URL, in root: URL) -> Bool {
         let rootPath = root.resolvingSymlinksInPath().path
         let filePath = url.resolvingSymlinksInPath().path
         guard filePath.hasPrefix(rootPath + "/"),
@@ -1128,8 +1137,6 @@ final class AppStore {
             selectedProjectID = project.id
             persistProjects()
         }
-        // A file shown on its own gives way to the project picked.
-        if viewer.isStandalone, viewer.saveEdits() { viewer.clear() }
         updateDormancy()
         project.refresh()
         syncViewer()
@@ -1144,6 +1151,7 @@ final class AppStore {
 
     func refreshCurrent() {
         if folders != nil { return compareFolders() }
+        if singleFile != nil { return readSingleFileAgain() }
         if let folder = groupInView {
             refreshGroup(folder)
             return
@@ -1178,11 +1186,6 @@ final class AppStore {
     /// Points the viewer at whatever the current project's selection implies: the file being browsed
     /// by path if there is one, otherwise the selection of the list column.
     func syncViewer() {
-        // A file shown on its own stays until something else is picked; only its own changes on disk come in.
-        if viewer.isStandalone {
-            viewer.reloadIfStale(base: nil)
-            return
-        }
         guard let project = currentProject else {
             viewer.clear()
             return
@@ -1566,11 +1569,9 @@ final class AppStore {
     /// The × in the viewer's header (#87): closes the file on screen, whether it was opened from the tree, a search or a
     /// list. The viewer shows nothing until a file is picked again; the lists keep everything else as it was.
     func closeViewerFile() {
-        // A file shown on its own: what the project had on screen comes back.
-        if viewer.isStandalone {
-            guard viewer.saveEdits() else { return }
-            viewer.clear()
-            syncViewer()
+        // In a window of its own, it goes with that.
+        if singleFile != nil {
+            window?.performClose(nil)
             return
         }
         guard let project = currentProject, viewer.request != nil, viewer.saveEdits() else { return }
@@ -1794,8 +1795,8 @@ final class AppStore {
     }
 
     func showQuickOpen(_ scope: QuickOpenModel.Scope) {
-        // The window of two texts, or two folders, has commands to find, and no files of a project's.
-        if isComparisonWindow, scope != .actions { return }
+        // A window without projects has commands to find, and no files.
+        if hasNoProjects, scope != .actions { return }
         guard currentProject != nil || scope == .actions else {
             presentAddProject()
             return
@@ -1949,14 +1950,19 @@ final class AppStore {
                 self?.openInEditor(root: request.root, path: request.path, line: place.line, column: place.column)
             })
         }
-        menu.addItem(ClosureMenuItem(L("Select in File Tree", "在文件树中定位")) { [weak self] in self?.locateInTree() })
-        if AppEnvironment.hasTerminal {
-            menu.addItem(ClosureMenuItem(L("Insert Path into Terminal", "把路径插入终端")) { [weak self] in self?.insertReferenceInTerminal() })
+        if canShowInProject { menu.addItem(ClosureMenuItem(Self.showInProjectTitle) { [weak self] in self?.showInProject() }) }
+        if !hasNoProjects {
+            menu.addItem(ClosureMenuItem(L("Select in File Tree", "在文件树中定位")) { [weak self] in self?.locateInTree() })
+            if AppEnvironment.hasTerminal {
+                menu.addItem(ClosureMenuItem(L("Insert Path into Terminal", "把路径插入终端")) { [weak self] in self?.insertReferenceInTerminal() })
+            }
         }
         menu.addItem(ClosureMenuItem(L("Reveal in Finder", "在 Finder 中显示")) { [weak self] in self?.revealInFinder() })
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { [weak self] in self?.copyWholePath() })
-        menu.addItem(ClosureMenuItem(L("Copy Relative Path", "复制相对路径")) { [weak self] in self?.copyPath() })
+        if !hasNoProjects || canShowInProject {
+            menu.addItem(ClosureMenuItem(L("Copy Relative Path", "复制相对路径")) { [weak self] in self?.copyPath() })
+        }
         menu.addItem(ClosureMenuItem(L("Copy Path with Line Number", "复制路径和行号")) { [weak self] in self?.copyPath(withLine: true) })
         return menu
     }

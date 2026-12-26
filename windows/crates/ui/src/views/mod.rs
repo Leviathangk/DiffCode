@@ -60,34 +60,30 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     if caption {
         ui.window_drag_area(Rect::new(0.0, 0.0, bounds.w, caption::bar_height(ui)));
     }
-    if app.compares_texts() {
-        // Two texts, and nothing of a project's (#135).
-        text_comparison::text_comparison(app, ui, platform, bounds);
+    if app.has_no_projects() {
+        // Two texts (#135), two folders (#146) or one file, and nothing of a project's.
+        if app.compares_texts() {
+            text_comparison::text_comparison(app, ui, platform, bounds);
+        } else if app.folders.is_some() {
+            folder_comparison::folder_comparison(app, &mut vs, ui, platform, bounds);
+        } else {
+            viewer_panel::viewer_panel(app, &mut vs, ui, platform, bounds);
+        }
         popups::popups(app, &mut vs, ui, platform);
         menu::menu(app, ui);
         if caption {
             caption::caption_buttons(app, ui, platform);
         }
         toast(app, ui);
+        if app.drop_targeted && app.file_window.is_some() {
+            drop_frame(ui);
+        }
         vs.end_frame();
         app.views = vs;
         return;
     }
     // Or their pictures (#148): a column at the left edge, beside every panel.
     let rail = if app.uses_rail() { project_rail::width(ui) } else { 0.0 };
-    if app.folders.is_some() {
-        // Two folders, and nothing of a project's (#146).
-        folder_comparison::folder_comparison(app, &mut vs, ui, platform, bounds);
-        popups::popups(app, &mut vs, ui, platform);
-        menu::menu(app, ui);
-        if caption {
-            caption::caption_buttons(app, ui, platform);
-        }
-        toast(app, ui);
-        vs.end_frame();
-        app.views = vs;
-        return;
-    }
     let content = Rect::new(bounds.x + rail, bounds.y + app.tabs_height, (bounds.w - rail).max(0.0), (bounds.h - app.tabs_height).max(0.0));
     if tabs {
         project_tabs::tab_bar(app, &mut vs, ui, platform, Rect::new(bounds.x, bounds.y, bounds.w, app.tabs_height), caption_w);
@@ -117,8 +113,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             },
             Region::Graph => git_graph::docked_graph(app, &mut vs, ui, platform, rect),
             Region::Viewer if app.needs_missing_git() => sidebar::git_missing(app, ui, platform, rect),
-            // A file opened on its own shows in the welcome's place too.
-            Region::Viewer if project.is_some() || app.viewer.loose => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
+            Region::Viewer if project.is_some() => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
             Region::Viewer => sidebar::welcome(app, ui, platform, rect),
             Region::Terminal if over => {}
             Region::Terminal => {
@@ -177,22 +172,26 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     }
     toast(app, ui);
     if app.drop_targeted {
-        // Over a terminal, the paths are typed there: that terminal lights up. Anywhere else they are added as projects.
+        // Over a terminal, the paths are typed there: that terminal lights up. Anywhere else they are opened.
         let mouse = ui.mouse();
         match app.terminals.pane_rects.iter().find(|(_, r)| r.contains(mouse)) {
             Some((_, pane)) => {
                 ui.fill(*pane, t.accent.alpha(0.06));
                 ui.painter.stroke_rect(pane.inset(1.0), 2.0, t.accent);
             }
-            None => {
-                let r = bounds.inset(10.0);
-                ui.round(r, t.s(12.0), t.accent.alpha(0.08));
-                ui.painter.stroke_round_rect(r.inset(1.5), t.s(12.0), 3.0, t.accent);
-            }
+            None => drop_frame(ui),
         }
     }
     vs.end_frame();
     app.views = vs;
+}
+
+/// The frame around the window while files are held over it.
+fn drop_frame(ui: &mut Ui) {
+    let t = ui.theme;
+    let r = ui.bounds().inset(10.0);
+    ui.round(r, t.s(12.0), t.accent.alpha(0.08));
+    ui.painter.stroke_round_rect(r.inset(1.5), t.s(12.0), 3.0, t.accent);
 }
 
 /// The capsule at the bottom. Only a toast with a button takes clicks; a plain one never gets in the way.

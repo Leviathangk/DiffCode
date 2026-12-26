@@ -600,6 +600,8 @@ pub struct Settings {
     pub branch_folds: HashMap<String, BranchFolds>,
     /// The window's place when it last closed.
     pub window: Option<WindowPlace>,
+    /// How large the window of a single file was when the last one closed, in points.
+    pub file_window: Option<(i32, i32)>,
     pub recent_actions: Vec<String>,
     /// The user's own shortcuts (#74): a command and its keys ("Ctrl+Shift+K"), empty for none. Those not here are the
     /// defaults.
@@ -814,6 +816,7 @@ impl Default for Settings {
             project_groups: BTreeMap::new(),
             removed: Vec::new(),
             window: None,
+            file_window: None,
             recent_actions: Vec::new(),
             shortcuts: Vec::new(),
             check_updates: true,
@@ -1094,6 +1097,7 @@ impl Settings {
                 }
             }
         }
+        s.file_window = map.get("fileWindow").and_then(|v| v.split_once(',')).and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
         *s.written.0.borrow_mut() = grouped(s.lines());
         s
     }
@@ -1293,6 +1297,9 @@ impl Settings {
         if let Some(p) = self.window {
             let (x, y, w, h, max) = (p.x, p.y, p.width, p.height, if p.maximized { 1 } else { 0 });
             put("window", if p.dpi > 0 { format!("{x},{y},{w},{h},{max},{}", p.dpi) } else { format!("{x},{y},{w},{h},{max}") });
+        }
+        if let Some((w, h)) = self.file_window {
+            put("fileWindow", format!("{w},{h}"));
         }
         for p in &self.projects {
             put("project", p.display().to_string());

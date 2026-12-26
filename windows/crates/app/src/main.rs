@@ -128,7 +128,7 @@ fn main() {
     eprintln!("usage: DiffCode --gallery out.png [--dark] [--mouse x,y]");
     eprintln!("       DiffCode --math out.png [--dark]");
     eprintln!("       DiffCode --mermaid out.png [--file diagram.mmd] [--only name-prefix] [--width points] [--dark]");
-    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals|terminal-tabs] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--ctrlmouse x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--open path] [--open-keep path] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--annotate] [--zh] [--dark]");
+    eprintln!("       DiffCode --app out.png --project <repo>... [--show quick|files|actions|branches|find|keymap|settings|graph|dialog|failure|log|search|goto|terminal|terminals|terminal-tabs] [--type text] [--key name] [--mouse x,y] [--click x,y] [--altclick x,y] [--ctrlclick x,y] [--ctrlmouse x,y] [--dclick x,y] [--rclick x,y] [--drag x,y:x,y] [--wheel x,y:dy] [--wait ms] [--open path] [--open-keep path] [--files-over x,y] [--size WxH] [--settings file.ini] [--single folder] [--file path] [--annotate] [--zh] [--dark]");
     eprintln!("       DiffCode --diff out.png --root <repo> --path <file> [--commit <hash>] [--unified] [--edit] [--ticks] [--revert] [--wrap] [--fold context] [--blame] [--size WxH] [--line n] [--keys down,shift-end,...] [--drag x,y:x,y] [--click x,y] [--mouse x,y] [--toggle-wrap-at frame] [--resize WxH] [--code-cursor bar|block|underline] [--timing] [--dark]");
 }
 
@@ -860,6 +860,10 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     if let Some(folders) = named("--compare-folders") {
         app.open_folder_comparison(folders);
     }
+    // A file in a window of its own: `--file <path>`.
+    if let Some(file) = flag("--file") {
+        app.open_file_window(diffcode_ui::app::file_window::SingleFile::new(PathBuf::from(file)));
+    }
     let backend = mac::MacBackend::new();
     let mut st = UiState::default();
     let platform = std::cell::RefCell::new(Harness(
@@ -1163,7 +1167,7 @@ fn render_app(args: &[String], out: &str, dark: bool) {
 
 #[cfg(windows)]
 fn main() {
-    use diffcode_ui::app::launch::{self, Launch};
+    use diffcode_ui::app::launch::{self, Launch, Shares};
     use diffcode_ui::app::settings::Settings;
     use diffcode_ui::app::App;
     use diffcode_ui::platform::Program as _;
@@ -1174,7 +1178,7 @@ fn main() {
         return;
     }
     // A folder named, or the one a terminal or Explorer's address bar is in, opens in a window of its own, one per
-    // folder; anything else is the main window, one at a time (#27). Opened again, either comes forward.
+    // folder, and so does a file; anything else is the main window, one at a time (#27). Opened again, each comes forward.
     let relaunch = args.iter().any(|a| a == "--relaunch");
     let env_path = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
     let cwd = std::env::current_dir().ok();
@@ -1190,17 +1194,24 @@ fn main() {
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
-    let launch = launch::decide(&args[1..], cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
-    let (mut single, mut handed, mut texts, mut folders) = (None, None, None, None);
+    let shares = Shares::of(&args[1..], cwd.as_deref());
+    shares.hand_out();
+    let launch = launch::decide(&shares.own, cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
+    let (mut single, mut file, mut handed, mut texts, mut folders) = (None, None, Vec::new(), None, None);
     let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
             single = Some(repository);
             instance
         }
-        Launch::Main(folder) => {
-            let Some(instance) = win::single_instance(relaunch, folder.as_deref()) else { return };
-            handed = folder;
+        Launch::File(named) => {
+            let Some(instance) = win::single_window(named.key(), relaunch) else { return };
+            file = Some(named);
+            instance
+        }
+        Launch::Main(paths) => {
+            let Some(instance) = win::single_instance(relaunch, &paths) else { return };
+            handed = paths;
             instance
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
@@ -1229,9 +1240,15 @@ fn main() {
     if let Some(named) = folders {
         app.open_folder_comparison(named);
     }
-    // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
-    if let Some(folder) = handed {
-        app.open_folders(vec![folder]);
+    if let Some(named) = file {
+        app.open_file_window(named);
+    }
+    if shares.cut {
+        app.say_files_were_left_out();
+    }
+    // A folder with no repository: the main window says so. What another window has it show: that is added or opened.
+    if !handed.is_empty() {
+        app.open_folders(handed);
     }
     win::run(Box::new(app));
     // An update's installer runs now that the window has gone, once the locks it looks for are let go (#67).
@@ -1241,7 +1258,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use diffcode_ui::app::launch::{self, Launch};
+    use diffcode_ui::app::launch::{self, Launch, Shares};
     use diffcode_ui::app::settings::Settings;
     use diffcode_ui::app::App;
     use diffcode_ui::platform::Program as _;
@@ -1260,8 +1277,8 @@ fn main() {
         linux::run(Box::new(gallery::GalleryProgram::default()), None);
         return;
     }
-    // A folder named, or the terminal's, opens in a window of its own, one per folder; anything else is the main
-    // window, one at a time (#27). Opened again, either comes forward.
+    // A folder named, or the terminal's, opens in a window of its own, one per folder, and so does a file; anything else
+    // is the main window, one at a time (#27). Opened again, each comes forward.
     let relaunch = args.iter().any(|a| a == "--relaunch");
     let cwd = std::env::current_dir().ok();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -1271,17 +1288,25 @@ fn main() {
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
     let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
-    let (mut single, mut handed, mut texts, mut folders) = (None, None, None, None);
-    let instance = match launch::decide(&args[1..], cwd.as_deref(), home.as_deref(), &inside, depth) {
+    let shares = Shares::of(&args[1..], cwd.as_deref());
+    shares.hand_out();
+    let (mut single, mut file, mut handed, mut texts, mut folders) = (None, None, Vec::new(), None, None);
+    let instance = match launch::decide(&shares.own, cwd.as_deref(), home.as_deref(), &inside, depth) {
         Launch::Single(repository) => {
             let name = format!("folder-{:016x}", repository.key());
-            let Some(instance) = Instance::take(&name, relaunch, &Message::new(None)) else { return };
+            let Some(instance) = Instance::take(&name, relaunch, &Message::new(Vec::new())) else { return };
             single = Some(repository);
             Some(instance)
         }
-        Launch::Main(folder) => {
-            let Some(instance) = Instance::take("main", relaunch, &Message::new(folder.clone())) else { return };
-            handed = folder;
+        Launch::File(named) => {
+            let name = format!("file-{:016x}", named.key());
+            let Some(instance) = Instance::take(&name, relaunch, &Message::new(Vec::new())) else { return };
+            file = Some(named);
+            Some(instance)
+        }
+        Launch::Main(paths) => {
+            let Some(instance) = Instance::take("main", relaunch, &Message::new(paths.clone())) else { return };
+            handed = paths;
             Some(instance)
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
@@ -1309,9 +1334,15 @@ fn main() {
     if let Some(named) = folders {
         app.open_folder_comparison(named);
     }
-    // A folder with no repository: the main window says so. A file: it opens there, as one dropped on it.
-    if let Some(folder) = handed {
-        app.open_folders(vec![folder]);
+    if let Some(named) = file {
+        app.open_file_window(named);
+    }
+    if shares.cut {
+        app.say_files_were_left_out();
+    }
+    // A folder with no repository: the main window says so. What another window has it show: that is added or opened.
+    if !handed.is_empty() {
+        app.open_folders(handed);
     }
     linux::run(Box::new(app), instance);
 }

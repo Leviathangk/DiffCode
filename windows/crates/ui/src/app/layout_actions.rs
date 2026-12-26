@@ -54,16 +54,20 @@ impl App {
 
     /// The part's header carries the switches: the viewer's, or with the viewer hidden, the top right one.
     pub fn hosts_switches(&self, region: Region) -> bool {
-        self.folders.is_none() && self.layout_shape().switches_host() == Some(region)
+        !self.has_no_projects() && self.layout_shape().switches_host() == Some(region)
     }
 
     /// The part's top edge is the window's, so its header lies in the top bar's row.
     pub fn is_at_top(&self, region: Region) -> bool {
-        self.folders.is_none() && self.layout_shape().at_top(region)
+        !self.has_no_projects() && self.layout_shape().at_top(region)
     }
 
     /// The part's header reaches the window's top right corner, where the caption buttons are.
     pub fn is_top_right(&self, region: Region) -> bool {
+        // A file's window is its viewer.
+        if self.file_window.is_some() {
+            return region == Region::Viewer;
+        }
         self.folders.is_none() && self.layout_shape().top_right() == Some(region)
     }
 
@@ -381,6 +385,9 @@ impl App {
         if self.is_comparison_window() {
             self.focus_request = Some(ids::canvas());
             return;
+        }
+        if self.file_window.is_some() {
+            return self.focus_viewer();
         }
         let shown = self.shown_regions();
         if shown.contains(&Region::Viewer) && self.viewer_visible {

@@ -441,9 +441,14 @@ impl App {
         self.compares_texts() || self.folders.is_some()
     }
 
-    /// The window with the project list: not a folder's (#27), nor one comparing two things.
+    /// Nor has a file's window any.
+    pub fn has_no_projects(&self) -> bool {
+        self.is_comparison_window() || self.file_window.is_some()
+    }
+
+    /// The window with the project list: not a folder's (#27), nor one without projects.
     pub fn is_main_window(&self) -> bool {
-        self.single.is_none() && !self.is_comparison_window()
+        self.single.is_none() && !self.has_no_projects()
     }
 
     pub(super) fn start_text_comparison(&mut self) {

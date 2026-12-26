@@ -1,27 +1,34 @@
-//! What a launch asks for (#27): the usual window, or a folder's repositories in a window of their own.
+//! What a launch asks for (#27): the usual window, or a folder's repositories or a file in a window of its own.
 
+use super::file_window::{SingleFile, MOST_AT_ONCE};
 use crate::core::{compared_files, git, ssh};
 use std::path::{Component, Path, PathBuf};
 
 /// What a launch opens.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Launch {
-    /// The usual window; with a folder that holds no repository, which it says so of, or a file, which it opens as one
-    /// dropped on it.
-    Main(Option<PathBuf>),
+    /// The usual window; with a folder that holds no repository, which it says so of, or what another window has it show
+    /// (`IN_MAIN`).
+    Main(Vec<PathBuf>),
     /// A folder's repositories in a window of their own.
     Single(SingleRepository),
+    /// A file in a window of its own.
+    File(SingleFile),
     /// Two texts to compare, in a window of their own (#135); the files named to read them from, if any were (#174).
     Texts(Vec<PathBuf>),
     /// Two folders to compare, in a window of their own (#146); the ones named, if any were.
     Folders(Vec<PathBuf>),
 }
 
+/// Has the main window show what follows, as one window of DiffCode asks for: folders join its project list, and a file
+/// opens in the repository it is in.
+pub const IN_MAIN: &str = "--in-main";
+
 /// What a launch with these arguments, in that working directory, opens (see `requested_path`). Looks for the
 /// folder's repositories before there is a window: the one it is in, or those in it, `depth` levels down; the ones
-/// inside those come once the window is up, as looking for them takes git a while. A file goes to the usual window,
-/// which opens it as one dropped on it: with the repository it is in, or on its own, never with the repositories
-/// beside it. Two of them are compared (#198): two folders, or two files, of which one or both may be on a server (#197).
+/// inside those come once the window is up, as looking for them takes git a while. A file opens in a window of its own,
+/// in a repository or not. Two of them are compared (#198): two folders, or two files, of which one or both may be on a
+/// server (#197).
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
     // The two that may be named after either argument.
     let named = |argument: &str| -> Option<Vec<PathBuf>> {
@@ -34,18 +41,60 @@ pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: 
     if let Some(folders) = named(super::folder_comparison::ARGUMENT) {
         return Launch::Folders(folders);
     }
+    if let Some(at) = args.iter().position(|a| a == IN_MAIN) {
+        return Launch::Main(args[at + 1..].iter().map(PathBuf::from).filter(|p| p.exists()).collect());
+    }
     if let [left, right] = args.iter().filter(|a| !a.starts_with('-')).collect::<Vec<_>>()[..] {
         let named = [side(left, cwd), side(right, cwd)];
         let pair = compared_files::complete(named.clone()).unwrap_or(named).to_vec();
         return if pair.iter().all(|p| p.is_dir()) { Launch::Folders(pair) } else { Launch::Texts(pair) };
     }
-    let Some(folder) = requested_path(args, cwd, home, inside) else { return Launch::Main(None) };
-    if folder.is_file() {
-        return Launch::Main(Some(folder));
+    let Some(path) = requested_path(args, cwd, home, inside) else { return Launch::Main(Vec::new()) };
+    if !path.is_dir() {
+        return Launch::File(SingleFile::new(path));
     }
-    match SingleRepository::find(folder.clone(), depth) {
+    match SingleRepository::find(path.clone(), depth) {
         Some(single) => Launch::Single(single),
-        None => Launch::Main(Some(folder)),
+        None => Launch::Main(vec![path]),
+    }
+}
+
+/// Three or more files or folders named, as a file manager names all that were picked: each opens as it does alone, and
+/// as another DiffCode, but for the first. What is not there is left out.
+#[derive(Debug, PartialEq)]
+pub struct Shares {
+    /// The arguments this DiffCode goes by.
+    pub own: Vec<String>,
+    /// What the others are started for.
+    pub others: Vec<String>,
+    /// More were named than windows open at once.
+    pub cut: bool,
+}
+
+impl Shares {
+    pub fn of(args: &[String], cwd: Option<&Path>) -> Shares {
+        let whole = || Shares { own: args.to_vec(), others: Vec::new(), cut: false };
+        let is_asked_for = |a: &String| [IN_MAIN, super::text_comparison::ARGUMENT, super::folder_comparison::ARGUMENT].contains(&a.as_str());
+        let (flags, mut named): (Vec<String>, Vec<String>) = args.iter().cloned().partition(|a| a.starts_with('-'));
+        if named.len() < 3 || flags.iter().any(is_asked_for) {
+            return whole();
+        }
+        named.retain(|a| from_here(a, cwd).exists());
+        if named.is_empty() {
+            return whole();
+        }
+        let cut = named.len() > MOST_AT_ONCE;
+        named.truncate(MOST_AT_ONCE);
+        let others = named.split_off(1);
+        Shares { own: flags.into_iter().chain(named).collect(), others, cut }
+    }
+
+    /// Starts the others, each in the folder this one was started in.
+    pub fn hand_out(&self) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        for path in &self.others {
+            let _ = std::process::Command::new(&exe).arg(path).spawn();
+        }
     }
 }
 
@@ -90,14 +139,19 @@ impl SingleRepository {
 
     /// The identity as a number, the same in every process that asks (a lock's and a window's name).
     pub fn key(&self) -> u64 {
-        // FNV-1a.
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for byte in norm(self.identity()).bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        hash
+        key_of(self.identity())
     }
+}
+
+/// A path as a number, the same in every process that asks.
+pub fn key_of(path: &Path) -> u64 {
+    // FNV-1a.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in norm(path).bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 /// A window's title: the file shown and its project, then, in a window of a folder holding several repositories, that
@@ -124,12 +178,7 @@ pub fn window_title(file: Option<&str>, project: Option<&str>, single: Option<&S
 /// also the system's and the desktop). A restart (`--relaunch`) comes back from its arguments alone.
 pub fn requested_path(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf]) -> Option<PathBuf> {
     if let Some(arg) = args.iter().find(|a| !a.starts_with('-')) {
-        let path = PathBuf::from(arg);
-        let path = clean(&match cwd {
-            Some(cwd) if path.is_relative() => cwd.join(path),
-            _ => path,
-        });
-        return path.exists().then_some(path);
+        return Some(from_here(arg, cwd)).filter(|path| path.exists());
     }
     if args.iter().any(|a| a == "--relaunch") {
         return None;
@@ -141,9 +190,14 @@ pub fn requested_path(args: &[String], cwd: Option<&Path>, home: Option<&Path>, 
     Some(cwd.to_path_buf())
 }
 
+/// What an argument names, from where the terminal is.
+fn from_here(argument: &str, cwd: Option<&Path>) -> PathBuf {
+    clean(&cwd.map_or_else(|| PathBuf::from(argument), |cwd| cwd.join(argument)))
+}
+
 /// A side of a comparison: a path from where the terminal is, or a server's file, as scp takes it.
 fn side(argument: &str, cwd: Option<&Path>) -> PathBuf {
-    let here = clean(&cwd.map_or_else(|| PathBuf::from(argument), |cwd| cwd.join(argument)));
+    let here = from_here(argument, cwd);
     if here.exists() {
         return here;
     }
@@ -151,7 +205,7 @@ fn side(argument: &str, cwd: Option<&Path>) -> PathBuf {
 }
 
 /// The path without its `.` parts, and with each `..` taking the part before it away.
-fn clean(path: &Path) -> PathBuf {
+pub(crate) fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -254,9 +308,50 @@ mod tests {
         // What is not there, or not two of a kind, the window says.
         assert_eq!(ask(&["old.yml", "gone.yml"]), Launch::Texts(vec![at("old.yml"), at("gone.yml")]));
         assert_eq!(ask(&["dev", "old.yml"]), Launch::Texts(vec![at("dev"), at("old.yml")]));
-        // One is opened as before, and so is the first of three.
-        assert_eq!(ask(&["old.yml"]), Launch::Main(Some(at("old.yml"))));
-        assert_eq!(ask(&["old.yml", "new.yml", "dev"]), Launch::Main(Some(at("old.yml"))));
+        // One has a window of its own.
+        assert_eq!(ask(&["old.yml"]), Launch::File(SingleFile::new(at("old.yml"))));
+        assert_eq!(ask(&["dev/../old.yml"]), Launch::File(SingleFile::new(at("old.yml"))));
+        assert_eq!(ask(&["gone.yml"]), Launch::Main(vec![]));
+    }
+
+    /// Three or more named at once, as a file manager names all that were picked: each opens as it does alone, the first
+    /// here and the others in a DiffCode of their own; no more than ten.
+    #[test]
+    fn of_several_named_each_opens_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        let files: Vec<String> = (1..=12).map(|n| format!("n{n:02}.txt")).collect();
+        for name in &files {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let share = |a: &[&str]| Shares::of(&args(a), Some(dir.path()));
+        let of = |own: &[&str], others: &[&str], cut: bool| Shares { own: args(own), others: args(others), cut };
+        assert_eq!(share(&["n01.txt", "docs", "n02.txt"]), of(&["n01.txt"], &["docs", "n02.txt"], false));
+        assert_eq!(share(&["gone.txt", "n01.txt", "n02.txt", "--flag"]), of(&["--flag", "n01.txt"], &["n02.txt"], false), "what is gone is left out");
+        let all: Vec<&str> = files.iter().map(String::as_str).collect();
+        assert_eq!(share(&all), of(&all[..1], &all[1..10], true));
+        // One, two to compare, none that is there, and what one DiffCode asks of another stay as they are.
+        let in_main = [IN_MAIN, "n01.txt", "n02.txt", "docs"];
+        let compared = ["--compare-text", "n01.txt", "n02.txt", "n03.txt"];
+        for asked in [&["n01.txt"][..], &["n01.txt", "n02.txt"], &["a", "b", "c"], &in_main, &compared, &[]] {
+            assert_eq!(share(asked), of(asked, &[], false));
+        }
+    }
+
+    /// What one window has the main window do: folders to add, a file to show in its repository.
+    #[test]
+    fn a_launch_can_ask_the_main_window_to_show_something() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, folder) = (dir.path().join("plan.md"), dir.path().join("shop"));
+        std::fs::write(&file, "# Plan").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let ask = |paths: &[&Path]| {
+            let asked: Vec<&str> = std::iter::once(IN_MAIN).chain(paths.iter().map(|p| p.to_str().unwrap())).collect();
+            decide(&args(&asked), Some(dir.path()), None, &[], 3)
+        };
+        assert_eq!(ask(&[&file]), Launch::Main(vec![file.clone()]));
+        assert_eq!(ask(&[&folder, &file, &dir.path().join("gone")]), Launch::Main(vec![folder.clone(), file.clone()]));
+        assert_eq!(ask(&[]), Launch::Main(vec![]));
     }
 
     #[test]
@@ -346,15 +441,19 @@ mod tests {
         let Launch::Single(both) = open(&work) else { panic!("not a window of its own") };
         assert_eq!(both.roots, vec![app.clone(), site.clone()]);
         assert_eq!(both.identity(), work.as_path());
-        assert_eq!(open(&empty), Launch::Main(Some(empty.clone())));
-        assert_eq!(open(&home.clone()), Launch::Main(None));
-        // A file, in a repository or not, goes to the usual window, which opens it: not the repositories beside it.
+        assert_eq!(open(&empty), Launch::Main(vec![empty.clone()]));
+        assert_eq!(open(&home.clone()), Launch::Main(vec![]));
+        // A file, in a repository or not, opens on its own: neither the repository it is in nor those beside it.
         let notes = work.join("notes.md");
         std::fs::write(&notes, "# Notes\n").unwrap();
         std::fs::write(app.join("src").join("main.rs"), "fn main() {}\n").unwrap();
-        let named = |file: &Path| decide(&args(&[file.to_str().unwrap()]), Some(&home), Some(&home), &[], 3);
-        assert_eq!(named(&notes), Launch::Main(Some(notes.clone())));
-        assert_eq!(named(&app.join("src").join("main.rs")), Launch::Main(Some(app.join("src").join("main.rs"))));
+        let named = |file: &Path| match decide(&args(&[file.to_str().unwrap()]), Some(&home), Some(&home), &[], 3) {
+            Launch::File(file) => file,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((named(&notes).path, named(&notes).repository), (notes.clone(), None));
+        let source = app.join("src").join("main.rs");
+        assert_eq!((named(&source).path, named(&source).repository), (source.clone(), Some(app.clone())));
         // A folder inside a repository that holds repositories of its own opens them, as a plain folder does (#111).
         let outer = home.join("outer");
         let inner = outer.join("tools");

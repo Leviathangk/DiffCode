@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct RootView: View {
     @Environment(AppStore.self) private var store
-    @State private var dropTargeted = false
 
     /// Where the viewer was when it last showed. Hidden (#43), it stays that big out of sight, so its canvas keeps its
     /// lines laid out and its place in the file, and comes back as it went.
@@ -36,19 +35,8 @@ struct RootView: View {
             }
 
             WindowOverlays()
-
-            if dropTargeted {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.difAccent, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
-                    .background(Color.difAccent.opacity(0.08))
-                    .padding(10)
-                    .allowsHitTesting(false)
-                    .zIndex(30)
-            }
         }
-        .background(Color.difWindow)
-        .ignoresSafeArea()
-        .onDrop(of: [UTType.fileURL], delegate: FolderDropDelegate(targeted: $dropTargeted) { urls in store.addProjects(urls) })
+        .takesDrops(store)
     }
 
     /// Every part where the floor plan puts it (#43), all in one layer: a part that moves or comes and goes changes
@@ -106,9 +94,6 @@ struct RootView: View {
                             .zIndex(6)
                     }
                 }
-            } else if store.viewer.isStandalone {
-                // A file dropped on an empty window, shown on its own.
-                ViewerPanel(project: nil).placed(in: viewerRect)
             } else {
                 WelcomeView().placed(in: viewerRect)
             }
@@ -120,6 +105,30 @@ struct RootView: View {
         }
         .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
         .clipped()
+    }
+}
+
+/// The window of one file: the viewer, and nothing beside it.
+struct SingleFileView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            ViewerPanel(project: nil)
+            WindowOverlays()
+        }
+        .takesDrops(store)
+    }
+}
+
+/// Round a window over which files or folders are held that it takes.
+private struct DropFrame: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.difAccent, style: StrokeStyle(lineWidth: 3, dash: [10, 6]))
+            .background(Color.difAccent.opacity(0.08))
+            .padding(10)
+            .allowsHitTesting(false)
     }
 }
 
@@ -194,6 +203,14 @@ private struct LayoutDivider: View {
 }
 
 extension View {
+    /// All of a window that opens what is dropped on it.
+    fileprivate func takesDrops(_ store: AppStore) -> some View {
+        overlay { if store.isDropTargeted { DropFrame() } }
+            .background(Color.difWindow)
+            .ignoresSafeArea()
+            .onDrop(of: [UTType.fileURL], delegate: GivenDropDelegate(targeted: Bindable(store).isDropTargeted) { urls in store.takeDropped(urls) })
+    }
+
     /// Sized and placed at `rect`, in a top-left aligned stack.
     fileprivate func placed(in rect: CGRect) -> some View {
         frame(width: max(0, rect.width), height: max(0, rect.height)).offset(x: rect.minX, y: rect.minY)
@@ -210,9 +227,9 @@ extension RootView {
     }
 }
 
-/// Folders dropped on the window open as projects. Rows dragged out of one of the window's own lists (the file tree's,
-/// #81) are not folders to open, wherever they are let go.
-private struct FolderDropDelegate: DropDelegate {
+/// Folders dropped on the window open as projects, and files in windows of their own. Rows dragged out of one of the window's
+/// own lists (the file tree's, #81) are none to open, wherever they are let go.
+private struct GivenDropDelegate: DropDelegate {
     @Binding var targeted: Bool
     var open: ([URL]) -> Void
 

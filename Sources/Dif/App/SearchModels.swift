@@ -95,7 +95,7 @@ final class QuickOpenModel {
     }
 
     func cycleScope(_ delta: Int) {
-        guard scope != .branches, scope != .stashes, scope != .merge, scope != .remoteBranches else { return }
+        guard scope != .branches, scope != .stashes, scope != .merge, scope != .remoteBranches, store?.hasNoProjects != true else { return }
         let order: [Scope] = [.all, .files, .actions]
         let index = order.firstIndex(of: scope) ?? 0
         setScope(order[(index + delta + order.count) % order.count])

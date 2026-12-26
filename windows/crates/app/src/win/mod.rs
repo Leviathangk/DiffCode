@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, OpeningSize, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
@@ -95,14 +95,21 @@ impl Instance {
 }
 
 /// Takes the one-instance lock of the main window, or brings the DiffCode already running forward and returns
-/// `None`, handing it `folder` (a folder with no repository, which it says so of).
+/// `None`, handing it `paths` (a folder with no repository, which it says so of, or what another window has it show).
 /// `relaunch`: started by a DiffCode that is closing to restart; wait for it to go instead.
-pub fn single_instance(relaunch: bool, folder: Option<&Path>) -> Option<Instance> {
+pub fn single_instance(relaunch: bool, paths: &[PathBuf]) -> Option<Instance> {
     let instance = take_lock(&HSTRING::from("Local\\DiffCode.Instance"), relaunch)?;
     if instance.is_err() {
-        if let Some(other) = find_window(0) {
-            if let Some(folder) = folder {
-                send_folder(other, folder);
+        // One still starting has its window in a moment: what is handed to it waits for that.
+        let give_up = Instant::now() + if paths.is_empty() { Duration::ZERO } else { Duration::from_secs(5) };
+        let mut other = find_window(0);
+        while other.is_none() && Instant::now() < give_up {
+            std::thread::sleep(Duration::from_millis(50));
+            other = find_window(0);
+        }
+        if let Some(other) = other {
+            for path in paths {
+                send_folder(other, path);
             }
             bring_forward(other);
         }
@@ -111,8 +118,8 @@ pub fn single_instance(relaunch: bool, folder: Option<&Path>) -> Option<Instance
     instance.ok().map(Instance::running)
 }
 
-/// Takes the lock of the window of one folder's repositories known as `key`, or brings that window forward and
-/// returns `None`: a folder opened again goes to its window (#27).
+/// Takes the lock of the window of one folder's repositories, or of one file, known as `key`, or brings that window
+/// forward and returns `None`: a folder opened again goes to its window (#27).
 pub fn single_window(key: u64, relaunch: bool) -> Option<Instance> {
     let instance = take_lock(&HSTRING::from(format!("Local\\DiffCode.Repository.{key:016x}")), relaunch)?;
     match instance {
@@ -152,11 +159,12 @@ fn take_lock(name: &HSTRING, relaunch: bool) -> Option<Result<Instance, ()>> {
     }
 }
 
-/// The key of this process's window of one folder's repositories; 0 for the main window, all ones for two texts.
+/// The key of this process's window of one folder's repositories or one file; 0 for the main window, all ones for two
+/// texts.
 static WINDOW_KEY: AtomicU64 = AtomicU64::new(0);
 /// The window property holding that key, so that another copy can find the window.
 const KEY_PROPERTY: PCWSTR = w!("DiffCodeRepository");
-/// WM_COPYDATA's tag for a folder handed over (UTF-16).
+/// WM_COPYDATA's tag for a folder or a file handed over (UTF-16).
 const COPY_FOLDER: usize = 0xD1FC_0027;
 
 /// DiffCode's window known as `key` (0: the main window), in another process.
@@ -182,7 +190,8 @@ fn bring_forward(hwnd: HWND) {
     }
 }
 
-/// Hands a folder to DiffCode's window in another process, which adds it as a project.
+/// Hands a folder to DiffCode's window in another process, which adds it as a project, or a file, which it opens in its
+/// repository.
 fn send_folder(hwnd: HWND, folder: &Path) {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
@@ -277,12 +286,25 @@ pub fn run(program: Box<dyn Program>) {
             handed: RefCell::new(Vec::new()),
         });
         let placement = window.program.window_placement();
+        let size = window.program.window_size();
         let raw = Box::into_raw(window);
         let style = WS_OVERLAPPEDWINDOW;
-        let mut rect = RECT { left: 0, top: 0, right: (1280.0 * scale) as i32, bottom: (820.0 * scale) as i32 };
-        let _ = AdjustWindowRectExForDpi(&mut rect, style, false, WINDOW_EX_STYLE(0), dpi);
-        // No caption or top frame: the client area starts at the window's top edge.
-        rect.top = 0;
+        let pixels = |points: i32| (points as f32 * scale).round() as i32;
+        let (width, height) = match size {
+            OpeningSize::Content(w, h) => {
+                let mut rect = RECT { left: 0, top: 0, right: pixels(w), bottom: pixels(h) };
+                let _ = AdjustWindowRectExForDpi(&mut rect, style, false, WINDOW_EX_STYLE(0), dpi);
+                // No caption or top frame: the client area starts at the window's top edge.
+                (rect.right - rect.left, rect.bottom)
+            }
+            // The last one may have been made that large on a larger screen.
+            OpeningSize::Whole(w, h) => {
+                let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let known = GetMonitorInfoW(MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY), &mut info).as_bool();
+                let most = if known { (info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top) } else { (i32::MAX, i32::MAX) };
+                (pixels(w).min(most.0), pixels(h).min(most.1))
+            }
+        };
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             class,
@@ -290,8 +312,8 @@ pub fn run(program: Box<dyn Program>) {
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            width,
+            height,
             None,
             None,
             Some(instance.into()),
@@ -301,7 +323,7 @@ pub fn run(program: Box<dyn Program>) {
             drop(Box::from_raw(raw));
             return;
         };
-        // A window of one folder's repositories, found by the next copy asked for the same folder.
+        // A window of one folder's repositories or one file, found by the next copy asked for the same.
         let key = WINDOW_KEY.load(Ordering::Relaxed);
         if key != 0 {
             let _ = SetPropW(hwnd, KEY_PROPERTY, Some(HANDLE(key as usize as *mut _)));
@@ -1513,7 +1535,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_GETMINMAXINFO => {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 let s = w.scale();
-                info.ptMinTrackSize = POINT { x: (720.0 * s) as i32, y: (480.0 * s) as i32 };
+                let (width, height) = w.program.least_size();
+                info.ptMinTrackSize = POINT { x: (width as f32 * s) as i32, y: (height as f32 * s) as i32 };
                 LRESULT(0)
             }
             WM_CLOSE => {

@@ -1067,7 +1067,6 @@ extension AppStore {
         gitGraph.pickedByHand = true
         guard let project = currentProject, gitGraph.projectID == project.id, graphIsOpen, gitGraph.selectedCommitID != nil else { return }
         if groupInView != nil { selectedGroup = nil }
-        if viewer.isStandalone, viewer.saveEdits() { viewer.clear() }
         // It listed a file's commits, or a comparison's: back to the branch's.
         if project.history != nil || project.logRange != nil {
             project.history = nil

@@ -66,7 +66,23 @@ pub struct WindowPlace {
     pub dpi: u32,
 }
 
+/// Where a program finds its `Platform::activation_token`: on Wayland and on X11.
+pub const ACTIVATION_TOKEN: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
+
+/// How large a window opens, in points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningSize {
+    Content(i32, i32),
+    Whole(i32, i32),
+}
+
 impl WindowPlace {
+    /// Its width and height in points.
+    pub fn size_in_points(&self) -> (i32, i32) {
+        let points = |pixels: i32| (pixels as f32 * 96.0 / if self.dpi > 0 { self.dpi as f32 } else { 96.0 }).round() as i32;
+        (points(self.width), points(self.height))
+    }
+
     /// The place (x, y, width, height) to open at on the monitor whose work area is `work` (left, top, right,
     /// bottom) and whose DPI is `dpi` (#103). Saved at another DPI, the window keeps its size in points rather than
     /// in pixels, so one sized on a 1080p screen is not half as big on a 200 % one; with its monitor gone
@@ -159,25 +175,41 @@ pub trait Platform {
     fn open_folder(&mut self, path: &Path) {
         self.reveal(path);
     }
-    /// Opens a folder's repositories in a DiffCode window of their own: DiffCode started again with the folder. That
-    /// one goes back to this window, with a word, when the folder holds no repository (#27).
-    fn open_window(&mut self, folder: &Path) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg(folder).spawn();
-        }
+    /// Leave for another program's window to come to the front of this one, where a desktop wants to see that (Linux).
+    fn activation_token(&mut self) -> Option<String> {
+        None
     }
-    /// Opens a DiffCode window that compares two texts (#135), or the two `files` named: DiffCode started again, as for
-    /// a folder.
-    fn open_text_comparison(&mut self, files: &[PathBuf]) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg(crate::app::text_comparison::ARGUMENT).args(files).spawn();
+    /// Starts DiffCode again for another window, or to have one that is open come forward: of the kind `argument` tells,
+    /// with these paths.
+    fn start_another(&mut self, argument: Option<&str>, paths: &[PathBuf]) {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let token = self.activation_token();
+        let mut command = std::process::Command::new(exe);
+        for name in ACTIVATION_TOKEN {
+            // Never the one this DiffCode was started with: that is used up.
+            match &token {
+                Some(token) => command.env(name, token),
+                None => command.env_remove(name),
+            };
         }
+        let _ = command.args(argument).args(paths).spawn();
+    }
+    /// Opens a folder's repositories in a DiffCode window of their own, or a file. For a folder that holds no repository
+    /// that one goes back to the main window, with a word (#27).
+    fn open_window(&mut self, path: &Path) {
+        self.start_another(None, &[path.to_path_buf()]);
+    }
+    /// Has the main window, which opens if it is not there, add these folders or show this file in its repository.
+    fn open_in_main_window(&mut self, paths: &[PathBuf]) {
+        self.start_another(Some(crate::app::launch::IN_MAIN), paths);
+    }
+    /// Opens a DiffCode window that compares two texts (#135), or the two `files` named.
+    fn open_text_comparison(&mut self, files: &[PathBuf]) {
+        self.start_another(Some(crate::app::text_comparison::ARGUMENT), files);
     }
     /// Opens a DiffCode window that compares two folders (#146), those named if any are.
     fn open_folder_comparison(&mut self, folders: &[PathBuf]) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg(crate::app::folder_comparison::ARGUMENT).args(folders).spawn();
-        }
+        self.start_another(Some(crate::app::folder_comparison::ARGUMENT), folders);
     }
     fn open_url(&mut self, url: &str);
     /// Shows the file selected in the file manager.
@@ -276,6 +308,15 @@ pub trait Program {
     /// Where the window was last time.
     fn window_placement(&self) -> Option<WindowPlace> {
         None
+    }
+    /// The size of a window with no place of its own, in points: its content's, or the whole window's for one that
+    /// opens as large as the last of its kind was made.
+    fn window_size(&self) -> OpeningSize {
+        OpeningSize::Content(1280, 820)
+    }
+    /// The least the window can be made, in points.
+    fn least_size(&self) -> (i32, i32) {
+        (720, 480)
     }
     /// The window is closing at this place; it opens there next time.
     fn save_window_placement(&mut self, placement: WindowPlace) {

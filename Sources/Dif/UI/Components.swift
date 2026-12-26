@@ -882,6 +882,32 @@ struct IconButton: View {
     }
 }
 
+/// A button that says in words what it does, in a row of icons.
+struct LabelButton: View {
+    var symbol: String
+    var title: String
+    var help: String
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).font(.ui(size: 10, weight: .semibold))
+                Text(title).font(.ui(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(hovering ? Color.difText : Color.difText2)
+            .padding(.horizontal, 7)
+            .frame(height: UI.s(22))
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
 /// A keyboard shortcut rendered as key caps.
 struct KeyCaps: View {
     var shortcut: String
@@ -1151,6 +1177,21 @@ struct HorizontalResizeHandle: View {
             if startHeight == nil { startHeight = height }
             height = min(range.upperBound, max(range.lowerBound, base - translation))
         }, onDoubleClick: onDoubleClick)
+    }
+}
+
+/// A list as tall as its rows, up to `most`, and shorter where the window has less room for it.
+struct AsTallAsItsRows: Layout {
+    var most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let list = subviews.first else { return .zero }
+        let rows = list.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? rows.width, height: min(rows.height, most, proposal.height ?? .infinity))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

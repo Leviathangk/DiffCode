@@ -20,7 +20,7 @@ use std::sync::Arc;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Note, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
+use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, Note, OpeningSize, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{Id, Ui, UiState};
 
@@ -89,7 +89,8 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     if let Some(icon) = decode_icon(paint::APP_ICON_PNG) {
         window.set_icon(Some(&icon));
     }
-    let geometry = gdk::Geometry::new(720, 480, 0, 0, 0, 0, 0, 0, 0.0, 0.0, gdk::Gravity::NorthWest);
+    let (least_width, least_height) = program.least_size();
+    let geometry = gdk::Geometry::new(least_width, least_height, 0, 0, 0, 0, 0, 0, 0.0, 0.0, gdk::Gravity::NorthWest);
     window.set_geometry_hints(Some(&area), Some(&geometry), gdk::WindowHints::MIN_SIZE);
 
     let waker = start_waker(&area);
@@ -151,7 +152,9 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
             window.maximize();
         }
     } else {
-        window.set_default_size(1280, 820);
+        // GTK sizes windows in its own units, without the frame the system may put around them.
+        let (OpeningSize::Content(width, height) | OpeningSize::Whole(width, height)) = shell.borrow().program.window_size();
+        window.set_default_size(width, height);
     }
 
     connect_input(&area, &window, &im_context, &queue, &ime_enabled, &held, &shell);
@@ -173,8 +176,8 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
             if let Some(startup) = &message.startup {
                 window.set_startup_id(startup);
             }
-            if let Some(folder) = message.folder {
-                handed.borrow_mut().push(folder);
+            if !message.paths.is_empty() {
+                handed.borrow_mut().extend(message.paths);
                 area.queue_draw();
             }
             window.present();
@@ -1029,6 +1032,14 @@ impl Platform for LinuxPlatform {
         let path = if dialog.run() == gtk::ResponseType::Accept { dialog.filename() } else { None };
         dialog.close();
         path
+    }
+
+    /// As GTK asks for one when it starts a program. Without it a desktop only says that the window is ready.
+    fn activation_token(&mut self) -> Option<String> {
+        let flags = gtk::gio::AppInfoCreateFlags::SUPPORTS_STARTUP_NOTIFICATION;
+        let program = gtk::gio::AppInfo::create_from_commandline("diffcode", Some("DiffCode"), flags).ok()?;
+        let token = self.window.display().app_launch_context()?.startup_notify_id(&program, &[])?;
+        Some(token.to_string()).filter(|token| !token.is_empty())
     }
 
     fn open_url(&mut self, url: &str) {

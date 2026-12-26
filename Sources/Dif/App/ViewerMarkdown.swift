@@ -88,10 +88,17 @@ extension ViewerModel {
         }
         text.onOutline = { [weak self] in self?.onShowOutline?() }
         text.onExport = { [weak self] format in self?.onExportMarkdown?(format) }
+        text.onFiles = { [weak self] over, dropped in self?.onFiles?(over, dropped) }
         view.onScrolled = { [weak self] in self?.markdownDidScroll() }
         container?.onScrolled = { [weak self] in self?.canvasDidScroll() }
         applyMarkdownLook()
         syncMarkdown()
+        // In a file's own window the page comes after the text beneath it was given the keyboard, and takes it over.
+        guard isStandalone else { return }
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, self.markdownView === view, self.markdownMode == .rendered, self.hasKeyboard else { return }
+            self.focusCanvas()
+        }
     }
 
     func applyMarkdownLook() {
@@ -233,6 +240,10 @@ extension ViewerModel {
         path = path.removingPercentEncoding ?? path
         let folder = (request.path as NSString).deletingLastPathComponent
         let joined = path.hasPrefix("/") ? String(path.dropFirst()) : (folder as NSString).appendingPathComponent(path)
+        if let onOpenLinkedFile {
+            onOpenLinkedFile(request.root.appendingPathComponent(joined).standardizedFileURL)
+            return
+        }
         let standard = (joined as NSString).standardizingPath
         guard !standard.isEmpty, !standard.hasPrefix("..") else { return }
         onOpenRepositoryFile?(standard)

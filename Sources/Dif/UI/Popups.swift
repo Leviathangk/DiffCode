@@ -20,7 +20,7 @@ struct PopupLayer: View {
                         .contentShape(Rectangle())
                         .onTapGesture { store.answerDialog(confirmed: false) }
                     DialogView(request: request)
-                        .frame(width: UI.s(request.width ?? 440))
+                        .frame(maxWidth: UI.s(request.width ?? 440))
                         .popupPanel()
                         .padding(24)
                 }
@@ -32,12 +32,13 @@ struct PopupLayer: View {
                     .onTapGesture { store.dismissPopup() }
                 Group {
                     switch popup {
-                    case .quickOpen: QuickOpenView().frame(width: UI.s(660))
-                    case .findInPath: FindInPathView().frame(width: UI.s(900), height: 640)
-                    case .goToLine: GoToLineView().frame(width: UI.s(320))
-                    case .outline: OutlineView().frame(width: UI.s(480))
-                    case .keymap: KeymapView().frame(width: UI.s(720))
-                    case .settings: SettingsView().frame(width: UI.s(660))
+                    // At most: the window of a file or of two texts can be narrower.
+                    case .quickOpen: QuickOpenView().frame(maxWidth: UI.s(660))
+                    case .findInPath: FindInPathView().frame(maxWidth: UI.s(900), maxHeight: 640)
+                    case .goToLine: GoToLineView().frame(maxWidth: UI.s(320))
+                    case .outline: OutlineView().frame(maxWidth: UI.s(480))
+                    case .keymap: KeymapView().frame(maxWidth: UI.s(720))
+                    case .settings: SettingsView().frame(maxWidth: UI.s(660))
                     case .gitGraph, .dialog: EmptyView()
                     }
                 }
@@ -82,7 +83,8 @@ struct QuickOpenView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge, model.scope != .remoteBranches {
+                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge, model.scope != .remoteBranches,
+                   !store.hasNoProjects {
                     HStack(spacing: 2) {
                         ScopeTab(title: L("All", "全部"), isSelected: model.scope == .all) { model.setScope(.all) }
                         ScopeTab(title: L("Files", "文件"), isSelected: model.scope == .files) { model.setScope(.files) }
@@ -103,20 +105,20 @@ struct QuickOpenView: View {
                     .frame(height: UI.s(76))
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                                // Known by its item alone: with its place in the list as another identity (`.id(index)`),
-                                // macOS 27 kept showing the row that was there before the query changed.
-                                QuickOpenRow(item: item, isSelected: index == model.selected)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { model.activate(index) }
+                    AsTallAsItsRows(most: 440) {
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                                    // Known by its item alone: with its place in the list as another identity (`.id(index)`),
+                                    // macOS 27 kept showing the row that was there before the query changed.
+                                    QuickOpenRow(item: item, isSelected: index == model.selected)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { model.activate(index) }
+                                }
                             }
+                            .padding(.vertical, 6)
                         }
-                        .padding(.vertical, 6)
                     }
-                    .frame(maxHeight: 440)
-                    .fixedSize(horizontal: false, vertical: true)
                     .onChange(of: model.selected) { _, index in
                         if model.items.indices.contains(index) { proxy.scrollTo(model.items[index].id) }
                     }
@@ -160,11 +162,15 @@ struct QuickOpenView: View {
                         .lineLimit(1)
                 } else {
                     Hint(keys: "↩", text: L("Open", "打开"))
-                    Hint(keys: "⇥", text: L("Switch tab", "切换标签"))
-                    Spacer()
-                    Text(L("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行"))
-                        .font(.ui(size: 11))
-                        .foregroundStyle(Color.difText3)
+                    if store.hasNoProjects {
+                        Spacer()
+                    } else {
+                        Hint(keys: "⇥", text: L("Switch tab", "切换标签"))
+                        Spacer()
+                        Text(L("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行"))
+                            .font(.ui(size: 11))
+                            .foregroundStyle(Color.difText3)
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -731,18 +737,18 @@ struct OutlineView: View {
                     .frame(height: UI.s(64))
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(shown.enumerated()), id: \.element.line) { index, entry in
-                                OutlineRow(entry: entry, indent: query.isEmpty ? entry.level - top : 0, isSelected: index == selected)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { go(entry) }
+                    AsTallAsItsRows(most: 440) {
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(shown.enumerated()), id: \.element.line) { index, entry in
+                                    OutlineRow(entry: entry, indent: query.isEmpty ? entry.level - top : 0, isSelected: index == selected)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { go(entry) }
+                                }
                             }
+                            .padding(.vertical, 6)
                         }
-                        .padding(.vertical, 6)
                     }
-                    .frame(maxHeight: 440)
-                    .fixedSize(horizontal: false, vertical: true)
                     .onChange(of: selected) { _, index in
                         if shown.indices.contains(index) { proxy.scrollTo(shown[index].line) }
                     }

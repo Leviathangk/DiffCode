@@ -25,7 +25,7 @@ use crate::core::three_way_text::{self, Stop, ThreeWayText};
 use crate::core::working_tree;
 use crate::geom::Point;
 use crate::markdown::view::MarkdownView;
-use crate::markdown::{is_markdown, link_target, LinkTarget, MarkdownMode};
+use crate::markdown::{is_markdown, link_as_written, link_target, LinkTarget, MarkdownMode};
 use crate::text_field::TextField;
 
 /// Idle time after the last keystroke before the text is written.
@@ -73,6 +73,8 @@ pub enum ViewerEvent {
     OpenAddress(String),
     /// A link of the Markdown on screen to a file of its repository, by its path from the root.
     OpenRepositoryFile(String),
+    /// The same in a file's own window, to any file of this computer.
+    OpenLinkedFile(PathBuf),
     /// The text on screen was typed in (#120).
     Edited,
     /// Another file replaced this one, which was scrolled to the point (#120).
@@ -176,8 +178,8 @@ pub struct Viewer {
     annotation_columns: Option<usize>,
     /// Two texts of the user's own are compared, and no file (#135).
     pub(super) texts: Option<super::text_comparison::Texts>,
-    /// The file on screen was opened on its own, from outside any repository (a file dropped on the window): git has
-    /// nothing to tell of it.
+    /// The file on screen has a window of its own, with no project (`file_window`): what git knows of it is not shown,
+    /// and none of its scripts run.
     pub loose: bool,
 }
 
@@ -427,7 +429,7 @@ impl Viewer {
         self.load(request, line, preserve_scroll);
     }
 
-    /// Shows a file on its own, from outside any repository: as a plain file, editable, with nothing of git's.
+    /// Shows a file on its own: as a plain file, editable, with nothing of git's.
     pub fn open_loose(&mut self, request: DiffRequest) {
         self.set_base_stamp(None);
         self.open(request, None, false);
@@ -851,8 +853,17 @@ impl Viewer {
             }
             return;
         }
-        match link_target(&request.path, link) {
+        // In a window of its own, to any file of this computer: there is no project to stay in.
+        match if self.loose { link_as_written(link) } else { link_target(&request.path, link) } {
             Some(LinkTarget::Address(address)) => self.events.push(ViewerEvent::OpenAddress(address)),
+            Some(LinkTarget::File(path)) if self.loose => {
+                let file = request.full_path();
+                let from = match path.strip_prefix('/') {
+                    Some(rooted) => request.root.join(rooted),
+                    None => file.parent().unwrap_or(&request.root).join(&path),
+                };
+                self.events.push(ViewerEvent::OpenLinkedFile(super::launch::clean(&from)));
+            }
             Some(LinkTarget::File(path)) => self.events.push(ViewerEvent::OpenRepositoryFile(path)),
             None => {}
         }

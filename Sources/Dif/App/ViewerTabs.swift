@@ -256,7 +256,7 @@ extension AppStore {
 
     /// What the lists picked went on screen: into the preview tab.
     func notePreview(in project: Project) {
-        guard project.followsList, !viewer.isStandalone, let request = viewer.request, request.root == project.url else { return }
+        guard project.followsList, let request = viewer.request, request.root == project.url else { return }
         project.notePreview(request)
     }
 
@@ -292,7 +292,7 @@ extension AppStore {
 
     /// The preview tab on screen is kept open: a double-click on a file's row, or typing in it.
     func pinPreview() {
-        guard let project = currentProject, !viewer.isStandalone, let tab = project.activeTab, !tab.pinned,
+        guard let project = currentProject, let tab = project.activeTab, !tab.pinned,
               viewer.request?.root == project.url else { return }
         project.pinTab(tab.id)
     }
@@ -365,13 +365,13 @@ extension AppStore {
     /// ⌃⇥ means something now: a terminal has the keyboard, or there are tabs to step through.
     var canStepTabs: Bool {
         if terminals.focused != nil { return true }
-        guard let project = currentProject, !viewer.isStandalone else { return false }
+        guard let project = currentProject else { return false }
         return project.viewerTabs.count > 1
     }
 
     /// Next Tab (1) or Previous Tab (-1): round the row, from the last to the first.
     func stepTab(_ delta: Int) {
-        guard let project = currentProject, !viewer.isStandalone, project.viewerTabs.count > 1 else { return }
+        guard let project = currentProject, project.viewerTabs.count > 1 else { return }
         let count = project.viewerTabs.count
         let index = project.activeTabIndex.map { ($0 + delta + count) % count } ?? (delta > 0 ? 0 : count - 1)
         activateTab(project.viewerTabs[index].id, in: project)

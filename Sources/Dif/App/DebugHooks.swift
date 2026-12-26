@@ -341,6 +341,14 @@ enum DebugHooks {
         case "openurl":
             // "openurl:diffcode://open/<id>": a link, as the `diffcode` command hands one over.
             if let url = URL(string: argument) { (NSApp.delegate as? AppDelegate)?.application(NSApp, open: [url]) }
+        case "given":
+            // "given:/a|/b": files and folders dropped on the window.
+            store.takeDropped(argument.split(separator: "|").map { URL(fileURLWithPath: String($0)) })
+        case "showinproject": store.showInProject()
+        case "winsize":
+            // "winsize:560x400": the window made that large, as by its corner.
+            let size = argument.split(separator: "x").compactMap { Double($0) }
+            if size.count == 2 { store.window?.setContentSize(NSSize(width: size[0], height: size[1])) }
         case "service":
             // "service:/path": Finder's Services ▸ Open in DiffCode on that folder.
             let pasteboard = NSPasteboard(name: NSPasteboard.Name("DiffCodeTest-\(UUID().uuidString)"))
@@ -368,7 +376,7 @@ enum DebugHooks {
                 guard let window, let owner else { continue }
                 let state = window.isKeyWindow ? "key" : window.isVisible ? "visible" : "hidden"
                 let projects = owner.projects.map(\.name).joined(separator: ",")
-                lines.append("  \(window.title) [\(state)] single=\(owner.single?.identity ?? "-") projects=\(projects) selected=\(owner.currentProject?.name ?? "-")")
+                lines.append("  \(window.title) [\(state)] single=\(owner.single?.identity ?? "-") file=\(owner.singleFile?.url.path ?? "-") projects=\(projects) selected=\(owner.currentProject?.name ?? "-")")
             }
             print(lines.joined(separator: "\n"))
         case "project":
@@ -2169,6 +2177,8 @@ enum DebugHooks {
             if let mode = MarkdownMode(rawValue: argument) { store.viewer.setMarkdownMode(mode) }
         case "mdfocus":
             if let text = store.viewer.markdownView?.textView { store.window?.makeFirstResponder(text) }
+        // "mdlink:../README.md": a ⌘-click on a link that says so.
+        case "mdlink": store.viewer.markdownView?.textView.onOpenLink?(argument)
         case "mdcaret":
             // "mdcaret:some text": the caret after the first place the text is found; "mdcaret:#120" at an offset.
             guard let text = store.viewer.markdownView?.textView else { break }
@@ -2238,10 +2248,10 @@ enum DebugHooks {
             let index = (Int(argument) ?? 1) - 1
             FileHandle.standardError.write(Data("line \(index + 1): \(lines.indices.contains(index) ? lines[index].debugDescription : "<none>")\n".utf8))
         case "writefile":
-            // "writefile:path|content": another program writes the file.
+            // "writefile:path|content": another program writes the file, in the project or anywhere ("/path").
             let pieces = argument.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            if let project = store.currentProject, pieces.count == 2 {
-                try? Data(unescape(pieces[1]).utf8).write(to: project.url.appendingPathComponent(pieces[0]))
+            if pieces.count == 2, let url = pieces[0].hasPrefix("/") ? URL(fileURLWithPath: pieces[0]) : store.currentProject?.url.appendingPathComponent(pieces[0]) {
+                try? Data(unescape(pieces[1]).utf8).write(to: url)
             }
         case "chmod":
             // "chmod:path|444": the file's permissions change, e.g. so that writing it fails.

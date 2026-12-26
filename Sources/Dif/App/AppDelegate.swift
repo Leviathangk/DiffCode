@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// The main window, with the user's project list.
     private var window: NSWindow!
     private let mainStore = AppStore()
-    /// The windows of one folder's repositories (#27), and those comparing two texts (#135), oldest first.
+    /// The windows of one folder's repositories (#27), of one file, and those comparing two texts (#135), oldest first.
     private var folderWindows: [(window: NSWindow, store: AppStore)] = []
     /// Folders being looked at for a window of their own, so that asking twice opens one.
     private var opening: Set<String> = []
@@ -15,8 +15,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var monitor: Any?
     private var shiftDownAt: TimeInterval?
     private var lastShiftTap: TimeInterval?
-    private var pendingURLs: [URL] = []
-    /// Folders asked for windows of their own, and the main window asked for, before launch finished.
+    /// What was given to DiffCode before launch finished, what was given at once together; folders asked for windows of their own,
+    /// and the main window asked for, by then.
+    private var pendingItems: [GivenItems] = []
     private var pendingFolders: [URL] = []
     private var pendingComparisons: [[URL]] = []
     private var pendingMain = false
@@ -81,27 +82,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         launched = true
 
-        // `dif <path>` from a terminal: every non-flag argument is a repository to open.
-        var urls = pendingURLs
+        // `dif <path>` from a terminal: every non-flag argument is a repository to open, or a file.
+        var named: [URL] = []
         var skipNext = false
         for argument in CommandLine.arguments.dropFirst() {
             if skipNext { skipNext = false; continue }
             if argument.hasPrefix("-") { skipNext = argument.hasPrefix("-NS") || argument.hasPrefix("-Apple"); continue }
-            urls.append(URL(fileURLWithPath: argument))
+            named.append(URL(fileURLWithPath: argument))
         }
-        // Started only to open folders in windows of their own, or to compare (`diffcode` in a terminal): the main window
-        // stays out of sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode) gives what
-        // it was started for a moment to arrive.
+        let given = (pendingItems + [GivenItems(named)]).filter { !$0.isEmpty }
+        // Started only to open files, or folders in windows of their own, or to compare (`diffcode` in a terminal): the main
+        // window stays out of sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode)
+        // gives what it was started for a moment to arrive.
         let plain = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
-        let nothingAsked = pendingFolders.isEmpty && pendingComparisons.isEmpty
-        if pendingMain || !urls.isEmpty || (nothingAsked && plain) {
+        let nothingAsked = pendingFolders.isEmpty && pendingComparisons.isEmpty && given.isEmpty
+        if pendingMain || (nothingAsked && plain) {
             showMainWindow()
         } else if nothingAsked {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 if self.folderWindows.isEmpty, self.opening.isEmpty { self.showMainWindow() }
             }
         }
-        if !urls.isEmpty { mainStore.addProjects(urls) }
+        given.forEach { open($0) }
         pendingFolders.forEach { openFolderWindow($0) }
         pendingComparisons.forEach { compare($0) }
         #if DEBUG || DIF_HOOKS
@@ -109,9 +111,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
     }
 
-    /// Folders dropped on the Dock icon and opened with DiffCode in Finder join the main window's list, and a file opens
-    /// there; two files are compared, in a window of their own. A `diffcode://` link (the `diffcode` command) opens a
-    /// folder in a window of its own, or the main window, or compares.
+    /// Files and folders dropped on the Dock icon or opened with DiffCode in Finder. A `diffcode://` link (the `diffcode`
+    /// command) opens a folder in a window of its own, or the main window, or compares.
     func application(_ application: NSApplication, open urls: [URL]) {
         var files: [URL] = []
         for url in urls {
@@ -127,12 +128,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         guard !files.isEmpty else { return }
-        if let pair = ComparedFiles.openedTogether(files) {
-            if launched { compare(pair) } else { pendingComparisons.append(pair) }
-            return
+        if launched { open(GivenItems(files)) } else { pendingItems.append(GivenItems(files)) }
+    }
+
+    /// Opens what DiffCode was given. Folders join the list of the window they were dropped on, else the main window's.
+    func open(_ items: GivenItems, givenTo store: AppStore? = nil) {
+        if !items.folders.isEmpty {
+            let list = store.map { $0.hasNoProjects ? mainStore : $0 } ?? mainStore
+            if list !== store { showMainWindow() }
+            list.addProjects(items.folders)
         }
-        if launched { mainStore.addProjects(files) } else { pendingURLs += files }
-        window?.makeKeyAndOrderFront(nil)
+        if !items.compared.isEmpty { compare(items.compared) }
+        let opened = items.files.prefix(SingleFile.mostAtOnce).map(openFileWindow)
+        if items.files.count > opened.count {
+            opened.last?.showToast(L("Only the first \(opened.count) files were opened", "一次最多打开 \(opened.count) 个文件"))
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -372,14 +382,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stores.forEach { $0.currentProject?.lookAgain() }
         stores.forEach { $0.reorderProjects(after: 0.3, within: 2) }
         stores.forEach { $0.readWrittenTexts() }
+        stores.forEach { $0.readSingleFileAgain() }
         CommandNotifier.shared.clear()
         CommandNotifier.shared.refresh()
         // A theme file edited meanwhile shows its new colours; one added to the folder is listed.
         ThemeLibrary.shared.reloadIfChanged()
     }
 
-    /// From another window of DiffCode, which may have written a file compared in this one (#174).
-    func windowDidBecomeKey(_ notification: Notification) { store(for: notification.object as? NSWindow)?.readWrittenTexts() }
+    /// From another window of DiffCode, which may have written a file compared in this one (#174), or this one's file.
+    func windowDidBecomeKey(_ notification: Notification) {
+        let store = store(for: notification.object as? NSWindow)
+        store?.readWrittenTexts()
+        store?.readSingleFileAgain()
+    }
+
+    /// The next file's window opens as large as this one was made.
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, store(for: window)?.singleFile != nil else { return }
+        FileWindowPlace.keep(window.frame.size)
+    }
 
     func applicationDidResignActive(_ notification: Notification) {
         stores.forEach { $0.terminals.leftFront() }
@@ -400,19 +421,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for store in stores { store.window?.backgroundColor = Palette.window }
     }
 
-    /// A window showing `store`: the main window, or one folder's (titled after it, for the Window menu and Mission
-    /// Control).
+    /// A window showing `store`: the main window, or one folder's or file's (titled after it, for the Window menu and
+    /// Mission Control).
     private func makeWindow(for store: AppStore) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = store.comparesTexts ? L("Compare Text", "比较文本")
-            : store.folders != nil ? L("Compare Folders", "比较文件夹") : store.single?.title ?? appName
+            : store.folders != nil ? L("Compare Folders", "比较文件夹") : store.singleFile?.title ?? store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.minSize = store.comparesTexts ? NSSize(width: 560, height: 320)
+        window.minSize = store.comparesTexts || store.singleFile != nil ? NSSize(width: 560, height: 320)
             : store.folders != nil ? NSSize(width: 720, height: 400) : NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
@@ -433,6 +454,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.contentView = host
         } else if let folders = store.folders {
             let host = NSHostingView(rootView: FolderComparisonView(folders: folders).environment(store))
+            host.sizingOptions = []
+            window.contentView = host
+        } else if store.singleFile != nil {
+            let host = NSHostingView(rootView: SingleFileView().environment(store))
             host.sizingOptions = []
             window.contentView = host
         } else {
@@ -494,6 +519,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Opens a file in a window of its own, or brings forward the window that has it.
+    @discardableResult
+    func openFileWindow(_ url: URL) -> AppStore {
+        let file = SingleFile(url)
+        let open = folderWindows.first { $0.store.singleFile?.identity == file.identity }
+        let store = open?.store ?? AppStore(file: file)
+        if open == nil {
+            let window = makeWindow(for: store)
+            place(window, size: FileWindowPlace.size)
+            folderWindows.append((window, store))
+            store.bootstrap()
+            // Once there is a view to type in.
+            DispatchQueue.main.async { store.viewer.focusCanvas() }
+        }
+        #if DEBUG || DIF_HOOKS
+        if DebugHooks.staysBehind {
+            store.window?.orderBack(nil)
+            return store
+        }
+        #endif
+        bringForward(store)
+        NSApp.activate(ignoringOtherApps: true)
+        return store
+    }
+
+    /// From a file's own window: the file in its repository, in the main window, which lists that if it did not yet.
+    func showInProject(_ file: URL) {
+        showMainWindow()
+        mainStore.addProjects([file])
+    }
+
     /// `diffcode a b` in a terminal (#198): two folders of this Mac, or two files; and two files opened in Finder.
     private func compare(_ pair: [URL]) {
         let areFolders = pair.allSatisfy { url in
@@ -537,23 +593,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return store
     }
 
-    /// A new window of one folder: as big as the window in front, a step down and to the right of it. One of another
-    /// kind has a `size` of its own.
+    /// A new window of one folder: as big as the window with projects in front, a step down and to the right of it. One of
+    /// another kind has a `size` of its own, and goes by whichever window is in front.
     private func place(_ new: NSWindow, size: NSSize? = nil) {
-        let front = store(for: NSApp.keyWindow)?.window ?? (window.isVisible ? window : folderWindows.last?.window)
+        // Front to back, also while another app is in front: what opens windows is often Finder, or a terminal.
+        let front = NSApp.orderedWindows.first { candidate in
+            guard candidate.isVisible, let store = stores.first(where: { $0.window === candidate }) else { return false }
+            return size != nil || !store.hasNoProjects
+        }
         if let size { new.setContentSize(size) }
-        guard let front, front.isVisible, !front.styleMask.contains(.fullScreen) else {
+        if let front, !front.styleMask.contains(.fullScreen) {
+            var frame = front.frame
+            if size != nil {
+                frame.origin.y = frame.maxY - new.frame.height
+                frame.size = new.frame.size
+            }
+            frame.origin.x += 28
+            frame.origin.y -= 28
+            new.setFrame(new.constrainFrameRect(frame, to: front.screen), display: false)
+        } else {
             new.center()
-            return
         }
-        var frame = front.frame
-        if size != nil {
-            frame.origin.y = frame.maxY - new.frame.height
-            frame.size = new.frame.size
+        // There may be less room below the window in front, or on the whole screen.
+        if size != nil, let screen = front?.screen ?? new.screen ?? NSScreen.main {
+            new.setFrame(FileWindowPlace.fitted(new.frame, in: screen.visibleFrame), display: false)
         }
-        frame.origin.x += 28
-        frame.origin.y -= 28
-        new.setFrame(new.constrainFrameRect(frame, to: front.screen), display: false)
     }
 
     /// Finder ▸ Services ▸ Open in DiffCode: each folder chosen (a file stands for its folder) in a window of its own.
@@ -615,7 +679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
-    /// A window of one folder closed: it is done with, store and all.
+    /// A window other than the main one closed: it is done with, store and all.
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, let index = folderWindows.firstIndex(where: { $0.window === window }) else { return }
         let store = folderWindows[index].store

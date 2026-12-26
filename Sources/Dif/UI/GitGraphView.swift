@@ -331,23 +331,23 @@ private struct RemoteButtons: View {
                 ProgressView().controlSize(.small).scaleEffect(0.6)
                 Text(activity).font(.ui(size: 11.5)).foregroundStyle(Color.difText2).lineLimit(1)
                 if project.activityCancellable {
-                    FooterButton(symbol: "xmark", title: L("Stop", "停止"), help: L("Stop it", "停止")) { store.cancelActivity(in: project) }
+                    LabelButton(symbol: "xmark", title: L("Stop", "停止"), help: L("Stop it", "停止")) { store.cancelActivity(in: project) }
                 }
             } else {
-                FooterButton(symbol: "arrow.triangle.2.circlepath", title: L("Fetch", "获取"),
+                LabelButton(symbol: "arrow.triangle.2.circlepath", title: L("Fetch", "获取"),
                              help: L("Fetch every remote’s branches", "获取所有远程的分支")) { store.fetch(in: project) }
                 if let target {
                     let name = target.shortName, upstream = target.upstream ?? ""
-                    FooterButton(symbol: "arrow.down",
+                    LabelButton(symbol: "arrow.down",
                                  title: target.behind > 0 ? L("Pull \(name) \(target.behind)", "拉取 \(name) \(target.behind)") : L("Pull \(name)", "拉取 \(name)"),
                                  help: L("Bring \(name) up to \(upstream), without checking it out", "把 \(name) 更新到 \(upstream)，不用检出")) {
                         store.updateBranch(target, in: project)
                     }
                 } else {
-                    FooterButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
+                    LabelButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
                                  help: L("Update the branch from its upstream", "从上游更新当前分支")) { store.pull(in: project) }
                 }
-                FooterButton(symbol: "arrow.up", title: project.status.ahead > 0 ? L("Push \(project.status.ahead)", "推送 \(project.status.ahead)") : L("Push", "推送"),
+                LabelButton(symbol: "arrow.up", title: project.status.ahead > 0 ? L("Push \(project.status.ahead)", "推送 \(project.status.ahead)") : L("Push", "推送"),
                              help: store.tip(L("Push the branch", "推送当前分支"), "git.push")) {
                     // The push's list of commits comes up over the graph, which stays (#84).
                     store.push(in: project)
@@ -355,31 +355,6 @@ private struct RemoteButtons: View {
             }
             Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
         }
-    }
-}
-
-private struct FooterButton: View {
-    var symbol: String
-    var title: String
-    var help: String
-    var action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).font(.ui(size: 10, weight: .semibold))
-                Text(title).font(.ui(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(hovering ? Color.difText : Color.difText2)
-            .padding(.horizontal, 7)
-            .frame(height: UI.s(22))
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(hovering ? Color.difHover : Color.clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(help)
     }
 }
 

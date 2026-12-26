@@ -34,9 +34,9 @@ pub struct ImageCache {
 }
 
 pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
-    // A file opened on its own shows with no project too, where the welcome would be.
+    // Two folders and a file in a window of its own show with no project.
     let id = app.selected;
-    if id.is_none() && !app.viewer.loose && app.folders.is_none() {
+    if id.is_none() && !app.has_no_projects() {
         return;
     }
     let t = ui.theme;
@@ -291,6 +291,25 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
             divider(ui, &mut right);
         }
     }
+    // From a file's own window to its changes and its history; in a narrow one without the words.
+    if app.can_show_in_project() {
+        let (title, tip) = (l("Show in Project", "在项目中查看"), l("Its changes and history, in the main window", "在主窗口里看它的改动和历史"));
+        let id = Id::new("viewer-in-project");
+        let w = super::git_graph::bar_button_width(ui, &title);
+        let clicked = if right - w >= rect.x + t.s(if app.viewer.markdown_mode.is_some() { 420.0 } else { 300.0 }) {
+            let mut x = right - w;
+            right = x - t.s(2.0);
+            super::git_graph::bar_button(ui, id, &mut x, cy, Icon::PanelLeft, &title, &tip)
+        } else {
+            icon_button(ui, id, next(&mut right), Icon::PanelLeft, &format!("{title}\n{tip}"), true, false).clicked
+        };
+        if clicked {
+            app.show_in_project();
+        }
+        if has_request && essential(right, 1.0) {
+            divider(ui, &mut right);
+        }
+    }
     if has_request && essential(right, 1.0) {
         let find = app.viewer.find_visible;
         if icon_button(ui, Id::new("viewer-find"), next(&mut right), Icon::Search, &app.tip(l("Find in File", "在文件中查找"), "nav.find"), is_text, find).clicked {
@@ -309,9 +328,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         let shows_code = markdown != Some(MarkdownMode::Rendered) && app.viewer.three_way().is_none();
         let kept = if markdown.is_some() { 4.0 } else { 0.0 };
         let fits = |right: f32, count: f32| fits(right, count + kept);
-        // Two folders (#146) are in no history to blame, and their list has a file picked while it has any.
-        let folders = app.folders.is_some();
-        if is_text && shows_code && !folders && fits(right, 1.0) {
+        // Two folders (#146) are in no history to blame, and their list has a file picked while it has any. A file's own
+        // window has neither, and closes with its own button.
+        let in_project = !app.has_no_projects();
+        if is_text && shows_code && in_project && fits(right, 1.0) {
             let annotating = app.viewer.annotating;
             let available = annotating || app.viewer.can_annotate();
             let r = next(&mut right);
@@ -385,7 +405,7 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
             }
         }
         // Closes the file on screen (#87), as the terminal's ✕ closes its tab; with tabs, their own ✕ do.
-        if tabbed.is_none() && !folders && fits(right, 1.0) {
+        if tabbed.is_none() && in_project && fits(right, 1.0) {
             let r = next(&mut right);
             let hover = ui.interact(Id::new("viewer-close"), r);
             if hover.hovered {
@@ -421,12 +441,11 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
     let difference = doc_stats.and_then(|_| difference_label(app));
     let small = t.font(11.0);
     let name = crate::core::util::file_name(&request.path).to_string();
-    // A file opened on its own is named with the folder it is in, as it is in no project.
-    let loose = app.viewer.loose;
-    let directory = if loose {
-        request.root.to_string_lossy().into_owned()
-    } else {
-        crate::core::util::parent_dir(&request.path).to_string()
+    // In a window of its own the file is named with the whole folder it is in: there is no project to tell where it is.
+    let alone = app.file_window.as_ref().map(|w| w.file.path.clone());
+    let directory = match alone.as_ref().and_then(|file| file.parent()) {
+        Some(folder) => folder.to_string_lossy().into_owned(),
+        None => crate::core::util::parent_dir(&request.path).to_string(),
     };
     let name_font = t.font_w(13.0, Weight::Semibold);
     // What does not fit beside the name gives way: the difference count first, then the line counts, then the chip.
@@ -489,10 +508,10 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
         x += w + t.s(8.0);
     }
     let hover = ui.interact(Id::new("viewer-path"), Rect::new(label_start, rect.y, (x - label_start).max(0.0), rect.h));
-    let mut tip = match &request.old_path {
-        _ if loose => crate::core::diff::join_repo_path(&request.root, &request.path).to_string_lossy().into_owned(),
-        Some(old) => format!("{old} → {}", request.path),
-        None => request.path.clone(),
+    let mut tip = match (&alone, &request.old_path) {
+        (Some(file), _) => file.to_string_lossy().into_owned(),
+        (_, Some(old)) => format!("{old} → {}", request.path),
+        _ => request.path.clone(),
     };
     // The time taken to load, diff and highlight the file: here, not in the header, where it was a number that changed
     // with every file.

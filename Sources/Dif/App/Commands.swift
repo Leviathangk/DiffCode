@@ -233,6 +233,9 @@ extension AppStore {
                        separatorBefore: true) { [weak self] in
                 self?.revealInFinder()
             },
+            // From a file's own window to the main one.
+            AppCommand(id: Self.showInProjectCommand, title: Self.showInProjectTitle, symbol: "sidebar.left",
+                       group: .file) { [weak self] in self?.showInProject() },
             // F4 in a terminal is the terminal program's (Midnight Commander edits with it).
             AppCommand(id: "file.openInEditor", title: L("Open in Editor", "在编辑器中打开"), symbol: "square.and.pencil", group: .file,
                        key: KeyLabel.function(4), isEnabled: { [weak self] in self?.terminals.focusedID == nil }) { [weak self] in

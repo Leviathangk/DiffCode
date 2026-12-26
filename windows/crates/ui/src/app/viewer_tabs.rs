@@ -323,9 +323,6 @@ impl App {
 
     /// What the lists picked went on screen: into the preview tab.
     pub(super) fn note_preview(&mut self, id: ProjectId) {
-        if self.viewer.loose {
-            return;
-        }
         let Some(request) = self.viewer.request.clone() else { return };
         if let Some(p) = self.project_mut(id).filter(|p| p.follows_list && p.url == request.root) {
             p.note_preview(&request);
@@ -377,9 +374,6 @@ impl App {
 
     /// The preview tab on screen is kept open: a double-click on a file's row, or typing in it.
     pub fn pin_preview(&mut self) {
-        if self.viewer.loose {
-            return;
-        }
         let (Some(id), Some(root)) = (self.selected, self.viewer.request.as_ref().map(|r| r.root.clone())) else { return };
         let Some(p) = self.project_mut(id).filter(|p| p.url == root) else { return };
         if let Some(tab) = p.active_viewer_tab().filter(|t| !t.pinned).map(|t| t.id) {
@@ -472,9 +466,6 @@ impl App {
     /// The project whose tabs the viewer's header shows as a row (#120): two or more open, or one kept open that is not
     /// on screen (the lists picked nothing), to come back to. With one on screen the header is as it always was.
     pub fn tabbed_project(&self) -> Option<ProjectId> {
-        if self.viewer.loose {
-            return None;
-        }
         let p = self.current_project()?;
         let shows = p.viewer_tabs.len() > 1 || (p.viewer_tabs.len() == 1 && p.active_tab.is_none());
         shows.then_some(p.id)
@@ -482,7 +473,7 @@ impl App {
 
     /// Ctrl+Tab means something now: there are tabs to step through (a terminal with the keyboard takes it first).
     pub fn can_step_viewer_tabs(&self) -> bool {
-        !self.viewer.loose && self.current_project().is_some_and(|p| p.viewer_tabs.len() > 1)
+        self.current_project().is_some_and(|p| p.viewer_tabs.len() > 1)
     }
 
     /// Next Tab (1) or Previous Tab (-1): round the row, from the last to the first.

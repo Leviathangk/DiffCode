@@ -18,6 +18,7 @@ pub mod editor_actions;
 pub mod edits;
 pub mod file_details;
 pub mod file_tree;
+pub mod file_window;
 pub mod git_flow;
 pub mod git_graph;
 pub mod group_changes;
@@ -85,7 +86,7 @@ use crate::core::lf;
 use crate::core::markdown::SpanKind;
 use crate::geom::Point;
 use crate::markdown::MarkdownMode;
-use crate::platform::{Platform, Program, WindowPlace};
+use crate::platform::{OpeningSize, Platform, Program, WindowPlace};
 use crate::theme::Theme;
 use crate::ui::{Id, Ui};
 
@@ -290,8 +291,10 @@ pub enum PlatformRequest {
     /// A Markdown page written as HTML; its diagrams' text is measured as the screen's is.
     WriteHtml { path: PathBuf, document: Box<crate::markdown::export::MarkdownExport>, then: Box<dyn FnOnce(&mut App, Result<(), String>)> },
     OpenFolder(PathBuf),
-    /// A folder's repositories in a window of their own.
+    /// A folder's repositories in a window of their own, or a file.
     NewWindow(PathBuf),
+    /// Folders for the main window's project list, or a file to show in its repository there.
+    InMainWindow(Vec<PathBuf>),
     /// Two texts to compare, in a window of their own (#135); the files they are read from, if they are files (#174).
     NewTextComparison(Vec<PathBuf>),
     /// A window that compares two folders (#146), those named if they were chosen already.
@@ -396,6 +399,8 @@ pub struct App {
     pub tabs: project_tabs::TabsState,
     /// This window compares two folders (#146), and has no projects; None for every other.
     pub folders: Option<folder_comparison::Folders>,
+    /// This window shows one file, and has no projects; None for every other.
+    pub file_window: Option<file_window::FileWindow>,
     /// Files being copied over those of the other side of a comparison (#201).
     pub overwriting: Option<std::sync::Arc<crate::core::folder_comparison::Progress>>,
     /// Closing was asked for meanwhile: once that is done, or undone.
@@ -564,6 +569,7 @@ impl App {
             tree_drag: None,
             tabs: Default::default(),
             folders: None,
+            file_window: None,
             overwriting: None,
             closes_after_edit: false,
             viewer_strip: Default::default(),
@@ -676,6 +682,10 @@ impl App {
         }
         if self.folders.is_some() {
             self.start_folder_comparison();
+            return;
+        }
+        if self.file_window.is_some() {
+            self.start_file_window();
             return;
         }
         // A window of one folder lists its repositories alone, and none of the project list; no more of them than a
@@ -876,6 +886,9 @@ impl App {
         if let Some(t) = self.tick_auto_fetch(visible, Instant::now()) {
             next = Some(next.map_or(t, |n| n.min(t)));
         }
+        if let Some(t) = self.tick_file_window(visible, Instant::now()) {
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
         self.drain_events();
         if self.closes_after_edit && !self.is_applying_edit {
             self.closes_after_edit = false;
@@ -937,6 +950,7 @@ impl App {
             ViewerEvent::Toast(text) => self.show_toast(text),
             // Comparing two texts, there is nowhere to go back to.
             ViewerEvent::Exit if self.compares_texts() => {}
+            ViewerEvent::Exit if self.file_window.is_some() => {}
             ViewerEvent::Exit => {
                 // Escape returns to wherever the file was picked: the tree, the commit's file list in Log, else the
                 // changes list.
@@ -992,6 +1006,7 @@ impl App {
             }
             ViewerEvent::FocusCanvas => self.focus_viewer(),
             ViewerEvent::OpenAddress(address) => self.requests.push(PlatformRequest::OpenUrl(address)),
+            ViewerEvent::OpenLinkedFile(path) => self.open_linked_file(path),
             ViewerEvent::OpenRepositoryFile(path) => {
                 let root = self.viewer.request.as_ref().map(|r| r.root.clone());
                 if let Some(id) = self.projects.iter().find(|p| Some(&p.url) == root.as_ref()).map(|p| p.id) {
@@ -1067,7 +1082,8 @@ impl App {
     }
 
     /// Adds the folders chosen or dropped on the window: the repositories they stand for, with a plain folder as their
-    /// group. Of the files among them, the first opens: in the repository it is in, added with it, or on its own.
+    /// group. Of the files among them (a file's own window asks for it, `show_in_project`), the first opens in the
+    /// repository it is in, which is added with it.
     pub fn add_projects(&mut self, paths: Vec<PathBuf>) {
         self.add_and_select(paths, true);
     }
@@ -1105,23 +1121,19 @@ impl App {
                 }
                 // A file never brings the repositories beside it: only the one it is in, as adding that one would. In
                 // one git will not open (another user's), git's reason, as for a folder.
-                added.file = file.and_then(|file| {
-                    let place = git::file_in_repository(&file);
-                    match &place {
+                if let Some(file) = file {
+                    added.file = git::file_in_repository(&file);
+                    match &added.file {
                         // Those in it that were taken out of the list stay out: it is the file that was asked for.
                         Some((root, _)) => added.roots.extend(
                             git::repositories_for(root, depth).into_iter().filter(|r| same_path(r, root) || !removed.iter().any(|out| same_path(out, r))),
                         ),
                         None => {
-                            if let Some(reason) = file.parent().and_then(|folder| git::refusal(folder, &[])) {
-                                added.rejected += 1;
-                                added.refusal = added.refusal.take().or(Some(reason));
-                                return None;
-                            }
+                            added.rejected += 1;
+                            added.refusal = added.refusal.take().or_else(|| git::refusal(file.parent()?, &[]));
                         }
                     }
-                    Some((file, place))
-                });
+                }
                 added
             },
             move |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut }: AddedProjects| {
@@ -1160,18 +1172,12 @@ impl App {
                 }
                 app.narrow_to_chosen(chosen);
                 match file {
-                    // In a repository: that one, with the file picked in its tree and shown as a pick there shows it.
-                    Some((_, Some((root, path)))) => {
+                    // Its repository, with the file picked in its tree and shown as a pick there shows it.
+                    Some((root, path)) => {
                         if let Some(id) = app.projects.iter().find(|p| same_path(&p.url, &root)).map(|p| p.id).or(landed) {
                             app.select(id);
-                            app.open_dropped_file(id, path);
+                            app.open_in_tree(id, path);
                         }
-                    }
-                    Some((file, None)) => {
-                        if let Some(id) = landed {
-                            app.select(id);
-                        }
-                        app.open_loose_file(&file);
                     }
                     None => {
                         if let Some(id) = landed {
@@ -1197,39 +1203,14 @@ impl App {
         );
     }
 
-    /// A file dropped on the window, at `path` in project `id`: picked in the file tree, its folders opened and it
-    /// scrolled into sight, and shown as a pick there shows it, with the keyboard in it.
-    fn open_dropped_file(&mut self, id: ProjectId, path: String) {
+    /// The file at `path` in project `id`: picked in the file tree, its folders opened and it scrolled into sight, and
+    /// shown as a pick there shows it, with the keyboard in it.
+    fn open_in_tree(&mut self, id: ProjectId, path: String) {
         if let Some(p) = self.project_mut(id) {
             p.reveal_in_tree(&path, false);
         }
         self.browse(path, id, None);
         self.focus_viewer();
-    }
-
-    /// A file from outside any repository, dropped on the window or named at launch: shown on its own, as a plain
-    /// file (editable, and Markdown as it reads), with no project added for it. It stays until a file is picked in a
-    /// project, the project changes, or its × closes it.
-    fn open_loose_file(&mut self, file: &Path) {
-        let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else { return };
-        let request = DiffRequest {
-            root: folder.to_path_buf(),
-            path: name.to_string_lossy().into_owned(),
-            old_path: None,
-            kind: None,
-            source: Source::File,
-            ignore_whitespace: false,
-            index_version: None,
-        };
-        self.viewer.open_loose(request);
-        self.focus_viewer();
-    }
-
-    /// The file opened on its own gives way to what is picked next.
-    pub(super) fn leave_loose_file(&mut self) {
-        if self.viewer.loose {
-            self.viewer.clear();
-        }
     }
 
     /// Git's reason for not opening a folder, in place of "No Git repository found there".
@@ -1975,7 +1956,6 @@ impl App {
         }
         self.selected_group = None;
         self.project_picks.clear();
-        self.leave_loose_file();
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.persist_projects();
@@ -2000,6 +1980,9 @@ impl App {
     pub fn refresh_current(&mut self) {
         if self.folders.is_some() {
             return self.compare_folders();
+        }
+        if self.file_window.is_some() {
+            return self.read_file_again();
         }
         if let Some(folder) = self.group_in_view() {
             self.refresh_group_changes(&folder);
@@ -2042,10 +2025,9 @@ impl App {
     /// Points the viewer at whatever the current project's selection implies: the file being browsed by path if there
     /// is one, otherwise the selection of the list column.
     pub fn sync_viewer(&mut self) {
-        // A file opened on its own stays until something else is picked: only what it holds is followed.
-        if self.viewer.loose {
-            self.viewer.reload_if_stale(None);
-            return;
+        // A file's window has nothing to follow but the file.
+        if self.file_window.is_some() {
+            return self.read_file_again();
         }
         let Some(id) = self.selected else {
             self.viewer.clear();
@@ -2207,7 +2189,6 @@ impl App {
         }
         let Some(sel) = p.selected_change_id.clone() else { return };
         let Some(change) = p.listed().iter().find(|c| ChangeRow::is_for(&sel, c)).cloned() else { return };
-        self.leave_loose_file();
         let p = self.project_mut(id).expect("project");
         p.revision_view = None;
         // A pick: the viewer follows the list again, in the preview tab (#120).
@@ -2235,7 +2216,6 @@ impl App {
         if Some(id) != self.selected || self.project(id).is_none_or(|p| p.tab != ProjectTab::Log) {
             return;
         }
-        self.leave_loose_file();
         if let Some(p) = self.project_mut(id) {
             p.follows_list = true;
         }
@@ -2249,7 +2229,6 @@ impl App {
 
     /// The user picked a commit or one of its files: the viewer goes back to following the Log.
     pub fn picked_in_log(&mut self, id: ProjectId, commit_changed: bool) {
-        self.leave_loose_file();
         let Some(p) = self.project_mut(id) else { return };
         if p.browsed_path.is_none() && p.revision_view.is_none() && p.follows_list {
             return;
@@ -2535,11 +2514,10 @@ impl App {
     /// The × in the viewer's header (#87): closes the file on screen, whether it was opened from the tree, a search or a
     /// list. The viewer shows nothing until a file is picked again; the lists keep everything else as it was.
     pub fn close_viewer_file(&mut self) {
-        // A file opened on its own: the viewer goes back to what the project shows.
-        if self.viewer.loose {
-            if self.viewer.save_edits() {
-                self.viewer.clear();
-                self.sync_viewer();
+        // A file's window goes with it.
+        if self.file_window.is_some() {
+            if self.quit_requested() {
+                self.quit_agreed();
             }
             return;
         }
@@ -2578,7 +2556,6 @@ impl App {
     }
 
     fn browse(&mut self, path: String, id: ProjectId, line: Option<usize>) {
-        self.leave_loose_file();
         self.note_recent(id, &path);
         let head = self.project(id).and_then(|p| p.status.head_oid.clone());
         if let Some(p) = self.project_mut(id) {
@@ -3114,8 +3091,9 @@ impl App {
     /// The path of the file on screen in its repository, with the line at the caret if asked.
     pub fn copy_path(&mut self, with_line: bool) {
         let Some(request) = &self.viewer.request else { return };
-        // A file opened on its own has no project to be relative to.
-        let mut text = if self.viewer.loose { crate::core::diff::join_repo_path(&request.root, &request.path).to_string_lossy().into_owned() } else { request.path.clone() };
+        // A file outside any repository has nothing to be relative to.
+        let outside = self.file_window.is_some() && !self.can_show_in_project();
+        let mut text = if outside { crate::core::diff::join_repo_path(&request.root, &request.path).to_string_lossy().into_owned() } else { request.path.clone() };
         if with_line {
             text = format!("{text}:{}", self.viewer.canvas.current_file_line());
         }
@@ -3326,16 +3304,23 @@ impl App {
                 .shortcut("F4"),
             );
         }
-        items.push(MenuItem::new(l("Select in File Tree", "在文件树中定位"), |app| app.locate_in_tree()).shortcut("Alt+F1"));
-        if self.has_terminal() {
-            items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), |app| app.insert_reference_in_terminal()).shortcut("Ctrl+Alt+T"));
+        if self.can_show_in_project() {
+            items.push(MenuItem::new(l("Show in Project", "在项目中查看"), |app| app.show_in_project()));
+        }
+        if self.file_window.is_none() {
+            items.push(MenuItem::new(l("Select in File Tree", "在文件树中定位"), |app| app.locate_in_tree()).shortcut("Alt+F1"));
+            if self.has_terminal() {
+                items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), |app| app.insert_reference_in_terminal()).shortcut("Ctrl+Alt+T"));
+            }
         }
         if !self.current_file_path().is_some_and(|p| crate::core::ssh::is_remote(&p)) {
             items.push(MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), |app| app.reveal_in_explorer()));
         }
         items.push(MenuItem::separator());
         items.push(MenuItem::new(l("Copy Path", "复制路径"), |app| app.copy_whole_path()));
-        items.push(MenuItem::new(l("Copy Relative Path", "复制相对路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
+        if self.file_window.is_none() || self.can_show_in_project() {
+            items.push(MenuItem::new(l("Copy Relative Path", "复制相对路径"), |app| app.copy_path(false)).shortcut("Ctrl+Shift+C"));
+        }
         items.push(MenuItem::new(l("Copy Path with Line Number", "复制路径和行号"), |app| app.copy_path(true)).shortcut("Ctrl+Alt+Shift+C"));
     }
 
@@ -3362,9 +3347,6 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// A file dropped on the window, and where it is: the repository and its path there, or None outside any.
-type DroppedFile = (PathBuf, Option<(PathBuf, String)>);
-
 /// What adding folders found.
 #[derive(Default)]
 struct AddedProjects {
@@ -3377,14 +3359,14 @@ struct AddedProjects {
     refusal: Option<git::Refusal>,
     /// The plain folders that become groups.
     groups: Vec<PathBuf>,
-    /// The file dropped.
-    file: Option<DroppedFile>,
+    /// The file to show: its repository, and its path there.
+    file: Option<(PathBuf, String)>,
     /// A folder held more repositories than one adds.
     cut: bool,
 }
 
-/// What is dropped on the window (or handed to it at launch), split: the folders, each added, and the first file,
-/// opened. The other files are left, and what is gone is passed over.
+/// What is to be added, split: the folders, and the first file, opened. The other files are left, and what is gone is
+/// passed over.
 fn dropped_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Option<PathBuf>) {
     let mut folders = Vec::new();
     let mut file = None;
@@ -3463,7 +3445,7 @@ impl Program for App {
                 self.drop_folders(std::mem::take(&mut paths), side);
             }
             // Dropped on a terminal: typed in as quoted paths. Pictures dropped on a Markdown page: shown there (#42).
-            // Anywhere else: added as projects.
+            // Anywhere else: folders are added as projects, files open in windows of their own.
             let mouse = ui.mouse();
             let pane = self.terminals.visible.then(|| self.terminals.pane_rects.iter().find(|(_, r)| r.contains(mouse)).map(|(id, _)| *id)).flatten();
             let viewer = &mut self.viewer;
@@ -3480,7 +3462,7 @@ impl Program for App {
                         self.focus_terminal_session(id);
                     }
                     None if paths.is_empty() => {}
-                    None => self.add_projects(paths),
+                    None => self.take_given(paths),
                 }
             }
         }
@@ -3574,6 +3556,7 @@ impl Program for App {
                 PlatformRequest::CopyFiles(paths) => platform.clipboard().put_files(&paths),
                 PlatformRequest::OpenFolder(path) => platform.open_folder(&path),
                 PlatformRequest::NewWindow(path) => platform.open_window(&path),
+                PlatformRequest::InMainWindow(paths) => platform.open_in_main_window(&paths),
                 PlatformRequest::NewTextComparison(files) => platform.open_text_comparison(&files),
                 PlatformRequest::NewFolderComparison(folders) => platform.open_folder_comparison(&folders),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
@@ -3601,10 +3584,12 @@ impl Program for App {
             platform.set_title(&format!("{} — DiffCode", l("Compare Folders", "比较文件夹")));
             return;
         }
+        if let Some(window) = &self.file_window {
+            platform.set_title(&format!("{} — DiffCode", window.file.title()));
+            return;
+        }
         let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
-        // A file opened on its own is titled with its folder in the project's place.
-        let folder = self.viewer.request.as_ref().filter(|_| self.viewer.loose).and_then(|r| r.root.file_name()).map(|n| n.to_string_lossy().into_owned());
-        let title = launch::window_title(file, folder.as_deref().or(self.current_project().map(|p| p.name.as_str())), self.single.as_ref());
+        let title = launch::window_title(file, self.current_project().map(|p| p.name.as_str()), self.single.as_ref());
         platform.set_title(&title);
         // A project whose terminal shows gets its tabs from last time (#88), whatever brought it on screen.
         if self.terminals.visible {
@@ -3645,15 +3630,31 @@ impl Program for App {
     }
 
     fn window_placement(&self) -> Option<WindowPlace> {
-        // A window of one folder, or of two texts, opens where the system puts new windows, not over the main one.
+        // A window of one folder, of two texts or of a file opens where the system puts new windows, not over the main one.
         if self.is_main_window() { self.settings.window } else { None }
     }
 
+    fn window_size(&self) -> OpeningSize {
+        if self.file_window.is_none() {
+            return OpeningSize::Content(1280, 820);
+        }
+        let (width, height) = self.settings.file_window.unwrap_or(file_window::USUAL_SIZE);
+        OpeningSize::Whole(width, height)
+    }
+
+    fn least_size(&self) -> (i32, i32) {
+        if self.file_window.is_some() { file_window::LEAST_SIZE } else { (720, 480) }
+    }
+
     fn save_window_placement(&mut self, placement: WindowPlace) {
-        if !self.is_main_window() {
+        if self.is_main_window() {
+            self.settings.window = Some(placement);
+        } else if self.file_window.is_some() {
+            // The next one opens as large.
+            self.settings.file_window = Some(placement.size_in_points());
+        } else {
             return;
         }
-        self.settings.window = Some(placement);
         self.settings.save();
     }
 
@@ -3691,6 +3692,7 @@ impl App {
         }
         self.reorder_projects(Duration::from_millis(300), Duration::from_secs(2));
         self.read_written_texts();
+        self.read_file_again();
     }
 
     /// The next moment something is due without an event: a search after typing stops.
@@ -3741,6 +3743,9 @@ impl App {
                 command.arg("--relaunch");
                 if let Some(single) = &self.single {
                     command.arg(&single.folder);
+                }
+                if let Some(window) = &self.file_window {
+                    command.arg(&window.file.path);
                 }
                 let _ = command.spawn();
             }
@@ -4045,11 +4050,10 @@ mod tests {
         assert!(!root.join("cart/a.txt").exists());
     }
 
-    /// A file dropped on the window never brings the repositories beside it. In a repository, that one is added, the
-    /// file picked in its tree and shown; outside any, it shows on its own with no project added, through the lists
-    /// being read again, until a file is picked in a project or its × closes it. Of several files, the first.
+    /// A file its own window asks for ("Show in Project"): the repository it is in is added, never those beside it, and
+    /// the file picked in its tree and shown. A listed project is switched to. Outside any repository it is refused.
     #[test]
-    fn a_dropped_file_opens_in_its_repository_or_on_its_own() {
+    fn a_file_asked_for_opens_in_its_repository() {
         fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
             for _ in crate::patience() {
                 app.tick();
@@ -4060,13 +4064,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let shown = |app: &App| app.viewer.request.as_ref().map(|r| (r.root.clone(), r.path.clone()));
+        let shown = |app: &App| app.viewer.request.as_ref().map(|r| r.path.clone());
         let dir = tempfile::tempdir().unwrap();
         // As a file manager hands paths over: on Windows without the `\\?\` that `canonicalize` puts in front.
         let base = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string());
-        let downloads = base.join("Downloads");
         let shop = base.join("shop");
-        for root in [downloads.join("capture"), downloads.join("notch"), shop.clone()] {
+        for root in [base.join("site"), shop.clone()] {
             std::fs::create_dir_all(&root).unwrap();
             for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "Test Author"], &["config", "user.email", "test@example.com"],
                          &["config", "commit.gpgsign", "false"]] {
@@ -4078,27 +4081,18 @@ mod tests {
         std::fs::write(shop.join("README.md"), "# Shop\n").unwrap();
         git(&shop, &["add", "-A"]);
         git(&shop, &["commit", "-q", "-m", "first"]);
-        std::fs::write(downloads.join("design.md"), "# Design\n").unwrap();
-        std::fs::write(downloads.join("other.md"), "# Other\n").unwrap();
+        std::fs::write(base.join("design.md"), "# Design\n").unwrap();
 
-        let (folders, file) = dropped_paths(vec![downloads.join("missing.md"), downloads.join("design.md"), shop.clone(), downloads.join("other.md")]);
+        let (folders, file) = dropped_paths(vec![base.join("missing.md"), base.join("design.md"), shop.clone(), shop.join("README.md")]);
         assert_eq!(folders, vec![shop.clone()]);
-        assert_eq!(file, Some(downloads.join("design.md")), "the first file there is");
+        assert_eq!(file, Some(base.join("design.md")), "the first file there is");
 
-        // Outside any repository, with no project: on its own.
         let mut app = App::new(Settings::load(&base.join("settings.ini")));
-        app.add_projects(vec![downloads.join("design.md")]);
-        settle(&mut app, |a| a.viewer.loose && a.viewer.document().is_some());
-        assert!(app.projects.is_empty(), "the repositories beside it are not added");
-        assert!(app.viewer.loose);
-        assert_eq!(shown(&app), Some((downloads.clone(), "design.md".to_string())));
-        assert!(!app.viewer.can_annotate(), "git has nothing to tell of it");
-        app.sync_viewer();
-        assert!(app.viewer.loose, "it stays as the lists are read again");
-        app.close_viewer_file();
-        assert!(!app.viewer.loose && app.viewer.request.is_none());
+        app.add_projects(vec![base.join("design.md")]);
+        settle(&mut app, |a| a.toast.is_some());
+        assert!(app.toast.is_some() && app.projects.is_empty(), "neither the file nor the repositories beside it");
+        assert_eq!(shown(&app), None);
 
-        // In a repository: that one alone, with the file picked in its tree and shown.
         app.add_projects(vec![shop.join("docs").join("plan.md")]);
         settle(&mut app, |a| a.projects.len() == 1 && a.viewer.document().is_some());
         assert_eq!(app.projects.len(), 1);
@@ -4107,31 +4101,13 @@ mod tests {
         assert_eq!(app.selected, Some(id));
         assert_eq!(app.projects[0].tree_selected_id, Some(TreeRow::file_id("docs/plan.md")));
         assert!(app.projects[0].tree_expanded.contains("docs"));
-        assert_eq!(shown(&app).map(|(_, path)| path).as_deref(), Some("docs/plan.md"));
-        assert!(!app.viewer.loose);
+        assert_eq!(shown(&app).as_deref(), Some("docs/plan.md"));
 
-        // Dropped again, a project already listed is switched to rather than added again.
+        // Asked for again, a project already listed is switched to rather than added again.
         app.add_projects(vec![shop.join("README.md")]);
         settle(&mut app, |a| a.viewer.request.as_ref().is_some_and(|r| r.path == "README.md"));
         assert_eq!(app.projects.len(), 1);
-        assert_eq!(shown(&app).map(|(_, path)| path).as_deref(), Some("README.md"));
-
-        // On its own over a project: a file picked there takes its place; its × goes back to the project's.
-        app.add_projects(vec![downloads.join("other.md")]);
-        settle(&mut app, |a| a.viewer.loose);
-        assert_eq!(shown(&app), Some((downloads.clone(), "other.md".to_string())));
-        app.close_viewer_file();
-        assert!(!app.viewer.loose);
-        assert_eq!(shown(&app).map(|(_, path)| path).as_deref(), Some("README.md"));
-        app.add_projects(vec![downloads.join("other.md")]);
-        settle(&mut app, |a| a.viewer.loose);
-        app.browse("docs/plan.md".into(), id, None);
-        assert!(!app.viewer.loose);
-        assert_eq!(shown(&app).map(|(_, path)| path).as_deref(), Some("docs/plan.md"));
-        app.add_projects(vec![downloads.join("other.md")]);
-        settle(&mut app, |a| a.viewer.loose);
-        app.select(id);
-        assert!(!app.viewer.loose, "the project picked again takes its place");
+        assert_eq!(shown(&app).as_deref(), Some("README.md"));
     }
 
     #[test]
