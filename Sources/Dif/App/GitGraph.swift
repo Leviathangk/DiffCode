@@ -1094,7 +1094,8 @@ extension AppStore {
         let several = together.contains(hash)
         let picks = gitGraph.rows.lazy.map(\.commit).filter { $0.hash == hash || several && together.contains($0.hash) }
         let ids = Set(picks.map(\.hash))
-        guard ids.contains(hash), project.selectedCommit?.hash != hash || project.selectedCommitIDs != ids else { return false }
+        guard ids.contains(hash), project.selectedCommit?.hash != hash || project.selectedCommitIDs != ids
+                || project.commitAskedFor != hash else { return false }
         project.graphPicks = Array(picks)
         project.selectedCommitIDs = ids
         project.selectedCommitID = hash

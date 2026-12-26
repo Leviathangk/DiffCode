@@ -431,6 +431,8 @@ final class Project: Identifiable {
     @ObservationIgnored private var lastRefresh = Date.distantPast
     @ObservationIgnored private var logTask: Task<Void, Never>?
     @ObservationIgnored private var commitTask: Task<Void, Never>?
+    /// The commit picked when its files were last asked for: one that `loadLog` picks by itself is not read until somebody asks.
+    @ObservationIgnored private(set) var commitAskedFor: String?
     @ObservationIgnored private var unpushedTask: Task<Void, Never>?
     @ObservationIgnored private var branchesTask: Task<Void, Never>?
     @ObservationIgnored private var compareTask: Task<Void, Never>?
@@ -1000,6 +1002,7 @@ final class Project: Identifiable {
     /// Loads the file list of the selected commit. `completion` runs once the list is in place.
     func loadSelectedCommit(completion: @escaping () -> Void) {
         commitTask?.cancel()
+        commitAskedFor = selectedCommitID
         if wholeCommit != selectedCommitID { wholeCommit = nil }
         guard let commit = selectedCommit else {
             commitFiles = []

@@ -292,6 +292,27 @@ final class DockedGraphTests: XCTestCase {
     }
 
     /// What the Log shows and what is picked in the graph are the same commit, whichever moves.
+    /// A commit amended while the graph lists the commits: when the Log has read the new one before the graph does, it is picked in
+    /// both already, and its diff still has to come on screen.
+    @MainActor func testAnAmendedCommitShowsWhenTheLogKnowsOfItFirst() async throws {
+        let (shop, _, _, empty) = try await docked()
+        let graph = store.gitGraph
+        store.setTab(.log)
+        try await look(for: "the newest commit") { onScreen == [empty, "cart.txt"] }
+        shop.stopWatching()
+        _ = try await Git.run(["commit", "-q", "--amend", "-m", "Empty the cart for good"], in: shop.url)
+        shop.loadLog(reset: true)
+        try await waitUntil("the Log's own pick") { shop.selectedCommitID != empty }
+        let amended = try XCTUnwrap(shop.selectedCommitID)
+        graph.refreshIfMoved()
+        // Both have read it before the window next looks whether one has to follow the other.
+        try await waitUntil("the amended commit") { graph.selectedCommitID == amended }
+        XCTAssertEqual(shop.selectedCommitID, amended)
+        XCTAssertEqual(onScreen, [empty, "cart.txt"])
+        try await look(for: "its file") { onScreen == [amended, "cart.txt"] }
+        XCTAssertEqual(shop.commitBody.trimmingCharacters(in: .whitespacesAndNewlines), "Empty the cart for good")
+    }
+
     @MainActor func testTheLogAndADockedGraphKeepToTheSameCommit() async throws {
         let (shop, cart, menu, empty) = try await docked()
         let blog = try await project("blog", commits: 2)
