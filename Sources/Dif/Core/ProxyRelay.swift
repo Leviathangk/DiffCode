@@ -194,7 +194,12 @@ public enum ProxyRelay {
             }
         case .socks4:
             // SOCKS4a: the name goes to the proxy, after an address that says so.
-            try write(fd, [4, 1] + portBytes + [0, 0, 0, 1] + Array((proxy.user ?? "").utf8) + [0] + Array(host.utf8) + [0])
+            var request: [UInt8] = [4, 1]
+            request += portBytes
+            request += [0, 0, 0, 1]
+            request += Array((proxy.user ?? "").utf8) + [0]
+            request += Array(host.utf8) + [0]
+            try write(fd, request)
             let reply = try readExactly(fd, 8)
             guard reply[1] == 0x5A else { throw Failure(description: "the proxy could not connect (SOCKS4 reply \(reply[1]))") }
         }
