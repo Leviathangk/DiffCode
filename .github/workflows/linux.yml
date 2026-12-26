@@ -115,6 +115,12 @@ jobs:
           path: windows/target/dist/*
           if-no-files-found: error
 
+      # Open With lists DiffCode for folders, text and code, and what opens them stays as it is.
+      - name: Install, update and uninstall
+        run: |
+          sudo apt-get install -y xdg-utils desktop-file-utils shared-mime-info libglib2.0-bin
+          sh windows/installer/linux/check-install.sh windows/target/package/DiffCode
+
   release:
     needs: build
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')

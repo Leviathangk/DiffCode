@@ -1466,4 +1466,26 @@ mod tests {
         assert!(k.contains(&("android:".into(), TokenKind::Constant)));
         assert!(k.contains(&("id".into(), TokenKind::Attribute)));
     }
+
+    /// Explorer's Open with lists DiffCode for every language it colours: what `by_extension` names, but Visio's drawings,
+    /// which are no text.
+    #[test]
+    fn the_windows_installer_registers_every_language() {
+        let installer = include_str!("../../../installer/DiffCode.iss");
+        let listed: Vec<&str> = installer
+            .lines()
+            .filter_map(|line| line.strip_prefix("#define FileTypes FileTypes + \"")?.strip_suffix(" \""))
+            .flat_map(|types| types.split(' '))
+            .collect();
+        let table = include_str!("syntax.rs").split("fn by_extension(").nth(1).unwrap();
+        let table = table.split("_ => return None").next().unwrap();
+        let known: Vec<&str> = table.split('"').skip(1).step_by(2).collect();
+        assert!(known.contains(&"kt") && known.contains(&"lock"), "{known:?}");
+        let missing: Vec<_> = known.iter().filter(|e| **e != "vsdx" && !listed.contains(e)).collect();
+        assert!(missing.is_empty(), "not in the installer: {missing:?}");
+        // Each named once, and as the script takes the list apart.
+        let once: std::collections::HashSet<_> = listed.iter().collect();
+        assert_eq!(once.len(), listed.len());
+        assert!(listed.iter().all(|e| !e.is_empty() && **e == *e.to_ascii_lowercase()));
+    }
 }

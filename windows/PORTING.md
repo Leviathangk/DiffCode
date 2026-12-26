@@ -122,7 +122,9 @@ are picked in Settings. `--version` and `--gallery` are available on Linux too.
 
 To install for one user, run `installer/linux/install.sh` from a folder holding `DiffCode`, `DiffCode.png` and the
 script, as the release tarball does: it puts the program in `~/.local/bin`, the icon in the hicolor theme and a
-desktop entry in `~/.local/share/applications` (`--uninstall` takes them away again).
+desktop entry in `~/.local/share/applications` (`--uninstall` takes them away again). The entry offers DiffCode for
+folders and for text, code included, in the file manager's Open With, unless DiffCode would then be what opens them;
+`installer/linux/check-install.sh` has the workflow make sure of that.
 
 Releases: `.github/workflows/linux.yml` builds on Ubuntu 22.04 for x86_64 and aarch64 (GitHub's Arm runners), so the
 program needs glibc 2.35 or later; GTK 3 comes from the system. Each tarball holds the program, `install.sh`, the
@@ -150,7 +152,8 @@ tests, `cargo build --release` (MSVC, C runtime linked in, so no Visual C++ Redi
 
 - `DiffCode-Setup-x64.exe` — installs for the current user without an administrator prompt
   (`%LOCALAPPDATA%\Programs\DiffCode`, Start menu, optional desktop shortcut, uninstaller; `/ALLUSERS` for everyone).
-  English and Simplified Chinese, light or dark with Windows.
+  English and Simplified Chinese, light or dark with Windows. Explorer's Open with lists DiffCode for text and code
+  (`FileTypes` in the script), and a double click opens what it did.
 - `DiffCode-windows-x64.zip` — the same program to unzip and run.
 
 Both carry `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` (every crate compiled in, with its license text).
@@ -171,6 +174,10 @@ Every build is then scanned with Microsoft Defender (`installer/defender-scan.ps
 about files it does not know: a new program without a signature is now and then taken for a trojan by mistake (#164).
 When that job fails, look at what was found, and report a mistake as such at
 <https://www.microsoft.com/wdsi/filesubmission> before the release. The assets are attached either way.
+
+The installer is also run, as an update too, and DiffCode uninstalled again, on Windows Server 2022 (Windows 10's
+generation) and 2025 (`installer/check-install.ps1`), to see that Open with lists DiffCode, that no double click opens
+anything else than before, and that nothing is left behind.
 
 The executables are not code-signed, as with most open-source Windows software: a certificate costs money every
 year. Windows SmartScreen therefore warns on the first run of a downloaded installer ("Windows protected your PC"

@@ -305,7 +305,7 @@ extension LanguageSpec {
     static let markdown = LanguageSpec("Markdown", .markdown)
     static let keyValue = LanguageSpec("Config", .keyValue)
 
-    private static let byExtension: [String: LanguageSpec] = {
+    static let byExtension: [String: LanguageSpec] = {
         var map: [String: LanguageSpec] = [:]
         func add(_ spec: LanguageSpec, _ exts: String) { for e in exts.split(separator: " ") { map[String(e)] = spec } }
         add(kotlin, "kt kts")

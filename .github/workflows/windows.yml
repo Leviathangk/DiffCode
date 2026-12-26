@@ -1,7 +1,7 @@
 # Builds DiffCode for Windows: runs the tests, builds DiffCode.exe, and packages an installer (Inno Setup) and a
 # portable zip with their SHA-256 checksums.
-# - Every push to main and every pull request that touches windows/ keeps them as a workflow artifact, and has
-#   Microsoft Defender look at them.
+# - Every push to main and every pull request that touches windows/ keeps them as a workflow artifact, has Microsoft
+#   Defender look at them, and installs and removes DiffCode once.
 # - Publishing a GitHub release, or running this by hand with a release tag, attaches them to that release.
 # The executables are not code-signed (see windows/PORTING.md, "Releases").
 name: Windows
@@ -141,6 +141,27 @@ jobs:
         run: |
           Expand-Archive dist/DiffCode-windows-x64.zip dist/portable
           windows/installer/defender-scan.ps1 dist
+
+  # Explorer's Open with lists DiffCode for text and code, and a double click opens what it did: on Windows Server 2022,
+  # which is Windows 10's generation, and 2025, which is Windows 11's. A release does not wait for this either.
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: DiffCode-windows-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Install, update and uninstall
+        shell: pwsh
+        run: windows/installer/check-install.ps1 dist/DiffCode-Setup-x64.exe
 
   release:
     needs: build

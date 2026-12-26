@@ -5,7 +5,7 @@
 ; It installs for the current user (no administrator prompt) into %LOCALAPPDATA%\Programs\DiffCode, with a Start
 ; menu entry and, if asked, a desktop shortcut; /ALLUSERS on the command line installs for everyone instead.
 ; A folder opens in a DiffCode window of its own from Explorer's address bar (DiffCode), its context menu and a
-; terminal (DiffCode [folder]), as installed below.
+; terminal (DiffCode [folder]), a text or code file in the main window from its Open with, as installed below.
 ; Settings live in %APPDATA%\DiffCode and stay when DiffCode is uninstalled, as they do on the Mac.
 
 #ifndef AppVersion
@@ -17,6 +17,18 @@
 #ifndef AppExe
   #define AppExe "..\target\release\DiffCode.exe"
 #endif
+
+; The files whose Open with lists DiffCode, by extension: every language it colours (crates/core/src/syntax.rs, whose
+; tests compare the two), then other text and code.
+#define FileTypes ""
+#define FileTypes FileTypes + "kt kts java aidl swift js jsx ts tsx mjs cjs mts cts vue svelte py pyi pyw bzl bazel go rs "
+#define FileTypes FileTypes + "c h cc cpp cxx hpp hh hxx m mm inl metal glsl vert frag hlsl cs dart gradle groovy rb podspec "
+#define FileTypes FileTypes + "gemspec rake php sh bash zsh fish command ps1 psm1 psd1 bat cmd sql css scss less sass lua proto "
+#define FileTypes FileTypes + "json json5 jsonc webmanifest map arb cmake xml html htm xhtml svg plist storyboard xib iml xsd "
+#define FileTypes FileTypes + "xsl xslt pom csproj jsp xaml vcxproj props targets resx manifest yaml yml md markdown mdx "
+#define FileTypes FileTypes + "properties ini toml cfg conf env pro gitconfig editorconfig lock "
+#define FileTypes FileTypes + "txt text log csv tsv diff patch mdown mkd mkdn rst adoc tex scala clj ex exs erl hs jl r pl pm "
+#define FileTypes FileTypes + "tf hcl graphql nix zig asm s gitignore gitattributes gitmodules bashrc bash_profile zshrc "
 
 [Setup]
 ; Never change the AppId: Windows knows an installed DiffCode, to upgrade or remove it, by this.
@@ -46,6 +58,8 @@ AppMutex=DiffCode.Instance,DiffCode.Running
 ; PATH changed: Explorer, and the terminals started from now on, see it. Only when this run adds to it: telling every
 ; window waits on each one slow to answer, half a minute on a busy desktop, which an update would spend for nothing.
 ChangesEnvironment=PathAdded
+; Explorer looks again at which programs Open with lists.
+ChangesAssociations=yes
 CloseApplications=yes
 RestartApplications=no
 SetupIconFile=..\crates\app\res\DiffCode.ico
@@ -107,6 +121,22 @@ Root: HKA; Subkey: "Software\Classes\Directory\shell\DiffCode\command"; ValueTyp
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode"; ValueType: string; ValueName: ""; ValueData: "{cm:OpenInDiffCode}"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\DiffCode.exe"""; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\DiffCode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\DiffCode.exe"" ""%V"""; Tasks: contextmenu
+; Open with lists DiffCode for text and code, while a double click opens what it did. That takes both the types here and
+; DiffCode in each type's OpenWithList: with one of them alone, only the dialog behind "Choose another app" has it. Not a
+; name in OpenWithProgids, as many editors have: Explorer opens a file with the only program named there, and asks as
+; soon as there are two.
+Root: HKA; Subkey: "Software\Classes\Applications\DiffCode.exe"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\DiffCode.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\DiffCode.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\Applications\DiffCode.exe\SupportedTypes"; Flags: deletekey
+#sub SupportedType
+  #define FileType Copy(FileTypes, 1, Pos(" ", FileTypes) - 1)
+  #expr FileTypes = Copy(FileTypes, Len(FileType) + 2)
+Root: HKA; Subkey: "Software\Classes\Applications\DiffCode.exe\SupportedTypes"; ValueType: string; ValueName: ".{#FileType}"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.{#FileType}"; Flags: uninsdeletekeyifempty; Check: IsNewFileType('.{#FileType}')
+Root: HKA; Subkey: "Software\Classes\.{#FileType}\OpenWithList"; Flags: uninsdeletekeyifempty; Check: IsNewFileType('.{#FileType}')
+Root: HKA; Subkey: "Software\Classes\.{#FileType}\OpenWithList\DiffCode.exe"; Flags: uninsdeletekey; Check: IsNewFileType('.{#FileType}')
+#endsub
+#for {0; Len(FileTypes) > 0; 0} SupportedType
 ; DiffCode in a terminal: the user's PATH, or everyone's when installed for everyone; taken out on uninstall (below).
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: (not IsAdminInstallMode) and NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Check: IsAdminInstallMode and NeedsAddPath(ExpandConstant('{app}')); Tasks: addtopath
@@ -125,6 +155,13 @@ var
 function RelaunchAfterUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+{ Whether a file type's Open with does not have DiffCode yet. An update leaves those that have it alone: it would note
+  all of them for the uninstaller once more, and the uninstaller's file would grow with every update. }
+function IsNewFileType(Extension: String): Boolean;
+begin
+  Result := not RegKeyExists(HKEY_AUTO, 'Software\Classes\' + Extension + '\OpenWithList\DiffCode.exe');
 end;
 
 { The PATH this installation adds to: the user's, or everyone's when installed for everyone. }

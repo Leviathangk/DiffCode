@@ -219,8 +219,41 @@ if [ "$EDITION" = appstore ]; then
 "
 fi
 
-# Finder's Open With lists DiffCode for folders and Markdown files. "Alternate" keeps it from becoming the default by
-# itself. The Markdown type is macOS's own; it is described here too for a macOS that does not know it.
+# Finder's Open With lists DiffCode for folders, text and code, without taking over what a double click opens. An app that
+# claims a file's own type or extension comes before all that claim text as a whole, whatever their rank, so DiffCode
+# claims (Tests/DifTests/OpenWithTests.swift keeps the lists complete):
+# - text as a whole, as TextEdit does, whose rank puts it first: every kind of text macOS knows, .md and .java among it;
+# - by extension, only what TextEdit does not open, and as a viewer: any editor that claims the same comes first. Only .ts
+#   is taken from another app, QuickTime Player, as macOS knows it for a video stream.
+# Some kinds of text macOS knows only once Xcode is there, and gives to TextEdit then. They are described here in Xcode's
+# words, for a Mac without it, and not claimed by extension, which would take them from TextEdit. So is Markdown, which
+# macOS 15 does not know.
+BY_EXTENSION="ts jsx cjs cts vue svelte kt kts aidl gradle groovy go rs cs dart lua bzl bazel pyi pyw podspec gemspec rake fish \
+ps1 psm1 psd1 bat cmd metal glsl vert frag scss less sass json5 jsonc webmanifest map arb cmake plist storyboard xib iml \
+xsd xsl xslt pom csproj jsp xaml vcxproj props targets resx manifest properties conf env pro gitconfig editorconfig lock \
+mdx mdown mkd mkdn rst adoc tex scala clj ex exs erl hs jl tf hcl graphql nix zig asm"
+# Identifier, description, parent type, extensions.
+DESCRIBED="net.daringfireball.markdown|Markdown|public.plain-text|md markdown
+com.microsoft.typescript|TypeScript Source|public.source-code|tsx
+org.iso.sql|SQL Source|public.source-code|sql
+public.protobuf-source|Protocol Buffer Source|public.source-code|proto
+com.microsoft.hlsl|HLSL Source|public.source-code|hlsl
+public.toml|TOML/Configuration File|public.text|toml cfg
+com.microsoft.ini|Initialization File|public.text|ini"
+plist_strings() { printf '<string>%s</string>' "$@"; }
+TYPES=""
+while IFS='|' read -r type description parent extensions; do
+    # shellcheck disable=SC2086  # A list of extensions, split on purpose.
+    TYPES+="        <dict>
+            <key>UTTypeIdentifier</key><string>$type</string>
+            <key>UTTypeDescription</key><string>$description</string>
+            <key>UTTypeConformsTo</key><array><string>$parent</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array>$(plist_strings $extensions)</array></dict>
+        </dict>
+"
+done <<< "$DESCRIBED"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -252,22 +285,21 @@ $EXTRA_KEYS    <key>CFBundleDocumentTypes</key>
             <key>LSItemContentTypes</key><array><string>public.folder</string></array>
         </dict>
         <dict>
-            <key>CFBundleTypeName</key><string>Markdown</string>
+            <key>CFBundleTypeName</key><string>Text</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Alternate</string>
-            <key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
+            <key>LSItemContentTypes</key><array><string>public.text</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Source File</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key><array>$(plist_strings $BY_EXTENSION)</array>
         </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
-        <dict>
-            <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
-            <key>UTTypeDescription</key><string>Markdown</string>
-            <key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
-            <key>UTTypeTagSpecification</key>
-            <dict><key>public.filename-extension</key><array><string>md</string><string>markdown</string></array></dict>
-        </dict>
-    </array>
+$TYPES    </array>
 </dict>
 </plist>
 PLIST
