@@ -119,7 +119,7 @@ diffcode ~/work/app     # the same repository again brings its window forward
 diffcode a.conf b.conf  # compare two files, or two folders; a file can be server:/etc/app.conf
 ```
 
-A text or code file has DiffCode under **Open With** in Finder, and opens in the main window.
+A text or code file has DiffCode under **Open With** in Finder, and opens in the main window. Two files opened together are compared.
 
 ### Windows
 
@@ -142,7 +142,7 @@ DiffCode/install.sh        # for your account, no root: ~/.local/bin and the app
 
 It runs on a desktop with GTK 3 and glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer), on X11 or Wayland, and needs Git. `install.sh --uninstall` removes it again. Settings live in `~/.config/DiffCode`, the built-in terminal runs your login shell, and shortcuts use `Ctrl` where the Mac uses `⌘`. When a new version is out, *Update* downloads it, checks it and installs it where DiffCode is (through the new `install.sh` for `~/.local/bin`); it is used once DiffCode restarts. A copy in a folder you cannot write to offers the download instead. Checksums are in `SHA256SUMS-linux.txt`.
 
-`DiffCode [folder]` in a terminal, or **Open With → DiffCode** on a folder in your file manager, opens that folder in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file opens in the main window. Without a folder, `DiffCode` opens the one the terminal is in (the main window from your home folder). `DiffCode a.conf b.conf` compares two files, or two folders.
+`DiffCode [folder]` in a terminal, or **Open With → DiffCode** on a folder in your file manager, opens that folder in a window of its own: its repositories alone, your project list untouched. Opening the same repository again brings its window forward. A text or code file opens in the main window, and two opened together are compared. Without a folder, `DiffCode` opens the one the terminal is in (the main window from your home folder). `DiffCode a.conf b.conf` compares two files, or two folders.
 
 To build it yourself: Rust 1.85 or later, pkg-config and the GTK 3 development headers (on Debian/Ubuntu, `sudo apt install build-essential pkg-config libgtk-3-dev`), then `cargo build --release -p diffcode` in [`windows/`](windows/PORTING.md).
 

@@ -43,6 +43,13 @@ echo "Installed again, as an update does"
 install_it; unchanged
 for kind in $kinds; do offered "$kind" || fail "not offered for $kind"; done
 
+echo "Two files opened at once go to one DiffCode, which compares them"
+echo 'beans = 12' > "$work/one shop.conf"; echo 'beans = 15' > "$work/two.conf"
+printf '#!/bin/sh\nprintf "%%s\\n" $# "$@" >> "%s/asked"\n' "$work" > "$HOME/.local/bin/DiffCode"
+gio launch "$entry" "$work/one shop.conf" "$work/two.conf"
+for _ in 1 2 3 4 5 6 7 8 9 10; do if [ -s "$work/asked" ]; then break; fi; sleep 0.2; done
+printf '%s\n' 2 "$work/one shop.conf" "$work/two.conf" | cmp -s - "$work/asked" || { cat "$work/asked" || true; fail "DiffCode was started otherwise"; }
+
 echo "DiffCode made the program for text by the user, then updated"
 gio mime text/plain DiffCode.desktop > /dev/null
 install_it

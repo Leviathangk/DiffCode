@@ -118,7 +118,7 @@ diffcode ~/work/app     # 同一个仓库再次打开，会切回它已有的窗
 diffcode a.conf b.conf  # 比较两个文件，或两个文件夹；文件也可以是 server:/etc/app.conf
 ```
 
-在访达里右键文本或代码文件，「打开方式」里有 DiffCode，在主窗口里打开。
+在访达里右键文本或代码文件，「打开方式」里有 DiffCode，在主窗口里打开。选中两个文件一起打开，就比较这两个文件。
 
 ### Windows
 
@@ -141,7 +141,7 @@ DiffCode/install.sh        # 装到当前用户，不需要 root：~/.local/bin 
 
 需要带 GTK 3、glibc 2.35 及以上的桌面（Ubuntu 22.04、Debian 12、Fedora 36 或更新），X11 和 Wayland 都可以，另外需要 Git。`install.sh --uninstall` 可以卸载。配置在 `~/.config/DiffCode`，内置终端运行你的登录 shell，快捷键里 Mac 的 `⌘` 换成 `Ctrl`。有新版本时点「更新」，下载并核对后装到 DiffCode 所在的位置（装在 `~/.local/bin` 的通过新版的 `install.sh`），重启 DiffCode 后生效；装在你没有写权限的文件夹里时，改为提供下载。校验和在 `SHA256SUMS-linux.txt` 里。
 
-在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。对文本或代码文件选它，就在主窗口里打开这个文件。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。`DiffCode a.conf b.conf` 比较两个文件，或两个文件夹。
+在终端里运行 `DiffCode [文件夹]`，或者在文件管理器里对文件夹选「打开方式 → DiffCode」，会把这个文件夹在单独的窗口里打开：只显示它里面的仓库，不动项目列表；同一个仓库再次打开，会切回它已有的窗口。对文本或代码文件选它，就在主窗口里打开这个文件；选中两个文件一起打开，就比较它们。不带文件夹时打开终端当前所在的文件夹（在用户主目录下则打开主窗口）。`DiffCode a.conf b.conf` 比较两个文件，或两个文件夹。
 
 自己构建：需要 Rust 1.85 及以上、pkg-config 和 GTK 3 开发头文件（Debian/Ubuntu 上：`sudo apt install build-essential pkg-config libgtk-3-dev`），然后在 [`windows/`](windows/PORTING.md) 里运行 `cargo build --release -p diffcode`。
 

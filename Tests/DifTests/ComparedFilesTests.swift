@@ -97,6 +97,23 @@ final class ComparedFilesTests: XCTestCase {
         for text in ["app.yml", folder.path, file.path + ".gone"] { XCTAssertNotNil(ComparedFiles.problem(text), text) }
     }
 
+    /// Two files opened at once in Finder are compared, as `diffcode a b` does; anything else opens as it did.
+    func testTwoFilesOpenedAtOnceInFinderAreCompared() throws {
+        let first = try write("app 2.yml", "a: 1\n"), second = try write("app 10.yml", "a: 2\n"), third = try write("dev/app.yml", "a: 3\n")
+        let link = folder.appendingPathComponent("link.yml"), inner = third.deletingLastPathComponent()
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: third)
+        func compared(_ urls: URL...) -> [URL]? { ComparedFiles.openedTogether(urls) }
+        XCTAssertEqual(compared(first, second), [first, second])
+        XCTAssertEqual(compared(second, first), [first, second], "by name, as Finder lists them, whichever was picked first")
+        XCTAssertEqual(compared(link, first), [first, link])
+        XCTAssertNil(compared(first), "one opens in the main window")
+        XCTAssertNil(compared(first, second, third))
+        XCTAssertNil(compared(first, inner), "a folder joins the list")
+        XCTAssertNil(compared(folder, inner))
+        XCTAssertNil(compared(first, folder.appendingPathComponent("gone.yml")))
+        XCTAssertNil(compared(first, there(second)))
+    }
+
     func testFilesOnTwoComputersAreToldApartByTheComputer() {
         func titles(_ left: String, _ right: String) -> [String?] { TextComparison.titles([ComparedFiles.parse(left), ComparedFiles.parse(right)]) }
         XCTAssertEqual(titles("web1:/etc/hosts", "me@web2:/etc/hosts"), ["web1:/etc/hosts", "me@web2:/etc/hosts"])

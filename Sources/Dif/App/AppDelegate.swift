@@ -109,8 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         #endif
     }
 
-    /// Folders dropped on the Dock icon and opened with DiffCode in Finder join the main window's list; a
-    /// `diffcode://` link (the `diffcode` command) opens a folder in a window of its own, or the main window.
+    /// Folders dropped on the Dock icon and opened with DiffCode in Finder join the main window's list, and a file opens
+    /// there; two files are compared, in a window of their own. A `diffcode://` link (the `diffcode` command) opens a
+    /// folder in a window of its own, or the main window, or compares.
     func application(_ application: NSApplication, open urls: [URL]) {
         var files: [URL] = []
         for url in urls {
@@ -126,6 +127,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         guard !files.isEmpty else { return }
+        if let pair = ComparedFiles.openedTogether(files) {
+            if launched { compare(pair) } else { pendingComparisons.append(pair) }
+            return
+        }
         if launched { mainStore.addProjects(files) } else { pendingURLs += files }
         window?.makeKeyAndOrderFront(nil)
     }
@@ -489,13 +494,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// `diffcode a b` in a terminal (#198): two folders of this Mac, or two files.
+    /// `diffcode a b` in a terminal (#198): two folders of this Mac, or two files; and two files opened in Finder.
     private func compare(_ pair: [URL]) {
         let areFolders = pair.allSatisfy { url in
             var isDirectory: ObjCBool = false
             return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
         }
         if areFolders { openFolderComparison(of: pair) } else { openTextComparison(of: pair) }
+        #if DEBUG || DIF_HOOKS
+        if DebugHooks.staysBehind { return }
+        #endif
         NSApp.activate(ignoringOtherApps: true)
     }
 

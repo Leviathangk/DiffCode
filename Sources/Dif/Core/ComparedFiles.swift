@@ -38,6 +38,16 @@ enum ComparedFiles {
         return place.url
     }
 
+    /// Two files opened at once in Finder, which are compared as two named after `diffcode` are; nil for one file, for
+    /// more, and with a folder among them. Finder does not tell which was meant to come first: by name, as it lists them.
+    static func openedTogether(_ urls: [URL]) -> [URL]? {
+        guard urls.count == 2, urls.allSatisfy({ url in
+            var isDirectory: ObjCBool = false
+            return url.isFileURL && FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }) else { return nil }
+        return urls.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
     /// Why a side cannot be compared, as far as this Mac knows without asking another computer.
     static func problem(_ text: String) -> String? {
         guard let url = parse(text) else {
