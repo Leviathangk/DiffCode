@@ -351,6 +351,7 @@ struct ChangesList: View {
             if file.kind != .untracked, file.kind != .added {
                 menu.addItem(ClosureMenuItem(L("Show History", "查看历史")) { store.showHistory(path: file.path, in: project) })
             }
+            store.addCodexItem(to: menu, path: file.path, in: project)
             menu.addItem(.separator())
             // Added since it was in conflict, which git takes for resolved: until the merge is done, that can be changed.
             if file.conflict != nil { addSideItems(file, to: menu) }
@@ -772,6 +773,7 @@ struct ComparisonList: View {
         if file.kind != .untracked {
             menu.addItem(ClosureMenuItem(L("Show History", "查看历史")) { store.showHistory(path: file.path, in: project) })
         }
+        store.addCodexItem(to: menu, path: file.path, in: project)
         menu.addItem(.separator())
         store.addOpenInEditorItem(to: menu, root: project.url, path: file.path)
         if !project.isRemote {
@@ -1952,7 +1954,7 @@ private struct CommitDetail: View {
 
 /// The selected commit's message, isolated from file selection updates. Short messages stay in SwiftUI so they hug
 /// their natural height; huge messages use a non-contiguous NSTextView so the full text is shown without stalling.
-private struct CommitMessageView: View {
+struct CommitMessageView: View {
     var fullText: String
     var room: CGFloat
     @Binding var wholeMessage: CGFloat

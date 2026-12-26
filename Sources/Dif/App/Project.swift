@@ -478,6 +478,10 @@ final class Project: Identifiable {
     /// On another computer, reached with ssh (#13).
     var isRemote: Bool { url.isSSH }
 
+    /// Codex was used in this repository (#206), as far as was looked: its files' menus have what it did to them.
+    @ObservationIgnored var usesCodex = false
+    @ObservationIgnored var isAskingForCodex = false
+
     /// The repository's changes: each changed file once, or in the staging-area mode what is staged, then what is not.
     /// The Changes list has `listed` of them.
     var changes: [FileChange] { isStaging ? status.split : status.changes }

@@ -28,8 +28,8 @@ extension ViewerModel {
     /// Decides how the document now on screen is shown, and shows it.
     func refreshMarkdown() {
         var mode: MarkdownMode?
-        // In three panes (#178) it is text: there the lines are what is merged.
-        if let request, let doc = document, case .text = doc.content, doc.threeWay == nil, Self.isMarkdown(path: request.path) {
+        // In three panes (#178) it is text: there the lines are what is merged. Only some of a file's lines (#206) are no page.
+        if let request, let doc = document, case .text = doc.content, doc.threeWay == nil, doc.right.numbers == nil, Self.isMarkdown(path: request.path) {
             let stored = doc.isPlainFile ? settings.markdownFileView : settings.markdownDiffView
             mode = MarkdownMode(rawValue: stored) ?? (doc.isPlainFile ? .rendered : .source)
         }

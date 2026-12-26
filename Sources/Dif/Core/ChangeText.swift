@@ -11,6 +11,17 @@ enum ChangeText {
         var lines: [String]
         /// The last line ends with a line break; without one git says so after it.
         var finalNewline: Bool
+        /// The lines' numbers in the file, where only some of them are here (#206).
+        var numbers: [Int]?
+
+        /// How many lines of the file are above line `start`, which has `count` of a change's lines from there on.
+        fileprivate func above(_ start: Int, _ count: Int) -> Int {
+            guard let numbers else { return start }
+            if count > 0 { return numbers[start] - 1 }
+            // Nothing of the change on this side: it comes after the line above, or before the one below.
+            if start > 0, numbers[start - 1] > 0 { return numbers[start - 1] }
+            return start < numbers.count && numbers[start] > 0 ? numbers[start] - 1 : 0
+        }
     }
 
     /// `hunk` of `old` against `new`; nil when it does not fit their lines.
@@ -20,8 +31,8 @@ enum ChangeText {
               hunk.leftStart + hunk.leftCount <= old.lines.count, hunk.rightStart + hunk.rightCount <= new.lines.count
         else { return nil }
         var out = "--- \(label("a/", old.path))\n+++ \(label("b/", new.path))\n"
-        out += "@@ -\(range(hunk.leftStart, hunk.leftCount)) +\(range(hunk.rightStart, hunk.rightCount)) @@"
-        if let function = functionLine(before: hunk.leftStart, in: old.lines) { out += " " + function }
+        out += "@@ -\(range(old.above(hunk.leftStart, hunk.leftCount), hunk.leftCount)) +\(range(new.above(hunk.rightStart, hunk.rightCount), hunk.rightCount)) @@"
+        if old.numbers == nil, let function = functionLine(before: hunk.leftStart, in: old.lines) { out += " " + function }
         out += "\n"
         func add(_ side: Side, from start: Int, count: Int, sign: String) {
             guard count > 0 else { return }
@@ -121,8 +132,8 @@ extension DiffDocument {
             hunk.rightCount = max(0, min(hunk.rightCount, lines.count - hunk.rightStart))
         }
         let old = ChangeText.Side(path: leftFile.exists ? (request.oldPath ?? request.path) : nil, lines: left.lines,
-                                  finalNewline: leftFile.finalNewline)
-        let new = ChangeText.Side(path: rightFile.exists ? request.path : nil, lines: lines, finalNewline: finalNewline)
+                                  finalNewline: leftFile.finalNewline, numbers: left.numbers)
+        let new = ChangeText.Side(path: rightFile.exists ? request.path : nil, lines: lines, finalNewline: finalNewline, numbers: right.numbers)
         return ChangeText.patch(hunk, old: old, new: new)
     }
 }

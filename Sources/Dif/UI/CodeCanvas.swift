@@ -1722,8 +1722,8 @@ final class CodeCanvasView: NSView {
                 for row in firstRow...lastRow {
                     let r = doc.unifiedRows[row]
                     let y = CGFloat(row - firstRow) * lh
-                    if r.left >= 0 { drawNumber(ctx, Int(r.left) + 1, rightEdge: shift + numberWidth - 4, y: y) }
-                    if r.right >= 0 { drawNumber(ctx, Int(r.right) + 1, rightEdge: shift + numberWidth * 2 - 4, y: y) }
+                    if r.left >= 0, let number = doc.left.number(Int(r.left)) { drawNumber(ctx, number, rightEdge: shift + numberWidth - 4, y: y) }
+                    if r.right >= 0, let number = doc.right.number(Int(r.right)) { drawNumber(ctx, number, rightEdge: shift + numberWidth * 2 - 4, y: y) }
                     if r.kind != .context {
                         ctx.textPosition = CGPoint(x: shift + numberWidth * 2 + 4, y: y + codeFont.baseline)
                         CTLineDraw(signLine(added: r.kind == .added), ctx)
@@ -1733,7 +1733,8 @@ final class CodeCanvasView: NSView {
                 // Line numbers hug the divider on both sides; the fold arrows go between them and the code.
                 let rightEdge = numberEdge(tile.pane, shift: shift)
                 for row in firstRow...lastRow {
-                    drawNumber(ctx, row + 1, rightEdge: rightEdge, y: CGFloat(row - firstRow) * lh)
+                    guard let number = doc.buffer(mode == .single ? .right : tile.pane).number(row) else { continue }
+                    drawNumber(ctx, number, rightEdge: rightEdge, y: CGFloat(row - firstRow) * lh)
                 }
             }
         }
@@ -1805,14 +1806,14 @@ final class CodeCanvasView: NSView {
                 guard first else { continue }
                 if mode == .unified {
                     let r = doc.unifiedRows[row]
-                    if r.left >= 0 { drawNumber(ctx, Int(r.left) + 1, rightEdge: shift + numberWidth - 4, y: y) }
-                    if r.right >= 0 { drawNumber(ctx, Int(r.right) + 1, rightEdge: shift + numberWidth * 2 - 4, y: y) }
+                    if r.left >= 0, let number = doc.left.number(Int(r.left)) { drawNumber(ctx, number, rightEdge: shift + numberWidth - 4, y: y) }
+                    if r.right >= 0, let number = doc.right.number(Int(r.right)) { drawNumber(ctx, number, rightEdge: shift + numberWidth * 2 - 4, y: y) }
                     if r.kind != .context {
                         ctx.textPosition = CGPoint(x: shift + numberWidth * 2 + 4, y: y + codeFont.baseline)
                         CTLineDraw(signLine(added: r.kind == .added), ctx)
                     }
-                } else {
-                    drawNumber(ctx, row + 1, rightEdge: numberEdge(pane, shift: shift), y: y)
+                } else if let number = doc.buffer(mode == .single ? .right : pane).number(row) {
+                    drawNumber(ctx, number, rightEdge: numberEdge(pane, shift: shift), y: y)
                 }
             }
         }
@@ -2414,7 +2415,7 @@ final class CodeCanvasView: NSView {
 
     var visibleLineCount: Int { max(1, Int(bounds.height / codeFont.lineHeight)) }
 
-    var gutterDigits: Int { document.map { digits(max($0.left.lines.count, $0.right.lines.count)) } ?? 3 }
+    var gutterDigits: Int { document.map { digits(max($0.left.lastNumber, $0.right.lastNumber)) } ?? 3 }
 
     /// How far below the top of the view a line of the side being edited is.
     private func editLineY(_ line: Int) -> CGFloat {
@@ -2926,7 +2927,8 @@ final class CodeCanvasView: NSView {
     /// A side's blocks of code, found once for its text as it is.
     private func codeBlocks(_ side: Side) -> [CodeBlock] {
         if let cached = blockCache[side.rawValue] { return cached }
-        guard let doc = document, case .text = doc.content, merge == nil else { return [] }
+        // Where only some of the lines are here (#206), a block's end may be among the others.
+        guard let doc = document, case .text = doc.content, merge == nil, doc.buffer(side).numbers == nil else { return [] }
         let blocks = CodeBlock.find(doc.buffer(side).lines)
         blockCache[side.rawValue] = blocks
         return blocks

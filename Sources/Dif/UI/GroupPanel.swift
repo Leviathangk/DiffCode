@@ -166,6 +166,7 @@ struct GroupPanel: View {
                     store.showHistory(path: file.path, in: project)
                 })
             }
+            store.addCodexItem(to: menu, path: file.path, in: project)
             menu.addItem(.separator())
             addEditItems(rollback: rollback, delete: delete, to: menu)
             addPatchItems(targets, to: menu)

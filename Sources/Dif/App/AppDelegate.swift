@@ -380,6 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         stores.forEach { $0.visibilityChanged() }
         stores.forEach { $0.currentProject?.lookAgain() }
+        Project.checkForCodex(stores.compactMap(\.currentProject))
         stores.forEach { $0.reorderProjects(after: 0.3, within: 2) }
         stores.forEach { $0.readWrittenTexts() }
         stores.forEach { $0.readSingleFileAgain() }
@@ -394,6 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let store = store(for: notification.object as? NSWindow)
         store?.readWrittenTexts()
         store?.readSingleFileAgain()
+        store?.lookAgainForCodexTurns()
     }
 
     /// The next file's window opens as large as this one was made.
@@ -428,13 +430,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = store.comparesTexts ? L("Compare Text", "比较文本")
-            : store.folders != nil ? L("Compare Folders", "比较文件夹") : store.singleFile?.title ?? store.single?.title ?? appName
+            : store.folders != nil ? L("Compare Folders", "比较文件夹") : store.codexTurns?.title ?? store.singleFile?.title ?? store.single?.title ?? appName
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.minSize = store.comparesTexts || store.singleFile != nil ? NSSize(width: 560, height: 320)
-            : store.folders != nil ? NSSize(width: 720, height: 400) : NSSize(width: 880, height: 520)
+            : store.hasOwnHeader ? NSSize(width: 720, height: 400) : NSSize(width: 880, height: 520)
         window.backgroundColor = Palette.window
         // A diff viewer has no use for wide colour; 8-bit sRGB halves the size of every backing store.
         window.depthLimit = .twentyfourBitRGB
@@ -454,6 +456,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.contentView = host
         } else if let folders = store.folders {
             let host = NSHostingView(rootView: FolderComparisonView(folders: folders).environment(store))
+            host.sizingOptions = []
+            window.contentView = host
+        } else if let turns = store.codexTurns {
+            let host = NSHostingView(rootView: CodexTurnsView(model: turns).environment(store))
             host.sizingOptions = []
             window.contentView = host
         } else if store.singleFile != nil {
@@ -590,6 +596,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.bootstrap()
         window.makeKeyAndOrderFront(nil)
         if folders.count == 2 { store.dropFolders(folders, on: .left) }
+        return store
+    }
+
+    /// Opens a window with the turns of Codex's that changed a file (#206), or brings forward the one that has them and looks
+    /// once more.
+    @discardableResult
+    func openCodexTurns(root: URL, path: String) -> AppStore {
+        let open = folderWindows.first { $0.store.codexTurns?.root == root && $0.store.codexTurns?.path == path }?.store
+        let store = open ?? AppStore(codexTurns: CodexTurnsModel(root: root, path: path))
+        if open == nil {
+            let window = makeWindow(for: store)
+            place(window, size: NSSize(width: 1240, height: 780))
+            folderWindows.append((window, store))
+            store.bootstrap()
+            store.focusList()
+        } else {
+            store.lookForCodexTurns()
+        }
+        #if DEBUG || DIF_HOOKS
+        if DebugHooks.staysBehind {
+            store.window?.orderBack(nil)
+            return store
+        }
+        #endif
+        bringForward(store)
         return store
     }
 

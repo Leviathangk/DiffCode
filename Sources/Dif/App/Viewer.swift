@@ -191,7 +191,7 @@ final class ViewerModel: CodeCanvasDelegate {
         else { return nil }
         switch request.source {
         case .worktree, .file: return request.path
-        case .staged, .commit, .revision, .folders: return nil
+        case .staged, .commit, .revision, .folders, .turn: return nil
         }
     }
 
@@ -550,7 +550,7 @@ final class ViewerModel: CodeCanvasDelegate {
         let side = container.canvas.editSide
         let count = doc.buffer(side).lines.count
         guard count > 0 else { return }
-        let row = asShown ? line - 1 : doc.threeWay?.merge.row(ofFileLine: line - 1) ?? line - 1
+        let row = asShown ? doc.buffer(side).line(numbered: line) : doc.threeWay?.merge.row(ofFileLine: line - 1) ?? line - 1
         let index = max(0, min(row, count - 1))
         // A line folded away comes out of its fold, caret or not (a file that cannot be edited has none).
         container.canvas.unfold(line: index, side: side)
@@ -637,18 +637,25 @@ final class ViewerModel: CodeCanvasDelegate {
     private func stepFileWithConfirmation(_ delta: Int) {
         if texts != nil { return stepRoundTexts(delta) }
         let left = threeWay?.merge.openCount ?? 0
+        // What is next to the last change: a file, or another of Codex's turns (#206).
+        var isTurn = false
+        if case .turn = request?.source { isTurn = true }
         if hunkCount == 0 || (armed?.delta == delta && Date().timeIntervalSince(armed!.at) < 3) {
             armed = nil
             landOnLastHunk = delta < 0
             if onStepFile?(delta) != true {
                 landOnLastHunk = false
-                onToast?(delta > 0 ? L("No more changed files", "没有更多变更文件了") : L("Already at the first file", "已经是第一个文件"))
+                onToast?(isTurn ? delta > 0 ? L("No more turns", "没有更多记录了") : L("Already at the first turn", "已经是第一条记录")
+                         : delta > 0 ? L("No more changed files", "没有更多变更文件了") : L("Already at the first file", "已经是第一个文件"))
             }
         } else {
             armed = (delta, Date())
             onToast?(left > 0
                 ? delta > 0 ? L("Last conflict · press F7 again for the next file", "已是最后一处冲突 · 再按 F7 进入下一个文件")
                             : L("First conflict · press ⇧F7 again for the previous file", "已是第一处冲突 · 再按 ⇧F7 回到上一个文件")
+                : isTurn
+                ? delta > 0 ? L("Last change · press F7 again for the next turn", "已是最后一处变更 · 再按 F7 进入下一条记录")
+                            : L("First change · press ⇧F7 again for the previous turn", "已是第一处变更 · 再按 ⇧F7 回到上一条记录")
                 : delta > 0
                 ? L("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 : L("First change · press ⇧F7 again for the previous file", "已是第一处变更 · 再按 ⇧F7 回到上一个文件"))

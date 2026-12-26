@@ -289,6 +289,20 @@ enum DebugHooks {
             let picked = argument.split(separator: "|").map { URL(fileURLWithPath: String($0)) }
             if picked.count > 0 { compared?.setComparedFolder(picked[0], .left) }
             if picked.count > 1 { compared?.setComparedFolder(picked[1], .right) }
+        case "codexturns":
+            // "codexturns:path": the file menu's Codex Edit History (#206) for a file of the current project; `inwindow:1` then
+            // takes later actions to its window.
+            if let project = store.currentProject { (NSApp.delegate as? AppDelegate)?.openCodexTurns(root: project.url, path: argument) }
+        case "codexpick":
+            // "codexpick:1": the second turn of the list, as a click on it.
+            if let turns = store.codexTurns?.turns, let index = Int(argument), turns.indices.contains(index) { store.pickCodexTurn(turns[index].id) }
+        case "codexstate":
+            let model = store.codexTurns
+            let turns = model?.turns.map { "\($0.id) +\($0.comparison.additions) -\($0.comparison.deletions) \($0.title.prefix(40))" } ?? []
+            FileHandle.standardError.write(Data("""
+                codex: used=\(store.currentProject?.usesCodex ?? false) looking=\(model?.isLooking ?? false) picked=\(model?.selectedID ?? "-") \
+                turns=[\(turns.joined(separator: " | "))] viewer=\(describeViewer(store))\n
+                """.utf8))
         case "folderpick":
             // "folderpick:path": the file's row, as a click on it.
             store.folders?.selectedID = ChangeRow.fileID(argument)
@@ -2294,6 +2308,7 @@ enum DebugHooks {
         case .staged(let base): source = "staged(\(base.prefix(7)))"
         case .revision(let hash): source = "revision(\(hash.prefix(7)))"
         case .folders(let left): source = "folders(\(left.lastPathComponent))"
+        case .turn(let turn): source = "turn(\(turn.id))"
         }
         let doc = store.viewer.document
         return "\(request.path) \(source) \(doc?.leftTitle ?? "")→\(doc?.rightTitle ?? "") hunks=\(store.viewer.hunkCount)"

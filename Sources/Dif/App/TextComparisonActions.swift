@@ -14,7 +14,7 @@ extension AppStore {
     func offers(_ command: String) -> Bool {
         if command == Self.showInProjectCommand { return canShowInProject }
         if singleFile != nil { return Self.singleFileCommands.contains(command) }
-        if folders != nil { return Self.folderComparisonCommands.contains(command) }
+        if hasOwnHeader { return Self.folderComparisonCommands.contains(command) }
         return !comparesTexts || Self.textComparisonCommands.contains(command)
     }
 

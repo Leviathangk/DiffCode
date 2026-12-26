@@ -511,7 +511,8 @@ struct Fold: Equatable {
     /// The folds for a document: unchanged runs, less `context` lines next to each change, that hold no line of
     /// `expanded` (lines of the right side unfolded by hand). A file without changes folds whole.
     static func folds(_ doc: DiffDocument, mode: CodeCanvasView.Mode, context: Int, expanded: [Range<Int>]) -> [Fold] {
-        guard case .text = doc.content, !doc.isPlainFile else { return [] }
+        // Where only some of the lines are here (#206), those far from a change are left out already.
+        guard case .text = doc.content, !doc.isPlainFile, doc.right.numbers == nil else { return [] }
         let context = max(0, context)
         var folds: [Fold] = []
         func add(_ rows: [Range<Int>], lines: Range<Int>) {

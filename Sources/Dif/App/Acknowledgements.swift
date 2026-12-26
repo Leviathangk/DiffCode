@@ -1,7 +1,7 @@
 import AppKit
 
-/// The open-source software built into DiffCode. Their MIT licenses ask for the copyright and permission notice to go
-/// with every copy, so the About panel lists each one with its license in full.
+/// The open-source software built into DiffCode. Their licenses (MIT, and BSD for Zstandard) ask for the copyright and
+/// permission notice to go with every copy, so the About panel lists each one with its license in full.
 ///
 /// The texts are copied into the app at build time (`Scripts/build-app.sh`, `Contents/Resources/Licenses`) from the
 /// very versions the package resolved, so they cannot drift from what is linked in. A bare build (`swift run`) has no
@@ -18,6 +18,7 @@ enum Acknowledgements {
 
     static let components = [
         Component(name: "SwiftTerm", url: "https://github.com/migueldeicaza/SwiftTerm", file: "SwiftTerm"),
+        Component(name: "Zstandard", url: "https://github.com/facebook/zstd", file: "Zstandard"),
         Component(name: "Sparkle", url: "https://sparkle-project.org", file: "Sparkle", directOnly: true),
     ]
 

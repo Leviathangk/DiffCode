@@ -335,6 +335,7 @@ struct FileTreePanel: View {
             if !row.isIgnored, row.change?.kind != .untracked, row.change?.kind != .added {
                 add(L("Show History", "查看历史")) { store.showHistory(path: row.path, in: project) }
             }
+            store.addCodexItem(to: menu, path: row.path, in: project)
             if AppEnvironment.hasTerminal {
                 add(L("Insert Path into Terminal", "把路径插入终端")) { store.terminals.insert(path: row.path, in: project) }
             }

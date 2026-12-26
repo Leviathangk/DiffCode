@@ -389,7 +389,8 @@ private struct ViewerHeader: View {
                     Divider().frame(height: 14)
                 }
                 if viewer.isTextDocument, shed < .buttons, showsCode, viewer.threeWay == nil {
-                    if viewer.isDiff {
+                    // Of what one of Codex's turns changed (#206) only those lines are there.
+                    if viewer.isDiff, viewer.document?.right.numbers == nil {
                         IconButton(symbol: "arrow.down.and.line.horizontal.and.arrow.up",
                                    help: L("Collapse Unchanged Lines", "折叠未变更的行"), isActive: store.settings.foldUnchanged, size: 12.5) {
                             viewer.toggleFolding()

@@ -170,6 +170,7 @@ extension AppStore {
         let current = members.first { $0.id == selectedProjectID }
         let active = [current].compactMap { $0 }.first { !$0.listed.isEmpty } ?? members.first { !$0.listed.isEmpty } ?? current ?? members[0]
         for project in members { project.refresh() }
+        Project.checkForCodex(members)
         activate(active, row: active.selectedChangeID.flatMap { id in
             active.listed.contains { ChangeRow.fileID($0) == id } ? id : nil
         })

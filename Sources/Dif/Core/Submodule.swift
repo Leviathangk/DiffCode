@@ -33,7 +33,7 @@ enum Submodule {
         // On its own: all of it is new to the empty tree.
         case .file: return await ask([Git.emptyTree])
         case .revision(let hash): return await ask([Git.emptyTree, hash])
-        case .folders: return nil
+        case .folders, .turn: return nil
         }
     }
 

@@ -119,7 +119,7 @@ extension AppStore {
         case .file: return true
         // The working tree beside the index (#35) is still the working tree.
         case .worktree(let base): return side == .right && (!request.isAgainstHead || base == Git.indexRev)
-        case .commit, .staged, .revision, .folders: return false
+        case .commit, .staged, .revision, .folders, .turn: return false
         }
     }
 
@@ -192,7 +192,7 @@ extension AppStore {
                 return HistoryFilter(path: request.oldPath ?? request.path, lines: oneBased(lines.range), rev: parent)
             }
             return HistoryFilter(path: request.path, lines: oneBased(lines.range), rev: hash)
-        case .folders: return nil
+        case .folders, .turn: return nil
         case .revision(let hash):
             // The file as a commit has it (#119): like the right side of that commit's diff.
             guard let lines else {
@@ -446,6 +446,7 @@ extension AppStore {
         }
         history.isAvailable = historyFilter(for: request, lines: nil, in: project) != nil
         menu.addItem(history)
+        addCodexItem(to: menu, path: change.path, in: project)
         menu.addItem(.separator())
         addCopyPathItems(to: menu, paths: [change.path], in: project.url)
         return menu

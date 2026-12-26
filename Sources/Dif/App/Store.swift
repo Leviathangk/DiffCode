@@ -34,10 +34,14 @@ final class AppStore {
     let comparesTexts: Bool
     /// This window compares two folders (#146), and has no projects either; nil for every other.
     let folders: FolderComparisonModel?
+    /// This window lists the turns of Codex's that changed a file (#206), and has no projects either; nil for every other.
+    let codexTurns: CodexTurnsModel?
     /// Two texts or two folders beside each other: no projects, no terminals.
     var isComparisonWindow: Bool { comparesTexts || folders != nil }
     /// A window without projects: one file's, or one comparing things.
-    var hasNoProjects: Bool { singleFile != nil || isComparisonWindow }
+    var hasNoProjects: Bool { singleFile != nil || isComparisonWindow || codexTurns != nil }
+    /// A window that has a header along its top, and a list beside the viewer.
+    var hasOwnHeader: Bool { folders != nil || codexTurns != nil }
     /// The window with the user's project list, which alone saves it: not one folder's, nor one without projects.
     var isMainWindow: Bool { single == nil && !hasNoProjects }
     let settings = Settings.shared
@@ -202,11 +206,13 @@ final class AppStore {
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
 
-    init(single: SingleRepository? = nil, file: SingleFile? = nil, comparesTexts: Bool = false, comparesFolders: Bool = false) {
+    init(single: SingleRepository? = nil, file: SingleFile? = nil, comparesTexts: Bool = false, comparesFolders: Bool = false,
+         codexTurns: CodexTurnsModel? = nil) {
         self.single = single
         singleFile = file
         self.comparesTexts = comparesTexts
         folders = comparesFolders ? FolderComparisonModel() : nil
+        self.codexTurns = codexTurns
         Git.proxy = settings.networkProxy
         viewer.settings = settings
         viewer.onExit = { [weak self] in
@@ -290,6 +296,7 @@ final class AppStore {
         // Two texts (#135): no projects, no terminals, nothing to fetch.
         guard !comparesTexts else { return viewer.compareTexts() }
         guard folders == nil else { return }
+        guard codexTurns == nil else { return lookForCodexTurns() }
         if let singleFile { return openSingleFile(singleFile) }
         if let single {
             bootstrapSingle(single)
@@ -318,6 +325,7 @@ final class AppStore {
         }
         selectedProjectID = projects.first?.id
         projects.forEach { $0.refresh() }
+        currentProject.map { Project.checkForCodex([$0]) }
         reorderProjects(within: 5)
         syncViewer()
         for project in projects {
@@ -366,6 +374,7 @@ final class AppStore {
         let selected = selectedProjectID
         projects.filter { $0.id == selected }.forEach { $0.refresh() }
         projects.filter { $0.id != selected }.forEach { $0.refresh() }
+        currentProject.map { Project.checkForCodex([$0]) }
         reorderProjects(within: 5)
         syncViewer()
     }
@@ -374,6 +383,7 @@ final class AppStore {
     /// for it end, and nothing of it keeps watching or ticking.
     func closeDown() {
         stopComparingFolders()
+        stopLookingForCodexTurns()
         stopClones()
         singleFileWatcher?.stop()
         singleFileWatcher = nil
@@ -1139,6 +1149,7 @@ final class AppStore {
         }
         updateDormancy()
         project.refresh()
+        Project.checkForCodex([project])
         syncViewer()
     }
 
@@ -1151,6 +1162,7 @@ final class AppStore {
 
     func refreshCurrent() {
         if folders != nil { return compareFolders() }
+        if codexTurns != nil { return lookForCodexTurns() }
         if singleFile != nil { return readSingleFileAgain() }
         if let folder = groupInView {
             refreshGroup(folder)
@@ -1502,12 +1514,16 @@ final class AppStore {
     }
 
     /// The path of the file Next (1) or Previous (-1) File would show, for a hint before moving; nil at either end.
-    func peekFile(_ delta: Int) -> String? { folders != nil ? folderStepTarget(delta)?.path : fileStepTarget(delta)?.path }
+    func peekFile(_ delta: Int) -> String? {
+        if let codexTurns { return codexTurns.step(delta).map { $0.title.isEmpty ? codexTurns.path : $0.title } }
+        return folders != nil ? folderStepTarget(delta)?.path : fileStepTarget(delta)?.path
+    }
 
     /// Moves to the next/previous file in the active list. Returns false at either end.
     @discardableResult
     func stepFile(_ delta: Int) -> Bool {
         if folders != nil { return stepFolderFile(delta) }
+        if codexTurns != nil { return stepCodexTurn(delta) }
         guard let project = currentProject, let target = fileStepTarget(delta) else { return false }
         project.followsList = true
         switch target {
@@ -1900,6 +1916,7 @@ final class AppStore {
     func viewerContextMenu() -> NSMenu? {
         if comparesTexts { return textContextMenu() }
         if folders != nil { return folderViewerMenu() }
+        if codexTurns != nil { return codexViewerMenu() }
         guard viewer.request != nil else { return nil }
         // The Annotate column has a menu of its own (#119).
         if let canvas = viewer.container?.canvas, canvas.contextInAnnotations, canvas.annotations != nil {

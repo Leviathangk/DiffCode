@@ -34,7 +34,7 @@ struct ViewerTab: Identifiable, Equatable {
             case .file: self = .live(request.path)
             case .worktree: self = request.isAgainstHead || request.kind == .conflicted ? .live(request.path) : .fixed(request)
             case .staged: self = .staged(request.path)
-            case .commit, .revision, .folders: self = .fixed(request)
+            case .commit, .revision, .folders, .turn: self = .fixed(request)
             }
         }
 
@@ -202,7 +202,7 @@ extension AppStore {
         case .fixed(var request):
             switch request.source {
             case .worktree, .staged, .commit: request.ignoreWhitespace = settings.ignoreWhitespace
-            case .file, .revision, .folders: break
+            case .file, .revision, .folders, .turn: break
             }
             return request
         }
@@ -239,7 +239,7 @@ extension AppStore {
         // The lists' highlight follows the file on screen, quietly: not the Log's, which would load another commit.
         switch request.source {
         case .worktree, .staged, .file: markInChanges(request.path, in: project)
-        case .commit, .revision, .folders: break
+        case .commit, .revision, .folders, .turn: break
         }
         follow(request.path, in: project)
     }

@@ -935,9 +935,9 @@ final class AcknowledgementsTests: XCTestCase {
         let saved = AppEnvironment.edition
         defer { AppEnvironment.edition = saved }
         AppEnvironment.edition = .direct
-        XCTAssertEqual(Acknowledgements.included.map(\.name), ["SwiftTerm", "Sparkle"])
+        XCTAssertEqual(Acknowledgements.included.map(\.name), ["SwiftTerm", "Zstandard", "Sparkle"])
         AppEnvironment.edition = .appStore
-        XCTAssertEqual(Acknowledgements.included.map(\.name), ["SwiftTerm"])
+        XCTAssertEqual(Acknowledgements.included.map(\.name), ["SwiftTerm", "Zstandard"])
     }
 
     /// `DIF_BUILT_APP=/path/DiffCode.app swift test --filter Acknowledgements` checks a bundle the build script made.
@@ -947,11 +947,12 @@ final class AcknowledgementsTests: XCTestCase {
         let bundle = try XCTUnwrap(Bundle(url: URL(fileURLWithPath: path)))
         for component in Acknowledgements.components {
             let text = try XCTUnwrap(Acknowledgements.licenseText(component, in: bundle), component.name)
-            XCTAssertTrue(text.contains("Permission is hereby granted"), component.name)
+            XCTAssertTrue(text.contains(component.name == "Zstandard" ? "Redistribution and use in source and binary forms" : "Permission is hereby granted"), component.name)
         }
         let credits = Acknowledgements.credits(in: bundle).string
         XCTAssertTrue(credits.contains("SwiftTerm") && credits.contains("Miguel de Icaza"), credits.prefix(200).description)
         XCTAssertTrue(credits.contains("Sparkle") && credits.contains("Andy Matuschak"))
+        XCTAssertTrue(credits.contains("Zstandard") && credits.contains("Meta Platforms"))
     }
 
     func testTheLicensesAreInThePackages() throws {

@@ -10,12 +10,16 @@ final class TextBuffer {
     /// Widest line, in approximate monospace columns. Drives the horizontal scroll extent.
     /// Grows as lines are edited wider; never shrinks until the file is read again.
     private(set) var maxColumns: Int
+    /// The number of each line in the file, where only some of its lines are here (#206); 0 for one that stands for those left
+    /// out. Never edited.
+    let numbers: [Int]?
 
     /// Shared and never edited: a side that does not exist.
     nonisolated(unsafe) static let empty = TextBuffer(lines: [])
 
-    init(lines: [String]) {
+    init(lines: [String], numbers: [Int]? = nil) {
         self.lines = lines
+        self.numbers = numbers
         var widest = 0
         for line in lines where line.utf8.count * 4 > widest { // cannot beat the current maximum even if all tabs
             widest = max(widest, Self.columns(of: line))
@@ -30,6 +34,21 @@ final class TextBuffer {
         }
         return cols
     }
+
+    /// The number to show by a line, counted from 1.
+    func number(_ line: Int) -> Int? {
+        guard let numbers else { return line + 1 }
+        return numbers[line] > 0 ? numbers[line] : nil
+    }
+
+    /// The line with that number, or the last one before it.
+    func line(numbered number: Int) -> Int {
+        guard let numbers else { return number - 1 }
+        return numbers.lastIndex { $0 > 0 && $0 <= number } ?? 0
+    }
+
+    /// The largest number shown.
+    var lastNumber: Int { numbers?.max() ?? lines.count }
 
     /// Nothing is written in it: no lines, or the one empty line of a text being typed.
     var isBlank: Bool { lines.count <= 1 && lines.first?.isEmpty != false }
@@ -760,6 +779,8 @@ struct DiffRequest: Equatable {
         /// The file of that path in the folder `left` against the one in `root` (#146), both as they are on disk;
         /// never edited.
         case folders(left: URL)
+        /// What one of Codex's turns did to the file (#206), as far as its record tells; never edited.
+        case turn(CodexRecords.Turn)
     }
 
     var root: URL
@@ -886,6 +907,9 @@ enum DiffLoader {
             doc.rightTitle = String(hash.prefix(7))
             return doc
 
+        case .turn(let turn):
+            return document(of: turn, language, ignoreWhitespace: request.ignoreWhitespace)
+
         case .worktree(let base):
             if threePanes {
                 do { if let doc = try await threeWay(request, language) { return doc } } catch { return unread(error) }
@@ -1000,6 +1024,35 @@ enum DiffLoader {
         doc.leftFile = SideFile(oldData)
         doc.rightFile = SideFile(newData)
         return finish(doc)
+    }
+
+    /// What a turn of Codex's changed (#206): the lines its patches name, each with its number in the file.
+    private static func document(of turn: CodexRecords.Turn, _ language: LanguageSpec, ignoreWhitespace: Bool) -> DiffDocument {
+        let made = ignoreWhitespace ? turn.comparison.ignoringWhitespace() : turn.comparison
+        if made.isEmpty {
+            return .message(L("No lines changed", "没有改动任何行"), detail: turn.isNew ? L("The turn made an empty file.", "这一轮新建了一个空文件。") : "")
+        }
+        func buffer(_ side: PatchedFile.Comparison.Side) -> TextBuffer {
+            let buffer = TextBuffer(lines: side.lines, numbers: side.numbers)
+            // Each stretch by itself: whether a comment or a string goes on from the lines left out is not known.
+            for (index, stretch) in side.lines.indices.split(whereSeparator: { side.numbers[$0] == 0 }).enumerated() {
+                if index > 0 { buffer.spans.append([SyntaxSpan(start: 0, length: Int32(PatchedFile.Comparison.leftOut.utf16.count), kind: .comment)]) }
+                buffer.spans += Highlighter.highlight(Array(side.lines[stretch]), language: language)
+            }
+            return buffer
+        }
+        let left = buffer(made.left), right = buffer(made.right)
+        var hunks = made.hunks
+        addInlineHighlights(&hunks, left: left.lines, right: right.lines, ignoreWhitespace: ignoreWhitespace)
+        let doc = DiffDocument(left: left, right: right, hunks: hunks, language: language)
+        (doc.leftTitle, doc.rightTitle) = (L("Before this turn", "这一轮之前"), L("After this turn", "这一轮之后"))
+        (doc.leftFile.exists, doc.rightFile.exists) = (!turn.isNew, !turn.isGone)
+        // The records do not tell; as most files have it.
+        (doc.leftFile.finalNewline, doc.rightFile.finalNewline) = (true, true)
+        if hunks.isEmpty {
+            doc.note = made.hunks == turn.comparison.hunks ? L("Changed, and put back as it was", "改过，又改回了原样") : L("Only whitespace differs", "仅空白字符不同")
+        }
+        return doc
     }
 
     /// A submodule on its own, as a plain file shows: the commit it is at, or was at in the commit `title` names.

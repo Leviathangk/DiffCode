@@ -17,10 +17,12 @@ let package = Package(
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],
     targets: [
+        // Unpacks what Codex keeps of its older sessions (#206); -Os in debug builds too, where it would take ten times as long.
+        .target(name: "CZstd", path: "Sources/CZstd", exclude: ["README.md", "LICENSE"], cSettings: [.unsafeFlags(["-Os"])]),
         // The whole app. The two editions below only say how it is updated and what the sandbox allows.
         .target(
             name: "DifKit",
-            dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["CZstd", .product(name: "SwiftTerm", package: "SwiftTerm")],
             path: "Sources/Dif",
             // Full data-race checking. The app builds without a single warning; keep it that way. (Not the Swift 6
             // language mode: its run-time isolation checks would turn a callback that arrives on an unexpected

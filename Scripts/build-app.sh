@@ -117,8 +117,8 @@ if [ "$EDITION" = direct ]; then
     mkdir -p "$APP/Contents/Frameworks"
     ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 fi
-# Third-party notices: the MIT licenses of SwiftTerm and Sparkle ask for their text to go with every copy. Taken from
-# the resolved packages, so they always match the versions linked in; the About panel shows them (Acknowledgements).
+# Third-party notices: the licenses of SwiftTerm, Zstandard and Sparkle ask for their text to go with every copy. Taken
+# from where the code itself is, so they always match the versions linked in; the About panel shows them (Acknowledgements).
 # No license, no build: an app without them must not ship.
 LICENSES="$APP/Contents/Resources/Licenses"
 mkdir -p "$LICENSES"
@@ -127,6 +127,7 @@ copy_license() {
     cp "$2" "$LICENSES/$1.txt"
 }
 copy_license SwiftTerm "$ROOT/.build/checkouts/SwiftTerm/LICENSE"
+copy_license Zstandard "$ROOT/Sources/CZstd/LICENSE"
 if [ "$EDITION" = direct ]; then
     copy_license Sparkle "$ROOT/.build/artifacts/sparkle/Sparkle/LICENSE"
 fi

@@ -49,14 +49,14 @@ extension AppStore {
     /// does that of its own. With the projects as tabs (#64) the tabs' row is the title bar, and no header is in it.
     func isUnderTrafficLights(_ region: Region) -> Bool {
         if singleFile != nil { return !isFullScreen }
-        return !isFullScreen && !usesTabs && folders == nil && region != .sidebar && layoutShape.topLeft == region
+        return !isFullScreen && !usesTabs && !hasOwnHeader && region != .sidebar && layoutShape.topLeft == region
     }
 
     /// The part's header carries the layout button: the viewer's, or with the viewer hidden, the top right one.
     func hostsSwitches(_ region: Region) -> Bool { !hasNoProjects && layoutShape.switchesHost == region }
 
     /// The part's top edge is the window's, so its header lies in the title bar's row (below the tabs, #64, it does not).
-    func isAtTop(_ region: Region) -> Bool { singleFile != nil || (!usesTabs && folders == nil && layoutShape.atTop(region)) }
+    func isAtTop(_ region: Region) -> Bool { singleFile != nil || (!usesTabs && !hasOwnHeader && layoutShape.atTop(region)) }
 
     // MARK: Switching
 
