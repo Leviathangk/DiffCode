@@ -412,9 +412,10 @@ final class ViewerModel: CodeCanvasDelegate {
         loadTask?.cancel()
         isLoading = true
         let stamp = baseStamp
-        // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172).
-        let signature = Self.signature(for: request, base: stamp)
         loadTask = Task { @MainActor [weak self] in
+            // Taken before the file is read: a tool may write it once more meanwhile, and that is news (#172). Not on the main
+            // thread: a disk that has gone to sleep takes seconds to say (#207).
+            let signature = await Task.detached { Self.signature(for: request, base: stamp) }.value
             let doc = await DiffLoader.load(request, threePanes: threePanes)
             guard let self, !Task.isCancelled, self.request == request else { return }
             if doc.isUnread { self.askAgainLater() } else { self.unreadTries = 0 }

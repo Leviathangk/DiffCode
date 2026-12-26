@@ -160,6 +160,8 @@ final class AppStore {
     var isFullScreen = false
     /// The App Store edition found no git it may run (the developer tools are not installed).
     var gitMissing = false
+    /// What this window is for has been read: before that, no projects does not mean there are none.
+    private(set) var hasStarted = false
     /// The question on screen, while `popup == .dialog`.
     var dialog: DialogRequest?
     /// A question was asked while the Git graph was open (#84): the graph stays under it, and comes back when it is
@@ -292,6 +294,7 @@ final class AppStore {
     // MARK: Lifecycle
 
     func bootstrap() {
+        defer { hasStarted = true }
         gitMissing = !Git.isAvailable
         // Two texts (#135): no projects, no terminals, nothing to fetch.
         guard !comparesTexts else { return viewer.compareTexts() }

@@ -1288,11 +1288,15 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            // The app's own icon; its tile fills about 80% of the image (Apple's grid), so it shows at about 54 pt.
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: UI.s(68), height: UI.s(68))
+            // The app's own icon; its tile fills about 80% of the image (Apple's grid), so it shows at about 54 pt. Read from the
+            // app: macOS's icon service, which `NSApp.applicationIconImage` asks, can take minutes to answer after a restart,
+            // and the window waited with it (#207).
+            if let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap(NSImage.init(contentsOf:)) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: UI.s(68), height: UI.s(68))
+            }
             VStack(spacing: 6) {
                 Text(L("Welcome to \(appName)", "欢迎使用 \(appName)"))
                     .font(.ui(size: 22, weight: .semibold))
