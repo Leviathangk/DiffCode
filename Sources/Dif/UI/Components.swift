@@ -287,6 +287,31 @@ struct ListDrop<Row> {
 @MainActor
 enum RowDrag {
     static var current: (list: String, urls: [URL])?
+    #if DEBUG
+    /// For tests: told of a drag in place of one that begins, which would go on with the real mouse.
+    static var instead: (([URL]) -> Void)?
+    #endif
+}
+
+/// What a press on a row is. A hand in a hurry slips a little as it clicks: SwiftUI takes some 4 points of that for a click and no
+/// more, and a drag of the row's files begun instead has macOS wait for the Dock, twice for up to 2 seconds.
+enum RowPress: Equatable {
+    case click
+    /// A click that slips, or may still become a drag: the row does not see the pointer move.
+    case slip
+    case drag
+
+    /// How far a click may slip: less than the height of a row.
+    static let farthestSlip: CGFloat = 20
+
+    /// The button is down for `time`, and the pointer `way` from where it was pressed. Near there it takes a while to be a drag, as a
+    /// click that slips is over by then; farther off the hand is on its way somewhere, unless it lets go at once.
+    static func held(_ way: CGFloat, for time: TimeInterval) -> RowPress {
+        way < 3 ? .click : way < 5 || time < (way <= farthestSlip ? 0.3 : 0.15) ? .slip : .drag
+    }
+
+    /// The button is let go of, and no drag has begun: a click that slipped is one on the row pressed.
+    static func isSlip(_ way: CGFloat) -> Bool { way >= 3 && way <= farthestSlip }
 }
 
 /// Which rows a click or an arrow key leaves selected in a list that allows several.
@@ -533,11 +558,9 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                                                                            row: { index in rows.indices.contains(index) ? rows[index] : nil },
                                                                            drop: drop))
                 .overlay {
-                    if menu != nil || dragURLs != nil {
-                        RowMenuCatcher(list: name, rowHeight: UI.s(rowHeight),
-                                       menu: menu.map { menu in { index in rows.indices.contains(index) ? menu(rows[index]) : nil } },
-                                       drag: dragURLs.map { urls in { index in rows.indices.contains(index) ? urls(rows[index]) : [] } })
-                    }
+                    RowMenuCatcher(list: name, rowHeight: UI.s(rowHeight),
+                                   menu: menu.map { menu in { index in rows.indices.contains(index) ? menu(rows[index]) : nil } },
+                                   drag: dragURLs.map { urls in { index in rows.indices.contains(index) ? urls(rows[index]) : [] } })
                 }
                 .padding(.vertical, ListPlace.padding)
                 .background(alignment: .topLeading) {
@@ -628,9 +651,6 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     }
 }
 
-/// Lies over a list of rows of one height and gives them their right-click menu, and drags their files out of the
-/// window. Only a right-click (or ⌃-click) stops here; every other click, and the scroll wheel, goes through to the
-/// rows. A drag is noticed on its way to them (a local event monitor, there only while the list is on screen).
 /// Rows of a list dragged back onto it (#81). Only what the list itself is dragging lands; files from elsewhere pass
 /// on to the window, which opens folders dropped on it.
 private struct RowDropDelegate<Row>: DropDelegate {
@@ -670,6 +690,10 @@ private struct RowDropDelegate<Row>: DropDelegate {
     }
 }
 
+/// Lies over a list of rows of one height and gives them their right-click menu, and drags their files out of the
+/// window. Only a right-click (or ⌃-click) stops here; every other click, and the scroll wheel, goes through to the
+/// rows. A drag, and a click that slips, is noticed on its way to them (a local event monitor, there only while the list
+/// is on screen).
 private struct RowMenuCatcher: NSViewRepresentable {
     var list: String
     var rowHeight: CGFloat
@@ -689,18 +713,18 @@ private struct RowMenuCatcher: NSViewRepresentable {
         var list = ""
         var rowHeight: CGFloat = 24
         var menuForRow: ((Int) -> NSMenu?)?
-        var urlsForRow: ((Int) -> [URL])? {
-            didSet { if (urlsForRow == nil) != (oldValue == nil) { updateMonitor() } }
-        }
+        var urlsForRow: ((Int) -> [URL])?
         /// Removed when the view leaves its window; `deinit` only covers a view freed while still in one.
         nonisolated(unsafe) private var monitor: Any?
-        /// Where a press that could become a drag started, in window coordinates, and on which row.
-        private var press: (point: NSPoint, row: Int)?
+        /// Where a press on a row started, in window coordinates, on which row and when, and whether the row turned out to have
+        /// nothing to drag.
+        private var press: (point: NSPoint, row: Int, time: TimeInterval, stays: Bool)?
 
         override var isFlipped: Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let event = NSApp.currentEvent else { return nil }
+            // The rows of a list without a menu here may have one of their own.
+            guard menuForRow != nil, let event = NSApp.currentEvent else { return nil }
             let wantsMenu = event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
             return wantsMenu ? super.hitTest(point) : nil
         }
@@ -717,20 +741,22 @@ private struct RowMenuCatcher: NSViewRepresentable {
         }
 
         private func updateMonitor() {
-            let wanted = window != nil && urlsForRow != nil
-            if wanted, monitor == nil {
+            if window != nil, monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-                    self?.handle(event) ?? event
+                    guard let self else { return event }
+                    return self.handle(event)
                 }
-            } else if !wanted, let monitor {
+            } else if window == nil, let monitor {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
                 press = nil
             }
         }
 
+        /// The event as the row is to see it, if at all.
         private func handle(_ event: NSEvent) -> NSEvent? {
             guard event.window === window, rowHeight > 0 else { return event }
+            let way = press.map { hypot(event.locationInWindow.x - $0.point.x, event.locationInWindow.y - $0.point.y) } ?? 0
             switch event.type {
             case .leftMouseDown:
                 press = nil
@@ -740,24 +766,48 @@ private struct RowMenuCatcher: NSViewRepresentable {
                 guard visibleRect.contains(point), !event.modifierFlags.contains(.control),
                       let scroll = enclosingScrollView, let content = window?.contentView, let frame = content.superview,
                       let hit = content.hitTest(frame.convert(event.locationInWindow, from: nil)), hit.isDescendant(of: scroll) else { return event }
-                press = (event.locationInWindow, Int(point.y / rowHeight))
+                press = (event.locationInWindow, Int(point.y / rowHeight), event.timestamp, urlsForRow == nil)
                 return event
             case .leftMouseDragged:
                 guard let start = press else { return event }
-                let location = event.locationInWindow
-                guard hypot(location.x - start.point.x, location.y - start.point.y) >= 5 else { return event }
+                switch RowPress.held(way, for: event.timestamp - start.time) {
+                case .click: return event
+                case .slip: return nil
+                case .drag: break
+                }
+                let urls = start.stays ? [] : urlsForRow?(start.row) ?? []
+                if urls.isEmpty, way <= RowPress.farthestSlip {
+                    press?.stays = true
+                    return nil
+                }
                 press = nil
-                let urls = urlsForRow?(start.row) ?? []
-                guard !urls.isEmpty else { return event }
-                beginDrag(urls, event: event, from: convert(start.point, from: nil))
-                return nil
-            default:
-                press = nil
+                note(urls.isEmpty ? "left the row" : "a drag", way, event, start.time)
+                if !urls.isEmpty { beginDrag(urls, event: event, from: convert(event.locationInWindow, from: nil)) }
+                // The row hears of this one: it is no click any more.
                 return event
+            default:
+                guard let start = press else { return event }
+                press = nil
+                note(RowPress.isSlip(way) ? "a slip" : way < 3 ? "a click" : "a flick", way, event, start.time)
+                guard RowPress.isSlip(way) else { return event }
+                // Let go of where it was pressed, as far as the row can tell.
+                return NSEvent.mouseEvent(with: event.type, location: start.point, modifierFlags: event.modifierFlags, timestamp: event.timestamp,
+                                          windowNumber: event.windowNumber, context: nil, eventNumber: event.eventNumber,
+                                          clickCount: event.clickCount, pressure: event.pressure) ?? event
             }
         }
 
+        /// For the trials with a real mouse: what a press was taken for.
+        private func note(_ what: String, _ way: CGFloat, _ event: NSEvent, _ began: TimeInterval) {
+            #if DEBUG || DIF_HOOKS
+            FileHandle.standardError.write(Data(String(format: "press: %@, %.0f ms, %.1f points\n", what, (event.timestamp - began) * 1000, way).utf8))
+            #endif
+        }
+
         private func beginDrag(_ urls: [URL], event: NSEvent, from point: NSPoint) {
+            #if DEBUG
+            if let instead = RowDrag.instead { return instead(urls) }
+            #endif
             let items = urls.enumerated().map { index, url -> NSDraggingItem in
                 let item = NSDraggingItem(pasteboardWriter: url as NSURL)
                 let icon = FileIcon.picture(of: url)
