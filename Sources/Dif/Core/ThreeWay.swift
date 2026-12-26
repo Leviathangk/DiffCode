@@ -287,8 +287,9 @@ private struct Placed {
     /// Where `wanted` stands in `text` from row `above` on, as near to row `near` as can be.
     private static func nearest(_ text: [String], _ wanted: ArraySlice<String>, near: Int, from above: Int) -> Range<Int>? {
         guard !wanted.isEmpty, above + wanted.count <= text.count else { return nil }
-        return (above...(text.count - wanted.count)).filter { text[$0..<($0 + wanted.count)] == wanted }
-            .min { abs($0 - near) < abs($1 - near) }.map { $0..<($0 + wanted.count) }
+        let places = (above...(text.count - wanted.count)).filter { (place: Int) -> Bool in text[place..<(place + wanted.count)] == wanted }
+        guard let best = places.min(by: { abs($0 - near) < abs($1 - near) }) else { return nil }
+        return best..<(best + wanted.count)
     }
 }
 

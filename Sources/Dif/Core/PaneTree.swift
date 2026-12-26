@@ -185,7 +185,8 @@ extension PaneTree where ID == String {
         switch self {
         case .pane(let text): return ["=" + text]
         case .split(let axis, let ratio, let first, let second):
-            return [(axis == .row ? "r" : "c") + String((ratio * 10000).rounded() / 10000)] + first.encoded + second.encoded
+            let share = (ratio * 10000).rounded() / 10000
+            return ["\(axis == .row ? "r" : "c")\(share)"] + first.encoded + second.encoded
         }
     }
 
