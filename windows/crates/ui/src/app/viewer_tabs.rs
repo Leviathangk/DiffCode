@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::project::{Project, ProjectId};
 use super::App;
+use super::viewer::ViewerPlace;
 use crate::core::diff::{DiffRequest, Source};
-use crate::geom::Point;
 
 /// What a tab follows.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +50,7 @@ pub struct ViewerTab {
     /// Kept open: a pick in a list goes to the preview tab rather than this one.
     pub pinned: bool,
     /// Where it was scrolled to when it was left.
-    pub origin: Option<Point>,
+    pub place: Option<ViewerPlace>,
 }
 
 static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
@@ -66,7 +66,7 @@ pub struct StripState {
 
 impl ViewerTab {
     pub fn new(request: DiffRequest, pinned: bool) -> ViewerTab {
-        ViewerTab { id: NEXT_TAB.fetch_add(1, Ordering::Relaxed), content: TabContent::of(&request), request, pinned, origin: None }
+        ViewerTab { id: NEXT_TAB.fetch_add(1, Ordering::Relaxed), content: TabContent::of(&request), request, pinned, place: None }
     }
 
     /// The commit whose version it shows, for the "@ 2e76078" after its name.
@@ -137,7 +137,7 @@ impl Project {
             if tab.request != *request {
                 tab.content = TabContent::of(request);
                 tab.request = request.clone();
-                tab.origin = None;
+                tab.place = None;
             }
             self.active_tab = Some(tab.id);
         } else {
@@ -291,13 +291,13 @@ impl App {
         } else {
             // Back where it was left; the same file again (its changes went, or came) where it is now.
             let same = self.viewer.request.as_ref().is_some_and(|r| r.root == request.root && r.path == request.path);
-            let origin = tab.origin.filter(|_| line.is_none());
-            self.viewer.open_at(request.clone(), line, same && origin.is_none() && line.is_none(), origin);
+            let place = tab.place.filter(|_| line.is_none());
+            self.viewer.open_at(request.clone(), line, same && place.is_none() && line.is_none(), place);
         }
         if let Some(p) = self.project_mut(id) {
             if let Some(t) = p.viewer_tabs.iter_mut().find(|t| t.id == tab.id) {
                 t.request = request.clone();
-                t.origin = None;
+                t.place = None;
             }
         }
         // The lists' highlight follows the file on screen, quietly: not the Log's, which would load another commit.
@@ -490,10 +490,10 @@ impl App {
     }
 
     /// Where the viewer was scrolled in what it is leaving: kept in that file's tab, for when it comes back.
-    pub(super) fn note_tab_origin(&mut self, request: &DiffRequest, origin: Point) {
+    pub(super) fn note_tab_place(&mut self, request: &DiffRequest, place: ViewerPlace) {
         let Some(p) = self.projects.iter_mut().find(|p| p.url == request.root) else { return };
         if let Some(tab) = p.viewer_tabs.iter_mut().find(|t| t.request == *request) {
-            tab.origin = Some(origin);
+            tab.place = Some(place);
         }
     }
 

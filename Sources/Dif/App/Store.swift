@@ -260,7 +260,7 @@ final class AppStore {
         viewer.onExportMarkdown = { [weak self] format in self?.presentMarkdownExport(format) }
         // Typing in the preview tab keeps it open (#120); each tab comes back scrolled where it was left.
         viewer.onEdit = { [weak self] in self?.pinPreview() }
-        viewer.onLeave = { [weak self] request, origin in self?.noteTabOrigin(request, origin) }
+        viewer.onLeave = { [weak self] request, place in self?.noteTabPlace(request, place) }
         FileDetails.onArrive = { [weak self] _ in self?.detailsArrived += 1 }
         quickOpen.store = self
         finder.store = self

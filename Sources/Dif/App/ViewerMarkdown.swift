@@ -10,6 +10,25 @@ enum MarkdownMode: String, CaseIterable {
     case rendered
 }
 
+/// A place of the rendered view to go to.
+enum MarkdownPlace: Equatable {
+    /// This line in view, with the caret on it.
+    case line(Int)
+    /// This line in view as its file is opened. What is typed goes there, but the page shows as it reads: nobody has put the
+    /// caret anywhere yet.
+    case start(Int)
+    /// This line at the top of what shows, and how far into it the top is. The caret, too, as for `start`.
+    case top(line: Int, fraction: CGFloat)
+}
+
+/// Where a file was scrolled to when it was left (#120).
+struct ViewerPlace: Equatable {
+    /// The code view's.
+    var origin: CGPoint
+    /// The rendered view's, when that was all that showed.
+    var page: MarkdownPlace?
+}
+
 /// Markdown shown as it reads: the rendered view is a second view of the text the code view holds. What is typed
 /// in it goes through the same editing session, so undo, saving and the diff are the ones every file has.
 extension ViewerModel {
@@ -49,6 +68,8 @@ extension ViewerModel {
         let hadKeyboard = hasKeyboard
         // Where the reader was stays in view.
         let top = markdownMode == .rendered ? markdownView?.textView.topLinePosition() : container?.canvas.topLinePosition()
+        // A page made for it goes there itself, once it is there.
+        pendingMarkdownPlace = mode == .rendered && markdownView == nil ? top.map { .top(line: $0.line, fraction: $0.fraction) } : nil
         markdownMode = mode
         syncMarkdown()
         DispatchQueue.main.async { [weak self] in
@@ -90,9 +111,17 @@ extension ViewerModel {
         text.onExport = { [weak self] format in self?.onExportMarkdown?(format) }
         text.onFiles = { [weak self] over, dropped in self?.onFiles?(over, dropped) }
         view.onScrolled = { [weak self] in self?.markdownDidScroll() }
+        view.onUserScroll = { [weak self] in self?.detachedFromFocus = true }
         container?.onScrolled = { [weak self] in self?.canvasDidScroll() }
         applyMarkdownLook()
         syncMarkdown()
+        // Beside the code view it starts where that one is.
+        if markdownMode == .split {
+            pendingMarkdownPlace = nil
+            view.whenLaidOut { [weak self] in self?.canvasDidScroll() }
+        } else {
+            settleMarkdown()
+        }
         // In a file's own window the page comes after the text beneath it was given the keyboard, and takes it over.
         guard isStandalone else { return }
         DispatchQueue.main.async { [weak self, weak view] in
@@ -322,23 +351,62 @@ extension ViewerModel {
     // MARK: Scrolling together
 
     /// Brings a line of the text into view in the rendered view, with the caret on it when that view is all that shows.
-    func revealInMarkdown(line: Int) {
-        guard let text = markdownView?.textView, let mode = markdownMode, mode != .source, text.document.lines.indices.contains(line) else { return }
-        let start = text.document.lines[line].textStart
-        if mode == .rendered {
-            isSyncingMarkdown = true
-            text.setSelectedRange(NSRange(location: start, length: 0))
-            isSyncingMarkdown = false
+    func revealInMarkdown(line: Int) { showInMarkdown(.line(line)) }
+
+    /// Brings the rendered view to a place: at once, or as soon as it is there and has its size.
+    func showInMarkdown(_ place: MarkdownPlace) {
+        guard let mode = markdownMode, mode != .source else { return }
+        pendingMarkdownPlace = place
+        settleMarkdown()
+    }
+
+    private func settleMarkdown() {
+        guard let view = markdownView else { return }
+        view.whenLaidOut { [weak self, weak view] in
+            guard let self, let view, view === self.markdownView, let place = self.pendingMarkdownPlace else { return }
+            self.pendingMarkdownPlace = nil
+            self.go(to: place, in: view.textView)
         }
-        guard let rect = text.lineRect(line) else { return }
-        let origin = text.textContainerOrigin
-        let visible = text.visibleRect
-        let lineRect = rect.offsetBy(dx: origin.x, dy: origin.y)
-        if lineRect.minY < visible.minY + 20 || lineRect.maxY > visible.maxY - 40 {
-            isFollowingScroll = mode == .rendered
-            text.scroll(NSPoint(x: 0, y: max(0, lineRect.minY - visible.height * 0.3)))
+    }
+
+    private func go(to place: MarkdownPlace, in text: MarkdownTextView) {
+        guard let mode = markdownMode, mode != .source, !text.document.lines.isEmpty else { return }
+        // Lines taken away at the end of the text are marked at its last line.
+        func shown(_ line: Int) -> Int { min(max(0, line), text.document.lines.count - 1) }
+        switch place {
+        case .line(let line):
+            if mode == .rendered {
+                isSyncingMarkdown = true
+                text.setSelectedRange(NSRange(location: text.document.lines[shown(line)].textStart, length: 0))
+                isSyncingMarkdown = false
+            }
+            text.reveal(line: shown(line))
+        case .start(let line):
+            text.restCaret(atLine: shown(line))
+            text.reveal(line: shown(line))
+        case .top(let line, let fraction):
+            text.restCaret(atLine: shown(line))
+            isFollowingScroll = true
+            text.scroll(toLine: line, fraction: fraction)
             isFollowingScroll = false
         }
+    }
+
+    /// Where the rendered view is, or is going, when it is all that shows.
+    var markdownPlace: MarkdownPlace? {
+        guard markdownMode == .rendered else { return nil }
+        if let pendingMarkdownPlace { return pendingMarkdownPlace }
+        return (markdownView?.textView.topLinePosition()).map { .top(line: $0.line, fraction: $0.fraction) }
+    }
+
+    /// A tab comes back (#120), shown as it was or, by now, the other way: then at the same line.
+    func restoreMarkdown(_ page: MarkdownPlace?) {
+        guard markdownMode == .rendered else {
+            if markdownMode != nil, case .top(let line, let fraction)? = page { scrollCanvas(toLine: line, fraction: fraction) }
+            return
+        }
+        guard let top = container?.canvas.topLinePosition() else { return }
+        showInMarkdown(page ?? .top(line: top.line, fraction: top.fraction))
     }
 
     private func scrollCanvas(toLine line: Int, fraction: CGFloat) {

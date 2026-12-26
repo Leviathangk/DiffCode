@@ -66,6 +66,18 @@ enum CellStep {
     Down,
 }
 
+/// A place of the page to go to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PagePlace {
+    /// This line in view, with the caret on it.
+    Line(usize),
+    /// This line in view as its file is opened. What is typed goes there, but the page shows as it reads: nobody has put the
+    /// caret anywhere yet.
+    Start(usize),
+    /// This line at the top of what shows, and how far into it the top is. The caret, too, as for `Start`.
+    Top(usize, f32),
+}
+
 /// What the view has to tell whoever shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MdAction {
@@ -77,6 +89,8 @@ pub enum MdAction {
     Edited,
     /// It scrolled, other than to follow the code view.
     Scrolled,
+    /// It was scrolled by hand.
+    UserScrolled,
     /// Ctrl+wheel: a size up or down.
     Zoom(i32),
     /// A right click, at a place of the window: the link under it, as written, if there is one.
@@ -140,6 +154,8 @@ pub struct MarkdownView {
     drag: Option<Drag>,
     /// The caret moved or the text changed: scroll it into view once the text is laid out.
     reveal_pending: bool,
+    /// Where to go once the text is laid out.
+    going_to: Option<PagePlace>,
     /// A line to put at the top once the text is laid out, and how far into it the top is.
     pending_top: Option<(usize, f32)>,
     /// A line to bring into view once the text is laid out.
@@ -202,6 +218,7 @@ impl MarkdownView {
             blink_from: Instant::now(),
             drag: None,
             reveal_pending: false,
+            going_to: None,
             pending_top: None,
             pending_line: None,
             pending_near_top: None,
@@ -228,6 +245,7 @@ impl MarkdownView {
         self.scroll = Scroll::default();
         self.drag = None;
         self.reveal_pending = false;
+        self.going_to = None;
         self.pending_top = None;
         self.pending_line = None;
         self.pending_near_top = None;
@@ -547,31 +565,64 @@ impl MarkdownView {
         (self.layout.first_lines[block], fraction)
     }
 
+    /// Whether all of a line is in view.
+    #[cfg(test)]
+    pub fn shows_line(&self, line: usize) -> bool {
+        let rect = self.mark_rect(line).offset(0.0, TOP - self.scroll.offset);
+        rect.y >= 0.0 && rect.bottom() <= self.bounds.h
+    }
+
     /// Scrolls so that the line is at the top of what shows, `fraction` of its height above the top.
     pub fn scroll_to_line(&mut self, line: usize, fraction: f32) {
         self.pending_top = Some((line, fraction));
     }
 
-    /// Brings a line into view, with the caret on it when asked.
-    pub fn reveal_line(&mut self, line: usize, with_caret: bool) {
-        let doc = self.styler.doc();
-        if with_caret {
-            if let Some(found) = doc.lines.get(line) {
-                self.anchor = found.text_start();
-                self.head = self.anchor;
-                self.placed = true;
-                self.goal_x = None;
-            }
-        }
-        self.pending_line = Some(line);
+    /// Goes to a place of the text the canvas has now, once that is laid out.
+    pub fn go_to(&mut self, place: PagePlace) {
+        self.going_to = Some(place);
     }
 
-    /// Puts a line near the top of what shows, with the caret at its start when asked: where a heading picked in
-    /// the outline goes.
-    pub fn show_line_near_top(&mut self, line: usize, with_caret: bool) {
-        self.reveal_line(line, with_caret);
-        self.pending_line = None;
+    /// Where the page is, or is going.
+    pub fn place(&self) -> PagePlace {
+        let (line, fraction) = self.top_line_position();
+        self.going_to.unwrap_or(PagePlace::Top(line, fraction))
+    }
+
+    fn arrive(&mut self) {
+        let Some(place) = self.going_to.take() else { return };
+        // Lines taken away at the end of the text are marked at its last line.
+        let last = self.styler.doc().lines.len().saturating_sub(1);
+        match place {
+            PagePlace::Line(line) | PagePlace::Start(line) => {
+                self.set_caret_line(line.min(last), matches!(place, PagePlace::Line(_)));
+                self.pending_line = Some(line.min(last));
+            }
+            PagePlace::Top(line, fraction) => {
+                self.set_caret_line(line.min(last), false);
+                self.scroll_to_line(line.min(last), fraction);
+            }
+        }
+    }
+
+    /// Puts a line near the top of what shows, with the caret at its start: where a heading picked in the outline goes.
+    pub fn show_line_near_top(&mut self, line: usize) {
+        self.set_caret_line(line, true);
         self.pending_near_top = Some(line);
+    }
+
+    fn set_caret_line(&mut self, line: usize, placed: bool) {
+        if let Some(start) = self.styler.doc().lines.get(line).map(|found| found.text_start()) {
+            // In a row of a table drawn as one, the text of its first cell.
+            self.anchor = self.snapped_in_table(start, None).unwrap_or(start);
+            self.head = self.anchor;
+            self.placed = placed;
+            self.goal_x = None;
+        }
+    }
+
+    /// How far below the top of what shows a line starts, as a share of the height that shows: less than 0 above it.
+    pub fn place_in_view(&self, line: usize) -> f32 {
+        (TOP + self.mark_rect(line).y - self.scroll.offset) / self.bounds.h.max(1.0)
     }
 
     fn apply_pending_scroll(&mut self) {
@@ -589,7 +640,7 @@ impl MarkdownView {
         }
         if let Some(line) = self.pending_line.take() {
             if self.layout.line_count() > 0 {
-                let rect = self.layout.line_rect(line).offset(0.0, TOP);
+                let rect = self.mark_rect(line).offset(0.0, TOP);
                 if rect.y < self.scroll.offset + 20.0 || rect.bottom() > self.scroll.offset + view - 40.0 {
                     self.scroll.offset = (rect.y - view * 0.3).max(0.0);
                 }
@@ -1314,7 +1365,7 @@ impl MarkdownView {
                 Key::Up | Key::Down => {
                     let step = self.styler.metrics().line_height;
                     self.scroll.offset += if key == Key::Up { -step } else { step };
-                    self.actions.push(MdAction::Scrolled);
+                    self.actions.push(MdAction::UserScrolled);
                     return true;
                 }
                 // A row below the one the caret is in (#42).
@@ -1462,7 +1513,7 @@ impl MarkdownView {
             }
             _ => return false,
         }
-        self.actions.push(MdAction::Scrolled);
+        self.actions.push(MdAction::UserScrolled);
         true
     }
 
@@ -1685,6 +1736,7 @@ impl MarkdownView {
         self.note_find(canvas);
         self.place_column(rect);
         self.ensure_layout(ui, focused);
+        self.arrive();
         let (scrolled_from, following) = (self.scroll.offset, self.pending_top.is_some());
 
         // Like the code view, it does not call itself a text field: the commands' shortcuts work from it as they
@@ -1703,6 +1755,7 @@ impl MarkdownView {
                 }
             } else {
                 self.scroll.offset += delta.y;
+                self.actions.push(MdAction::UserScrolled);
             }
         }
         let response = ui.interact(id, rect);
@@ -1721,6 +1774,7 @@ impl MarkdownView {
         vscrollbar(ui, id.with("bar"), rect, self.content_height(), &mut self.scroll);
         if self.scroll.offset != before {
             self.scroll.clamp(self.content_height(), rect.h);
+            self.actions.push(MdAction::UserScrolled);
             ui.request_repaint();
         }
         // Whatever moved it (the wheel, the bar, a key, the caret going out of sight), the code view beside it
@@ -3014,7 +3068,7 @@ mod tests {
         }
         let mut h = Harness::verbatim(&text);
         let line = 4 * 30;
-        h.view.show_line_near_top(line, true);
+        h.view.show_line_near_top(line);
         h.frame(None);
         let start = h.view.styler.doc().lines[line].text_start();
         assert_eq!(h.view.selection(), start..start);
@@ -3142,12 +3196,14 @@ mod tests {
         assert_eq!(line, 40);
         assert!((fraction - 0.5).abs() < 0.1, "{fraction}");
         // Following another view is not scrolling of its own; the wheel is.
-        assert!(!h.told.contains(&MdAction::Scrolled));
+        assert!(!h.told.contains(&MdAction::Scrolled) && !h.told.contains(&MdAction::UserScrolled));
         h.frame(Some(Event::Wheel { pos: Point::new(100.0, 100.0), delta: Point::new(0.0, 60.0), mods: Modifiers::NONE }));
-        assert!(h.told.contains(&MdAction::Scrolled));
+        assert!(h.told.contains(&MdAction::Scrolled) && h.told.contains(&MdAction::UserScrolled));
         // A line asked to be seen comes into view with the caret on it.
-        h.view.reveal_line(150, true);
+        h.told.clear();
+        h.view.go_to(PagePlace::Line(150));
         h.frame(None);
+        assert!(h.told.contains(&MdAction::Scrolled) && !h.told.contains(&MdAction::UserScrolled));
         assert_eq!(h.view.selection(), h.view.styler.doc().lines[150].range.start..h.view.styler.doc().lines[150].range.start);
         let place = h.place(h.view.selection().start);
         assert!(place.y > 0.0 && place.y < SIZE.h, "{place:?}");

@@ -4545,9 +4545,13 @@ final class CodeCanvasView: NSView {
         return true
     }
 
+    /// The keys that scroll a text that cannot be typed in: the arrows up and down, Page Up and Page Down, Space, Home and End.
+    static let scrollKeys: Set<UInt16> = [125, 126, 121, 116, 49, 115, 119]
+
     override func keyDown(with event: NSEvent) {
         if editor != nil, handleEditingKey(event) { return }
         guard let container else { super.keyDown(with: event); return }
+        if Self.scrollKeys.contains(event.keyCode) { container.onUserScroll?() }
         let lh = codeFont.lineHeight
         let page = max(lh, bounds.height - lh * 2)
         let command = event.modifierFlags.contains(.command)
