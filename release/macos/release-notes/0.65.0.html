@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.65.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.65.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>「查找文件…」可以粘贴路径，也能找文件夹。</b>绝对路径、<code>~</code> 开头的路径、相对项目的路径都行，后面可以带行号，打开后直接跳到那一行；文件在另一个已打开的项目里时，会自动切过去。输入文件夹的名字或路径，就在文件树里展开并选中它。被 Git 忽略的文件和文件夹也找得到，标着「已忽略」。感谢 losca-lin 的想法。</li>
+  <li><b>远程仓库地址可以在 HTTPS 和 SSH 之间一键互换。</b>Git 菜单「管理远程仓库…」里，每个远程多了一个左右箭头按钮，子模块也能用，可以撤销。</li>
+</ul>
+
+<h3>改进</h3>
+<ul>
+  <li><b>分支少的时候不再显示「最近分支」。</b>本地分支不超过 5 个时，Git 树左边的分支列表不再把同样的分支列两遍。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Go to File takes paths and folders.</b> Paste an absolute path, a <code>~</code> path or one from the project's folder, with a line number behind it if you like: the file opens at that line, also when it belongs to another open project. The name or path of a folder opens it in the file tree. Files and folders Git ignores are found too, marked <i>Ignored</i>. Thanks to losca-lin for the idea.</li>
+  <li><b>Switch a remote between HTTPS and SSH.</b> <i>Manage Remotes…</i> in the Git menu has a button with two arrows at each remote that changes its address from one form to the other, for submodules too. It can be undone.</li>
+</ul>
+
+<h3>Improved</h3>
+<ul>
+  <li><b>Recent branches are listed only where they help.</b> With five local branches or fewer, the branch list of the Git graph no longer shows the same branches a second time under <i>Recent</i>.</li>
+</ul>
+</body>
+</html>
