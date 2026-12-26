@@ -26,6 +26,7 @@ use diffcode_ui::ui::{Id, Ui, UiState};
 
 use gtk::gdk;
 use gtk::glib;
+use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use paint::{LinuxBackend, LinuxPainter};
 
@@ -99,12 +100,9 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     let notes = {
         let (window, area, clicked) = (window.clone(), area.clone(), clicked.clone());
         notify::Notes::new(move |note, token| {
-            if let Some(token) = token {
-                window.set_startup_id(&token);
-            }
             clicked.borrow_mut().push(note);
             area.queue_draw();
-            window.present();
+            bring_forward(&window, token.as_deref());
         })
     };
     let platform = LinuxPlatform {
@@ -180,14 +178,11 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     if let Some(instance) = &instance {
         let (window, area) = (window.clone(), area.clone());
         instance.listen(move |message| {
-            if let Some(startup) = &message.startup {
-                window.set_startup_id(startup);
-            }
             if !message.paths.is_empty() {
                 handed.borrow_mut().extend(message.paths);
                 area.queue_draw();
             }
-            window.present();
+            bring_forward(&window, message.startup.as_deref());
         });
     }
     gtk::main();
@@ -585,6 +580,24 @@ fn thumbnail_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
 fn decode_icon(png: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
     let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from(png));
     gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()
+}
+
+/// Brings the window to the front. `token`: the desktop's leave to do so, had by the program the user comes from.
+fn bring_forward(window: &gtk::Window, token: Option<&str>) {
+    if let Some(token) = token {
+        let display = window.display();
+        // On Wayland `set_startup_id` does nothing in older versions of GTK (Ubuntu 22.04's). The call for it there is
+        // looked up, as GTK need not have been built for Wayland.
+        type SetToken = unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay, *const std::ffi::c_char);
+        let set_token = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_wayland_display_set_startup_notification_id".as_ptr()) };
+        match std::ffi::CString::new(token) {
+            Ok(token) if display.type_().name() == "GdkWaylandDisplay" && !set_token.is_null() => unsafe {
+                std::mem::transmute::<*mut libc::c_void, SetToken>(set_token)(display.to_glib_none().0, token.as_ptr());
+            },
+            _ => window.set_startup_id(token),
+        }
+    }
+    window.present();
 }
 
 /// How large a window can be to be on screen as a whole. Some of the height is left over: for its title, which GTK does
