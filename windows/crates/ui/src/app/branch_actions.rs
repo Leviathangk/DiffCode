@@ -1259,12 +1259,15 @@ mod tests {
         let text = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_default();
         let (ours, theirs) = (l("Keep HEAD’s Version", "保留 HEAD 的版本"), l("Take Incoming Version", "采用传入的版本"));
         let titles = |app: &App, path: &str| side_items(&change(app, path).unwrap(), 1).into_iter().map(|item| item.title).collect::<Vec<_>>();
-        // Picks a side's item and says yes. Returns what was asked.
+        // Picks a side's item and says yes. Returns what was asked, once git is through: it still has the index locked for
+        // a moment when the file has changed already, and the next command would be refused.
         let pick = |app: &mut App, path: &str, index: usize| {
             let item = side_items(&change(app, path).unwrap(), 1).swap_remove(index);
             (item.action.unwrap())(app);
             let message = app.dialog.as_ref().unwrap().message.clone();
+            app.toast = None;
             app.answer_dialog(true);
+            settle(app, |app| app.toast.is_some());
             message
         };
 
