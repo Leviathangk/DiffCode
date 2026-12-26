@@ -536,6 +536,25 @@ final class MarkdownViewTests: XCTestCase {
         XCTAssertEqual(harness.text.textContainerInset.width, MarkdownTextView.margin, accuracy: 0.5)
     }
 
+    /// SwiftUI gives a view it has just been handed no room at all for a moment: nothing is laid out for that.
+    @MainActor
+    func testAPageThatLosesItsRoomForAMomentKeepsItsLayout() throws {
+        let view = MarkdownView(theme: MarkdownTheme(dark: true), metrics: MarkdownMetrics(codeSize: 12, codeFamily: "Menlo"), width: 700)
+        view.textView.setSource("| A | B |\n|---|---|\n| some words that need a good part of the line | and as many again beside them |\n", base: nil, root: nil)
+        let container = try XCTUnwrap(view.textView.textContainer)
+        XCTAssertEqual(container.size.width, 700 - MarkdownTextView.margin * 2, "laid out for the room it is going to have")
+        let table = try XCTUnwrap(view.textView.styler?.layout(ofTable: 0)), size = table.size
+        view.setFrameSize(.zero)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(container.size.width, 700 - MarkdownTextView.margin * 2)
+        XCTAssertEqual(table.size, size)
+        view.setFrameSize(NSSize(width: 400, height: 300))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(container.size.width, 400 - MarkdownTextView.margin * 2)
+        XCTAssertEqual(table.size.width, 400 - MarkdownTextView.margin * 2)
+        XCTAssertGreaterThan(table.size.height, size.height)
+    }
+
     @MainActor
     func testATableIsStillDrawnAfterTypingElsewhere() {
         let source = "| Platform | Language |\n|---|---|\n| macOS | Swift |\n| Linux | Rust |\n\nA paragraph."

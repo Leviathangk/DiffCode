@@ -17,12 +17,13 @@ struct CanvasHost: NSViewRepresentable {
 /// let go when the viewer shows something else, so that files of other kinds pay nothing for it.
 struct MarkdownHost: NSViewRepresentable {
     var settings: Settings
+    var width: CGFloat
     var attach: (MarkdownView) -> Void
 
     func makeNSView(context: Context) -> MarkdownView {
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let view = MarkdownView(theme: MarkdownTheme(dark: dark),
-                                metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily))
+                                metrics: MarkdownMetrics(codeSize: settings.fontSize, codeFamily: settings.codeFontFamily), width: width)
         attach(view)
         return view
     }
@@ -65,7 +66,7 @@ struct ViewerPanel: View {
                     }
                     .frame(width: mode == .split ? width - rendered : width)
                     if mode != .source {
-                        MarkdownHost(settings: store.settings) { viewer.attachMarkdown($0) }
+                        MarkdownHost(settings: store.settings, width: rendered) { viewer.attachMarkdown($0) }
                             .frame(width: rendered)
                             .overlay(alignment: .leading) {
                                 if mode == .split { Rectangle().fill(Color.difHairline).frame(width: 1) }
