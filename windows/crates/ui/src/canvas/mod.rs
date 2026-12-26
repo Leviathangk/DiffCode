@@ -652,7 +652,7 @@ impl CodeCanvas {
         match (&self.doc, self.merge()) {
             // The result's numbers are in the canvas beside it.
             (Some(d), Some((_, ConflictSide::Theirs))) => Self::digits(d.right.len()),
-            (Some(d), _) => Self::digits(d.left.len().max(d.right.len())),
+            (Some(d), _) => Self::digits(d.left.last_number().max(d.right.last_number())),
             (None, _) => 3,
         }
     }
@@ -1306,7 +1306,8 @@ impl CodeCanvas {
 
     /// A side's blocks of code, found once for its text as it is.
     fn code_blocks(&self, side: Side) -> &[CodeBlock] {
-        match self.doc.as_ref().filter(|d| matches!(d.content, Content::Text) && d.three_way.is_none()) {
+        // Where only some of the lines are here (#206), a block's end may be among the others.
+        match self.doc.as_ref().filter(|d| matches!(d.content, Content::Text) && d.three_way.is_none() && d.buffer(side).numbers().is_none()) {
             Some(doc) => self.block_cache[side as usize].get_or_init(|| code_blocks::find(doc.buffer(side).lines())),
             None => &[],
         }
@@ -3343,11 +3344,11 @@ impl CodeCanvas {
                 let r = data[row];
                 // A line's number goes on its first visual row.
                 let y = band.y + self.row_y(pane, row) - top;
-                if let Some(left) = r.left {
-                    number(ui, left as usize + 1, gutter_x + shift + nw - 4.0, y);
+                if let Some(left) = r.left.and_then(|line| doc.left.number(line as usize)) {
+                    number(ui, left, gutter_x + shift + nw - 4.0, y);
                 }
-                if let Some(right) = r.right {
-                    number(ui, right as usize + 1, gutter_x + shift + nw * 2.0 - 4.0, y);
+                if let Some(right) = r.right.and_then(|line| doc.right.number(line as usize)) {
+                    number(ui, right, gutter_x + shift + nw * 2.0 - 4.0, y);
                 }
                 if r.kind != RowKind::Context {
                     let added = r.kind == RowKind::Added;
@@ -3363,8 +3364,11 @@ impl CodeCanvas {
             } else {
                 gutter_x + shift + self.numbers_width() - 10.0
             };
+            let buffer = doc.buffer(if mode == Mode::Single { Side::Right } else { pane });
             for row in self.shown_rows(pane, rows.clone()) {
-                number(ui, row + 1, right_edge, band.y + self.row_y(pane, row) - top);
+                if let Some(line) = buffer.number(row) {
+                    number(ui, line, right_edge, band.y + self.row_y(pane, row) - top);
+                }
             }
         }
     }
@@ -3562,15 +3566,16 @@ impl CodeCanvas {
             // The line of the result beside it.
             return doc.left_line(sel.lower().row) + 1;
         }
+        let number = |(side, line): (Side, usize)| self.doc.as_ref().and_then(|doc| doc.buffer(side).number(line)).unwrap_or(1);
         if let Some(sel) = self.selection {
-            if let Some((_, line)) = self.source(sel.pane, sel.lower().row) {
-                return line + 1;
+            if let Some(place) = self.source(sel.pane, sel.lower().row) {
+                return number(place);
             }
         }
         let scroll = self.resolve();
         let row = self.row_at(Side::Right, scroll.right + self.bounds.h * 0.3).max(0) as usize;
         let count = self.pane_row_count(Side::Right);
-        self.source(Side::Right, row.min(count.saturating_sub(1))).map_or(1, |(_, l)| l + 1)
+        self.source(Side::Right, row.min(count.saturating_sub(1))).map_or(1, number)
     }
 
     /// Where an editor should open the working-tree file (1-based line and column): the caret's place; for a line

@@ -218,6 +218,11 @@ pub trait Platform {
     fn open_folder_comparison(&mut self, folders: &[PathBuf]) {
         self.start_another(Some(crate::app::folder_comparison::ARGUMENT), folders);
     }
+    /// Opens a DiffCode window with the turns of Codex's that changed a file of the project at `root` (#206), or brings the
+    /// one that has them forward.
+    fn open_codex_turns(&mut self, root: &Path, path: &str) {
+        self.start_another(Some(crate::app::codex_turns::ARGUMENT), &[root.to_path_buf(), PathBuf::from(path)]);
+    }
     fn open_url(&mut self, url: &str);
     /// Shows the file selected in the file manager.
     fn reveal(&mut self, path: &Path);

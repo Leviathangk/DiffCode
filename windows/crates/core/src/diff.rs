@@ -5,15 +5,17 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
+use crate::codex_records::Turn;
 use crate::folder_comparison;
 use crate::git::{self, ChangeKind, EMPTY_TREE, INDEX_REV};
 use crate::lang::l;
+use crate::patched_file::{self, LEFT_OUT};
 use crate::remote::ConflictBase;
 use crate::submodule;
-use crate::syntax::{self, LanguageSpec, State, SyntaxSpan};
+use crate::syntax::{self, LanguageSpec, State, SyntaxSpan, TokenKind};
 use crate::text_codec::{self, LineBreak, TextFormat};
 use crate::text_editing::{self, LineEdit, Replacement, TextPosition};
 use crate::three_way_text::{self, ThreeWayText};
@@ -32,6 +34,9 @@ pub struct TextBuffer {
     /// Widest line, in approximate monospace columns. Drives the horizontal scroll extent.
     /// Grows as lines are edited wider; never shrinks until the file is read again.
     max_columns: usize,
+    /// The number of each line in the file, where only some of its lines are here (#206); 0 for one that stands for those left
+    /// out. Never edited.
+    numbers: Option<Vec<usize>>,
 }
 
 impl TextBuffer {
@@ -43,7 +48,38 @@ impl TextBuffer {
                 widest = widest.max(Self::columns(line));
             }
         }
-        TextBuffer { lines, spans: Vec::new(), states: None, max_columns: widest }
+        TextBuffer { lines, spans: Vec::new(), states: None, max_columns: widest, numbers: None }
+    }
+
+    /// Some of a file's lines, each with its number there.
+    fn numbered(lines: Vec<String>, numbers: Vec<usize>) -> Self {
+        TextBuffer { numbers: Some(numbers), ..TextBuffer::new(lines) }
+    }
+
+    /// The numbers of the lines, where only some of the file's are here.
+    pub fn numbers(&self) -> Option<&[usize]> {
+        self.numbers.as_deref()
+    }
+
+    /// The number to show by a line, counted from 1.
+    pub fn number(&self, line: usize) -> Option<usize> {
+        match &self.numbers {
+            Some(numbers) => numbers.get(line).copied().filter(|number| *number > 0),
+            None => Some(line + 1),
+        }
+    }
+
+    /// The line with that number, or the last one before it.
+    pub fn line_numbered(&self, number: usize) -> usize {
+        match &self.numbers {
+            Some(numbers) => numbers.iter().rposition(|n| (1..=number).contains(n)).unwrap_or(0),
+            None => number.saturating_sub(1).min(self.lines.len().saturating_sub(1)),
+        }
+    }
+
+    /// The largest number shown.
+    pub fn last_number(&self) -> usize {
+        self.numbers.as_ref().map_or(self.lines.len(), |numbers| numbers.iter().copied().max().unwrap_or(0))
     }
 
     pub fn lines(&self) -> &[String] {
@@ -1108,6 +1144,8 @@ pub enum Source {
     /// The file of that path in the folder `left` against the one in `root` (#146), both as they are on disk; never
     /// edited.
     Folders { left: PathBuf },
+    /// What one of Codex's turns did to the file (#206), as far as its record tells; never edited.
+    Turn(Arc<Turn>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1379,6 +1417,7 @@ fn build(request: &DiffRequest, three_panes: bool) -> DiffDocument {
             left_title = if on_left { names.0 } else { missing() };
             right_title = if on_right { names.1 } else { missing() };
         }
+        Source::Turn(turn) => return of_turn(turn, language, request.ignore_whitespace),
     }
 
     let finish = |mut doc: DiffDocument| {
@@ -1478,6 +1517,48 @@ fn build(request: &DiffRequest, three_panes: bool) -> DiffDocument {
     doc.left_file = SideFile::of(old_data.as_deref());
     doc.right_file = SideFile::of(new_data.as_deref());
     finish(doc)
+}
+
+/// What a turn of Codex's changed (#206): the lines its patches name, each with its number in the file.
+fn of_turn(turn: &Turn, language: &'static LanguageSpec, ignore_whitespace: bool) -> DiffDocument {
+    let made = if ignore_whitespace { turn.comparison.ignoring_whitespace() } else { turn.comparison.clone() };
+    if made.is_empty() {
+        let detail = if turn.is_new { l("The turn made an empty file.", "这一轮新建了一个空文件。") } else { String::new() };
+        return DiffDocument::message(l("No lines changed", "没有改动任何行"), detail);
+    }
+    let buffer = |side: patched_file::Side| {
+        let mut buffer = TextBuffer::numbered(side.lines, side.numbers);
+        // Each stretch by itself: whether a comment or a string goes on from the lines left out is not known.
+        let is_left_out = |line: &usize| buffer.number(*line).is_none();
+        let (mut spans, mut start) = (Vec::with_capacity(buffer.len()), 0);
+        for end in (0..buffer.len()).filter(is_left_out).chain([buffer.len()]) {
+            let coloured = syntax::highlight(&buffer.lines[start..end], language);
+            spans.extend(coloured);
+            spans.resize(end, Vec::new());
+            if end < buffer.len() {
+                spans.push(vec![SyntaxSpan { start: 0, length: LEFT_OUT.len() as u32, kind: TokenKind::Comment }]);
+            }
+            start = end + 1;
+        }
+        buffer.spans = spans;
+        buffer
+    };
+    let (left, right, mut hunks) = (buffer(made.left), buffer(made.right), made.hunks);
+    add_inline_highlights(&mut hunks, left.lines(), right.lines(), ignore_whitespace);
+    let is_unchanged = hunks.is_empty();
+    let mut doc = DiffDocument::new(left, right, hunks, language);
+    (doc.left_title, doc.right_title) = (l("Before this turn", "这一轮之前"), l("After this turn", "这一轮之后"));
+    // How a file ends the records do not tell; as most have it.
+    doc.left_file = SideFile { exists: !turn.is_new, final_newline: true, ..SideFile::default() };
+    doc.right_file = SideFile { exists: !turn.is_gone, final_newline: true, ..SideFile::default() };
+    if is_unchanged {
+        doc.note = Some(if turn.comparison.hunks.is_empty() {
+            l("Changed, and put back as it was", "改过，又改回了原样")
+        } else {
+            l("Only whitespace differs", "仅空白字符不同")
+        });
+    }
+    doc
 }
 
 /// A submodule on its own, as a plain file shows: the commit it is at, or was at in the commit `title` names.
@@ -1731,6 +1812,81 @@ mod tests {
 
     fn buf(lines: &[&str]) -> TextBuffer {
         TextBuffer::new(lines.iter().map(|s| s.to_string()).collect())
+    }
+
+    // MARK: A turn of Codex's (#206)
+
+    fn turn(patches: &[&str]) -> Turn {
+        let mut file = patched_file::PatchedFile::default();
+        for patch in patches {
+            assert!(file.apply(patch), "{patch}");
+        }
+        Turn { id: "t".into(), prompt: "Do it".into(), date: 0, comparison: file.comparison(), is_new: false, is_gone: false, folder: None }
+    }
+
+    fn load_turn(turn: Turn, ignore_whitespace: bool) -> (DiffDocument, DiffRequest) {
+        let request = DiffRequest {
+            root: PathBuf::from("/nowhere"),
+            path: "src/a.kt".into(),
+            old_path: None,
+            kind: Some(ChangeKind::Modified),
+            source: Source::Turn(Arc::new(turn)),
+            ignore_whitespace,
+            index_version: None,
+        };
+        (load(&request), request)
+    }
+
+    #[test]
+    fn a_turn_shows_the_lines_it_names_with_their_numbers() {
+        let turn = turn(&["@@ -10,2 +10,3 @@\n fun a() {\n-    old(1)\n+    old(2)\n+    newer()\n@@ -120,1 +121,2 @@\n }\n+/* open\n"]);
+        let (doc, request) = load_turn(turn, false);
+        assert_eq!(doc.left.lines(), ["fun a() {", "    old(1)", "⋯", "}"]);
+        assert_eq!((0..4).map(|line| doc.left.number(line)).collect::<Vec<_>>(), [Some(10), Some(11), None, Some(120)]);
+        assert_eq!((0..7).map(|line| doc.right.number(line)).collect::<Vec<_>>(), [Some(10), Some(11), Some(12), None, Some(121), Some(122), None]);
+        assert_eq!(doc.right.last_number(), 122, "the gutter has room for it");
+        assert_eq!([1, 11, 60, 122, 999].map(|number| doc.right.line_numbered(number)), [0, 1, 2, 5, 5], "the one asked for, or the last before it");
+        assert_eq!([0, 2, 9].map(|number| TextBuffer::new(vec![String::new(); 3]).line_numbered(number)), [0, 1, 2]);
+        assert_eq!(doc.right.spans.len(), doc.right.len(), "a colour for each line, the ones that stand for others too");
+        assert_eq!(doc.right.spans[3], [SyntaxSpan { start: 0, length: 3, kind: TokenKind::Comment }]);
+        assert_eq!(doc.right.spans[0][0].kind, TokenKind::Keyword);
+        assert!(doc.editing.is_none() && doc.note.is_none());
+        assert_eq!(doc.hunks()[0].right_inline.len(), 2, "words that changed are marked");
+
+        // Copied as git would write it, by the numbers of the file.
+        let copied = |index| doc.change_text(index, &request, None).unwrap();
+        assert_eq!(copied(0), "--- a/src/a.kt\n+++ b/src/a.kt\n@@ -11 +11,2 @@\n-    old(1)\n+    old(2)\n+    newer()\n");
+        assert_eq!(copied(1), "--- a/src/a.kt\n+++ b/src/a.kt\n@@ -120,0 +122 @@\n+/* open\n");
+    }
+
+    /// A comment that begins in one part says nothing of the next, between which there are lines nobody knows.
+    #[test]
+    fn each_part_of_a_turn_is_coloured_by_itself() {
+        let (doc, _) = load_turn(turn(&["@@ -1,1 +1,2 @@\n+/* open\n a\n@@ -50,1 +51,1 @@\n-val b = 1\n+val b = 2\n"]), false);
+        assert_eq!(doc.right.lines().last().unwrap(), "val b = 2");
+        assert_eq!(doc.right.spans.last().unwrap()[0].kind, TokenKind::Keyword);
+        assert_eq!(doc.right.spans[1][0].kind, TokenKind::Comment);
+    }
+
+    #[test]
+    fn what_there_is_to_say_of_a_turn_without_a_change() {
+        let (same, _) = load_turn(turn(&["@@ -3 +3 @@\n-a\n+b\n", "@@ -3 +3 @@\n-b\n+a\n"]), false);
+        assert_eq!(same.note, Some(l("Changed, and put back as it was", "改过，又改回了原样")));
+        let (spaces, _) = load_turn(turn(&["@@ -3 +3 @@\n-a\n+ a\n"]), true);
+        assert_eq!(spaces.note, Some(l("Only whitespace differs", "仅空白字符不同")));
+        let (shown, _) = load_turn(turn(&["@@ -3 +3 @@\n-a\n+ a\n"]), false);
+        assert_eq!((shown.note.clone(), shown.hunks().len()), (None, 1));
+        let mut file = patched_file::PatchedFile::default();
+        assert!(file.write(""));
+        let (empty, _) = load_turn(Turn { comparison: file.comparison(), is_new: true, ..turn(&[]) }, false);
+        assert!(matches!(empty.content, Content::Message { .. }), "nothing to compare");
+    }
+
+    #[test]
+    fn a_plain_file_counts_its_lines() {
+        let buffer = buf(&["a", "b"]);
+        assert_eq!((buffer.number(0), buffer.number(1), buffer.last_number()), (Some(1), Some(2), 2));
+        assert_eq!(TextBuffer::default().last_number(), 0);
     }
 
     #[test]

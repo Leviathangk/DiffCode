@@ -18,6 +18,8 @@ pub enum Launch {
     Texts(Vec<PathBuf>),
     /// Two folders to compare, in a window of their own (#146); the ones named, if any were.
     Folders(Vec<PathBuf>),
+    /// The turns of Codex's that changed a file (#206), in a window of their own: a project's folder, and the file in it.
+    CodexTurns(PathBuf, String),
 }
 
 /// Has the main window show what follows, as one window of DiffCode asks for: folders join its project list, and a file
@@ -40,6 +42,11 @@ pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: 
     }
     if let Some(folders) = named(super::folder_comparison::ARGUMENT) {
         return Launch::Folders(folders);
+    }
+    if let Some(at) = args.iter().position(|a| a == super::codex_turns::ARGUMENT) {
+        if let [root, path, ..] = &args[at + 1..] {
+            return Launch::CodexTurns(from_here(root, cwd), path.clone());
+        }
     }
     if let Some(at) = args.iter().position(|a| a == IN_MAIN) {
         return Launch::Main(args[at + 1..].iter().map(PathBuf::from).filter(|p| p.exists()).collect());
@@ -74,7 +81,8 @@ pub struct Shares {
 impl Shares {
     pub fn of(args: &[String], cwd: Option<&Path>) -> Shares {
         let whole = || Shares { own: args.to_vec(), others: Vec::new(), cut: false };
-        let is_asked_for = |a: &String| [IN_MAIN, super::text_comparison::ARGUMENT, super::folder_comparison::ARGUMENT].contains(&a.as_str());
+        let own = [IN_MAIN, super::text_comparison::ARGUMENT, super::folder_comparison::ARGUMENT, super::codex_turns::ARGUMENT];
+        let is_asked_for = |a: &String| own.contains(&a.as_str());
         let (flags, mut named): (Vec<String>, Vec<String>) = args.iter().cloned().partition(|a| a.starts_with('-'));
         if named.len() < 3 || flags.iter().any(is_asked_for) {
             return whole();

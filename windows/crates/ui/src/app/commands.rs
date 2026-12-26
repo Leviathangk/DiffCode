@@ -606,10 +606,10 @@ pub fn belongs(app: &App, id: &str) -> bool {
         return false;
     }
     let compares = super::text_comparison::COMMANDS.contains(&id);
-    match app.folders {
-        Some(_) => compares || super::folder_comparison::COMMANDS.contains(&id),
-        None => compares || !app.compares_texts(),
+    if app.has_own_header() {
+        return compares || super::folder_comparison::COMMANDS.contains(&id);
     }
+    compares || !app.compares_texts()
 }
 
 /// Whether a command can run now; while it can't, its keys go on to the view with the keyboard.
@@ -783,8 +783,18 @@ impl App {
 
     pub fn step_file_or_toast(&mut self, delta: i32) {
         if !self.step_file(delta) {
-            self.show_toast(if delta > 0 { l("No more changed files", "没有更多变更文件了") } else { l("Already at the first file", "已经是第一个文件") });
+            self.say_there_is_no_more(delta);
         }
+    }
+
+    /// At either end of the list.
+    pub(super) fn say_there_is_no_more(&mut self, delta: i32) {
+        self.show_toast(match (self.codex_turns.is_some(), delta > 0) {
+            (true, true) => l("No more turns", "没有更多记录了"),
+            (true, false) => l("Already at the first turn", "已经是第一条记录"),
+            (false, true) => l("No more changed files", "没有更多变更文件了"),
+            (false, false) => l("Already at the first file", "已经是第一个文件"),
+        });
     }
 
     pub fn show_find(&mut self) {

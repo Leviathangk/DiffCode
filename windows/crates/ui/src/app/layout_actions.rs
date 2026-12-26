@@ -68,7 +68,7 @@ impl App {
         if self.file_window.is_some() {
             return region == Region::Viewer;
         }
-        self.folders.is_none() && self.layout_shape().top_right() == Some(region)
+        !self.has_own_header() && self.layout_shape().top_right() == Some(region)
     }
 
     // MARK: Switching
@@ -386,7 +386,7 @@ impl App {
             self.focus_request = Some(ids::canvas());
             return;
         }
-        if self.file_window.is_some() {
+        if self.has_no_projects() {
             return self.focus_viewer();
         }
         let shown = self.shown_regions();

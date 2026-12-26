@@ -811,7 +811,7 @@ fn go_to_line(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let t = ui.theme;
     let rect = Rect::new(room.x, room.y, room.w, t.s(48.0)).snapped(ui.painter.scale());
     panel(ui, rect);
-    let total = app.viewer.document().map(|d| d.right.len()).unwrap_or(0);
+    let total = app.viewer.document().map(|d| d.right.last_number()).unwrap_or(0);
     let cy = rect.center().y;
     let icon = t.s(15.0);
     ui.icon(Icon::ArrowRight, Rect::new(rect.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);

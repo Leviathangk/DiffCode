@@ -65,7 +65,8 @@ pub const LEAST: usize = 2;
 /// The folds for a document: unchanged runs, less `context` lines next to each change, that hold no line of
 /// `expanded` (lines of the right side unfolded by hand). A file without changes folds whole.
 pub fn folds(doc: &DiffDocument, mode: Mode, context: usize, expanded: &[Range<usize>]) -> Vec<Fold> {
-    if !matches!(doc.content, Content::Text) || doc.is_plain_file {
+    // Where only some of the lines are here (#206), those far from a change are left out already.
+    if !matches!(doc.content, Content::Text) || doc.is_plain_file || doc.right.numbers().is_some() {
         return Vec::new();
     }
     let mut folds = Vec::new();
@@ -297,6 +298,27 @@ mod tests {
             ]
         );
         assert_eq!(lines(&super::folds(&one_change(), Mode::SideBySide, 0, &[])), vec![0..40, 42..101]);
+    }
+
+    /// Only the lines near its changes are there (#206).
+    #[test]
+    fn what_a_turn_of_codexs_changed_does_not_fold() {
+        let mut file = crate::core::patched_file::PatchedFile::default();
+        assert!(file.apply("@@ -10,5 +10,6 @@\n a\n b\n c\n d\n+e\n f\n"));
+        let none = String::new;
+        let turn = crate::core::codex_records::Turn { id: none(), prompt: none(), date: 0, comparison: file.comparison(), is_new: false, is_gone: false, folder: None };
+        let request = crate::core::diff::DiffRequest {
+            root: std::path::PathBuf::new(),
+            path: "a.txt".into(),
+            old_path: None,
+            kind: None,
+            source: crate::core::diff::Source::Turn(std::sync::Arc::new(turn)),
+            ignore_whitespace: false,
+            index_version: None,
+        };
+        let doc = crate::core::diff::load(&request);
+        assert_eq!(doc.hunks().len(), 1);
+        assert!(folds(&doc, Mode::SideBySide, 0, &[]).is_empty() && folds(&doc, Mode::Unified, 0, &[]).is_empty());
     }
 
     #[test]

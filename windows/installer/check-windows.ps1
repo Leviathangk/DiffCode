@@ -1,7 +1,7 @@
 # Opens files as Explorer and a terminal do, and looks at the windows DiffCode has for them: one for each file, the same
-# one for a file opened again, and the main window only once it is asked for, in front of the others; and all of them whole
-# on the screen, which is a small one there. The Windows workflow runs it. It moves the mouse, and is not for a computer
-# where DiffCode is in use.
+# one for a file opened again, one with what Codex did to a file, and the main window only once it is asked for, in front of
+# the others; and all of them whole on the screen, which is a small one there. The Windows workflow runs it. It moves the
+# mouse, and is not for a computer where DiffCode is in use.
 #
 #   pwsh windows\installer\check-windows.ps1 <DiffCode.exe> [folder for pictures]
 param([Parameter(Mandatory)][string]$Program, [string]$Pictures)
@@ -162,8 +162,25 @@ Open "$work\many\n1.conf", "$work\many\n2.conf" | Out-Null
 $pair = 'n1.conf ↔ n2.conf — DiffCode'
 Windows (@($notes, $plan, $page, $main, $pair) + $three); Picture '5-all'
 
+Write-Host 'What Codex did to a file'
+$env:CODEX_HOME = "$work\codex"
+New-Item -ItemType Directory -Force "$work\codex\sessions\2026\12\20" | Out-Null
+$shop = "$work\shop".Replace('\', '\\')
+# One of its sessions, as it writes them down: where it was started, what was asked for, and the change.
+Set-Content "$work\codex\sessions\2026\12\20\rollout-2026-12-20T03-00-00-one.jsonl" @"
+{"timestamp":"2026-12-20T03:00:00.000Z","type":"session_meta","payload":{"session_id":"one","id":"one","cwd":"$shop"}}
+{"timestamp":"2026-12-20T03:00:05.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","id":"m1","content":[{"type":"text","text":"Say where the notes are"}]}}}
+{"timestamp":"2026-12-20T03:01:00.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"FileChange","id":"c1","status":"completed","changes":{"$shop\\docs\\plan.md":{"type":"update","unified_diff":"@@ -1,2 +1,3 @@\n # Plan\n \n+See the [notes](../../notes/design.md).\n"}}}}}
+"@
+$codex = 'Codex Edit History · plan.md — DiffCode'
+Open '--codex-turns', "$work\shop", 'docs/plan.md' | Out-Null
+Windows (@($notes, $plan, $page, $main, $pair, $codex) + $three)
+$again = Open '--codex-turns', "$work\shop", 'docs/plan.md'
+if (-not $again.WaitForExit(20000)) { Fail 'it did not go to the window there is' }
+InFront $codex; Picture '6-codex'
+
 Write-Host 'Closed, one after the other'
-foreach ($title in @($pair, $notes, $plan, $page, $main) + $three) { [Desktop]::Close($title) }
+foreach ($title in @($codex, $pair, $notes, $plan, $page, $main) + $three) { [Desktop]::Close($title) }
 Windows @()
 for ($i = 0; $i -lt 100 -and (Get-Process DiffCode -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
 if (Get-Process DiffCode -ErrorAction SilentlyContinue) { Fail 'DiffCode is still running'; Stop-Process -Name DiffCode -Force }

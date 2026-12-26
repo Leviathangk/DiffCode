@@ -871,7 +871,7 @@ fn encode_favorite_key(text: &str) -> String {
 }
 
 fn decode_favorite_key(text: &str) -> Option<String> {
-    if text.len() % 2 != 0 || !text.is_ascii() { return None; }
+    if !text.len().is_multiple_of(2) || !text.is_ascii() { return None; }
     let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect();
     String::from_utf8(bytes?).ok()
 }

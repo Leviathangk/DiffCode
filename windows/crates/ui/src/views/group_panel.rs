@@ -250,6 +250,7 @@ fn row_menu(app: &mut App, folder: &Path, row: &ChangeRow) -> Vec<MenuItem> {
             let path = file.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
+        app.add_codex_item(&mut items, &file.path, id);
         items.push(MenuItem::separator());
         add_edit_items(targets.clone(), &mut items);
         add_group_patch_items(app, targets, &mut items);

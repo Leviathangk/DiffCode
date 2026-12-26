@@ -79,7 +79,7 @@ fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     app.viewer.text_width = area.w;
     // The canvas.
     let focused = ui.has_focus(ids::canvas());
-    if app.viewer.request.is_none() && app.folders.is_some() {
+    if app.viewer.request.is_none() && app.has_own_header() {
         return;
     }
     if app.viewer.request.is_none() {
@@ -348,7 +348,9 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: Option<ProjectId>, rect: Rect, 
                 app.toggle_wrap();
             }
         }
-        if is_diff && shows_code && fits(right, 1.0) {
+        // Of what one of Codex's turns changed (#206) only those lines are there.
+        let is_whole = app.viewer.document().is_some_and(|d| d.right.numbers().is_none());
+        if is_diff && shows_code && is_whole && fits(right, 1.0) {
             let folds = app.settings.fold_unchanged;
             if icon_button(ui, Id::new("viewer-fold"), next(&mut right), Icon::ArrowMinimizeVertical, &l("Collapse Unchanged Lines", "折叠未变更的行"), true, folds).clicked {
                 app.toggle_folding();

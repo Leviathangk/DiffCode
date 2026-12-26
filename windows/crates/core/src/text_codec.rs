@@ -60,7 +60,7 @@ pub fn looks_binary(data: &[u8]) -> bool {
 }
 
 fn utf16_decode(data: &[u8], little: bool) -> Option<String> {
-    if data.len() % 2 != 0 {
+    if !data.len().is_multiple_of(2) {
         return None;
     }
     let units: Vec<u16> = data

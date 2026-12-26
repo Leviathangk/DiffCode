@@ -475,7 +475,7 @@ impl Viewer {
         if self.is_unread() {
             return self.load(request, None, false);
         }
-        if self.is_loading || matches!(request.source, Source::Commit { .. } | Source::Revision { .. }) {
+        if self.is_loading || matches!(request.source, Source::Commit { .. } | Source::Revision { .. } | Source::Turn(_)) {
             return;
         }
         if self.document().is_some_and(|d| d.is_submodule) {
@@ -739,7 +739,10 @@ impl Viewer {
     /// Decides how the file on screen is shown, when a document arrives or leaves.
     fn refresh_markdown(&mut self) {
         self.markdown_mode = match (&self.request, self.canvas.document()) {
-            (Some(request), Some(doc)) if matches!(doc.content, Content::Text) && doc.three_way.is_none() && is_markdown(&request.path) => {
+            // Only some of a file's lines (#206) are no page.
+            (Some(request), Some(doc))
+                if matches!(doc.content, Content::Text) && doc.three_way.is_none() && doc.right.numbers().is_none() && is_markdown(&request.path) =>
+            {
                 Some(if doc.is_plain_file { self.markdown_views.0 } else { self.markdown_views.1 })
             }
             _ => None,
@@ -971,9 +974,8 @@ impl Viewer {
 
     /// `reveal`, for a line by its number on screen.
     pub fn reveal_shown(&mut self, line: usize) {
-        if !self.is_text_document() {
-            return;
-        }
+        let Some(doc) = self.document().filter(|d| matches!(d.content, Content::Text)) else { return };
+        let line = if doc.right.numbers().is_some() { doc.right.line_numbered(line) + 1 } else { line };
         self.canvas.reveal_line_later(line);
         self.reveal_in_markdown(line.saturating_sub(1));
         self.detached_from_focus = true;
@@ -1071,12 +1073,18 @@ impl Viewer {
         } else {
             self.armed = Some((delta, Instant::now()));
             let has_open = self.three_way().is_some_and(|three| three.merge().open_count() > 0);
+            // What is next to the last change: a file, or another of Codex's turns (#206).
+            let is_turn = self.request.as_ref().is_some_and(|r| matches!(r.source, Source::Turn(_)));
             toast(
                 &mut self.events,
                 if has_open && delta > 0 {
                     l("Last conflict · press F7 again for the next file", "已是最后一处冲突 · 再按 F7 进入下一个文件")
                 } else if has_open {
                     l("First conflict · press Shift+F7 again for the previous file", "已是第一处冲突 · 再按 Shift+F7 回到上一个文件")
+                } else if is_turn && delta > 0 {
+                    l("Last change · press F7 again for the next turn", "已是最后一处变更 · 再按 F7 进入下一条记录")
+                } else if is_turn {
+                    l("First change · press Shift+F7 again for the previous turn", "已是第一处变更 · 再按 Shift+F7 回到上一条记录")
                 } else if delta > 0 {
                     l("Last change · press F7 again for the next file", "已是最后一处变更 · 再按 F7 进入下一个文件")
                 } else {
@@ -1971,7 +1979,7 @@ impl Viewer {
             }
             Source::Revision { hash } => Some((request.path.clone(), Some(hash.clone()))),
             // The index's version is in no commit and in no file to read.
-            Source::Staged { .. } | Source::Folders { .. } => None,
+            Source::Staged { .. } | Source::Folders { .. } | Source::Turn(_) => None,
         }
     }
 

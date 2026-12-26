@@ -191,14 +191,14 @@ impl App {
         }
     }
 
-    /// What was dropped on this window. Folders dropped on a file's go to the main window's list: that window has none.
+    /// What was dropped on this window. Folders dropped on one without projects go to the main window's list.
     pub(super) fn take_given(&mut self, paths: Vec<PathBuf>) {
         let Given { folders, mut files, compared } = Given::new(paths);
         if let Some(pair) = compared {
             self.requests.push(PlatformRequest::NewTextComparison(pair.into()));
         }
         if !folders.is_empty() {
-            if self.file_window.is_some() {
+            if self.has_no_projects() {
                 self.requests.push(PlatformRequest::InMainWindow(folders));
             } else {
                 self.add_projects(folders);

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Opens files as a file manager and a terminal do, and looks at the windows DiffCode has for them: one for each file, the
-# same one for a file opened again, and the main window only once it is asked for, in front of the others; and all of them
-# whole on a laptop's small screen. The Linux workflow runs it; it wants git, xvfb, xdotool, xwininfo, metacity and
-# imagemagick, and does not touch the settings of a DiffCode that is installed.
+# same one for a file opened again, one with what Codex did to a file, and the main window only once it is asked for, in
+# front of the others; and all of them whole on a laptop's small screen. The Linux workflow runs it; it wants git, xvfb,
+# xdotool, xwininfo, metacity and imagemagick, and does not touch the settings of a DiffCode that is installed.
 #
 #   dbus-run-session -- xvfb-run -a -s "-screen 0 1366x768x24" sh installer/linux/check-windows.sh <DiffCode> [folder for pictures]
 set -eu
@@ -104,6 +104,22 @@ opened "$work/many/n1.conf" "$work/many/n2.conf"
 windows "$notes" "$plan" "$page" "$main" "n1.conf — many — DiffCode" "n2.conf — many — DiffCode" "n3.conf — many — DiffCode" \
     "n1.conf ↔ n2.conf — DiffCode"
 picture 5-all
+
+echo "What Codex did to a file"
+export CODEX_HOME="$work/codex"
+mkdir -p "$CODEX_HOME/sessions/2026/12/20"
+# One of its sessions, as it writes them down: where it was started, what was asked for, and the change.
+cat > "$CODEX_HOME/sessions/2026/12/20/rollout-2026-12-20T03-00-00-one.jsonl" << END
+{"timestamp":"2026-12-20T03:00:00.000Z","type":"session_meta","payload":{"session_id":"one","id":"one","cwd":"$work/shop"}}
+{"timestamp":"2026-12-20T03:00:05.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","id":"m1","content":[{"type":"text","text":"Say where the notes are"}]}}}
+{"timestamp":"2026-12-20T03:01:00.000Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"FileChange","id":"c1","status":"completed","changes":{"$work/shop/docs/plan.md":{"type":"update","unified_diff":"@@ -1,2 +1,3 @@\n # Plan\n \n+See the [notes](../../notes/design.md).\n"}}}}}
+END
+codex="Codex Edit History · plan.md — DiffCode"
+opened --codex-turns "$work/shop" docs/plan.md
+windows "$notes" "$plan" "$page" "$main" "n1.conf — many — DiffCode" "n2.conf — many — DiffCode" "n3.conf — many — DiffCode" \
+    "n1.conf ↔ n2.conf — DiffCode" "$codex"
+timeout 20 "$program" --codex-turns "$work/shop" docs/plan.md 2>> "$work/said" || fail "it did not go to the window there is"
+sleep 1; picture 6-codex
 
 if [ -s "$work/said" ]; then echo "What was said:"; sort -u "$work/said" | head -n 20; fi
 if [ $failed = 0 ]; then echo "All as it should be"; fi

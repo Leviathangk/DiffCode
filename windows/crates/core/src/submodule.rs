@@ -48,7 +48,7 @@ pub fn sides(request: &DiffRequest) -> Option<(Side, Side)> {
         // On its own: all of it is new to the empty tree.
         Source::File => ask(&[EMPTY_TREE]),
         Source::Revision { hash } => ask(&[EMPTY_TREE, hash]),
-        Source::Folders { .. } => None,
+        Source::Folders { .. } | Source::Turn(_) => None,
     }
 }
 

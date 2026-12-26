@@ -234,6 +234,9 @@ pub struct Project {
     pub worktree_of: Option<ProjectId>,
     /// Listed because git has it as a work tree, not because the user added it: never saved, and gone with the work tree.
     pub is_derived: bool,
+    /// Codex was used in this repository (#206), as far as was looked: its files' menus have what it did to them.
+    pub uses_codex: bool,
+    pub is_asking_for_codex: bool,
     /// Folded away in the sidebar (only a derived work tree is): no watching and no status until it is in sight.
     pub is_dormant: bool,
     /// What git kept of its work trees, as of the last look at them (None: never looked).
@@ -508,6 +511,8 @@ impl Project {
             git_directory: None,
             worktree_of: None,
             is_derived: false,
+            uses_codex: false,
+            is_asking_for_codex: false,
             is_dormant: false,
             worktrees_stamp: None,
             icon: None,

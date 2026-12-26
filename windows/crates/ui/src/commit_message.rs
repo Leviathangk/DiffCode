@@ -14,11 +14,12 @@ use std::ops::Range;
 
 use crate::core::markdown::{LineKind, MarkdownDocument, Prefix, SpanKind};
 use crate::geom::{Color, Point, Rect};
-use crate::input::EditCommand;
+use crate::input::{EditCommand, Event, Key};
 use crate::markdown::layout::{flow_line, frag_request, Flow, MeasureCache, CHIP_PADDING};
 use crate::markdown::model::{Attrs, Runs};
-use crate::paint::{Font, TextStyle, Weight};
-use crate::ui::Ui;
+use crate::paint::{CursorIcon, Font, TextStyle, Weight};
+use crate::ui::{Id, Ui};
+use crate::widgets::{scroll_area, Scroll};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
@@ -537,6 +538,18 @@ pub struct MessageView {
     dragging: bool,
 }
 
+/// What was done with a message on screen that is for the panel it is in to act on.
+pub enum MessageAct {
+    Copy(String),
+    /// Esc: the keyboard goes back to where it came from.
+    Leave,
+    /// A right click, with what is selected.
+    Menu(String),
+}
+
+/// What is left free on both sides of a message, unscaled.
+pub const MARGIN: f32 = 14.0;
+
 impl MessageView {
     /// Shows `message`; another one starts with nothing selected.
     pub fn set(&mut self, message: &str) {
@@ -648,6 +661,66 @@ impl MessageView {
         } else if !r.dragging {
             self.dragging = false;
         }
+    }
+
+    /// Draws the message in `rect`, the scrolled part of it when it is longer, as text to select and copy from (#65). `id`
+    /// takes the keyboard.
+    pub fn show(&mut self, ui: &mut Ui, id: Id, scroll_id: Id, scroll: &mut Scroll, rect: Rect, look: &Look) -> Option<MessageAct> {
+        let t = ui.theme;
+        let width = (rect.w - t.s(MARGIN) * 2.0).max(10.0);
+        let height = self.height(ui, width, look);
+        // A longer one fades at the foot, so that it shows there is more. Scrolled to the end, the last line comes clear of that.
+        let scrolls = height > rect.h + 0.5;
+        let fade = if scrolls { t.s(14.0) } else { 0.0 };
+        scroll_area(ui, scroll_id, rect, height + fade, scroll);
+        let mut act = None;
+        let focused = ui.has_focus(id);
+        if focused {
+            ui.mark_text_input(id);
+        }
+        // The keys it knows while it has the keyboard: moving, selecting, Ctrl+A and Ctrl+C.
+        if focused && !ui.is_consumed() {
+            match ui.event.clone() {
+                Some(Event::Key { key: Key::Escape, .. }) => {
+                    ui.consume();
+                    act = Some(MessageAct::Leave);
+                }
+                Some(Event::Key { key, mods, .. }) => {
+                    if let Some(command) = EditCommand::from_key(key, mods) {
+                        ui.consume();
+                        ui.request_repaint();
+                        act = self.command(command).map(MessageAct::Copy);
+                    }
+                }
+                Some(Event::Text(_) | Event::Preedit { .. }) => ui.consume(),
+                _ => {}
+            }
+        }
+        let hit = ui.interact(id, rect);
+        if hit.hovered || hit.dragging {
+            ui.set_cursor(CursorIcon::Text);
+        }
+        if hit.pressed && !focused {
+            ui.focus(id);
+        }
+        let origin = Point::new(rect.x + t.s(MARGIN), rect.y - scroll.offset);
+        self.mouse(ui, &hit, origin, width, look);
+        if hit.secondary {
+            act = Some(MessageAct::Menu(self.selected_text()));
+        }
+        ui.clipped(rect, |ui| {
+            self.draw(ui, origin, width, look, ui.has_focus(id), rect);
+            if scrolls {
+                // Bands of the panel's colour, ever less clear, short of the scrollbar.
+                const BANDS: usize = 7;
+                let band = fade / BANDS as f32;
+                for k in 0..BANDS {
+                    let y = rect.bottom() - fade + band * k as f32;
+                    ui.fill(Rect::new(rect.x, y, rect.w - t.s(10.0), band + 0.5), t.panel.alpha((k + 1) as f32 / BANDS as f32));
+                }
+            }
+        });
+        act
     }
 
     /// Draws it with its top left at `origin`, what is selected marked when it has the keyboard.

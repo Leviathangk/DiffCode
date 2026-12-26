@@ -2124,8 +2124,8 @@ impl<'a> InlineParser<'a> {
                     // A run that can do both cannot pair with one when their lengths add up to a multiple of three,
                     // unless both are multiples of three.
                     let odd = (o.can_close || c.can_open)
-                        && (o.original + c.original) % 3 == 0
-                        && (o.original % 3 != 0 || c.original % 3 != 0);
+                        && (o.original + c.original).is_multiple_of(3)
+                        && !(o.original.is_multiple_of(3) && c.original.is_multiple_of(3));
                     let pairs = if c.char == b'~' { o.count == c.count } else { !odd };
                     if pairs {
                         found = true;

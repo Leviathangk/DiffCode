@@ -493,6 +493,7 @@ fn row_menu(app: &mut App, id: ProjectId, row: &TreeRow) -> Vec<MenuItem> {
             let path = row.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
+        app.add_codex_item(&mut items, &row.path, id);
         if app.has_terminal() {
             let paths = [row.path.clone()];
             items.push(MenuItem::new(l("Insert Path into Terminal", "把路径插入终端"), move |app| app.insert_paths_in_terminal(&paths, id)));

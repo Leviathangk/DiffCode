@@ -7,6 +7,7 @@
 
 use std::sync::OnceLock;
 
+pub(crate) use crate::core::json::{json_string, Json};
 use crate::core::lang::l;
 use crate::core::lf;
 
@@ -219,9 +220,7 @@ pub struct ThemeFile {
 impl ThemeFile {
     /// Reads a theme file. The error says what is wrong, for the person who wrote it.
     pub fn read(text: &str) -> Result<ThemeFile, String> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let value = Parser::new(text).document()?;
-        let Json::Object(top) = value else {
+        let Json::Object(top) = Json::read(text)? else {
             return Err(not_a_theme());
         };
         let mut file = ThemeFile::default();
@@ -334,23 +333,6 @@ pub fn write(spec: &ThemeSpec) -> String {
     out
 }
 
-pub(crate) fn json_string(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// A file name for a scheme called `name`: without the characters Windows refuses, never empty.
 pub fn file_stem(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
@@ -360,228 +342,6 @@ pub fn file_stem(name: &str) -> String {
         "Theme".into()
     } else {
         stem
-    }
-}
-
-// MARK: - JSON
-
-/// A JSON value. Objects keep their keys in order.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Json {
-    Null,
-    Bool(bool),
-    Number(f64),
-    String(String),
-    Array(Vec<Json>),
-    Object(Vec<(String, Json)>),
-}
-
-impl Json {
-    /// A JSON document's value, or None when it is not JSON.
-    pub(crate) fn parse(text: &str) -> Option<Json> {
-        Parser::new(text.strip_prefix('\u{feff}').unwrap_or(text)).document().ok()
-    }
-
-    /// An object's value for `key`.
-    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        match self {
-            Json::String(s) => Some(s),
-            _ => None,
-        }
-    }
-}
-
-/// A small JSON reader that also takes `//` and `/* */` comments and trailing commas, as hand-edited files have them.
-struct Parser<'a> {
-    text: &'a str,
-    at: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn new(text: &'a str) -> Self {
-        Parser { text, at: 0 }
-    }
-
-    fn document(&mut self) -> Result<Json, String> {
-        let value = self.value(0)?;
-        self.space()?;
-        if self.at < self.text.len() {
-            return Err(self.error(&l("more text after the end", "结尾后还有多余的内容")));
-        }
-        Ok(value)
-    }
-
-    fn error(&self, what: &str) -> String {
-        let before = &self.text[..self.at.min(self.text.len())];
-        let line = before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().map_or(0, |s| s.chars().count()) + 1;
-        lf!("Not valid JSON (line {line}, column {column}): {what}.", "不是有效的 JSON（第 {line} 行第 {column} 列）：{what}。")
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.text.as_bytes().get(self.at).copied()
-    }
-
-    /// Skips white space and comments.
-    fn space(&mut self) -> Result<(), String> {
-        loop {
-            match self.peek() {
-                Some(b' ' | b'\t' | b'\n' | b'\r') => self.at += 1,
-                Some(b'/') if self.text[self.at..].starts_with("//") => {
-                    self.at = self.text[self.at..].find('\n').map_or(self.text.len(), |n| self.at + n);
-                }
-                Some(b'/') if self.text[self.at..].starts_with("/*") => match self.text[self.at + 2..].find("*/") {
-                    Some(n) => self.at += n + 4,
-                    None => return Err(self.error(&l("a comment that never ends", "注释没有结束"))),
-                },
-                _ => return Ok(()),
-            }
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Json, String> {
-        if depth > 64 {
-            return Err(self.error(&l("nested too deeply", "嵌套太深")));
-        }
-        self.space()?;
-        match self.peek() {
-            Some(b'{') => self.object(depth),
-            Some(b'[') => self.array(depth),
-            Some(b'"') => self.string().map(Json::String),
-            Some(b't') if self.text[self.at..].starts_with("true") => {
-                self.at += 4;
-                Ok(Json::Bool(true))
-            }
-            Some(b'f') if self.text[self.at..].starts_with("false") => {
-                self.at += 5;
-                Ok(Json::Bool(false))
-            }
-            Some(b'n') if self.text[self.at..].starts_with("null") => {
-                self.at += 4;
-                Ok(Json::Null)
-            }
-            Some(b'-' | b'0'..=b'9') => self.number(),
-            Some(_) => Err(self.error(&l("unexpected character", "意外的字符"))),
-            None => Err(self.error(&l("unexpected end", "意外结束"))),
-        }
-    }
-
-    fn object(&mut self, depth: usize) -> Result<Json, String> {
-        self.at += 1;
-        let mut entries = Vec::new();
-        loop {
-            self.space()?;
-            match self.peek() {
-                Some(b'}') => {
-                    self.at += 1;
-                    return Ok(Json::Object(entries));
-                }
-                Some(b'"') => {}
-                _ => return Err(self.error(&l("expected a quoted key or }", "这里应该是带引号的键或 }"))),
-            }
-            let key = self.string()?;
-            self.space()?;
-            if self.peek() != Some(b':') {
-                return Err(self.error(&l("expected :", "这里应该是 :")));
-            }
-            self.at += 1;
-            let value = self.value(depth + 1)?;
-            entries.push((key, value));
-            self.space()?;
-            match self.peek() {
-                Some(b',') => self.at += 1,
-                Some(b'}') => {}
-                _ => return Err(self.error(&l("expected , or }", "这里应该是 , 或 }"))),
-            }
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Result<Json, String> {
-        self.at += 1;
-        let mut items = Vec::new();
-        loop {
-            self.space()?;
-            if self.peek() == Some(b']') {
-                self.at += 1;
-                return Ok(Json::Array(items));
-            }
-            items.push(self.value(depth + 1)?);
-            self.space()?;
-            match self.peek() {
-                Some(b',') => self.at += 1,
-                Some(b']') => {}
-                _ => return Err(self.error(&l("expected , or ]", "这里应该是 , 或 ]"))),
-            }
-        }
-    }
-
-    fn string(&mut self) -> Result<String, String> {
-        self.at += 1;
-        let mut out = String::new();
-        loop {
-            let rest = &self.text[self.at..];
-            let Some(c) = rest.chars().next() else {
-                return Err(self.error(&l("a string that never ends", "字符串没有结束")));
-            };
-            self.at += c.len_utf8();
-            match c {
-                '"' => return Ok(out),
-                '\\' => {
-                    let Some(e) = self.peek() else {
-                        return Err(self.error(&l("a string that never ends", "字符串没有结束")));
-                    };
-                    self.at += 1;
-                    match e {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let high = self.hex4()?;
-                            let code = if (0xD800..0xDC00).contains(&high) && self.text[self.at..].starts_with("\\u") {
-                                self.at += 2;
-                                let low = self.hex4()?;
-                                0x10000 + ((high - 0xD800) << 10) + (low.wrapping_sub(0xDC00) & 0x3FF)
-                            } else {
-                                high
-                            };
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
-                        }
-                        _ => return Err(self.error(&l("an unknown escape", "未知的转义"))),
-                    }
-                }
-                c if (c as u32) < 0x20 => return Err(self.error(&l("a line break inside a string", "字符串里有换行"))),
-                c => out.push(c),
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> Result<u32, String> {
-        let digits = self.text.get(self.at..self.at + 4).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
-        let Some(digits) = digits else {
-            return Err(self.error(&l("expected four hex digits", "这里应该是四位十六进制数")));
-        };
-        self.at += 4;
-        Ok(u32::from_str_radix(digits, 16).unwrap_or(0xFFFD))
-    }
-
-    fn number(&mut self) -> Result<Json, String> {
-        let start = self.at;
-        while matches!(self.peek(), Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) {
-            self.at += 1;
-        }
-        self.text[start..self.at].parse().map(Json::Number).map_err(|_| self.error(&l("not a number", "不是数字")))
     }
 }
 
@@ -674,19 +434,6 @@ mod tests {
         let back = ThemeFile::read(&text).unwrap().resolve("x");
         assert_eq!(back.name, spec.name.trim());
         assert_eq!(back, ThemeSpec { name: back.name.clone(), ..spec });
-        let value = Parser::new(r#"["🌙", "é", -1.5e3, true, false, null, {}]"#).document().unwrap();
-        assert_eq!(
-            value,
-            Json::Array(vec![
-                Json::String("🌙".into()),
-                Json::String("é".into()),
-                Json::Number(-1500.0),
-                Json::Bool(true),
-                Json::Bool(false),
-                Json::Null,
-                Json::Object(vec![]),
-            ])
-        );
     }
 
     #[test]

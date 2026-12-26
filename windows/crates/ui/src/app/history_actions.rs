@@ -256,7 +256,7 @@ impl App {
                 }
                 Some(HistoryFilter { path: request.path.clone(), lines: one_based(range), rev: hash.clone(), folder: false })
             }
-            Source::Folders { .. } => None,
+            Source::Folders { .. } | Source::Turn(_) => None,
             Source::Revision { hash } => {
                 // The file as a commit has it (#119): like the right side of that commit's diff.
                 let Some((_, range)) = lines else {
@@ -612,8 +612,9 @@ impl App {
                 }
             })
             .disabled(!enabled),
-            MenuItem::separator(),
         ];
+        self.add_codex_item(&mut items, &change.path, id);
+        items.push(MenuItem::separator());
         items.extend(copy);
         items
     }
@@ -653,6 +654,6 @@ pub fn counts_in_head(request: &DiffRequest, side: Side) -> bool {
         Source::File => true,
         // The working tree beside the index (#35) is still the working tree.
         Source::Worktree { base } => side == Side::Right && (!request.is_against_head() || base == INDEX_REV),
-        Source::Commit { .. } | Source::Staged { .. } | Source::Revision { .. } | Source::Folders { .. } => false,
+        Source::Commit { .. } | Source::Staged { .. } | Source::Revision { .. } | Source::Folders { .. } | Source::Turn(_) => false,
     }
 }

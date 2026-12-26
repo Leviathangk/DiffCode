@@ -9,6 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 encoding_rs = "0.8"
+# Finding bytes in the gigabytes Codex's records may be (#206). The terminal has it in it anyway.
+memchr = "2.7"
+# Unpacks the older ones of those records. In Rust alone, so no C compiler is needed for any system. MIT.
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 sha2 = "0.10"
 unicode-segmentation = "1.12"
 

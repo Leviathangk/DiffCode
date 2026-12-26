@@ -15,6 +15,7 @@ use crate::app::patch_actions::PatchSource;
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
 use crate::app::settings::{AuthorAvatars, LogDetails};
 use crate::app::{ids, App, MenuItem, PlatformRequest};
+use crate::commit_message::MessageAct;
 use crate::canvas::Inclusion;
 use crate::core::git::{ChangeKind, Commit, FileChange, IndexShare, LogAuthor};
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, RefLabelKind};
@@ -25,14 +26,14 @@ use crate::core::remote::{PullMode, RepoOperation};
 use crate::core::util::{date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::icons::Icon;
-use crate::input::{EditCommand, Event, Key};
-use crate::paint::{CursorIcon, ImageSource, Overflow, Weight};
+use crate::input::Key;
+use crate::paint::{ImageSource, Overflow, Weight};
 use crate::text_field::Clipboard;
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
 use crate::layout::Region;
-use crate::widgets::{icon_button, scroll_area, splitter, splitter_clicks, Check};
+use crate::widgets::{icon_button, splitter, splitter_clicks, Check};
 
 pub fn project_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     let Some(id) = app.selected else { return };
@@ -877,6 +878,7 @@ fn change_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> {
             let path = file.path.clone();
             items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
         }
+        app.add_codex_item(&mut items, &file.path, id);
         items.push(MenuItem::separator());
         // Added since it was in conflict, which git takes for resolved: until the merge is done, that can be changed.
         if file.conflict.is_some() {
@@ -1541,6 +1543,7 @@ fn compare_menu(app: &mut App, id: ProjectId, row: &ChangeRow) -> Vec<MenuItem> 
         let path = file.path.clone();
         items.push(MenuItem::new(l("Show History", "查看历史"), move |app| app.show_history_of_path(&path, id)));
     }
+    app.add_codex_item(&mut items, &file.path, id);
     items.push(MenuItem::separator());
     reveal_items(app, id, &file.path, &mut items);
     items
@@ -2174,8 +2177,6 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         } else {
             message_room(panel.h, file_rows, app.settings.log_message_height, |v| t.s(v))
         };
-        let scrolls = text_h > room + 0.5;
-        let fade = if scrolls { t.s(14.0) } else { 0.0 };
         let view_h = text_h.min(room);
         let branches_h = if single { t.s(18.0) } else { 0.0 };
         let head = area.take_top(t.s(8.0) + view_h + t.s(4.0) + t.s(16.0) + branches_h + t.s(8.0));
@@ -2185,70 +2186,23 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         if vs.appeared(Id::new("commit-message-of").with((id, commit.hash.as_str()))) {
             vs.scroll(scroll_id).offset = 0.0;
         }
-        let scroll = vs.scroll(scroll_id);
-        // Scrolled to the end, the last line comes clear of the fade.
-        scroll_area(ui, scroll_id, text_rect, text_h + fade, scroll);
-        let offset = scroll.offset;
-        // The message is text to select and copy from (#65), the whole of it at its scrolled place.
-        let field_id = Id::new("commit-message-text").with(id);
-        let focused = ui.has_focus(field_id);
-        if focused {
-            ui.mark_text_input(field_id);
-        }
-        // The keys it knows while it has the keyboard: moving, selecting, Ctrl+A and Ctrl+C; Esc goes back to the list.
-        if focused && !ui.is_consumed() {
-            match ui.event.clone() {
-                Some(Event::Key { key: Key::Escape, .. }) => {
-                    ui.consume();
-                    app.focus_commits();
+        match view.show(ui, Id::new("commit-message-text").with(id), scroll_id, vs.scroll(scroll_id), text_rect, &look) {
+            Some(MessageAct::Leave) => app.focus_commits(),
+            Some(MessageAct::Copy(text)) => app.requests.push(PlatformRequest::Copy(text)),
+            Some(MessageAct::Menu(selected)) => {
+                let all = message.trim_end().to_string();
+                let mut items = Vec::new();
+                if !selected.is_empty() {
+                    items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
                 }
-                Some(Event::Key { key, mods, .. }) => {
-                    if let Some(command) = EditCommand::from_key(key, mods) {
-                        ui.consume();
-                        ui.request_repaint();
-                        if let Some(text) = view.command(command) {
-                            app.requests.push(PlatformRequest::Copy(text));
-                        }
-                    }
-                }
-                Some(Event::Text(_) | Event::Preedit { .. }) => ui.consume(),
-                _ => {}
+                items.push(MenuItem::new(l("Copy Commit Message", "复制提交信息"), move |app| {
+                    app.requests.push(PlatformRequest::Copy(all.clone()));
+                    app.show_toast(l("Copied the commit message", "已复制提交信息"));
+                }));
+                app.open_menu(ui.mouse(), items);
             }
+            None => {}
         }
-        let hit = ui.interact(field_id, text_rect);
-        if hit.hovered || hit.dragging {
-            ui.set_cursor(CursorIcon::Text);
-        }
-        if hit.pressed && !focused {
-            ui.focus(field_id);
-        }
-        let origin = Point::new(head.x + t.s(14.0), text_rect.y - offset);
-        view.mouse(ui, &hit, origin, max_w, &look);
-        if hit.secondary {
-            let selected = view.selected_text();
-            let all = message.trim_end().to_string();
-            let mut items = Vec::new();
-            if !selected.is_empty() {
-                items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
-            }
-            items.push(MenuItem::new(l("Copy Commit Message", "复制提交信息"), move |app| {
-                app.requests.push(PlatformRequest::Copy(all.clone()));
-                app.show_toast(l("Copied the commit message", "已复制提交信息"));
-            }));
-            app.open_menu(ui.mouse(), items);
-        }
-        ui.clipped(text_rect, |ui| {
-            view.draw(ui, origin, max_w, &look, ui.has_focus(field_id), text_rect);
-            if scrolls {
-                // Bands of the panel's colour, ever less clear, short of the scrollbar.
-                const BANDS: usize = 7;
-                let band = fade / BANDS as f32;
-                for k in 0..BANDS {
-                    let y = text_rect.bottom() - fade + band * k as f32;
-                    ui.fill(Rect::new(text_rect.x, y, text_rect.w - t.s(10.0), band + 0.5), t.panel.alpha((k + 1) as f32 / BANDS as f32));
-                }
-            }
-        });
         if let Some(p) = app.project_mut(id) {
             p.commit_message_view = view;
         }

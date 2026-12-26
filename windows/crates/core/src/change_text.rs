@@ -11,6 +11,21 @@ pub struct Side<'a> {
     pub lines: &'a [String],
     /// The last line ends with a line break; without one git says so after it.
     pub final_newline: bool,
+    /// The lines' numbers in the file, where only some of them are here (#206).
+    pub numbers: Option<&'a [usize]>,
+}
+
+impl Side<'_> {
+    /// How many lines of the file are above line `start`, which has `count` of a change's lines from there on.
+    fn above(&self, start: usize, count: usize) -> usize {
+        let Some(numbers) = self.numbers else { return start };
+        let number = |line: Option<usize>| line.and_then(|line| numbers.get(line)).copied().filter(|number| *number > 0);
+        if count > 0 {
+            return number(Some(start)).map_or(start, |number| number - 1);
+        }
+        // Nothing of the change on this side: it comes after the line above, or before the one below.
+        number(start.checked_sub(1)).or_else(|| number(Some(start)).map(|number| number - 1)).unwrap_or(0)
+    }
 }
 
 /// `hunk` of `old` against `new`; None when it does not fit their lines.
@@ -22,8 +37,10 @@ pub fn patch(hunk: &Hunk, old: &Side, new: &Side) -> Option<String> {
         return None;
     }
     let mut out = format!("--- {}\n+++ {}\n", label("a/", old.path), label("b/", new.path));
-    out.push_str(&format!("@@ -{} +{} @@", range(hunk.left_start, hunk.left_count), range(hunk.right_start, hunk.right_count)));
-    if let Some(function) = function_line(hunk.left_start, old.lines) {
+    let place = |side: &Side, start, count| range(side.above(start, count), count);
+    out.push_str(&format!("@@ -{} +{} @@", place(old, hunk.left_start, hunk.left_count), place(new, hunk.right_start, hunk.right_count)));
+    // What the change is in may be among the lines that are not here.
+    if let Some(function) = function_line(hunk.left_start, old.lines).filter(|_| old.numbers.is_none()) {
         out.push(' ');
         out.push_str(&function);
     }
@@ -125,8 +142,9 @@ impl DiffDocument {
             path: self.left_file.exists.then(|| request.old_path.as_deref().unwrap_or(&request.path)),
             lines: self.left.lines(),
             final_newline: self.left_file.final_newline,
+            numbers: self.left.numbers(),
         };
-        let new = Side { path: self.right_file.exists.then_some(request.path.as_str()), lines, final_newline };
+        let new = Side { path: self.right_file.exists.then_some(request.path.as_str()), lines, final_newline, numbers: self.right.numbers() };
         patch(&Hunk::lines(hunk.left_start, hunk.left_count, hunk.right_start, right_count), &old, &new)
     }
 }
@@ -140,7 +158,7 @@ mod tests {
     use std::process::Command;
 
     fn side<'a>(path: Option<&'a str>, lines: &'a [String], final_newline: bool) -> Side<'a> {
-        Side { path, lines, final_newline }
+        Side { path, lines, final_newline, numbers: None }
     }
 
     fn strings(lines: &[&str]) -> Vec<String> {

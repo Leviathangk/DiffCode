@@ -9,6 +9,7 @@ pub mod annotation_menu;
 pub mod auto_fetch;
 pub mod branch_actions;
 pub mod clone_actions;
+pub mod codex_turns;
 pub mod change_tree;
 pub mod command_watch;
 pub mod commands;
@@ -299,6 +300,8 @@ pub enum PlatformRequest {
     NewTextComparison(Vec<PathBuf>),
     /// A window that compares two folders (#146), those named if they were chosen already.
     NewFolderComparison(Vec<PathBuf>),
+    /// The turns of Codex's that changed a file (#206), in a window of their own: the project's folder, and the file in it.
+    NewCodexTurns(PathBuf, String),
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
@@ -401,6 +404,10 @@ pub struct App {
     pub folders: Option<folder_comparison::Folders>,
     /// This window shows one file, and has no projects; None for every other.
     pub file_window: Option<file_window::FileWindow>,
+    /// This window lists the turns of Codex's that changed a file (#206), and has no projects either; None for every other.
+    pub codex_turns: Option<codex_turns::CodexTurns>,
+    /// Where Codex keeps its records.
+    pub codex_home: PathBuf,
     /// How large the window came up, in points.
     opened_size: Option<(i32, i32)>,
     /// Files being copied over those of the other side of a comparison (#201).
@@ -572,6 +579,8 @@ impl App {
             tabs: Default::default(),
             folders: None,
             file_window: None,
+            codex_turns: None,
+            codex_home: crate::core::codex_records::home(),
             opened_size: None,
             overwriting: None,
             closes_after_edit: false,
@@ -691,6 +700,10 @@ impl App {
             self.start_file_window();
             return;
         }
+        if self.codex_turns.is_some() {
+            self.start_codex_turns();
+            return;
+        }
         // A window of one folder lists its repositories alone, and none of the project list; no more of them than a
         // folder adds (#113), saying so when there were more.
         let (listed, cut) = match &self.single {
@@ -721,6 +734,7 @@ impl App {
         for p in self.projects.iter_mut().filter(|p| Some(p.id) != selected) {
             p.refresh();
         }
+        self.check_for_codex(selected);
         self.reorder_projects(Duration::ZERO, Duration::from_secs(5));
         self.sync_viewer();
         // Without Git a project here has nothing to show: the panels make way for how to get it. One inside WSL has its
@@ -970,7 +984,7 @@ impl App {
             ViewerEvent::StepFile(delta) => {
                 if !self.step_file(delta) {
                     self.viewer.land_on_last_hunk = false;
-                    self.show_toast(if delta > 0 { l("No more changed files", "没有更多变更文件了") } else { l("Already at the first file", "已经是第一个文件") });
+                    self.say_there_is_no_more(delta);
                 }
             }
             ViewerEvent::DocumentChanged => self.viewer_document_changed(),
@@ -1967,6 +1981,7 @@ impl App {
         if let Some(p) = self.project_mut(id) {
             p.refresh();
         }
+        self.check_for_codex([id]);
         self.sync_viewer();
     }
 
@@ -1983,6 +1998,9 @@ impl App {
     pub fn refresh_current(&mut self) {
         if self.folders.is_some() {
             return self.compare_folders();
+        }
+        if self.codex_turns.is_some() {
+            return self.look_for_codex_turns(false);
         }
         if self.file_window.is_some() {
             return self.read_file_again();
@@ -2448,6 +2466,9 @@ impl App {
         if self.folders.is_some() {
             return self.folder_step_target(delta).map(|c| c.path);
         }
+        if let Some(codex) = &self.codex_turns {
+            return codex.step(delta).map(|turn| if turn.title().is_empty() { codex.path.clone() } else { turn.title().to_string() });
+        }
         self.file_step_target(delta).map(|step| match step {
             FileStep::Group(_, change) | FileStep::Compare(change) | FileStep::Changes(change) | FileStep::Log(change) => change.path,
             FileStep::Tree { path, .. } => path,
@@ -2458,6 +2479,9 @@ impl App {
     pub fn step_file(&mut self, delta: i32) -> bool {
         if self.folders.is_some() {
             return self.step_folder_file(delta);
+        }
+        if self.codex_turns.is_some() {
+            return self.step_codex_turn(delta);
         }
         let (Some(id), Some(target)) = (self.selected, self.file_step_target(delta)) else { return false };
         if let Some(p) = self.project_mut(id) {
@@ -3155,6 +3179,9 @@ impl App {
         if self.folders.is_some() {
             return self.folder_viewer_menu();
         }
+        if self.codex_turns.is_some() {
+            return self.codex_viewer_menu();
+        }
         if self.viewer.request.is_none() {
             return Vec::new();
         }
@@ -3562,6 +3589,7 @@ impl Program for App {
                 PlatformRequest::InMainWindow(paths) => platform.open_in_main_window(&paths),
                 PlatformRequest::NewTextComparison(files) => platform.open_text_comparison(&files),
                 PlatformRequest::NewFolderComparison(folders) => platform.open_folder_comparison(&folders),
+                PlatformRequest::NewCodexTurns(root, path) => platform.open_codex_turns(&root, &path),
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
@@ -3587,8 +3615,8 @@ impl Program for App {
             platform.set_title(&format!("{} — DiffCode", l("Compare Folders", "比较文件夹")));
             return;
         }
-        if let Some(window) = &self.file_window {
-            platform.set_title(&format!("{} — DiffCode", window.file.title()));
+        if let Some(title) = self.file_window.as_ref().map(|window| window.file.title()).or(self.codex_turns.as_ref().map(|codex| codex.title())) {
+            platform.set_title(&format!("{title} — DiffCode"));
             return;
         }
         let file = self.viewer.request.as_ref().map(|r| crate::core::util::file_name(&r.path));
@@ -3705,6 +3733,8 @@ impl App {
         self.reorder_projects(Duration::from_millis(300), Duration::from_secs(2));
         self.read_written_texts();
         self.read_file_again();
+        self.look_again_for_codex_turns();
+        self.check_for_codex(self.selected);
     }
 
     /// The next moment something is due without an event: a search after typing stops.
@@ -3758,6 +3788,9 @@ impl App {
                 }
                 if let Some(window) = &self.file_window {
                     command.arg(&window.file.path);
+                }
+                if let Some(codex) = &self.codex_turns {
+                    command.arg(codex_turns::ARGUMENT).arg(&codex.root).arg(&codex.path);
                 }
                 let _ = command.spawn();
             }

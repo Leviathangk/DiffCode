@@ -515,7 +515,7 @@ impl TextField {
         if focused && !self.read_only {
             let elapsed = self.blink_from.map_or(Duration::ZERO, |b| b.elapsed());
             let period = Duration::from_millis(530);
-            let on = (elapsed.as_millis() / period.as_millis()) % 2 == 0;
+            let on = (elapsed.as_millis() / period.as_millis()).is_multiple_of(2);
             let caret_rect = Rect::new((origin.x + caret.x).round(), origin.y + caret.top, t.s(1.5).max(1.0), caret.height);
             if on {
                 ui.fill(caret_rect, t.text);

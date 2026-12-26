@@ -4,6 +4,7 @@
 //! terminals, placed by the floor plan picked (#43). Over them, in layers: popups, menus, the toast.
 
 mod caption;
+mod codex_turns;
 pub mod components;
 mod dialog;
 mod file_tree;
@@ -61,11 +62,13 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         ui.window_drag_area(Rect::new(0.0, 0.0, bounds.w, caption::bar_height(ui)));
     }
     if app.has_no_projects() {
-        // Two texts (#135), two folders (#146) or one file, and nothing of a project's.
+        // Two texts (#135), two folders (#146), one file or what Codex did to it (#206), and nothing of a project's.
         if app.compares_texts() {
             text_comparison::text_comparison(app, ui, platform, bounds);
         } else if app.folders.is_some() {
             folder_comparison::folder_comparison(app, &mut vs, ui, platform, bounds);
+        } else if app.codex_turns.is_some() {
+            codex_turns::codex_turns(app, &mut vs, ui, platform, bounds);
         } else {
             viewer_panel::viewer_panel(app, &mut vs, ui, platform, bounds);
         }
@@ -75,7 +78,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             caption::caption_buttons(app, ui, platform);
         }
         toast(app, ui);
-        if app.drop_targeted && app.file_window.is_some() {
+        if app.drop_targeted && !app.is_comparison_window() {
             drop_frame(ui);
         }
         vs.end_frame();

@@ -441,9 +441,14 @@ impl App {
         self.compares_texts() || self.folders.is_some()
     }
 
-    /// Nor has a file's window any.
+    /// Nor has a file's window any, or one with what Codex did to a file (#206).
     pub fn has_no_projects(&self) -> bool {
-        self.is_comparison_window() || self.file_window.is_some()
+        self.is_comparison_window() || self.file_window.is_some() || self.codex_turns.is_some()
+    }
+
+    /// A window that has a header along its top, and a list beside the viewer.
+    pub fn has_own_header(&self) -> bool {
+        self.folders.is_some() || self.codex_turns.is_some()
     }
 
     /// The window with the project list: not a folder's (#27), nor one without projects.

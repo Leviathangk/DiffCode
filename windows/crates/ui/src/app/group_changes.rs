@@ -252,6 +252,7 @@ impl App {
                 p.refresh();
             }
         }
+        self.check_for_codex(members.iter().copied());
         let row = self.project(active).and_then(|p| p.selected_change_id.clone().filter(|s| p.listed().iter().any(|c| ChangeRow::change_id(c) == *s)));
         self.activate(active, row);
     }
