@@ -1,7 +1,7 @@
 # Builds DiffCode for Windows: runs the tests, builds DiffCode.exe, and packages an installer (Inno Setup) and a
 # portable zip with their SHA-256 checksums.
 # - Every push to main and every pull request that touches windows/ keeps them as a workflow artifact, has Microsoft
-#   Defender look at them, and installs and removes DiffCode once.
+#   Defender look at them, installs and removes DiffCode once, and opens files with it.
 # - Publishing a GitHub release, or running this by hand with a release tag, attaches them to that release.
 # The executables are not code-signed (see windows/PORTING.md, "Releases").
 name: Windows
@@ -143,7 +143,8 @@ jobs:
           windows/installer/defender-scan.ps1 dist
 
   # Explorer's Open with lists DiffCode for text and code, and a double click opens what it did: on Windows Server 2022,
-  # which is Windows 10's generation, and 2025, which is Windows 11's. A release does not wait for this either.
+  # which is Windows 10's generation, and 2025, which is Windows 11's. Files open in windows of their own that lead to
+  # their projects, all of them whole on the small screen these have. A release does not wait for this either.
   install:
     needs: build
     strategy:
@@ -162,6 +163,21 @@ jobs:
       - name: Install, update and uninstall
         shell: pwsh
         run: windows/installer/check-install.ps1 dist/DiffCode-Setup-x64.exe
+
+      - name: Open files
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Expand-Archive dist/DiffCode-windows-x64.zip dist/portable
+          windows/installer/check-windows.ps1 dist/portable/DiffCode/DiffCode.exe pictures
+
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-${{ matrix.runner }}
+          path: pictures
+          retention-days: 7
+          if-no-files-found: ignore
 
   release:
     needs: build

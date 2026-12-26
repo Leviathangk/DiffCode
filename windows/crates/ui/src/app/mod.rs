@@ -401,6 +401,8 @@ pub struct App {
     pub folders: Option<folder_comparison::Folders>,
     /// This window shows one file, and has no projects; None for every other.
     pub file_window: Option<file_window::FileWindow>,
+    /// How large the window came up, in points.
+    opened_size: Option<(i32, i32)>,
     /// Files being copied over those of the other side of a comparison (#201).
     pub overwriting: Option<std::sync::Arc<crate::core::folder_comparison::Progress>>,
     /// Closing was asked for meanwhile: once that is done, or undone.
@@ -570,6 +572,7 @@ impl App {
             tabs: Default::default(),
             folders: None,
             file_window: None,
+            opened_size: None,
             overwriting: None,
             closes_after_edit: false,
             viewer_strip: Default::default(),
@@ -3646,12 +3649,21 @@ impl Program for App {
         if self.file_window.is_some() { file_window::LEAST_SIZE } else { (720, 480) }
     }
 
+    fn window_opened(&mut self, size: (i32, i32)) {
+        self.opened_size = Some(size);
+    }
+
     fn save_window_placement(&mut self, placement: WindowPlace) {
         if self.is_main_window() {
             self.settings.window = Some(placement);
         } else if self.file_window.is_some() {
-            // The next one opens as large.
-            self.settings.file_window = Some(placement.size_in_points());
+            // The next one opens as large as this one was made by hand, not as small as a small screen left it.
+            let (width, height) = placement.size_in_points();
+            let as_it_opened = self.opened_size.is_some_and(|(w, h)| (w - width).abs() <= 1 && (h - height).abs() <= 1);
+            if placement.maximized || as_it_opened {
+                return;
+            }
+            self.settings.file_window = Some((width, height));
         } else {
             return;
         }

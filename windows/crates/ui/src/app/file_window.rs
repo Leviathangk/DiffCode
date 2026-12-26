@@ -567,8 +567,15 @@ mod tests {
         assert_eq!((file.window_placement(), file.window_size()), (None, OpeningSize::Whole(USUAL_SIZE.0, USUAL_SIZE.1)));
         assert_eq!(file.least_size(), LEAST_SIZE);
         file.save_window_placement(place(1050, 1200, 144));
-        let next = window(&base, &base.join("notes.md"));
+        let mut next = window(&base, &base.join("notes.md"));
         assert_eq!(next.window_size(), OpeningSize::Whole(700, 800));
+        // On a screen without room for that, it closes as small as it opened: that is not kept, nor is a maximised one.
+        next.window_opened((700, 672));
+        next.save_window_placement(place(700, 673, 96));
+        next.save_window_placement(WindowPlace { maximized: true, ..place(1280, 672, 96) });
+        assert_eq!(window(&base, &base.join("notes.md")).window_size(), OpeningSize::Whole(700, 800));
+        next.save_window_placement(place(760, 672, 96));
+        assert_eq!(window(&base, &base.join("notes.md")).window_size(), OpeningSize::Whole(760, 672));
         assert_eq!(Settings::load(&base.join("settings.ini")).window, Some(place(1500, 900, 96)));
         // Opened and closed at a scale that does not divide evenly, it neither grows nor shrinks.
         let opened = |points: i32, dpi: u32| (points as f32 * dpi as f32 / 96.0).round() as i32;

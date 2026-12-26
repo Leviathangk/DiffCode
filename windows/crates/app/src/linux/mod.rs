@@ -145,7 +145,11 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
         held: held.clone(),
     }));
 
-    if let Some(p) = shell.borrow().program.window_placement() {
+    let (placement, size) = {
+        let program = &shell.borrow().program;
+        (program.window_placement(), program.window_size())
+    };
+    if let Some(p) = placement {
         window.move_(p.x, p.y);
         window.resize(p.width.max(720), p.height.max(480));
         if p.maximized {
@@ -153,8 +157,11 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
         }
     } else {
         // GTK sizes windows in its own units, without the frame the system may put around them.
-        let (OpeningSize::Content(width, height) | OpeningSize::Whole(width, height)) = shell.borrow().program.window_size();
+        let (OpeningSize::Content(width, height) | OpeningSize::Whole(width, height)) = size;
+        let (most_wide, most_high) = room_for_a_window();
+        let (width, height) = (width.min(most_wide).max(least_width), height.min(most_high).max(least_height));
         window.set_default_size(width, height);
+        shell.borrow_mut().program.window_opened((width, height));
     }
 
     connect_input(&area, &window, &im_context, &queue, &ime_enabled, &held, &shell);
@@ -578,6 +585,13 @@ fn thumbnail_png(bytes: &[u8], pixels: u32) -> Option<Vec<u8>> {
 fn decode_icon(png: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
     let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from(png));
     gtk::gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gtk::gio::Cancellable>).ok()
+}
+
+/// How large a window can be to be on screen as a whole. Some of the height is left over: for its title, which GTK does
+/// not count, and for the desktop's bar, which GTK does not know of on Wayland (GNOME's two take 69 points).
+fn room_for_a_window() -> (i32, i32) {
+    let monitor = gdk::Display::default().and_then(|d| d.primary_monitor().or_else(|| d.monitor(0)));
+    monitor.map_or((i32::MAX, i32::MAX), |m| (m.workarea().width(), m.workarea().height() - 80))
 }
 
 struct Shell {

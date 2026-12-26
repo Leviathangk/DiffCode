@@ -121,6 +121,35 @@ jobs:
           sudo apt-get install -y xdg-utils desktop-file-utils shared-mime-info libglib2.0-bin
           sh windows/installer/linux/check-install.sh windows/target/package/DiffCode
 
+  # Files open in windows of their own that lead to their projects, all of them whole on a laptop's small screen: on a
+  # newer Ubuntu than the one DiffCode was built on. A release does not wait for this.
+  windows:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: DiffCode-linux-x86_64-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Open files
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0t64 dbus-x11 imagemagick metacity x11-utils xdotool xvfb
+          tar -C dist -xzf dist/DiffCode-linux-x86_64.tar.gz
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1366x768x24" \
+            sh windows/installer/linux/check-windows.sh dist/DiffCode/DiffCode pictures
+
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-linux
+          path: pictures
+          retention-days: 7
+          if-no-files-found: ignore
+
   release:
     needs: build
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')

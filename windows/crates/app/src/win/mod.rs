@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
-use diffcode_ui::platform::{FileKind, HttpBytes, HttpGet, OpeningSize, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
+use diffcode_ui::platform::{kept_inside, FileKind, HttpBytes, HttpGet, OpeningSize, Platform, Program, Thumbnailer, Waker, WindowCommand, WindowPlace};
 use diffcode_ui::text_field::Clipboard;
 use diffcode_ui::ui::{maximize_button_id, window_drag_id, Ui, UiState};
 use render::{DxBackend, DxPainter};
@@ -297,13 +297,7 @@ pub fn run(program: Box<dyn Program>) {
                 // No caption or top frame: the client area starts at the window's top edge.
                 (rect.right - rect.left, rect.bottom)
             }
-            // The last one may have been made that large on a larger screen.
-            OpeningSize::Whole(w, h) => {
-                let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let known = GetMonitorInfoW(MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY), &mut info).as_bool();
-                let most = if known { (info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top) } else { (i32::MAX, i32::MAX) };
-                (pixels(w).min(most.0), pixels(h).min(most.1))
-            }
+            OpeningSize::Whole(w, h) => (pixels(w), pixels(h)),
         };
         let hwnd = CreateWindowExW(
             WS_EX_ACCEPTFILES,
@@ -337,6 +331,11 @@ pub fn run(program: Box<dyn Program>) {
                 let _ = SetWindowPlacement(hwnd, &wp);
             }
             show = if place.maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
+        } else {
+            keep_in_view(hwnd);
+        }
+        if let Some(place) = place_of(hwnd) {
+            (*raw).program.window_opened(place.size_in_points());
         }
         // Files dragged in light up where they would land; WS_EX_ACCEPTFILES stays as the fallback.
         let target: IDropTarget = DropTarget { hwnd, accepts: Cell::new(false) }.into();
@@ -353,6 +352,28 @@ pub fn run(program: Box<dyn Program>) {
         }
         drop(Box::from_raw(raw));
     }
+}
+
+/// Where Windows puts a new window, its far edges may be off a small screen or under the taskbar.
+unsafe fn keep_in_view(hwnd: HWND) {
+    let mut at = RECT::default();
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetWindowRect(hwnd, &mut at).is_err() || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+        return;
+    }
+    let work = info.rcWork;
+    let (x, y, w, h) = kept_inside((at.left, at.top, at.right - at.left, at.bottom - at.top), (work.left, work.top, work.right, work.bottom));
+    let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+/// Where a window is now, as it is saved.
+unsafe fn place_of(hwnd: HWND) -> Option<WindowPlace> {
+    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    GetWindowPlacement(hwnd, &mut wp).ok()?;
+    let r = wp.rcNormalPosition;
+    let maximized = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0 && wp.showCmd == SW_SHOWMINIMIZED.0 as u32;
+    let dpi = monitor_dpi(MonitorFromRect(&on_screen(r), MONITOR_DEFAULTTONEAREST));
+    Some(WindowPlace { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top, maximized, dpi })
 }
 
 /// Where a window saved at `place` opens (#103): there, at the size it had in points if its monitor's scale is not
@@ -1558,13 +1579,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_DESTROY => {
-                let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-                if GetWindowPlacement(hwnd, &mut wp).is_ok() {
-                    let r = wp.rcNormalPosition;
-                    let maximized = wp.showCmd == SW_SHOWMAXIMIZED.0 as u32 || (wp.flags.0 & WPF_RESTORETOMAXIMIZED.0) != 0 && wp.showCmd == SW_SHOWMINIMIZED.0 as u32;
-                    let dpi = monitor_dpi(MonitorFromRect(&on_screen(r), MONITOR_DEFAULTTONEAREST));
-                    let (x, y, width, height) = (r.left, r.top, r.right - r.left, r.bottom - r.top);
-                    w.program.save_window_placement(WindowPlace { x, y, width, height, maximized, dpi });
+                if let Some(place) = place_of(hwnd) {
+                    w.program.save_window_placement(place);
                 }
                 if let Some(p) = w.painter.as_mut() {
                     p.release();

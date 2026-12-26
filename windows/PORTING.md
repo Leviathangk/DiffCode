@@ -124,7 +124,9 @@ To install for one user, run `installer/linux/install.sh` from a folder holding 
 script, as the release tarball does: it puts the program in `~/.local/bin`, the icon in the hicolor theme and a
 desktop entry in `~/.local/share/applications` (`--uninstall` takes them away again). The entry offers DiffCode for
 folders and for text, code included, in the file manager's Open With, unless DiffCode would then be what opens them;
-`installer/linux/check-install.sh` has the workflow make sure of that.
+`installer/linux/check-install.sh` has the workflow make sure of that. `installer/linux/check-windows.sh` opens files
+with each build, on Ubuntu 24.04 and a screen of 1366 × 768: each has one window of its own, the main window comes to
+the front once it is asked for, and all of them are whole on the screen. The run keeps pictures of them.
 
 Releases: `.github/workflows/linux.yml` builds on Ubuntu 22.04 for x86_64 and aarch64 (GitHub's Arm runners), so the
 program needs glibc 2.35 or later; GTK 3 comes from the system. Each tarball holds the program, `install.sh`, the
@@ -177,7 +179,8 @@ When that job fails, look at what was found, and report a mistake as such at
 
 The installer is also run, as an update too, and DiffCode uninstalled again, on Windows Server 2022 (Windows 10's
 generation) and 2025 (`installer/check-install.ps1`), to see that Open with lists DiffCode, that no double click opens
-anything else than before, and that nothing is left behind.
+anything else than before, and that nothing is left behind. Files are opened with the program there too
+(`installer/check-windows.ps1`), as on Linux; the run keeps pictures of the windows.
 
 The executables are not code-signed, as with most open-source Windows software: a certificate costs money every
 year. Windows SmartScreen therefore warns on the first run of a downloaded installer ("Windows protected your PC"

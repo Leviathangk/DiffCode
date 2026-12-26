@@ -76,6 +76,14 @@ pub enum OpeningSize {
     Whole(i32, i32),
 }
 
+/// Where a window at (x, y, width, height) goes for all of it to be in the work area (left, top, right, bottom): in from
+/// its edges, and no larger than there is room for.
+pub fn kept_inside(window: (i32, i32, i32, i32), work: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let ((x, y, width, height), (left, top, right, bottom)) = (window, work);
+    let (w, h) = (width.min(right - left).max(1), height.min(bottom - top).max(1));
+    (x.min(right - w).max(left), y.min(bottom - h).max(top), w, h)
+}
+
 impl WindowPlace {
     /// Its width and height in points.
     pub fn size_in_points(&self) -> (i32, i32) {
@@ -93,13 +101,12 @@ impl WindowPlace {
             return (self.x, self.y, self.width, self.height);
         }
         let scale = |n: i32| if rescale { (n as f64 * dpi as f64 / self.dpi as f64).round() as i32 } else { n };
-        let (left, top, right, bottom) = work;
-        let w = scale(self.width).min(right - left).max(1);
-        let h = scale(self.height).min(bottom - top).max(1);
-        if !on_screen {
-            return (left + (right - left - w) / 2, top + (bottom - top - h) / 2, w, h);
+        let (x, y, w, h) = kept_inside((self.x, self.y, scale(self.width), scale(self.height)), work);
+        if on_screen {
+            return (x, y, w, h);
         }
-        (self.x.min(right - w).max(left), self.y.min(bottom - h).max(top), w, h)
+        let (left, top, right, bottom) = work;
+        (left + (right - left - w) / 2, top + (bottom - top - h) / 2, w, h)
     }
 }
 
@@ -318,6 +325,10 @@ pub trait Program {
     fn least_size(&self) -> (i32, i32) {
         (720, 480)
     }
+    /// The window is up, that large in points: smaller than `window_size` where the screen has no room for that.
+    fn window_opened(&mut self, size: (i32, i32)) {
+        let _ = size;
+    }
     /// The window is closing at this place; it opens there next time.
     fn save_window_placement(&mut self, placement: WindowPlace) {
         let _ = placement;
@@ -386,7 +397,7 @@ pub mod desk {
 
 #[cfg(test)]
 mod tests {
-    use super::WindowPlace;
+    use super::{kept_inside, WindowPlace};
 
     fn place(x: i32, y: i32, width: i32, height: i32, dpi: u32) -> WindowPlace {
         WindowPlace { x, y, width, height, maximized: false, dpi }
@@ -414,6 +425,19 @@ mod tests {
         // The same monitor, its scale changed: the corner stays, the window kept on the work area.
         assert_eq!(place(100, 80, 1280, 820, 96).fitted(monitor, 144, true), (0, 0, 1920, 1040));
         assert_eq!(place(1000, 300, 800, 500, 96).fitted(monitor, 120, true), (920, 300, 1000, 625));
+    }
+
+    /// A new window is on screen as a whole: a laptop's 1280 × 672 points have no room for 820, wherever it starts.
+    #[test]
+    fn a_new_window_is_on_screen_as_a_whole() {
+        let laptop = (0, 0, 1280, 672);
+        assert_eq!(kept_inside((52, 52, 960, 820), laptop), (52, 0, 960, 672));
+        assert_eq!(kept_inside((104, 104, 1296, 828), laptop), (0, 0, 1280, 672));
+        assert_eq!(kept_inside((400, 104, 960, 600), laptop), (320, 72, 960, 600));
+        assert_eq!(kept_inside((52, 52, 960, 600), laptop), (52, 52, 960, 600));
+        // The taskbar on the left, and a monitor left of the first.
+        assert_eq!(kept_inside((10, 10, 960, 820), (62, 0, 1280, 720)), (62, 0, 960, 720));
+        assert_eq!(kept_inside((-100, 200, 960, 820), (-1920, 0, 0, 1040)), (-960, 200, 960, 820));
     }
 
     /// A window whose monitor is gone opens in the middle of the one left, no bigger than its work area.
