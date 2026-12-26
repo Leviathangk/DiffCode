@@ -49,8 +49,8 @@ final class FileWatcher {
             let asked = DispatchTime.now()
             queue.async(qos: .userInitiated) {
                 self.begin()
-                // What changed while the service kept it waiting was not told of.
-                if DispatchTime.now() > asked + 0.1 { self.callback(Changes(files: true, gitState: !self.isFile)) }
+                // What changed before this was not told of. A file has been read by now, and git takes longer than this to start.
+                if self.isFile || DispatchTime.now() > asked + 0.01 { self.callback(Changes(files: true, gitState: !self.isFile)) }
             }
         }
 

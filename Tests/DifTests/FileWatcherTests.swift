@@ -52,6 +52,20 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(told.count, count)
     }
 
+    /// Whoever has a file watched reads it meanwhile, and what was written between the two would never show: the file is told of
+    /// once the watching has begun, whether anything happened or not.
+    func testAFileIsToldOfOnceTheWatchingHasBegun() throws {
+        let file = folder.appendingPathComponent("a.txt"), told = Told()
+        try Data("one".utf8).write(to: file)
+        // The writing just now is not what is told of below.
+        Thread.sleep(forTimeInterval: 0.6)
+        let watcher = FileWatcher(root: file, isFile: true) { told.note($0) }
+        for _ in 0..<40 where told.count == 0 { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertGreaterThan(told.count, 0)
+        XCTAssertFalse(told.wasOnMain)
+        watcher.stop()
+    }
+
     /// One let go of at once, before it had started, and many at a time: nothing is told of, and nothing breaks.
     func testOneLetGoOfTellsNothing() throws {
         let told = Told()
