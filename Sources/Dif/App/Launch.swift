@@ -47,9 +47,9 @@ public enum Edition: Sendable {
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             "NSInitialToolTipDelay": tooltipDelay,
-            // From macOS 26 on AppKit watches the text being typed in for something to fill in, such as a code that came by message. It
-            // has slowed apps with a terminal down after a while, until the whole app no longer answered (Ghostty, Zed and Electron
-            // apps turn it off as well), and nothing here is to be filled in (#207). Edit > AutoFill still works.
+            // The first versions of macOS 26 watch the text being typed in for something to fill in, such as a code that came by
+            // message, and that has slowed apps with a terminal down until they could not be used; Ghostty and Zed turned it off this
+            // way too (#207). It is for them only: 26.7.3 and 27.0.1 do the same with and without this setting.
             "NSAutoFillHeuristicControllerEnabled": false,
         ])
     }

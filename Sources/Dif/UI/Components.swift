@@ -999,8 +999,17 @@ struct FileIcon: View {
     /// to answer, and a click that slips a little would have the window wait for it (#207).
     static func picture(of url: URL) -> NSImage {
         let entry = url.hasDirectoryPath ? ("folder.fill", 0x7C9CCB) : table[url.pathExtension.lowercased()] ?? ("doc.fill", 0x8C93A1)
-        let look = NSImage.SymbolConfiguration(pointSize: 24, weight: .regular).applying(.init(paletteColors: [NSColor(hex: entry.1)]))
-        return NSImage(systemSymbolName: entry.0, accessibilityDescription: nil)?.withSymbolConfiguration(look) ?? NSImage()
+        guard let shape = NSImage(systemSymbolName: entry.0, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 24, weight: .regular)) else { return NSImage() }
+        let color = NSColor(hex: entry.1)
+        // Its shape filled with the color, as in the lists: given a color of its own to draw with, the letter of an icon like
+        // Kotlin's got that color as well, and only a square was left.
+        return NSImage(size: shape.size, flipped: false) { bounds in
+            shape.draw(in: bounds)
+            color.set()
+            bounds.fill(using: .sourceAtop)
+            return true
+        }
     }
 }
 

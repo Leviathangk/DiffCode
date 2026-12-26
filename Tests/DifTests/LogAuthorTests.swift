@@ -160,7 +160,7 @@ final class TooltipDelayTests: XCTestCase {
         XCTAssertEqual(defaults.integer(forKey: "NSInitialToolTipDelay"), 600)
     }
 
-    /// #207: macOS 26's watching of text for something to fill in is off in this app, unless the user asks for it.
+    /// #207: the first versions of macOS 26 are told not to watch the text for something to fill in, unless the user asks for it.
     func testNothingIsFilledInByItself() throws {
         let key = "NSAutoFillHeuristicControllerEnabled", defaults = UserDefaults.standard
         guard defaults.persistentDomain(forName: UserDefaults.globalDomain)?[key] == nil else { throw XCTSkip("\(key) is set on this Mac") }
@@ -178,5 +178,9 @@ final class TooltipDelayTests: XCTestCase {
             XCTAssertLessThan(picture.size.height, 40)
         }
         XCTAssertEqual(Set(pictures.compactMap(\.tiffRepresentation)).count, 3)
+        // C and Objective-C have the same color, and only their letters tell them apart.
+        let letters = ["a.c", "a.m"].map { FileIcon.picture(of: URL(fileURLWithPath: "/tmp/\($0)")).tiffRepresentation }
+        XCTAssertNotNil(letters[0])
+        XCTAssertNotEqual(letters[0], letters[1])
     }
 }
