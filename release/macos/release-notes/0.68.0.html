@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.68.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.68.0</h2>
+
+<h3>新功能</h3>
+<ul>
+  <li><b>看 Codex 每一轮对话改了文件的哪些地方。</b>在用过 Codex 的项目里，右键文件选「Codex 修改记录」：列出改过这个文件的每一轮对话，连同那一轮的提问和改动，内容来自 Codex 存在这台电脑上的记录。其他项目的菜单不变。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>渲染显示的 Markdown 对比，打开时直接停在第一处改动。</b>以前停在页面顶部。切回标签页也会回到离开时的位置，手动滚动后按 F7 从屏幕上的位置接着走。</li>
+  <li><b>启动时不再等待 macOS 的图标服务。</b>这个服务响应慢时，窗口会一直没有反应。监听项目文件夹也不再让窗口等待。</li>
+  <li><b>Git 图固定在列表上方时，修订提交后显示的是新提交的文件和说明。</b>以前偶尔会停在修订前的那一版。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>See what Codex did to a file, turn by turn.</b> In a project where Codex has worked, right-click a file and choose <i>Codex Edit History</i>: every turn that changed the file is listed, with your prompt and that turn's diff. It comes from the records Codex keeps on your computer. In other projects the menus stay as they are.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>A comparison of a Markdown file shown rendered opens at its first change.</b> It used to stay at the top of the page. A tab also comes back to where its page was, and F7 goes on from what is on screen after scrolling.</li>
+  <li><b>Launching no longer waits for macOS's icon service.</b> When that service was slow to answer, the window did not respond until it did. Watching a project's folder no longer keeps the window waiting either.</li>
+  <li><b>With the Git graph pinned above the lists, a commit you amend shows its own files and message.</b> Now and then the previous version's stayed on screen.</li>
+</ul>
+</body>
+</html>
