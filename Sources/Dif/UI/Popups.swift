@@ -1511,26 +1511,6 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                VStack(alignment: .trailing, spacing: 6) {
-                    row(L("Terminal tabs take focus", "终端新标签抢光标")) {
-                        Picker("", selection: Binding(get: { settings.terminalTakesFocus }, set: { on in
-                            settings.terminalTakesFocus = on
-                            settings.save()
-                        })) {
-                            Text(L("Off", "关")).tag(false)
-                            Text(L("On", "开")).tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: UI.s(240), alignment: .trailing)
-                    }
-                    Text(L("When on, CLI-opened terminal tabs bring DiffCode forward and focus the new tab; when off, they open in the background",
-                           "开启后命令行新开的终端标签会把 DiffCode 置前并聚焦；关闭时在后台打开、不抢光标"))
-                        .font(.ui(size: 11.5))
-                        .foregroundStyle(Color.difText3)
-                        .multilineTextAlignment(.trailing)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {
@@ -1539,6 +1519,30 @@ struct SettingsView: View {
                            "在终端中输入 diffcode [文件夹]，在单独的窗口中打开其中的仓库；diffcode A B 比较两个文件或文件夹"))
                         .font(.ui(size: 11.5))
                         .foregroundStyle(Color.difText3)
+                        .multilineTextAlignment(.trailing)
+                }
+                if AppEnvironment.hasTerminal {
+                    // Other programs run commands that way (#226), so it is for the user to turn on.
+                    VStack(alignment: .trailing, spacing: 6) {
+                        row(L("Allow diffcode terminal", "允许 diffcode terminal")) {
+                            Picker("", selection: Binding(get: { settings.terminalFromCommandLine }, set: { on in
+                                settings.terminalFromCommandLine = on
+                                settings.save()
+                            })) {
+                                Text(L("Off", "关")).tag(false)
+                                Text(L("On", "开")).tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: UI.s(240), alignment: .trailing)
+                        }
+                        Text(L("When on, programs on this Mac can open terminal tabs in DiffCode and run commands in them",
+                               "开启后，这台 Mac 上的程序可以用它在 DiffCode 里新开终端标签、运行命令"))
+                            .font(.ui(size: 11.5))
+                            .foregroundStyle(Color.difText3)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }

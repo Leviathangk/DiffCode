@@ -14,7 +14,7 @@ use crate::core::script::{self, Job, Place, WindowsFile};
 use crate::core::{ai, lf, ssh, wsl};
 use crate::icons::Icon;
 use crate::platform::Platform;
-use crate::terminal::{Shell, ShellKind};
+use crate::terminal::{Session, Shell, ShellKind};
 
 pub const SCRIPTS_DIALOG_TAG: &str = "scripts";
 
@@ -83,10 +83,10 @@ pub struct ScriptRun {
     project: ProjectId,
 }
 
-/// What a terminal tab runs for a script.
+/// What a terminal tab runs for a script, or for `diffcode terminal` (#226).
 #[derive(Clone, Debug, PartialEq)]
-struct Launch {
-    shell: Shell,
+pub(super) struct Launch {
+    pub(super) shell: Shell,
     /// The arguments go on the command line as they are, for `cmd.exe`.
     raw_args: bool,
     /// The shell that comes after the script as the script's own child rather than in its place, by its process's name:
@@ -100,13 +100,24 @@ impl Launch {
     fn new(program: impl Into<String>, args: Vec<String>, kind: ShellKind) -> Launch {
         Launch { shell: Shell { program: program.into(), args, kind }, raw_args: false, then: None, then_once_over: false }
     }
+
+    /// Has the terminal, not started yet, run this.
+    pub(super) fn give(self, session: &mut Session) {
+        session.process_name = self.shell.name();
+        session.shell = self.shell;
+        session.raw_args = self.raw_args;
+        (session.then, session.then_once_over) = (self.then, self.then_once_over);
+        session.is_given = true;
+    }
 }
 
-/// What ▶ was clicked for, or a script of the list.
+/// What ▶ was clicked for, a script of the list, or what `diffcode terminal` was given.
 #[derive(Clone, Debug)]
-enum Run {
+pub(super) enum Run {
     Command(String),
     File { path: String, first_line: String },
+    /// A program and its arguments, each handed over as it is (#226).
+    Words(Vec<String>),
 }
 
 impl Run {
@@ -115,15 +126,19 @@ impl Run {
         match self {
             Run::Command(_) => format!("script {name}"),
             Run::File { path, .. } => format!("file {path}"),
+            Run::Words(words) => format!("words {}", script::sh_words(words)),
         }
     }
 }
 
 /// The terminal's program for `run` in `dir`: in a distro, over SSH and on Linux through `sh`, on Windows through the
-/// shell terminals here use. Err with what is missing.
-fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str) -> Result<Launch, String> {
+/// shell terminals here use, which comes after it unless the terminal `closes` then (never over SSH). Err with what is
+/// missing.
+pub(super) fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str, closes: bool) -> Result<Launch, String> {
     let job = match run {
         Run::Command(command) => Job::Command(command.clone()),
+        Run::Words(words) if Place::of(dir) == Place::Unix => Job::File(script::sh_words(words)),
+        Run::Words(words) => return Ok(windows_words(words, usual, &WindowsPrograms::command_prompt(), banner, closes)),
         Run::File { path, first_line } if Place::of(dir) == Place::Unix => match script::file_line(path, first_line) {
             Some(line) => Job::File(line),
             None => return Err(l("This file is no script", "这个文件不是脚本")),
@@ -143,15 +158,15 @@ fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str) -> Result<Launch, 
         return Ok(Launch::new(ssh::program().to_string_lossy(), args, ShellKind::Posix));
     }
     if let Some(at) = wsl::location(dir) {
-        let line = script::wsl_line(&job, ai::login_path(Some(&at.distro)).as_deref(), banner);
+        let line = script::wsl_line(&job, ai::login_path(Some(&at.distro)).as_deref(), banner, closes);
         let args = ["-d", &at.distro, "--cd", &at.linux, "--exec", "sh", "-c", &line].iter().map(|s| s.to_string()).collect();
         return Ok(Launch::new("wsl.exe", args, ShellKind::Posix));
     }
     match job {
-        Job::Command(command) if cfg!(windows) => Ok(windows_command(&command, usual, &WindowsPrograms::command_prompt(), banner)),
+        Job::Command(command) if cfg!(windows) => Ok(windows_command(&command, usual, &WindowsPrograms::command_prompt(), banner, closes)),
         job => {
             let shell: Vec<String> = std::iter::once(usual.program.clone()).chain(usual.args.iter().cloned()).collect();
-            let line = script::local_line(&job, &shell, ai::login_path(None).as_deref(), banner);
+            let line = script::local_line(&job, &shell, ai::login_path(None).as_deref(), banner, closes);
             Ok(Launch::new("/bin/sh", vec!["-c".into(), line], ShellKind::Posix))
         }
     }
@@ -182,37 +197,62 @@ impl WindowsPrograms {
     }
 }
 
+fn has_argument(shell: &Shell, words: &[&str]) -> bool {
+    shell.args.iter().any(|a| words.iter().any(|w| a.eq_ignore_ascii_case(w)))
+}
+
+/// Whether the shell is a bash that takes a command, which it would not with one of its own.
+fn is_free_bash(shell: &Shell) -> bool {
+    shell.kind == ShellKind::Posix && shell.name().eq_ignore_ascii_case("bash") && !has_argument(shell, &["-c"])
+}
+
+/// A program and its arguments, on Windows (#226): a bash hands them over as they are, and so does the command prompt for
+/// every other shell. PowerShell does not: what it makes of a quote inside an argument depends on its version.
+fn windows_words(words: &[String], usual: &Shell, cmd: &str, banner: &str, closes: bool) -> Launch {
+    if is_free_bash(usual) {
+        return windows_command(&script::sh_words(words), usual, cmd, banner, closes);
+    }
+    let program = words[0].rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let alike = program.strip_suffix(".exe").unwrap_or(&program) == usual.name().to_ascii_lowercase();
+    through_cmd(&script::cmd_words(words), usual, alike, cmd, banner, closes)
+}
+
 /// A command typed for a script, on Windows: read by the shell terminals here use, which stays after it.
-fn windows_command(command: &str, usual: &Shell, cmd: &str, banner: &str) -> Launch {
-    let has = |words: &[&str]| usual.args.iter().any(|a| words.iter().any(|w| a.eq_ignore_ascii_case(w)));
+fn windows_command(command: &str, usual: &Shell, cmd: &str, banner: &str, closes: bool) -> Launch {
+    let has = |words: &[&str]| has_argument(usual, words);
     let with = |more: Vec<String>| usual.args.iter().cloned().chain(more).collect::<Vec<_>>();
     match usual.kind {
         // Chosen with a command or a file of its own (a developer prompt, say), it cannot take another: the command prompt
         // reads the script then.
         ShellKind::PowerShell if !has(&["-c", "-command", "-f", "-file", "-e", "-ec", "-encodedcommand"]) => {
-            let args = with(vec!["-NoExit".into(), "-Command".into(), script::powershell_line(command, banner)]);
+            let stays = (!closes).then(|| "-NoExit".to_string());
+            let args = with(stays.into_iter().chain(["-Command".into(), script::powershell_line(command, banner, closes)]).collect());
             Launch::new(usual.program.clone(), args, ShellKind::PowerShell)
         }
         ShellKind::Cmd if !has(&["/k", "/c"]) => {
-            let args = with(vec!["/s".into(), "/k".into(), script::cmd_line(command, None, banner)]);
+            let args = with(vec!["/s".into(), if closes { "/c" } else { "/k" }.into(), script::cmd_line(command, None, banner, closes)]);
             Launch { raw_args: true, ..Launch::new(usual.program.clone(), args, ShellKind::Cmd) }
         }
-        ShellKind::Posix if usual.name().eq_ignore_ascii_case("bash") && !has(&["-c"]) => {
+        ShellKind::Posix if is_free_bash(usual) => {
             let shell: Vec<String> = std::iter::once(usual.program.clone()).chain(usual.args.iter().cloned()).collect();
-            let args = vec!["--login".into(), "-c".into(), script::bash_line(command, &shell, banner)];
+            let args = vec!["--login".into(), "-c".into(), script::bash_line(command, (!closes).then_some(&shell[..]), banner)];
             // The bash that ran the command waits for the one after it.
-            Launch { then: Some(usual.name()), then_once_over: true, ..Launch::new(usual.program.clone(), args, ShellKind::Posix) }
+            Launch { then: (!closes).then(|| usual.name()), then_once_over: !closes, ..Launch::new(usual.program.clone(), args, ShellKind::Posix) }
         }
-        _ => through_cmd(command, usual, false, cmd, banner),
+        _ => through_cmd(command, usual, false, cmd, banner, closes),
     }
 }
 
 /// `line` by the command prompt, then the usual shell. `alike`: both go by the same name.
-fn through_cmd(line: &str, usual: &Shell, alike: bool, cmd: &str, banner: &str) -> Launch {
+fn through_cmd(line: &str, usual: &Shell, alike: bool, cmd: &str, banner: &str, closes: bool) -> Launch {
+    if closes {
+        let args = vec!["/d".into(), "/s".into(), "/c".into(), script::cmd_line(line, None, banner, true)];
+        return Launch { raw_args: true, ..Launch::new(cmd, args, ShellKind::Cmd) };
+    }
     // The command prompt itself goes on; but with a command of its own it is started again for it.
     let stays = usual.kind == ShellKind::Cmd && usual.args.is_empty();
     let then = (!stays).then(|| std::iter::once(script::cmd_quote(&usual.program)).chain(usual.args.iter().map(|a| word(a))).collect::<Vec<_>>().join(" "));
-    let args = vec!["/d".into(), "/s".into(), "/k".into(), script::cmd_line(line, then.as_deref(), banner)];
+    let args = vec!["/d".into(), "/s".into(), "/k".into(), script::cmd_line(line, then.as_deref(), banner, false)];
     Launch { raw_args: true, then: then.map(|_| usual.name()), then_once_over: alike, ..Launch::new(cmd, args, ShellKind::Cmd) }
 }
 
@@ -253,7 +293,7 @@ fn windows_file(file: &WindowsFile, usual: &Shell, programs: &WindowsPrograms, b
             format!("{} /d /c call {}", word(&programs.cmd), script::cmd_quote(file))
         }
     };
-    Ok(through_cmd(&line, usual, alike, &programs.cmd, banner))
+    Ok(through_cmd(&line, usual, alike, &programs.cmd, banner, false))
 }
 
 impl App {
@@ -359,7 +399,7 @@ impl App {
                     return Err((name, shown, run));
                 }
                 // Asking for the login shell's PATH takes a moment, the first time.
-                Ok((launch(&run, &dir, &Shell::default_shell(), &banner), name))
+                Ok((launch(&run, &dir, &Shell::default_shell(), &banner, false), name))
             },
             move |app: &mut App, result| match result {
                 Err((name, shown, run)) => app.run_once_saved(name, shown, run, id, deadline),
@@ -382,10 +422,7 @@ impl App {
                 None => self.open_terminal(project, None),
             };
             if let Some(session) = terminal.and_then(|id| self.terminals.session_mut(id)) {
-                session.process_name = launch.shell.name();
-                session.shell = launch.shell;
-                session.raw_args = launch.raw_args;
-                (session.then, session.then_once_over) = (launch.then, launch.then_once_over);
+                launch.give(session);
                 session.name = Some(name);
                 session.script = Some(script);
             }
@@ -570,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_command_is_read_by_the_shell_terminals_use_on_windows() {
-        let run = |usual: &Shell| windows_command("npm run dev", usual, "C:\\Windows\\cmd.exe", "$ x");
+        let run = |usual: &Shell| windows_command("npm run dev", usual, "C:\\Windows\\cmd.exe", "$ x", false);
         let pwsh = run(&shell("C:\\PS 7\\pwsh.exe", &["-NoLogo"], ShellKind::PowerShell));
         assert_eq!((pwsh.shell.program.as_str(), pwsh.raw_args, &pwsh.then), ("C:\\PS 7\\pwsh.exe", false, &None));
         assert_eq!(pwsh.shell.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
@@ -634,7 +671,7 @@ mod tests {
     fn over_ssh_the_line_goes_to_the_computer() {
         let at = Path::new("ssh://tester@example.com:2222/srv/my app");
         let run = Run::File { path: "build.sh".into(), first_line: String::new() };
-        let launch = launch(&run, at, &Shell::usual(), "$ x").unwrap();
+        let launch = launch(&run, at, &Shell::usual(), "$ x", false).unwrap();
         let args = &launch.shell.args;
         assert_eq!(args[args.len() - 4..args.len() - 1], ["-p", "2222", "tester@example.com"]);
         assert!(args.contains(&"-t".to_string()) && args.last().unwrap().starts_with("exec sh -c '") && args.last().unwrap().contains("/srv/my app"));
@@ -898,7 +935,7 @@ mod tests {
         let until = |usual: &Shell, command: &str, done: &dyn Fn(&Session, &str) -> bool| {
             let mut app = app(dir.path());
             let run = Run::Command(command.into());
-            let (launch, script) = (launch(&run, dir.path(), usual, "$ x").unwrap(), run.script("Dev"));
+            let (launch, script) = (launch(&run, dir.path(), usual, "$ x", false).unwrap(), run.script("Dev"));
             app.terminals.scripts_to_run.push(ScriptRun { launch, name: "Dev".into(), script, project: 1 });
             app.start_scripts(&mut Desk::default());
             let id = app.terminals.sessions[0].id;

@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use diffcode_ui::app::terminal_request::TerminalRequest;
 use diffcode_ui::geom::{Point, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
@@ -64,8 +65,9 @@ fn system_dark() -> bool {
 }
 
 /// Runs `program` in a window until it closes. `instance`: the window's lock, through which later launches for it
-/// bring it forward (and hand the main window folders).
-pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
+/// bring it forward (and hand the main window folders). `in_background`: what the user is at keeps the keyboard, as far as
+/// the desktop lets a window say so.
+pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>, in_background: bool) {
     if gtk::init().is_err() {
         eprintln!("DiffCode needs a display (X11 or Wayland).");
         std::process::exit(1);
@@ -117,6 +119,7 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     };
     let queue = EventQueue::default();
     let handed: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let terminals: Rc<RefCell<Vec<TerminalRequest>>> = Rc::default();
     let dark = Rc::new(Cell::new(system_dark()));
     let ime_enabled = Rc::new(Cell::new(false));
     let im_context = gtk::IMMulticontext::new();
@@ -131,6 +134,8 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
         events: VecDeque::new(),
         incoming: queue.clone(),
         handed: handed.clone(),
+        terminals: terminals.clone(),
+        serving: false,
         clicked,
         background: None,
         dark: dark.clone(),
@@ -169,6 +174,7 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     setup_ime(&im_context, &queue, &area);
     connect_look(&area, &dark);
 
+    window.set_focus_on_map(!in_background);
     window.show_all();
     area.grab_focus();
     if let Some(gdk_window) = area.window() {
@@ -176,8 +182,17 @@ pub fn run(program: Box<dyn Program>, instance: Option<instance::Instance>) {
     }
     area.queue_draw();
     if let Some(instance) = &instance {
-        let (window, area) = (window.clone(), area.clone());
+        let (window, area, shell) = (window.clone(), area.clone(), shell.clone());
         instance.listen(move |message| {
+            if let Some(request) = message.terminal {
+                let in_background = request.background;
+                terminals.borrow_mut().push(request);
+                serve_terminals(&shell);
+                if !in_background {
+                    bring_forward(&window, message.startup.as_deref());
+                }
+                return;
+            }
             if !message.paths.is_empty() {
                 handed.borrow_mut().extend(message.paths);
                 area.queue_draw();
@@ -471,6 +486,32 @@ fn connect_background(area: &gtk::DrawingArea, shell: &Rc<RefCell<Shell>>) {
     });
 }
 
+/// A terminal asked for by another program (#226) opens and runs also where the window draws no frames: seen to by a timer
+/// until there is nothing left to do for it.
+fn serve_terminals(shell: &Rc<RefCell<Shell>>) {
+    match shell.try_borrow_mut() {
+        Ok(shell) if shell.serving => return,
+        Ok(mut shell) => shell.serving = true,
+        // In the middle of a frame: another timer, should there be one, does no harm.
+        Err(_) => {}
+    }
+    let weak = Rc::downgrade(shell);
+    glib::timeout_add_local(SERVING, move || {
+        let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Ok(mut shell) = shell.try_borrow_mut() else { return glib::ControlFlow::Continue };
+        shell.take_terminals();
+        if shell.program.serve_terminals() {
+            return glib::ControlFlow::Continue;
+        }
+        shell.serving = false;
+        shell.area.queue_draw();
+        glib::ControlFlow::Break
+    });
+}
+
+/// How often that is.
+const SERVING: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// How often the program is asked while the window is in the background.
 const BACKGROUND: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -619,6 +660,10 @@ struct Shell {
     events: VecDeque<Event>,
     /// Folders another launch handed over, for the next frame to add.
     handed: Rc<RefCell<Vec<PathBuf>>>,
+    /// Terminals another launch asked for (#226).
+    terminals: Rc<RefCell<Vec<TerminalRequest>>>,
+    /// A timer sees to those.
+    serving: bool,
     /// Notifications that were clicked, for the next frame to show what they are about (#134).
     clicked: Rc<RefCell<Vec<Note>>>,
     /// The timer that stands in for frames in the background.
@@ -646,6 +691,7 @@ impl Shell {
         if !handed.is_empty() {
             self.program.open_folders(handed);
         }
+        self.take_terminals();
         let clicked = std::mem::take(&mut *self.clicked.borrow_mut());
         for note in &clicked {
             self.program.note_clicked(note);
@@ -695,6 +741,14 @@ impl Shell {
                     }
                 }
             }
+        }
+    }
+
+    /// Hands the program the terminals asked for.
+    fn take_terminals(&mut self) {
+        let asked = std::mem::take(&mut *self.terminals.borrow_mut());
+        for request in asked {
+            self.program.open_terminal(request);
         }
     }
 

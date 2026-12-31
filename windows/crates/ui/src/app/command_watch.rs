@@ -231,6 +231,14 @@ impl App {
         }
     }
 
+    /// The other switch there: whether `DiffCode terminal` opens tabs (#226).
+    pub fn set_terminal_from_command_line(&mut self, on: bool) {
+        if self.settings.terminal_from_command_line != on {
+            self.settings.terminal_from_command_line = on;
+            self.settings.save();
+        }
+    }
+
     /// Shows the terminal a notification was about, in its project; the project alone once the terminal has gone.
     pub(super) fn show_noted(&mut self, note: &Note) {
         if let Some(tab) = self.terminals.tab_of(note.terminal).map(|t| t.id) {

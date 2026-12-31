@@ -401,18 +401,14 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
             }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, event.window === self.window, self.window?.firstResponder === self else { return event }
-                switch Self.monitoredKey(event.charactersIgnoringModifiers, flags: event.modifierFlags,
-                                         keyCode: event.keyCode, optionAsMeta: self.optionAsMetaKey,
-                                         isComposing: self.hasMarkedText()) {
-                case .pass:
-                    return event
-                case .compose:
+                if self.composes(with: event) {
                     self.interpretKeyEvents([event])
                     return nil
-                case .send(let bytes):
-                    self.send(bytes)
-                    return nil
                 }
+                guard let bytes = Self.modifiedKey(event.charactersIgnoringModifiers, flags: event.modifierFlags,
+                                                   optionAsMeta: self.optionAsMetaKey) else { return event }
+                self.send(bytes)
+                return nil
             }
             linkMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .flagsChanged, .leftMouseDown,
                                                                       .leftMouseDragged, .leftMouseUp]) { [weak self] event in
@@ -652,32 +648,6 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
         return Array("\u{1b}[1;\(modifiers)\(key)".utf8)
     }
 
-    /// What the key monitor does with a key that reached this terminal. SwiftTerm's `keyDown` cannot be overridden
-    /// from outside it, so the monitor decides here instead.
-    enum MonitoredKey: Equatable {
-        /// Not the monitor's: on to SwiftTerm.
-        case pass
-        /// Goes to the input method, which is composing at the cursor.
-        case compose
-        /// The bytes to send to the program.
-        case send([UInt8])
-    }
-
-    /// While an input method composes, every key belongs to it (candidates, cancelling, moving inside the
-    /// composition), not to the terminal's own Option and Ctrl shortcuts; ⌘ shortcuts still go past.
-    static func monitoredKey(_ characters: String?, flags: NSEvent.ModifierFlags, keyCode: UInt16,
-                             optionAsMeta: Bool, isComposing: Bool) -> MonitoredKey {
-        if isComposing, !flags.contains(.command) { return .compose }
-        guard let bytes = modifiedKey(characters, flags: flags, optionAsMeta: optionAsMeta) else { return .pass }
-        return .send(bytes)
-    }
-
-    /// The bottom-left corner of a cell of the terminal grid, as the view draws it; nil for a row off screen.
-    static func cellOrigin(column: Int, row: Int, cell: CGSize, boundsHeight: CGFloat, rows: Int) -> CGPoint? {
-        guard row >= 0, row < rows, column >= 0, cell.width > 0, cell.height > 0 else { return nil }
-        return CGPoint(x: CGFloat(column) * cell.width, y: boundsHeight - CGFloat(row + 1) * cell.height)
-    }
-
     /// Scrolling, as other Mac terminals do it. A program that asked for the mouse gets the wheel as its buttons
     /// 4 and 5. A program on the alternate screen, where there is no scrollback to move (coding agents such as
     /// Codex, `less`, `man`), gets it as arrow keys: what such programs ask for with mode 1007, and what Terminal
@@ -771,9 +741,9 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
 // MARK: - Session
 
 /// A command a terminal runs first, before the user's shell takes over in the same pane (an AI review, #35; a project's
-/// script, #121).
+/// script, #121; what `diffcode terminal` was given, #226).
 struct TerminalStart {
-    /// Run by `/bin/sh -c`; it ends by starting the user's shell in its place.
+    /// Run by `/bin/sh -c`; it ends by starting the user's shell in its place, unless the tab is to close then.
     var line: String
     /// Shown dimmed at the top, saying what is going on.
     var banner: String
@@ -781,9 +751,6 @@ struct TerminalStart {
     var name: String?
     /// Which script it is: run again, it takes the tab of a run that is over (#153).
     var script: String?
-    /// Close the tab when the command is over instead of leaving the user's shell in it (DC-TERM-CLOSE-1230): `line`
-    /// then ends with the command's own exit and starts no shell.
-    var closeOnExit: Bool = false
 }
 
 /// Whether a program is at work, told from what it prints: an agent waiting for its next task keeps running, but goes
@@ -852,7 +819,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var activity = TerminalActivity()
     @ObservationIgnored private var cursor: TerminalCursor
     @ObservationIgnored private var cursorWatch = TerminalCursorWatch()
-    @ObservationIgnored private let start: TerminalStart?
+    @ObservationIgnored fileprivate let start: TerminalStart?
     /// The script the tab was opened for is over: what ran it says so.
     @ObservationIgnored private var scriptIsOver = false
     /// Something was typed since then.
@@ -891,7 +858,7 @@ final class TerminalSession: Identifiable {
         }
         view.onTitle = { [weak self] title in
             guard let self, self.title != title else { return }
-            if start?.script != nil, title == ScriptCommand.overTitle {
+            if start != nil, title == ScriptCommand.overTitle {
                 self.scriptIsOver = true
                 self.title = ""
                 return
@@ -1180,9 +1147,9 @@ final class TerminalManager {
     var focusedID: UUID?
     /// The tab picked last, in the list or by typing in it.
     private(set) var selectedID: TerminalTab.ID?
-    /// The project that was current when a tab of no project was picked (or opened, DC-TERM-TABFIX-1230): outside the
-    /// maximized panel, that tab belongs to and shows in this project.
-    private(set) var homeTabProjectID: UUID?
+    /// The project that was current when a tab of no project was picked: outside the maximized panel, that tab shows
+    /// while this project is current.
+    private var homeTabProjectID: UUID?
     /// While the panel grows to fill the window or shrinks back, a picture of it does the moving (#?): the real panel
     /// is already where it ends up, out of sight, so its terminal is resized once and nothing it shows lags behind.
     private(set) var still: Still?
@@ -1258,21 +1225,8 @@ final class TerminalManager {
     func shownTab(in project: Project?) -> TerminalTab? {
         let picked = selectedID.flatMap(tab)
         if isMaximized { return picked ?? tabs.first }
-        if let picked, belongs(picked, to: project?.id) { return picked }
+        if let picked, let owner = picked.projectID ?? homeTabProjectID, owner == project?.id { return picked }
         return project.flatMap { activeTab(for: $0) }
-    }
-
-    /// Whether a tab belongs to a project: its own, or a tab of no project pinned to it (a tab of no project pinned to
-    /// no project belongs everywhere, as home tabs did before).
-    private func belongs(_ tab: TerminalTab, to projectID: UUID?) -> Bool {
-        if let own = tab.projectID { return own == projectID }
-        guard let home = homeTabProjectID else { return true }
-        return home == projectID
-    }
-
-    /// The tabs of no project that belong to a project.
-    private func homeTabs(for projectID: UUID) -> [TerminalTab] {
-        openTabs.filter { $0.projectID == nil && belongs($0, to: projectID) }
     }
 
     /// The terminal of the tab that shows; of several panes, the one used last.
@@ -1291,13 +1245,21 @@ final class TerminalManager {
     private var listsEveryTab: Bool { isMaximized || store?.sidebarVisible == false }
 
     /// Whether the panel lists its tabs (#76): with a second terminal in the project on screen. A home folder's tab doesn't
-    /// bring the list: people seldom work there. Maximized or with the sidebar hidden it always shows: there it is the way
-    /// to the other tabs.
+    /// bring the list: people seldom work there. One that `diffcode terminal` opened in a folder of no project does (#226),
+    /// as the list is the only way to it. Maximized or with the sidebar hidden it always shows: there it is the way to the
+    /// other tabs.
     var listShown: Bool {
         guard !openTabs.isEmpty else { return false }
         if listsEveryTab { return true }
-        guard let current = store?.currentProject?.id else { return false }
-        return openTabs.count { $0.projectID == current || ($0.projectID == nil && belongs($0, to: current)) } > 1
+        guard let project = store?.currentProject else { return false }
+        let elsewhere = openTabs.filter(isInFolderOfNoProject)
+        if openTabs.count(where: { $0.projectID == project.id }) + elsewhere.count > 1 { return true }
+        return !elsewhere.isEmpty && shownTab(in: project)?.id != elsewhere[0].id
+    }
+
+    /// A tab of no project that is no home folder's: opened by `diffcode terminal`, now or before the last quit.
+    private func isInFolderOfNoProject(_ tab: TerminalTab) -> Bool {
+        tab.projectID == nil && panes(of: tab).contains { $0.start != nil || $0.directory.path != NSHomeDirectory() }
     }
 
     /// The terminal that commands act on in a project: the focused one, else the one last used there.
@@ -1306,16 +1268,10 @@ final class TerminalManager {
     }
 
     private func activeTab(for project: Project) -> TerminalTab? {
-        if let focused, let tab = tab(of: focused), belongs(tab, to: project.id) { return tab }
+        if let focused, focused.projectID == project.id, let tab = tab(of: focused) { return tab }
         let own = openTabs.filter { $0.projectID == project.id }
         if let id = lastActive[project.id], let tab = own.first(where: { $0.id == id }) { return tab }
-        if let last = own.last { return last }
-        // No tab of its own (or they are all closed, DC-TERM-TABFIX-1230): the tabs of no project pinned to it, so the
-        // panel keeps showing them instead of going empty.
-        let home = homeTabs(for: project.id)
-        if let id = lastActive[project.id], let tab = home.first(where: { $0.id == id }) { return tab }
-        if let last = home.last { return last }
-        return nil
+        return own.last
     }
 
     // MARK: Window
@@ -1347,11 +1303,8 @@ final class TerminalManager {
         if selectedID != openTabs[index].id { selectedID = openTabs[index].id }
         if let project = session.projectID {
             lastActive[project] = openTabs[index].id
-        } else {
-            if !isMaximized, homeTabProjectID != store?.currentProject?.id {
-                homeTabProjectID = store?.currentProject?.id
-            }
-            if let home = homeTabProjectID { lastActive[home] = openTabs[index].id }
+        } else if !isMaximized, homeTabProjectID != store?.currentProject?.id {
+            homeTabProjectID = store?.currentProject?.id
         }
     }
 
@@ -1563,10 +1516,7 @@ final class TerminalManager {
             last = tab
             if saved.active { active = tab }
         }
-        for saved in home {
-            _ = reopen(saved, projectID: nil, fallback: URL(fileURLWithPath: NSHomeDirectory()))
-        }
-        if !home.isEmpty { homeTabProjectID = project.id }
+        for saved in home { _ = reopen(saved, projectID: nil, fallback: URL(fileURLWithPath: NSHomeDirectory())) }
         if let shown = active ?? last {
             lastActive[project.id] = shown.id
             selectedID = shown.id
@@ -1625,13 +1575,10 @@ final class TerminalManager {
         } + pendingTabs
     }
 
-    /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false). With `background` the tab
-    /// is added without changing the tab on screen, the panel's visibility or the keyboard, and its command starts at
-    /// once though nothing lays it out (DC-TERM-BG-1231).
+    /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false).
     @discardableResult
-    func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil, takeFocus: Bool = true,
-              background: Bool = false) -> TerminalSession? {
-        add(projectID: project.id, directory: directory ?? project.url, start: start, takeFocus: takeFocus, background: background)
+    func open(in project: Project, directory: URL? = nil, start: TerminalStart? = nil, takeFocus: Bool = true) -> TerminalSession? {
+        add(projectID: project.id, directory: directory ?? project.url, start: start, takeFocus: takeFocus)
     }
 
     /// Runs a script: once its last run in the project is over, in that one's tab, afresh and with the old output gone
@@ -1660,38 +1607,35 @@ final class TerminalManager {
         add(projectID: nil, directory: URL(fileURLWithPath: NSHomeDirectory()), start: nil, takeFocus: takeFocus)
     }
 
-    /// Opens a new tab of no project in `directory`, for `diffcode terminal` in a folder of no project (DC-TABAPI-1230).
+    /// Opens a tab for `diffcode terminal` (#226), in the project or, with none, as a tab of no project. In the background
+    /// nothing on screen changes: not the tab that shows, nor the panel, nor what has the keyboard.
     @discardableResult
-    func openInFolder(_ directory: URL, start: TerminalStart? = nil, takeFocus: Bool = true,
-                      background: Bool = false) -> TerminalSession? {
-        add(projectID: nil, directory: directory, start: start, takeFocus: takeFocus, background: background)
+    func open(_ start: TerminalStart, in project: Project?, directory: URL, background: Bool, takeFocus: Bool = true) -> TerminalSession? {
+        guard background else { return add(projectID: project?.id, directory: directory, start: start, takeFocus: takeFocus) }
+        let before = (isVisible, selectedID, homeTabProjectID)
+        // The project's tabs from last time come first (#88): the one used last there stays that.
+        if let project { restoreTabs(for: project) }
+        let lastUsed = lastActive
+        guard let session = add(projectID: project?.id, directory: directory, start: start, takeFocus: false) else { return nil }
+        (isVisible, selectedID, homeTabProjectID) = before
+        lastActive = lastUsed
+        tabsChanged()
+        // Out of sight nothing lays it out, which is when the others start. As large as one that was, so that what it
+        // prints until it is looked at has its lines where they will be.
+        if let size = sessions.last(where: { $0.isStarted && $0.projectID == session.projectID })?.view.frame.size ?? sessions.last(where: \.isStarted)?.view.frame.size {
+            session.view.setFrameSize(size)
+        }
+        session.startIfNeeded()
+        return session
     }
 
     @discardableResult
-    private func add(projectID: UUID?, directory: URL, start: TerminalStart?, takeFocus: Bool,
-                     background: Bool = false) -> TerminalSession? {
+    private func add(projectID: UUID?, directory: URL, start: TerminalStart?, takeFocus: Bool) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
-        // A background tab leaves what the user sees as it is, even when restoring the project's tabs touches it.
-        let kept = background ? (visible: isVisible, selected: selectedID, home: homeTabProjectID, lastActive: lastActive,
-                                 focused: focusedID) : nil
         // The project's tabs from last time come first, as they were (#88).
         if let projectID, let project = store?.project(projectID) { restoreTabs(for: project) }
-        // A tab of no project belongs to the project on screen (DC-TERM-TABFIX-1230): it stays in the panel when the
-        // project's own tabs are closed.
-        if projectID == nil, !background { homeTabProjectID = store?.currentProject?.id }
         let session = makeSession(projectID: projectID, directory: directory, start: start)
         openTabs.append(TerminalTab(projectID: projectID, panes: .pane(session.id), active: session.id))
-        if let kept {
-            isVisible = kept.visible
-            selectedID = kept.selected
-            homeTabProjectID = kept.home
-            lastActive = kept.lastActive
-            focusedID = kept.focused
-            tabsChanged()
-            // Nothing lays the tab out while it is off screen, so its command starts here, without the keyboard.
-            session.startIfNeeded()
-            return session
-        }
         isVisible = true
         picked(session)
         tabsChanged()
@@ -1732,11 +1676,7 @@ final class TerminalManager {
     func focus(_ session: TerminalSession) {
         picked(session)
         if let window = session.view.window {
-            if window.makeFirstResponder(session.view) {
-                session.wantsFocus = false
-            } else {
-                session.wantsFocus = true // its container takes focus when it is laid out
-            }
+            window.makeFirstResponder(session.view)
         } else {
             session.wantsFocus = true // its container takes focus when SwiftUI mounts it
         }
@@ -2020,7 +1960,6 @@ final class TerminalManager {
         openTabs.removeAll { $0.id == tab.id }
         sessions.removeAll { tab.panes.contains($0.id) }
         if let project = tab.projectID, lastActive[project] == tab.id { lastActive[project] = nil }
-        if tab.projectID == nil, !openTabs.contains(where: { $0.projectID == nil }) { homeTabProjectID = nil }
         if selectedID == tab.id { selectedID = nil }
         tabsChanged()
         guard let store else { return }
@@ -2060,7 +1999,6 @@ final class TerminalManager {
         sessions(for: project).forEach { $0.terminate() }
         openTabs.removeAll { $0.projectID == project.id }
         sessions.removeAll { $0.projectID == project.id }
-        if !openTabs.contains(where: { $0.projectID == nil }) { homeTabProjectID = nil }
         if let id = selectedID, tab(id) == nil { selectedID = nil }
         lastActive[project.id] = nil
         tabsChanged()
@@ -2147,44 +2085,3 @@ final class TerminalLinkOverlay: NSView {
         for rect in rects { addCursorRect(rect, cursor: .pointingHand) }
     }
 }
-
-/// The text an input method is composing (marked text) for the terminal, and the selection the input method keeps
-/// inside it. SwiftTerm 1.11.2 does not track marked text at all, so the terminal view keeps it here and draws it
-/// at the cursor until the input method commits or cancels it. Nothing is sent to the program before it is committed.
-struct TerminalMarkedText: Equatable {
-    private(set) var text = ""
-    private(set) var selectedRange = NSRange(location: 0, length: 0)
-
-    var hasText: Bool { !text.isEmpty }
-
-    /// The range of the marked text: none (`NSNotFound`) when nothing is being composed.
-    var markedRange: NSRange {
-        hasText ? NSRange(location: 0, length: text.utf16.count) : NSRange(location: NSNotFound, length: 0)
-    }
-
-    /// What the input method handed over, as plain text: an attributed string, a string, or nothing else.
-    static func plainText(_ value: Any) -> String {
-        if let attributed = value as? NSAttributedString { return attributed.string }
-        if let string = value as? String { return string }
-        if let string = value as? NSString { return string as String }
-        return ""
-    }
-
-    mutating func setText(_ text: String, selectedRange: NSRange) {
-        guard !text.isEmpty else {
-            clear()
-            return
-        }
-        self.text = text
-        let length = text.utf16.count
-        let location = selectedRange.location == NSNotFound ? length : min(max(0, selectedRange.location), length)
-        let selectedLength = min(max(0, selectedRange.length), length - location)
-        self.selectedRange = NSRange(location: location, length: selectedLength)
-    }
-
-    mutating func clear() {
-        text = ""
-        selectedRange = NSRange(location: 0, length: 0)
-    }
-}
-

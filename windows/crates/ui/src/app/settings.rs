@@ -625,6 +625,9 @@ pub struct Settings {
     pub branch_double_click: BranchDoubleClick,
     /// A system notification when a command that ran for a while in a terminal finishes in the background (#134).
     pub notify_command_end: bool,
+    /// Whether `DiffCode terminal` opens terminal tabs (#226): off until the user allows it, as other programs run commands
+    /// that way.
+    pub terminal_from_command_line: bool,
     /// How each repository's branch list in the Git graph was last folded (#131), by the repository's folder.
     pub branch_folds: HashMap<String, BranchFolds>,
     /// The window's place when it last closed.
@@ -843,6 +846,7 @@ impl Default for Settings {
             author_avatars: AuthorAvatars::GitHub,
             branch_double_click: BranchDoubleClick::Checkout,
             notify_command_end: false,
+            terminal_from_command_line: false,
             branch_folds: HashMap::new(),
             projects: Vec::new(),
             selected_project: None,
@@ -1117,6 +1121,7 @@ impl Settings {
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.show_minimap = b("showMinimap").unwrap_or(false);
         s.notify_command_end = b("notifyCommandEnd").unwrap_or(false);
+        s.terminal_from_command_line = b("terminalFromCommandLine").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
         s.inactive_folded = b("inactiveFolded").unwrap_or(false);
@@ -1330,6 +1335,7 @@ impl Settings {
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("showMinimap", self.show_minimap.to_string());
         put("notifyCommandEnd", self.notify_command_end.to_string());
+        put("terminalFromCommandLine", self.terminal_from_command_line.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
         if let Some(tabs) = &self.terminal_tabs {
@@ -1429,6 +1435,22 @@ impl Settings {
             put("shortcut", if keys.is_empty() { id.clone() } else { format!("{id} {keys}") });
         }
         out
+    }
+
+    /// Whether `DiffCode terminal` is allowed (#226), as the file has it now: any DiffCode window may have changed it since.
+    pub fn read_terminal_from_command_line(&mut self) -> bool {
+        const KEY: &str = "terminalFromCommandLine";
+        if let Some(text) = self.file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
+            let lines = text.trim_start_matches('\u{feff}').lines().filter_map(|line| line.split_once('='));
+            self.terminal_from_command_line = lines.filter(|(k, _)| k.trim() == KEY).any(|(_, v)| v.trim() == "true");
+            let now = vec![self.terminal_from_command_line.to_string()];
+            for (key, values) in self.written.0.borrow_mut().iter_mut() {
+                if key == KEY {
+                    *values = now.clone();
+                }
+            }
+        }
+        self.terminal_from_command_line
     }
 
     /// The scripts every project has (#136) as the file has them now: another DiffCode window may have changed them since,

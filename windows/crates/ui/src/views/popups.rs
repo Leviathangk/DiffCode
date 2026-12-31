@@ -1934,6 +1934,20 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
                     ui.label_with(line, &notify_note(), t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                     y += t.s(28.0);
+
+                    let r = row(ui, &mut y, &l("Allow DiffCode terminal", "允许 DiffCode terminal"));
+                    let titles = vec![l("Off", "关"), l("On", "开")];
+                    let current = usize::from(app.settings.terminal_from_command_line);
+                    if let Some(i) = segmented(ui, Id::new("set-terminal-command"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                        app.set_terminal_from_command_line(i == 1);
+                    }
+                    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                    let note = l(
+                        "When on, programs here can open terminal tabs and run commands in them",
+                        "开启后，这台电脑上的程序可以用它在 DiffCode 里新开终端标签、运行命令",
+                    );
+                    ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                    y += t.s(28.0);
                 }
 
             }
@@ -1995,9 +2009,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
         // branch double-click's (#131) and the proxy's (#66); the row of the untracked files (#222) has none.
         SettingsSection::Git => (7, 6, 0.0),
-        // The AI's (#35), the message format's (#123) and, with a terminal, its shell's (#92) and the notifications'
-        // (#134); the rows of the editors and of the file tree's double-click (#104) have none.
-        SettingsSection::Tools => (4 + if app.has_terminal() { 2 } else { 0 }, 2 + if app.has_terminal() { 2 } else { 0 }, 0.0),
+        // The AI's (#35), the message format's (#123) and, with a terminal, its shell's (#92), the notifications' (#134) and
+        // the one of `DiffCode terminal` (#226); the rows of the editors and of the file tree's double-click (#104) have none.
+        SettingsSection::Tools => (4 + if app.has_terminal() { 3 } else { 0 }, 2 + if app.has_terminal() { 3 } else { 0 }, 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)

@@ -1,7 +1,7 @@
 # Opens files as Explorer and a terminal do, and looks at the windows DiffCode has for them: one for each file, the same
 # one for a file opened again, one with what Codex did to a file, and the main window only once it is asked for, in front of
 # the others; and all of them whole on the screen, which is a small one there; at a menu that opens beside another under
-# the resting mouse; and at a file dragged out of a window. The Windows workflow runs it. It moves the mouse, and is not for a computer where DiffCode is in
+# the resting mouse; at a file dragged out of a window; and at terminals other programs ask for. The Windows workflow runs it. It moves the mouse, and is not for a computer where DiffCode is in
 # use.
 #
 #   pwsh windows\installer\check-windows.ps1 <DiffCode.exe> [folder for pictures]
@@ -23,6 +23,8 @@ public static class Desktop {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int most);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder text, int most);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int how);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
@@ -119,6 +121,8 @@ public static class Desktop {
         mouse_event(4, 0, 0, 0, IntPtr.Zero);  // MOUSEEVENTF_LEFTUP
     }
     public static void Escape(string title) { PostMessageW(Find(title), 0x100, (IntPtr)0x1B, (IntPtr)1); System.Threading.Thread.Sleep(300); }  // WM_KEYDOWN
+    public static void Minimize(string title) { ShowWindow(Find(title), 7); System.Threading.Thread.Sleep(500); }  // SW_SHOWMINNOACTIVE
+    public static bool IsMinimized(string title) { return IsIconic(Find(title)); }
     public static void Close(string title) { PostMessageW(Find(title), 0x10, IntPtr.Zero, IntPtr.Zero); }  // WM_CLOSE
 }
 '@
@@ -268,8 +272,62 @@ Windows (@($notes, $plan, $page, $main, $pair, $codex) + $three); Picture '7-sam
 $about = 'about.html — pages — DiffCode'
 Windows (@($notes, $plan, $page, $main, $pair, $codex, $about) + $three); Picture '7-another-window'
 
+Write-Host 'A terminal another program asks for'
+$settings = "$work\Roaming\DiffCode\settings.ini"
+# What a program got: git writes it down.
+$task = 'Fix it & echo made > made; $(x) "q" 100% %PATH% ^ | (y)'
+function Terminal([string]$arguments) {
+  $asked = Start-Process $Program -ArgumentList "terminal $arguments" -WorkingDirectory "$work\shop" -PassThru -RedirectStandardError "$work\said.txt" -RedirectStandardOutput "$work\help.txt"
+  $null = $asked.Handle
+  if (-not $asked.WaitForExit(20000)) { Fail "still running: terminal $arguments"; return }
+  $script:code = $asked.ExitCode; $script:said = "$(Get-Content -Raw "$work\said.txt" -Encoding utf8)"
+}
+function Got([string]$file, [string]$value) {
+  for ($i = 0; $i -lt 200 -and -not (Test-Path "$work\$file"); $i++) { Start-Sleep -Milliseconds 100 }
+  Start-Sleep -Milliseconds 300
+  $is = if (Test-Path "$work\$file") { git config --file "$work\$file" test.value } else { 'nothing' }
+  if ($is -cne $value) { Fail "it got `"$is`", not `"$value`"" }
+}
+function Asking([string]$file, [string]$value) { "git config --file `"$work\$file`" test.value `"$($value.Replace('"', '\"'))`"" }
+Terminal "-- $(Asking 'never' 'x')"
+if ($code -ne 1 -or $said -notmatch 'Allow DiffCode terminal') { Fail "not allowed yet, and it said $code`: $said" }
+Terminal '--no-such -- x'
+if ($code -ne 2 -or $said -notmatch '--no-such') { Fail "written wrong, and it said $code`: $said" }
+Set-Content $settings (@(Get-Content $settings -Encoding utf8 | Where-Object { $_ -notmatch '^terminalFromCommandLine=' }) + 'terminalFromCommandLine=true') -Encoding utf8NoBOM
+[Desktop]::Click($page, 300, 400) | Out-Null; InFront $page
+Terminal "--background --title Task -- $(Asking 'one' $task)"
+if ($code -ne 0) { Fail "it said $code`: $said" }
+Got 'one' $task; InFront $page; Picture '8-background'
+[Desktop]::Minimize($main)
+Terminal "--background --close -- $(Asking 'two' $task)"
+Got 'two' $task
+if (-not [Desktop]::IsMinimized($main)) { Fail 'the window came back for a terminal in the background' }
+Terminal "--title Task -- $(Asking 'three' $task)"
+Got 'three' $task
+$main = 'plan.md — shop — DiffCode'
+Start-Sleep 1; Windows (@($notes, $plan, $page, $main, $pair, $codex, $about) + $three); Picture '8-terminal'
+# One word: a line as typed at the prompt.
+Terminal "`"git config --file ../four test.value typed`""
+if ($code -ne 2) { Fail "without -- it said $code" }
+Terminal "-- `"git config --file ../four test.value typed`""
+Got 'four' 'typed'
+if ((Test-Path "$work\never") -or (Test-Path "$work\shop\made")) { Fail 'what should not run ran' }
+
 Write-Host 'Closed, one after the other'
 foreach ($title in @($about, $codex, $pair, $notes, $plan, $page, $main) + $three) { [Desktop]::Close($title) }
+Windows @()
+for ($i = 0; $i -lt 100 -and (Get-Process DiffCode -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
+if (Get-Process DiffCode -ErrorAction SilentlyContinue) { Fail 'DiffCode is still running'; Stop-Process -Name DiffCode -Force }
+
+Write-Host 'A terminal in the background, with DiffCode not running'
+Open "$work\notes\design.md" | Out-Null
+Windows $notes; InFront $notes
+Terminal "--background -- $(Asking 'five' $task)"
+Got 'five' $task; InFront $notes
+if (-not [Desktop]::IsMinimized($main)) { Fail "the main window is not on the taskbar alone: $([Desktop]::Titles() -join ', ')" }
+Terminal "-- $(Asking 'six' $task)"
+Got 'six' $task; Start-Sleep 1; Windows $notes, $main; Picture '9-not-running'
+[Desktop]::Close($notes); [Desktop]::Close($main)
 Windows @()
 for ($i = 0; $i -lt 100 -and (Get-Process DiffCode -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
 if (Get-Process DiffCode -ErrorAction SilentlyContinue) { Fail 'DiffCode is still running'; Stop-Process -Name DiffCode -Force }

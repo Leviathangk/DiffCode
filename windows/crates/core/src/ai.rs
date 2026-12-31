@@ -497,13 +497,14 @@ pub fn review_line_cmd(command: &str, file: &str, then: Option<&str>, banner: &s
 
 /// Prints `banner` dimmed, for `cmd.exe`, before the command that follows.
 pub fn banner_cmd(banner: &str) -> String {
-    // cmd's own characters escaped, so the banner is only ever echoed; a quote would end the escaping, so none.
+    // cmd's own characters escaped, so the banner is only ever echoed; a quote would end the escaping, so none. The line
+    // ends at a line end.
     let mut echoed = String::new();
     for c in banner.chars().filter(|&c| c != '"') {
-        if "^&|<>()".contains(c) {
+        if "^&|<>()%".contains(c) {
             echoed.push('^');
         }
-        echoed.push(c);
+        echoed.push(if c.is_control() { ' ' } else { c });
     }
     format!("echo \x1b[2m{echoed}\x1b[0m& echo.& ")
 }

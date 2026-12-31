@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use diffcode_ui::app::terminal_request::TerminalRequest;
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
 use diffcode_ui::paint::CursorIcon;
@@ -45,6 +46,7 @@ use windows::Win32::Networking::WinInet::{
     INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
 };
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::{FindResourceW, GetModuleHandleW, LoadResource, LockResource, SizeofResource};
 use windows::Win32::System::Memory::*;
@@ -95,13 +97,13 @@ impl Instance {
 }
 
 /// Takes the one-instance lock of the main window, or brings the DiffCode already running forward and returns
-/// `None`, handing it `paths` (a folder with no repository, which it says so of, or what another window has it show).
-/// `relaunch`: started by a DiffCode that is closing to restart; wait for it to go instead.
-pub fn single_instance(relaunch: bool, paths: &[PathBuf]) -> Option<Instance> {
+/// `None`, handing it `paths` (a folder with no repository, which it says so of, or what another window has it show) and a
+/// `terminal` to open (#226). `relaunch`: started by a DiffCode that is closing to restart; wait for it to go instead.
+pub fn single_instance(relaunch: bool, paths: &[PathBuf], terminal: Option<&TerminalRequest>) -> Option<Instance> {
     let instance = take_lock(&HSTRING::from("Local\\DiffCode.Instance"), relaunch)?;
     if instance.is_err() {
         // One still starting has its window in a moment: what is handed to it waits for that.
-        let give_up = Instant::now() + if paths.is_empty() { Duration::ZERO } else { Duration::from_secs(5) };
+        let give_up = Instant::now() + if paths.is_empty() && terminal.is_none() { Duration::ZERO } else { Duration::from_secs(5) };
         let mut other = find_window(0);
         while other.is_none() && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(50));
@@ -111,7 +113,11 @@ pub fn single_instance(relaunch: bool, paths: &[PathBuf]) -> Option<Instance> {
             for path in paths {
                 send_folder(other, path);
             }
-            bring_forward(other);
+            if let Some(terminal) = terminal {
+                send_terminal(other, terminal);
+            } else {
+                bring_forward(other);
+            }
         }
         return None;
     }
@@ -167,6 +173,15 @@ const KEY_PROPERTY: PCWSTR = w!("DiffCodeRepository");
 /// WM_COPYDATA's tag for a folder or a file handed over (UTF-16).
 const COPY_FOLDER: usize = 0xD1FC_0027;
 
+/// The same for a terminal to open (#226): the request as `TerminalRequest::encode` writes it.
+const COPY_TERMINAL: usize = 0xD1FC_0028;
+
+/// What another copy hands over.
+enum Handed {
+    Folder(PathBuf),
+    Terminal(TerminalRequest),
+}
+
 /// DiffCode's window known as `key` (0: the main window), in another process.
 fn find_window(key: u64) -> Option<HWND> {
     unsafe {
@@ -195,21 +210,74 @@ fn bring_forward(hwnd: HWND) {
 fn send_folder(hwnd: HWND, folder: &Path) {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
-    let data = COPYDATASTRUCT { dwData: COPY_FOLDER, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
+    send(hwnd, COPY_FOLDER, (wide.as_ptr() as *const u8, wide.len() * 2));
+}
+
+/// Hands a terminal to open to the main window in another process, which comes forward with it unless that is not wanted.
+/// False when that window did not take it.
+fn send_terminal(hwnd: HWND, request: &TerminalRequest) -> bool {
+    let bytes = request.encode();
+    let taken = send(hwnd, COPY_TERMINAL, (bytes.as_ptr(), bytes.len()));
+    if taken && !request.background {
+        bring_forward(hwnd);
+    }
+    taken
+}
+
+fn send(hwnd: HWND, tag: usize, (bytes, length): (*const u8, usize)) -> bool {
+    let data = COPYDATASTRUCT { dwData: tag, cbData: length as u32, lpData: bytes as *mut _ };
+    let mut answer = 0;
     unsafe {
-        let _ = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None);
+        let sent = SendMessageTimeoutW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 5000, Some(&mut answer));
+        sent.0 != 0 && answer == 1
     }
 }
 
-/// The folder in a WM_COPYDATA another copy sent, if it is one.
-unsafe fn received_folder(lparam: LPARAM) -> Option<PathBuf> {
+/// Hands a terminal to open to the main window of the DiffCode running, if there is one: whether that took it.
+pub fn hand_terminal(request: &TerminalRequest) -> Option<bool> {
+    find_window(0).map(|hwnd| send_terminal(hwnd, request))
+}
+
+/// Prints for whoever started this: where the output was sent, else in the terminal it was started in, which a program
+/// with windows is not given by itself.
+pub fn say(text: &str, is_error: bool) {
+    unsafe {
+        let id = if is_error { STD_ERROR_HANDLE } else { STD_OUTPUT_HANDLE };
+        if GetStdHandle(id).map_or(true, |handle| handle.is_invalid() || handle.0.is_null()) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            let Ok(console) = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$") else { return };
+            // Kept open: it is what the lines below write to, up to the end of the process.
+            if SetStdHandle(id, HANDLE(std::os::windows::io::IntoRawHandle::into_raw_handle(console))).is_err() {
+                return;
+            }
+            // The terminal, which does not wait for a program with windows, has its next prompt there already.
+            print_to(is_error, "");
+        }
+    }
+    print_to(is_error, text);
+}
+
+/// Not `println!`, which ends the program where nobody reads.
+fn print_to(is_error: bool, text: &str) {
+    use std::io::Write;
+    let _ = if is_error { writeln!(std::io::stderr(), "{text}") } else { writeln!(std::io::stdout(), "{text}") };
+}
+
+/// What is in a WM_COPYDATA another copy sent, if it is something of ours.
+unsafe fn received(lparam: LPARAM) -> Option<Handed> {
     use std::os::windows::ffi::OsStringExt;
     let data = &*(lparam.0 as *const COPYDATASTRUCT);
-    if data.dwData != COPY_FOLDER || data.lpData.is_null() {
+    if data.lpData.is_null() {
         return None;
     }
-    let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
-    Some(PathBuf::from(std::ffi::OsString::from_wide(units)))
+    match data.dwData {
+        COPY_FOLDER => {
+            let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
+            Some(Handed::Folder(PathBuf::from(std::ffi::OsString::from_wide(units))))
+        }
+        COPY_TERMINAL => TerminalRequest::decode(std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize)).map(Handed::Terminal),
+        _ => None,
+    }
 }
 
 /// The desktop folders, the user's and everyone's. DiffCode's desktop shortcut names no start folder, so opened from
@@ -232,8 +300,9 @@ pub fn system_chinese() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == LANG_CHINESE }
 }
 
-/// Runs the program in a window until it closes.
-pub fn run(program: Box<dyn Program>) {
+/// Runs the program in a window until it closes. `in_background`: the window goes to the taskbar, and what the user is at
+/// stays in front.
+pub fn run(program: Box<dyn Program>, in_background: bool) {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // OLE, not just COM: dragging files in and out needs it.
@@ -342,7 +411,22 @@ pub fn run(program: Box<dyn Program>) {
         set_icons(hwnd, GetDpiForWindow(hwnd).max(96));
         // The frame without a caption from the start (WM_NCCALCSIZE below).
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        let _ = ShowWindow(hwnd, show);
+        if in_background {
+            // Laid out as large as it will be; minimized it has no size of its own.
+            let (width, height) = (*raw).client_pixels();
+            (*raw).laid_out = Size::new(width as f32 / scale, height as f32 / scale);
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if show == SW_SHOWMAXIMIZED && GetWindowPlacement(hwnd, &mut wp).is_ok() {
+                wp.flags |= WPF_RESTORETOMAXIMIZED;
+                wp.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                let _ = SetWindowPlacement(hwnd, &wp);
+            }
+            // The first frame, which no paint asks for.
+            let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
+        } else {
+            let _ = ShowWindow(hwnd, show);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -427,8 +511,8 @@ struct Meanwhile {
     busy: Cell<bool>,
     /// A paint or a wake came while `busy`: the next frame takes it in.
     missed: Cell<bool>,
-    /// Folders another copy handed over while a frame was running, added after it.
-    handed: RefCell<Vec<PathBuf>>,
+    /// What another copy handed over while a frame was running, taken in after it.
+    handed: RefCell<Vec<Handed>>,
 }
 
 struct Window {
@@ -529,13 +613,24 @@ impl Window {
         self.after_frame();
     }
 
+    /// What another copy handed over: shown by the next frame, which has to come also where nothing is painted.
+    fn take(&mut self, handed: Handed) {
+        match handed {
+            Handed::Folder(folder) => self.program.open_folders(vec![folder]),
+            Handed::Terminal(request) => self.program.open_terminal(request),
+        }
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+
     fn after_frame(&mut self) {
         if let Some(paths) = self.platform.as_mut().and_then(|p| p.pending_drag.take()) {
             self.drag_out(&paths);
         }
         let handed = self.meanwhile.handed.take();
         if !handed.is_empty() {
-            self.program.open_folders(handed);
+            handed.into_iter().for_each(|handed| self.take(handed));
             self.st.repaint_now = true;
         }
         if let Some(command) = self.platform.as_mut().and_then(|p| p.pending_command.take()) {
@@ -1276,9 +1371,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 WM_ERASEBKGND => LRESULT(1),
                 WM_NCCALCSIZE => client_area(hwnd, wparam, lparam),
-                WM_COPYDATA => match received_folder(lparam) {
-                    Some(folder) => {
-                        meanwhile.handed.borrow_mut().push(folder);
+                WM_COPYDATA => match received(lparam) {
+                    Some(handed) => {
+                        meanwhile.handed.borrow_mut().push(handed);
                         LRESULT(1)
                     }
                     None => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1297,10 +1392,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
-            WM_COPYDATA => match received_folder(lparam) {
-                Some(folder) => {
-                    w.program.open_folders(vec![folder]);
-                    let _ = InvalidateRect(Some(hwnd), None, false);
+            WM_COPYDATA => match received(lparam) {
+                Some(handed) => {
+                    w.take(handed);
                     LRESULT(1)
                 }
                 None => DefWindowProcW(hwnd, msg, wparam, lparam),

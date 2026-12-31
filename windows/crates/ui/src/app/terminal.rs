@@ -66,6 +66,8 @@ pub struct Terminals {
     pub pending_tabs: Vec<SavedTerminalTab>,
     /// Scripts asked for (#153), started with the next frame: that can ask what goes on in the tab of the last run.
     pub scripts_to_run: Vec<super::project_scripts::ScriptRun>,
+    /// What `DiffCode terminal` asked for (#226).
+    pub asked: super::terminal_request::AskedTerminals,
     next_id: SessionId,
     tx: mpsc::Sender<(SessionId, News)>,
     rx: mpsc::Receiver<(SessionId, News)>,
@@ -95,6 +97,7 @@ impl Default for Terminals {
             last_active: HashMap::new(),
             pending_tabs: Vec::new(),
             scripts_to_run: Vec::new(),
+            asked: Default::default(),
             next_id: 1,
             tx,
             rx,
@@ -294,10 +297,21 @@ impl App {
     }
 
     /// Whether the panel lists its tabs (#76): with a second terminal in the project on screen. A home folder's tab
-    /// doesn't bring the list: people seldom work there. Maximized or with the sidebar hidden it always shows: there it is
-    /// the way to the other tabs.
+    /// doesn't bring the list: people seldom work there. One in another folder of no project does (#226), as the list is
+    /// the only way to it. Maximized or with the sidebar hidden it always shows: there it is the way to the other tabs.
     pub fn terminal_list_shown(&self) -> bool {
-        self.lists_every_terminal() || self.terminals.tabs.iter().filter(|t| t.project.is_some() && t.project == self.selected).count() > 1
+        if self.lists_every_terminal() {
+            return true;
+        }
+        let own = self.terminals.tabs.iter().filter(|t| t.project.is_some() && t.project == self.selected).count();
+        let elsewhere: Vec<TabId> = self.terminals.tabs.iter().filter(|t| self.is_in_folder_of_no_project(t)).map(|t| t.id).collect();
+        own + elsewhere.len() > 1 || (!elsewhere.is_empty() && self.shown_tab() != Some(elsewhere[0]))
+    }
+
+    /// A tab of no project that is no home folder's: opened by `DiffCode terminal`, now or before the last quit.
+    fn is_in_folder_of_no_project(&self, tab: &TerminalTab) -> bool {
+        let home = crate::core::util::home_dir();
+        tab.project.is_none() && tab.panes.panes().iter().filter_map(|id| self.terminals.session(*id)).any(|s| s.is_given || s.directory != home)
     }
 
     /// The terminal commands act on in a project: the focused one, else the one last used there.
@@ -490,7 +504,28 @@ impl App {
         self.add_terminal(None, crate::core::util::home_dir(), true)
     }
 
-    fn add_terminal(&mut self, project: Option<ProjectId>, directory: PathBuf, take_focus: bool) -> SessionId {
+    /// A new tab that changes nothing on screen (#226): not the tab that shows, nor the panel, nor what has the keyboard.
+    pub(super) fn add_terminal_out_of_sight(&mut self, project: Option<ProjectId>, directory: PathBuf) -> SessionId {
+        let before = (self.terminals.visible, self.terminals.selected, self.terminals.home_tab_project);
+        // The project's tabs from last time come first (#88): the one used last there stays that.
+        if let Some(project) = project {
+            self.restore_terminal_tabs(project);
+        }
+        let last_used = self.terminals.last_active.clone();
+        let id = self.add_terminal(project, directory, false);
+        (self.terminals.visible, self.terminals.selected, self.terminals.home_tab_project) = before;
+        self.terminals.last_active = last_used;
+        id
+    }
+
+    /// The columns and lines of a terminal that was laid out, one of the project's if there is one, so that what another
+    /// prints out of sight has its lines where they will be.
+    pub(super) fn usual_terminal_size(&self, project: Option<ProjectId>) -> (usize, usize) {
+        let laid_out = || self.terminals.sessions.iter().rev().filter(|s| s.is_started);
+        laid_out().find(|s| s.project == project).or_else(|| laid_out().next()).map_or((80, 24), |s| s.grid)
+    }
+
+    pub(super) fn add_terminal(&mut self, project: Option<ProjectId>, directory: PathBuf, take_focus: bool) -> SessionId {
         // The project's tabs from last time come first, as they were (#88).
         if let Some(project) = project {
             self.restore_terminal_tabs(project);

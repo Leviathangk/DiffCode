@@ -62,6 +62,7 @@ pub mod stash_actions;
 pub mod staging_actions;
 pub mod worktrees;
 pub mod terminal;
+pub mod terminal_request;
 pub mod folder_comparison;
 pub mod text_comparison;
 pub mod files_apart;
@@ -556,6 +557,8 @@ pub struct App {
     pub single: Option<launch::SingleRepository>,
     /// Folders handed to the window before it started, added once it has.
     pending_folders: Vec<PathBuf>,
+    /// The same for terminals asked for (#226).
+    pending_terminals: Vec<terminal_request::TerminalRequest>,
 }
 
 impl App {
@@ -681,6 +684,7 @@ impl App {
             system_chinese: false,
             single: None,
             pending_folders: Vec::new(),
+            pending_terminals: Vec::new(),
             window_active: true,
             tips: Default::default(),
             notes: Vec::new(),
@@ -828,6 +832,9 @@ impl App {
         let folders = std::mem::take(&mut self.pending_folders);
         if !folders.is_empty() {
             self.add_projects(folders);
+        }
+        for request in std::mem::take(&mut self.pending_terminals) {
+            self.take_terminal_request(request);
         }
     }
 
@@ -3576,6 +3583,7 @@ impl Program for App {
         self.update_commit_ticks();
         self.drain_terminal_events();
         self.start_scripts(platform);
+        self.open_asked_terminals();
         self.poll_terminals(platform);
         self.send_notes(platform);
         if self.step_terminal_motion() {
@@ -3768,6 +3776,14 @@ impl Program for App {
         } else {
             self.pending_folders.extend(folders);
         }
+    }
+
+    fn open_terminal(&mut self, request: terminal_request::TerminalRequest) {
+        self.take_terminal_request(request);
+    }
+
+    fn serve_terminals(&mut self) -> bool {
+        self.serve_asked_terminals()
     }
 
     fn note_clicked(&mut self, note: &crate::platform::Note) {

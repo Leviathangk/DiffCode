@@ -55,19 +55,12 @@ enum ScriptCommand {
     /// command typed at a prompt is: the tab is busy while it runs, and ⌃C stops it and not what comes after. ⌃Z does
     /// nothing meanwhile, as the shell that would bring a stopped job back isn't there yet; the terminal is then put as it
     /// was, whatever the job left it as, and told that the job is over.
-    static func line(_ job: String, then: String) -> String {
-        line(job, ending: "printf '\\033]2;\(overTitle)\\007'; exec " + then)
-    }
-
-    /// `job`, and nothing after it: the shell running it exits when it is over, so the tab closes (DC-TERM-CLOSE-1230).
-    /// Whatever the job's exit status, and whether it failed or was stopped with ⌃C, the shell ends the same way.
-    static func closingLine(_ job: String) -> String {
-        line(job, ending: "exit")
-    }
-
-    private static func line(_ job: String, ending: String) -> String {
+    ///
+    /// Without a shell to follow, the line ends with the job, however that went, and the tab closes (#226).
+    static func line(_ job: String, then: String?) -> String {
         "t=$(stty -g 2>/dev/null); stty susp undef 2>/dev/null; set -m; trap : INT; " + job
-            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; " + ending
+            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; "
+            + (then.map { "printf '\\033]2;\(overTitle)\\007'; exec " + $0 } ?? "exit 0")
     }
 
     // MARK: On this Mac
@@ -78,14 +71,25 @@ enum ScriptCommand {
 
     /// `/bin/sh`'s line for a command as typed in the script's editor: read by the shell terminals here use (#92), so that
     /// what works at its prompt works here.
-    static func localLine(command: String, shell: Shell.Launch, closeOnExit: Bool = false) -> String {
+    static func localLine(command: String, shell: Shell.Launch, closes: Bool = false) -> String {
         let reader = takingCommands.contains(shell.name.lowercased()) ? shell.executable : "/bin/sh"
-        let job = quote(reader) + " -c " + quote(command)
-        return closeOnExit ? closingLine(job) : line(job, then: shell.execWords.map(quote).joined(separator: " "))
+        return localLine(file: quote(reader) + " -c " + quote(command), shell: shell, closes: closes)
     }
 
-    static func localLine(file: String, shell: Shell.Launch) -> String {
-        line(file, then: shell.execWords.map(quote).joined(separator: " "))
+    static func localLine(file: String, shell: Shell.Launch, closes: Bool = false) -> String {
+        line(file, then: closes ? nil : shell.execWords.map(quote).joined(separator: " "))
+    }
+
+    /// `/bin/sh`'s line for what `diffcode terminal` was given (#226): one word is a command as typed; several are a program
+    /// and its arguments, each handed over as it is, whatever is in it.
+    static func localLine(words: [String], shell: Shell.Launch, closes: Bool) -> String {
+        words.count == 1 ? localLine(command: words[0], shell: shell, closes: closes)
+            : localLine(file: shown(words), shell: shell, closes: closes)
+    }
+
+    /// What `localLine(words:)` runs, as it would be typed.
+    static func shown(_ words: [String]) -> String {
+        words.count == 1 ? words[0] : words.map(quote).joined(separator: " ")
     }
 
     // MARK: Over SSH

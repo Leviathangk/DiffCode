@@ -676,9 +676,8 @@ enum DebugHooks {
         case "termpanel": store.terminals.isVisible.toggle()
         case "newterm": store.terminals.openInCurrentProject()
         case "openterminal":
-            // "openterminal:<folder>|<command>[|<title>]": a `diffcode terminal` request, as its link hands it to the app.
-            let bits = argument.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
-            if bits.count >= 2, case .success(let request) = TerminalRequest.parse(TerminalRequest.body(directory: bits[0], command: bits[1], title: bits.count > 2 ? bits[2] : "")) {
+            // "openterminal:<folder>|<title>|<close 0/1>|<background 0/1>|<word>[|<word>…]": what `diffcode terminal` leaves (#226).
+            if let request = TerminalRequest(Data((argument.replacingOccurrences(of: "|", with: "\0") + "\0").utf8)) {
                 (NSApp.delegate as? AppDelegate)?.openTerminal(request)
             }
         case "type":

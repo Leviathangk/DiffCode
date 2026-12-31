@@ -6,11 +6,8 @@
 # diffcode a b: compares two files, or two folders. A file can be on a server reached over SSH, written as for scp:
 # me@server:/etc/nginx/nginx.conf. For the same path on another server its name is enough: diffcode web1:/etc/hosts web2:
 #
-# diffcode terminal [--cwd <folder>] [--title <title>] [--close] [--background] -- <command...>: opens a new terminal tab
-# in DiffCode's main window, in <folder> (the current folder by default), selects it and runs <command> there as if typed
-# at the prompt. Words after -- are joined into one command line; pass one quoted string to keep the command exactly as
-# written. With --close the tab closes by itself when the command is over, whatever its exit status. With --background
-# the tab is opened without bringing the window forward, changing the project or tab on screen, or taking the keyboard.
+# diffcode terminal [--cwd <folder>] [--title <title>] [--close] [--background] -- <command...>: runs the command in a new
+# terminal tab of the main window (#226). For other programs too, so it does nothing until it is allowed in Settings.
 #
 # Installed from DiffCode's Settings as a link in /usr/local/bin to this copy inside the app. What to open goes to the
 # app through a request file in the user's temporary folder and a diffcode:// link naming it, so a link alone, from
@@ -20,110 +17,18 @@ set -eu
 usage="usage: diffcode [folder]
        diffcode file-a file-b      (a file can be on a server: me@server:/etc/hosts)
        diffcode folder-a folder-b
-       diffcode terminal [--cwd <folder>] [--title <title>] [--close] [--background] -- <command...>"
-terminal_usage="usage: diffcode terminal [--cwd <folder>] [--title <title>] [--close] [--background] -- <command...>
-       Opens a new terminal tab in DiffCode's main window, in <folder> (the current folder by default),
-       selects it, brings the window forward and runs <command> in its shell as if typed at the prompt.
-       Words after -- are joined with spaces into one command line; pass one quoted string to keep the command.
-       --close closes the tab by itself once the command is over, whether it succeeded or not; without
-       it the tab stays open at the user's shell.
-       --background opens the tab without bringing DiffCode's window forward, switching the project or
-       tab on screen, or taking the keyboard; the command runs all the same."
+       diffcode terminal [options] -- command...    (see diffcode terminal --help)"
+terminal_usage="usage: diffcode terminal [options] -- command...
+Runs the command in a new terminal tab in DiffCode's main window.
 
-fail() {
-    echo "diffcode: $1" >&2
-    exit 1
-}
+  --cwd <folder>    where to run it (the current folder otherwise)
+  --title <title>   the tab's name
+  --close           close the tab once the command is over; otherwise your shell stays in it
+  --background      leave the window, the project and the tab on screen as they are
 
-# The app this script is inside, wherever the link to it is.
-app=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
-requests="$(getconf DARWIN_USER_TEMP_DIR)DiffCode-open"
-
-# Leaves what to open, from standard input, and has the app take it. A second argument `background` opens it without
-# bringing the app forward (`open -g`).
-request() {
-    mkdir -p -m 700 "$requests"
-    id=$(uuidgen)
-    cat > "$requests/$id"
-    if [ "${2:-}" = background ]; then
-        exec open -g -a "$app" "diffcode://$1/$id"
-    fi
-    exec open -a "$app" "diffcode://$1/$id"
-}
-
-# A new terminal tab in the main window running a command (DC-TABAPI-1230).
-if [ "${1:-}" = "terminal" ]; then
-    shift
-    cwd="" title="" command="" close=0 background=0 have_command=0
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --cwd)
-                [ $# -ge 2 ] || fail "terminal: --cwd needs a folder"
-                cwd=$2
-                shift 2
-                ;;
-            --cwd=*)
-                cwd=${1#--cwd=}
-                shift
-                ;;
-            --title)
-                [ $# -ge 2 ] || fail "terminal: --title needs a title"
-                title=$2
-                shift 2
-                ;;
-            --title=*)
-                title=${1#--title=}
-                shift
-                ;;
-            --close)
-                close=1
-                shift
-                ;;
-            --background)
-                background=1
-                shift
-                ;;
-            -h|--help)
-                echo "$terminal_usage"
-                exit 0
-                ;;
-            --)
-                shift
-                command="$*"
-                have_command=1
-                break
-                ;;
-            -*)
-                fail "terminal: unknown option: $1"
-                ;;
-            *)
-                command="$*"
-                have_command=1
-                break
-                ;;
-        esac
-    done
-    [ "$have_command" = 1 ] || fail "terminal: a command is needed"
-    case "$command" in
-        *[![:space:]]*) ;;
-        *) fail "terminal: a command is needed" ;;
-    esac
-    case "$title" in
-        *'
-'*) fail "terminal: the title must be one line" ;;
-    esac
-    [ -n "$cwd" ] || cwd=$PWD
-    [ -d "$cwd" ] || fail "terminal: no such folder: $cwd"
-    cwd=$(cd -- "$cwd" && pwd -P)
-    if [ "$background" = 1 ]; then
-        printf '%s\0%s\0%s\0%s\0%s' "$cwd" "$command" "$title" "$close" 1 | request terminal background
-    elif [ "$close" = 1 ]; then
-        printf '%s\0%s\0%s\0%s' "$cwd" "$command" "$title" 1 | request terminal
-    else
-        printf '%s\0%s\0%s' "$cwd" "$command" "$title" | request terminal
-    fi
-    exit
-fi
+One word after -- is a command as typed at the prompt: diffcode terminal -- 'npm run build && npm test'
+Several are a program and its arguments, handed over as they are: diffcode terminal -- npm run dev
+It has to be allowed first in DiffCode: Settings > Tools > Allow diffcode terminal (设置 → 工具 → 允许 diffcode terminal)."
 
 case "${1:-}" in
     -h|--help)
@@ -131,9 +36,78 @@ case "${1:-}" in
         exit 0
         ;;
 esac
-if [ $# -gt 2 ]; then
+# With nothing after it but names, `terminal` is one too: a folder, or a side of a comparison.
+is_terminal=
+case "${1:-} ${2:-}" in
+    "terminal -"*) is_terminal=1 ;;
+    "terminal ") [ -e terminal ] || is_terminal=1 ;;
+esac
+if [ $# -gt 2 ] && [ -z "$is_terminal" ]; then
     echo "$usage" >&2
     exit 2
+fi
+
+# The app this script is inside, wherever the link to it is.
+app=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd -P)
+requests="$(getconf DARWIN_USER_TEMP_DIR)DiffCode-open"
+
+# Leaves what to open, from standard input, and has the app take it.
+request() {
+    mkdir -p -m 700 "$requests"
+    id=$(uuidgen)
+    cat > "$requests/$id"
+    # A second word is an option for `open`.
+    exec open ${2:+"$2"} -a "$app" "diffcode://$1/$id"
+}
+
+fail() {
+    echo "diffcode: $1" >&2
+    exit 1
+}
+
+if [ -n "$is_terminal" ]; then
+    shift
+    wrong() {
+        echo "diffcode terminal: $1" >&2
+        echo "$terminal_usage" >&2
+        exit 2
+    }
+    cwd=$PWD title='' close=0 background=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --) break ;;
+            --cwd | --title)
+                [ $# -ge 2 ] || wrong "$1 needs a value"
+                if [ "$1" = --cwd ]; then cwd=$2; else title=$2; fi
+                shift
+                ;;
+            --cwd=*) cwd=${1#*=} ;;
+            --title=*) title=${1#*=} ;;
+            --close) close=1 ;;
+            --background) background=1 ;;
+            -h | --help)
+                echo "$terminal_usage"
+                exit 0
+                ;;
+            -*) wrong "unknown option: $1" ;;
+            *) wrong "write -- before the command" ;;
+        esac
+        shift
+    done
+    [ $# -ge 2 ] || wrong "no command after --"
+    shift
+    case "$1" in
+        *[![:space:]]*) ;;
+        *) wrong "no command after --" ;;
+    esac
+    [ -d "$cwd" ] || fail "no such folder: $cwd"
+    # DiffCode itself looks too.
+    if [ "$(defaults read "$(defaults read "$app/Contents/Info" CFBundleIdentifier)" terminalFromCommandLine 2>/dev/null)" != 1 ]; then
+        fail "not allowed yet. Turn it on in DiffCode: Settings > Tools > Allow diffcode terminal (设置 → 工具 → 允许 diffcode terminal)"
+    fi
+    if [ "$background" = 1 ]; then option=-g; else option=; fi
+    printf '%s\0' "$(cd -- "$cwd" && pwd -P)" "$title" "$close" "$background" "$@" | request terminal "$option"
+    exit
 fi
 
 # What a side is: folder, file, server (a file there) or computer (its name alone).

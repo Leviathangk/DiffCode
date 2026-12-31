@@ -1,6 +1,7 @@
 //! What a launch asks for (#27): the usual window, or a folder's repositories or a file in a window of its own.
 
 use super::file_window::{SingleFile, MOST_AT_ONCE};
+use super::terminal_request::{self, TerminalRequest};
 use crate::core::{compared_files, git, ssh};
 use std::path::{Component, Path, PathBuf};
 
@@ -20,6 +21,8 @@ pub enum Launch {
     Folders(Vec<PathBuf>),
     /// The turns of Codex's that changed a file (#206), in a window of their own: a project's folder, and the file in it.
     CodexTurns(PathBuf, String),
+    /// The usual window, with a tab in its terminal (#226).
+    Terminal(TerminalRequest),
 }
 
 /// Has the main window show what follows, as one window of DiffCode asks for: folders join its project list, and a file
@@ -32,6 +35,11 @@ pub const IN_MAIN: &str = "--in-main";
 /// in a repository or not. Two of them are compared (#198): two folders, or two files, of which one or both may be on a
 /// server (#197).
 pub fn decide(args: &[String], cwd: Option<&Path>, home: Option<&Path>, inside: &[PathBuf], depth: usize) -> Launch {
+    if let [first, parts @ ..] = args {
+        if first == terminal_request::ARGUMENT {
+            return TerminalRequest::from_parts(parts).map_or(Launch::Main(Vec::new()), Launch::Terminal);
+        }
+    }
     // The two that may be named after either argument.
     let named = |argument: &str| -> Option<Vec<PathBuf>> {
         let at = args.iter().position(|a| a == argument)?;
@@ -81,7 +89,7 @@ pub struct Shares {
 impl Shares {
     pub fn of(args: &[String], cwd: Option<&Path>) -> Shares {
         let whole = || Shares { own: args.to_vec(), others: Vec::new(), cut: false };
-        let own = [IN_MAIN, super::text_comparison::ARGUMENT, super::folder_comparison::ARGUMENT, super::codex_turns::ARGUMENT];
+        let own = [IN_MAIN, super::text_comparison::ARGUMENT, super::folder_comparison::ARGUMENT, super::codex_turns::ARGUMENT, terminal_request::ARGUMENT];
         let is_asked_for = |a: &String| own.contains(&a.as_str());
         let (flags, mut named): (Vec<String>, Vec<String>) = args.iter().cloned().partition(|a| a.starts_with('-'));
         if named.len() < 3 || flags.iter().any(is_asked_for) {
@@ -235,7 +243,7 @@ fn norm(path: &Path) -> String {
 }
 
 /// Whether `path` is `folder` or inside it.
-fn is_within(path: &Path, folder: &Path) -> bool {
+pub(super) fn is_within(path: &Path, folder: &Path) -> bool {
     let (path, folder) = (norm(path), norm(folder));
     !folder.is_empty() && (path == folder || path.starts_with(&format!("{folder}/")))
 }

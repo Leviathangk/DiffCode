@@ -1182,16 +1182,29 @@ fn render_app(args: &[String], out: &str, dark: bool) {
     diffcode_ui::app::update::run_after_exit();
 }
 
+/// Starts the DiffCode that has the main window for a terminal (#226). `prepare`: what else its process needs.
+#[cfg(any(windows, target_os = "linux"))]
+fn start_for(request: &diffcode_ui::app::terminal_request::TerminalRequest, prepare: impl FnOnce(&mut std::process::Command)) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let program = diffcode_ui::app::update::own_program().ok_or("?")?;
+    let mut command = Command::new(program);
+    command.arg(diffcode_ui::app::terminal_request::ARGUMENT).args(request.parts());
+    // It outlives whoever asked, who may be waiting for these to close.
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    prepare(&mut command);
+    command.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[cfg(windows)]
 fn main() {
     use diffcode_ui::app::launch::{self, Launch, Shares};
     use diffcode_ui::app::settings::Settings;
-    use diffcode_ui::app::{codex_turns, App};
+    use diffcode_ui::app::{codex_turns, terminal_request, App};
     use diffcode_ui::platform::Program as _;
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--gallery") {
-        win::run(Box::new(gallery::GalleryProgram::default()));
+        win::run(Box::new(gallery::GalleryProgram::default()), false);
         return;
     }
     // A folder named, or the one a terminal or Explorer's address bar is in, opens in a window of its own, one per
@@ -1211,11 +1224,24 @@ fn main() {
     diffcode_ui::crash_log::keep_in(dir.clone());
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
-    let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
+    let settings = Settings::load(&dir.join("settings.ini"));
+    let depth = settings.scan_depth as usize;
+    // A command for a terminal of the main window (#226): handed to it, and this copy is done.
+    if args.get(1).is_some_and(|a| a == "terminal") {
+        diffcode_ui::core::lang::set_chinese(settings.language.is_chinese(win::system_chinese()));
+        let hand_over = |request: &terminal_request::TerminalRequest| match win::hand_terminal(request) {
+            Some(taken) => taken.then_some(()).ok_or_else(terminal_request::not_taken),
+            None => start_for(request, |_| {}),
+        };
+        if let Some(code) = terminal_request::command(&args[1..], cwd.as_deref(), settings.terminal_from_command_line, &win::say, &hand_over) {
+            std::process::exit(code);
+        }
+    }
     let shares = Shares::of(&args[1..], cwd.as_deref());
     shares.hand_out();
     let launch = launch::decide(&shares.own, cwd.as_deref(), env_path("USERPROFILE").as_deref(), &inside, depth);
     let (mut single, mut file, mut handed, mut texts, mut folders, mut codex) = (None, None, Vec::new(), None, None, None);
+    let mut terminal = None;
     let instance = match launch {
         Launch::Single(repository) => {
             let Some(instance) = win::single_window(repository.key(), relaunch) else { return };
@@ -1233,8 +1259,13 @@ fn main() {
             instance
         }
         Launch::Main(paths) => {
-            let Some(instance) = win::single_instance(relaunch, &paths) else { return };
+            let Some(instance) = win::single_instance(relaunch, &paths, None) else { return };
             handed = paths;
+            instance
+        }
+        Launch::Terminal(request) => {
+            let Some(instance) = win::single_instance(relaunch, &[], Some(&request)) else { return };
+            terminal = Some(request);
             instance
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
@@ -1276,7 +1307,11 @@ fn main() {
     if !handed.is_empty() {
         app.open_folders(handed);
     }
-    win::run(Box::new(app));
+    let in_background = terminal.as_ref().is_some_and(|request| request.background);
+    if let Some(request) = terminal {
+        app.take_terminal_request(request);
+    }
+    win::run(Box::new(app), in_background);
     // An update's installer runs now that the window has gone, once the locks it looks for are let go (#67).
     drop(instance);
     diffcode_ui::app::update::run_after_exit();
@@ -1286,9 +1321,9 @@ fn main() {
 fn main() {
     use diffcode_ui::app::launch::{self, Launch, Shares};
     use diffcode_ui::app::settings::Settings;
-    use diffcode_ui::app::{codex_turns, App};
+    use diffcode_ui::app::{codex_turns, terminal_request, App};
     use diffcode_ui::platform::Program as _;
-    use linux::instance::{Instance, Message};
+    use linux::instance::{self, Instance, Message};
 
     let args: Vec<String> = std::env::args().collect();
     // ssh's ProxyCommand for SSH remotes through the network proxy (#66): before anything else starts.
@@ -1300,7 +1335,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--gallery") {
-        linux::run(Box::new(gallery::GalleryProgram::default()), None);
+        linux::run(Box::new(gallery::GalleryProgram::default()), None, false);
         return;
     }
     // A folder named, or the terminal's, opens in a window of its own, one per folder, and so does a file; anything else
@@ -1314,10 +1349,38 @@ fn main() {
     diffcode_ui::crash_log::keep_in(dir.clone());
     // How deep a folder is searched for repositories (D#101). The settings proper are read once this copy has the
     // window: one restarting it may still be saving them.
-    let depth = Settings::load(&dir.join("settings.ini")).scan_depth as usize;
+    let settings = Settings::load(&dir.join("settings.ini"));
+    let depth = settings.scan_depth as usize;
+    // A command for a terminal of the main window (#226): handed to it, and this copy is done.
+    if args.get(1).is_some_and(|a| a == "terminal") {
+        diffcode_ui::core::lang::set_chinese(settings.language.is_chinese(linux::system_chinese()));
+        let hand_over = |request: &terminal_request::TerminalRequest| {
+            if instance::hand_over("main", &Message::terminal(request.clone())) {
+                return Ok(());
+            }
+            start_for(request, |command| {
+                use std::os::unix::process::CommandExt;
+                // In a session of its own: the terminal this was typed in may close.
+                unsafe {
+                    command.pre_exec(|| {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+            })
+        };
+        let say = |text: &str, is_error: bool| {
+            use std::io::Write;
+            let _ = if is_error { writeln!(std::io::stderr(), "{text}") } else { writeln!(std::io::stdout(), "{text}") };
+        };
+        if let Some(code) = terminal_request::command(&args[1..], cwd.as_deref(), settings.terminal_from_command_line, &say, &hand_over) {
+            std::process::exit(code);
+        }
+    }
     let shares = Shares::of(&args[1..], cwd.as_deref());
     shares.hand_out();
     let (mut single, mut file, mut handed, mut texts, mut folders, mut codex) = (None, None, Vec::new(), None, None, None);
+    let mut terminal = None;
     let instance = match launch::decide(&shares.own, cwd.as_deref(), home.as_deref(), &inside, depth) {
         Launch::Single(repository) => {
             let name = format!("folder-{:016x}", repository.key());
@@ -1340,6 +1403,11 @@ fn main() {
         Launch::Main(paths) => {
             let Some(instance) = Instance::take("main", relaunch, &Message::new(paths.clone())) else { return };
             handed = paths;
+            Some(instance)
+        }
+        Launch::Terminal(request) => {
+            let Some(instance) = Instance::take("main", relaunch, &Message::terminal(request.clone())) else { return };
+            terminal = Some(request);
             Some(instance)
         }
         // Every one of them its own: no lock to take, and none to come forward (#135).
@@ -1380,7 +1448,11 @@ fn main() {
     if !handed.is_empty() {
         app.open_folders(handed);
     }
-    linux::run(Box::new(app), instance);
+    let in_background = terminal.as_ref().is_some_and(|request| request.background);
+    if let Some(request) = terminal {
+        app.take_terminal_request(request);
+    }
+    linux::run(Box::new(app), instance, in_background);
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

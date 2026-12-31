@@ -1,148 +1,81 @@
 import Foundation
 
-/// What `diffcode terminal` asks for: a new terminal tab in `directory`, with `command` run in its shell as if typed at
-/// the prompt, named `title` when one is given. The command leaves the three fields, each ended by a NUL, in a request
-/// file of its own; the link names only the file (`diffcode://terminal/<id>`), never the command.
+/// What `diffcode terminal` asks for (#226): a new terminal tab in a folder, and what it runs. The command leaves it in a
+/// request file; the link names only the file (`diffcode://terminal/<id>`), never what to run.
 struct TerminalRequest: Equatable {
-    /// The folder the tab runs in: an absolute path that is a folder on this Mac.
+    /// The folder the tab runs in, on this Mac.
     var directory: URL
-    /// The command line, as typed: quotes, `$`, newlines and non-ASCII text are kept as they are.
-    var command: String
-    /// The tab's name; nil for the shell's own.
+    /// The tab's name; nil for what runs in it.
     var title: String?
-    /// Close the tab once the command is over instead of leaving the user's shell in it (DC-TERM-CLOSE-1230).
-    var closeOnExit: Bool = false
-    /// Open the tab without bringing the window forward, changing the project or tab on screen, or taking the keyboard
-    /// (DC-TERM-BG-1231).
-    var background: Bool = false
+    /// Close the tab once the command is over, instead of leaving the user's shell in it.
+    var closesTab = false
+    /// Open the tab without bringing anything forward: the window, the project and the tab on screen stay, and so does
+    /// the keyboard.
+    var inBackground = false
+    /// One word: a command as typed at the prompt. Several: a program and its arguments, as they are.
+    var words: [String]
 
-    /// A command longer than this is refused: one line typed at a prompt, not a script.
-    static let longestCommand = 64 * 1024
     /// The longest title a tab takes.
     static let longestTitle = 200
 
-    /// Why a request is refused, said in words for the person who asked.
-    enum Problem: Error, Equatable, CustomStringConvertible {
-        case malformed
-        case directoryNotFound(String)
-        case noCommand
-        case commandTooLong
-        case invalidTitle
-
-        var description: String {
-            switch self {
-            case .malformed: return "not a terminal request"
-            case .directoryNotFound(let path): return "no such folder: \(path)"
-            case .noCommand: return "the command is empty"
-            case .commandTooLong: return "the command is too long"
-            case .invalidTitle: return "the title must be one line of at most \(TerminalRequest.longestTitle) characters"
-            }
-        }
+    /// The request the command left: the folder, the title, whether the tab closes (`1`) and whether it opens in the
+    /// background, then the words, each ended by a NUL. Nil when that is not what it says, or the folder is not there.
+    init?(_ data: Data) {
+        guard let said = String(data: data, encoding: .utf8), said.hasSuffix("\0") else { return nil }
+        let fields = said.dropLast().split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        guard fields.count >= 5, fields[2...3].allSatisfy({ ["0", "1"].contains($0) }) else { return nil }
+        let folder = fields[0], words = Array(fields[4...])
+        guard folder.hasPrefix("/"), Self.isDirectory(folder), !words[0].allSatisfy(\.isWhitespace) else { return nil }
+        directory = URL(fileURLWithPath: folder, isDirectory: true)
+        title = Self.title(fields[1])
+        closesTab = fields[2] == "1"
+        inBackground = fields[3] == "1"
+        self.words = words
     }
 
-    /// The fields as the command leaves them: folder, command, title, the three separated by NULs; a fourth field `1`
-    /// asks for the tab to close once the command is over (DC-TERM-CLOSE-1230). A request of three fields is read as
-    /// before, leaving the tab open. With `background` a fifth field `1` is added, after the close flag `0` or `1`
-    /// (DC-TERM-BG-1231); without it the three or four fields are exactly as before.
-    static func body(directory: String, command: String, title: String, closeOnExit: Bool = false, background: Bool = false) -> Data {
-        let fields: [String]
-        if background {
-            fields = [directory, command, title, closeOnExit ? "1" : "0", "1"]
-        } else {
-            fields = [directory, command, title] + (closeOnExit ? ["1"] : [])
-        }
-        return Data(fields.joined(separator: "\0").utf8)
+    init(directory: URL, title: String? = nil, closesTab: Bool = false, inBackground: Bool = false, words: [String]) {
+        (self.directory, self.title, self.closesTab, self.inBackground, self.words) = (directory, title, closesTab, inBackground, words)
     }
 
-    /// Reads the request in `data`: a folder that is there, a command that is not blank and not too long, and a title
-    /// that is one line when given. `isDirectory` is asked of the folder, the file system by default.
-    static func parse(_ data: Data, isDirectory: (String) -> Bool = TerminalRequest.isDirectory) -> Result<TerminalRequest, Problem> {
-        guard let said = String(data: data, encoding: .utf8) else { return .failure(.malformed) }
-        let fields = said.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-        guard (3...5).contains(fields.count) else { return .failure(.malformed) }
-        var closeOnExit = false, background = false
-        if fields.count >= 4 {
-            switch fields[3] {
-            case "0": closeOnExit = false
-            case "1": closeOnExit = true
-            default: return .failure(.malformed)
-            }
-        }
-        if fields.count == 5 {
-            switch fields[4] {
-            case "0": background = false
-            case "1": background = true
-            default: return .failure(.malformed)
-            }
-        }
-        let folder = fields[0], command = fields[1], title = fields[2]
-        guard folder.hasPrefix("/") else { return .failure(.malformed) }
-        guard isDirectory(folder) else { return .failure(.directoryNotFound(folder)) }
-        guard command.contains(where: { !$0.isWhitespace }) else { return .failure(.noCommand) }
-        guard command.utf8.count <= longestCommand else { return .failure(.commandTooLong) }
-        let name = title.trimmingCharacters(in: .whitespaces)
-        guard name.isEmpty || isValidTitle(name) else { return .failure(.invalidTitle) }
-        return .success(TerminalRequest(directory: URL(fileURLWithPath: folder, isDirectory: true), command: command,
-                                        title: name.isEmpty ? nil : name, closeOnExit: closeOnExit, background: background))
+    /// A tab's name out of what was given: one line, nothing a terminal would act on, not longer than a tab may take.
+    static func title(_ text: String) -> String? {
+        let shown = text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : String($0) }.joined()
+        let title = String(shown.trimmingCharacters(in: .whitespaces).prefix(longestTitle))
+        return title.isEmpty ? nil : title
     }
 
-    /// Whether a request opens in the background (DC-TERM-BG-1231): an explicit `--background` always does, and so does
-    /// any request while the user's setting keeps new terminal tabs from taking the keyboard (`settingTakesFocus` off).
-    static func opensInBackground(background: Bool, settingTakesFocus: Bool) -> Bool {
-        background || !settingTakesFocus
-    }
-
-    /// One line, no control characters, not longer than a tab's name may be.
-    static func isValidTitle(_ title: String) -> Bool {
-        !title.isEmpty && title.count <= longestTitle
-            && !title.contains(where: \.isNewline)
-            && title.unicodeScalars.allSatisfy { $0.properties.generalCategory != .control }
+    /// What the tab says it runs, at its top. A command may hold line ends.
+    var banner: String {
+        "$ " + ScriptCommand.shown(words).unicodeScalars.map { scalar in
+            scalar == "\n" ? "\r\n" : scalar.properties.generalCategory == .control ? " " : String(scalar)
+        }.joined()
     }
 
     static func isDirectory(_ path: String) -> Bool {
-        var folder: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &folder) && folder.boolValue
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
-    /// Which project a folder belongs to: the deepest of their folders that holds it, or nil for a folder of none.
-    static func owner<ID: Hashable>(of directory: URL, among projects: [(id: ID, folder: URL)]) -> ID? {
-        let path = directory.standardizedFileURL.path
-        var best: (id: ID, depth: Int)?
-        for project in projects {
-            let root = normalized(project.folder)
-            guard holds(path, under: root), best == nil || root.count > best!.depth else { continue }
-            best = (project.id, root.count)
+    /// The project whose tab it is: the innermost that holds the folder. For one in a group's folder but in none of its
+    /// projects, the group's project on screen, else its first. Nil when no project and no group holds it.
+    static func owner<ID: Hashable>(of directory: URL, among projects: [(id: ID, folder: URL)],
+                                    groups: [(folder: URL, members: [ID])] = [], current: ID? = nil) -> ID? {
+        // The command names the folder without links, which the list may have.
+        let paths = [directory.standardizedFileURL.path, directory.resolvingSymlinksInPath().path]
+        func innermost<Item>(_ items: [Item], folder: (Item) -> URL) -> Item? {
+            items.compactMap { item -> (item: Item, depth: Int)? in
+                let url = folder(item)
+                let root = holds(url.standardizedFileURL.path, paths[0]) ?? holds(url.resolvingSymlinksInPath().path, paths[1])
+                return root.map { (item, $0) }
+            }.max { $0.depth < $1.depth }?.item
         }
-        return best?.id
+        if let project = innermost(projects, folder: \.folder) { return project.id }
+        guard let members = innermost(groups, folder: \.folder)?.members else { return nil }
+        return current.flatMap { members.contains($0) ? $0 : nil } ?? members.first
     }
 
-    /// Which project a folder of no project goes to (DC-TERM-TABFIX-1230): the deepest registered project holding it;
-    /// else, when a folder of a group of projects (or a workspace folder) holds it, the project on screen when that one
-    /// belongs to the group, else the group's last project; nil when nothing holds it.
-    static func resolvedOwner<ID: Hashable>(of directory: URL, among projects: [(id: ID, folder: URL)],
-                                            groups: [(folder: URL, members: [ID])] = [], current: ID? = nil) -> ID? {
-        if let owner = owner(of: directory, among: projects) { return owner }
-        let path = directory.standardizedFileURL.path
-        var best: (members: [ID], depth: Int)?
-        for group in groups where !group.members.isEmpty {
-            let root = normalized(group.folder)
-            guard holds(path, under: root), best == nil || root.count > best!.depth else { continue }
-            best = (group.members, root.count)
-        }
-        guard let members = best?.members else { return nil }
-        if let current, members.contains(current) { return current }
-        return members.last
-    }
-
-    /// The folder's path with a trailing slash dropped (but for the root), as a plain string.
-    private static func normalized(_ folder: URL) -> String {
-        var root = folder.standardizedFileURL.path
-        if root.count > 1, root.hasSuffix("/") { root.removeLast() }
-        return root
-    }
-
-    /// Whether `path` is `root` or lies inside it.
-    private static func holds(_ path: String, under root: String) -> Bool {
-        path == root || (root == "/" ? path.hasPrefix("/") : path.hasPrefix(root + "/"))
+    /// How deep `root` is, when `path` is it or in it.
+    private static func holds(_ root: String, _ path: String) -> Int? {
+        path == root || path.hasPrefix(root == "/" ? root : root + "/") ? root.count : nil
     }
 }

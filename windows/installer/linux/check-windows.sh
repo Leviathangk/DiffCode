@@ -1,7 +1,7 @@
 #!/bin/sh
 # Opens files as a file manager and a terminal do, and looks at the windows DiffCode has for them: one for each file, the
 # same one for a file opened again, one with what Codex did to a file, and the main window only once it is asked for, in
-# front of the others; and all of them whole on a laptop's small screen. The Linux workflow runs it; it wants git, xvfb,
+# front of the others; all of them whole on a laptop's small screen; and at terminals other programs ask for. The Linux workflow runs it; it wants git, xvfb,
 # xdotool, xwininfo, metacity and imagemagick, and does not touch the settings of a DiffCode that is installed.
 #
 #   dbus-run-session -- xvfb-run -a -s "-screen 0 1366x768x24" sh installer/linux/check-windows.sh <DiffCode> [folder for pictures]
@@ -10,7 +10,8 @@ set -eu
 program=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 pictures=${2:-}
 work=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; sleep 0.5; rm -rf "$work"' EXIT
+# The last DiffCode is nobody's child: a terminal was asked for, and it started for that.
+trap 'kill $(jobs -p) 2>/dev/null || true; pkill -f -- "^$program --new-terminal" || true; sleep 0.5; rm -rf "$work"' EXIT
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache"
 export GDK_BACKEND=x11 NO_AT_BRIDGE=1 LANG=C.UTF-8 LC_ALL=C.UTF-8 GIT_CONFIG_GLOBAL=/dev/null
 unset WAYLAND_DISPLAY XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID || true
@@ -120,6 +121,55 @@ windows "$notes" "$plan" "$page" "$main" "n1.conf — many — DiffCode" "n2.con
     "n1.conf ↔ n2.conf — DiffCode" "$codex"
 timeout 20 "$program" --codex-turns "$work/shop" docs/plan.md 2>> "$work/said" || fail "it did not go to the window there is"
 sleep 1; picture 6-codex
+
+echo "A terminal another program asks for"
+# What a program got: git writes it down.
+task='Fix it; touch made $(touch made) "q" && x'
+got() {
+    for _ in $(seq 200); do if [ -s "$work/$1" ]; then break; fi; sleep 0.1; done
+    sleep 0.3; is=$(git config --file "$work/$1" test.value 2> /dev/null || true)
+    if [ "$is" != "$2" ]; then fail "it got \"$is\", not \"$2\""; fi
+}
+# Its exit code, and what it said in $work/answer.
+terminal() { (cd "$work/shop" && timeout 20 "$program" terminal "$@" > "$work/answer" 2>&1) && code=0 || code=$?; }
+allow() {
+    settings="$XDG_CONFIG_HOME/DiffCode/settings.ini"
+    { grep -v '^terminalFromCommandLine=' "$settings" || true; echo terminalFromCommandLine=true; } > "$work/settings"; cat "$work/settings" > "$settings"
+}
+window_of() { xdotool search --name "^$1\$" | head -n 1; }
+terminal -- git config --file "$work/never" test.value x
+if [ $code != 1 ] || ! grep -q "Allow DiffCode terminal" "$work/answer"; then fail "not allowed yet, and it said $code: $(cat "$work/answer")"; fi
+terminal --no-such -- x
+if [ $code != 2 ] || ! grep -q -- --no-such "$work/answer"; then fail "written wrong, and it said $code: $(cat "$work/answer")"; fi
+allow
+xdotool windowactivate --sync "$(window_of "$codex")"; in_front "$codex"
+terminal --background --title Task -- git config --file "$work/one" test.value "$task"
+if [ $code != 0 ]; then fail "it said $code: $(cat "$work/answer")"; fi
+got one "$task"; in_front "$codex"; picture 7-background
+# Minimised it draws nothing.
+xdotool windowminimize "$(window_of "$main")"; sleep 1; in_front "$codex"
+terminal --background --close -- git config --file "$work/two" test.value "$task"
+got two "$task"; in_front "$codex"
+if titles | grep -qx "$main"; then fail "the window came back for a terminal in the background"; fi
+terminal --title Task -- git config --file "$work/three" test.value "$task"
+main="plan.md — shop — DiffCode"
+got three "$task"; in_front "$main"; sleep 1; picture 7-terminal
+# One word: a line as typed at the prompt.
+terminal -- 'git config --file ../four test.value typed && touch ../five'
+got four typed
+if [ ! -e "$work/five" ] || [ -e "$work/never" ] || [ -e "$work/shop/made" ]; then fail "one ran that should not, or did not"; fi
+
+echo "A terminal in the background, with that DiffCode not running"
+projects=$(grep -E '^(project|selectedProject)=' "$XDG_CONFIG_HOME/DiffCode/settings.ini")
+export XDG_CONFIG_HOME="$work/config2" XDG_RUNTIME_DIR="$work/run2"
+mkdir -p "$XDG_CONFIG_HOME/DiffCode"; mkdir -m 700 "$XDG_RUNTIME_DIR"
+printf '%s\nterminalFromCommandLine=true\n' "$projects" > "$XDG_CONFIG_HOME/DiffCode/settings.ini"
+xdotool windowactivate --sync "$(window_of "$notes")"; in_front "$notes"
+terminal --background -- git config --file "$work/six" test.value "$task"
+got six "$task"; sleep 1; in_front "$notes"; picture 8-not-running
+terminal -- git config --file "$work/seven" test.value "$task"
+got seven "$task"
+if [ "$(active)" = "$notes" ]; then fail "the window did not come forward"; fi
 
 if [ -s "$work/said" ]; then echo "What was said:"; sort -u "$work/said" | head -n 20; fi
 if [ $failed = 0 ]; then echo "All as it should be"; fi

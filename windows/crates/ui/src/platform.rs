@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::app::terminal_request::TerminalRequest;
 use crate::text_field::Clipboard;
 use crate::theme::Theme;
 use crate::ui::Ui;
@@ -343,6 +344,15 @@ pub trait Program {
     /// Another DiffCode, started with these folders, handed them to this window: add them as projects (#27).
     fn open_folders(&mut self, folders: Vec<PathBuf>) {
         let _ = folders;
+    }
+    /// `DiffCode terminal` handed this window a tab to open (#226).
+    fn open_terminal(&mut self, request: TerminalRequest) {
+        let _ = request;
+    }
+    /// For systems that draw no frames of a window out of sight: called every now and then from when such a request came,
+    /// until there is nothing left to do for it.
+    fn serve_terminals(&mut self) -> bool {
+        false
     }
     /// A notification was clicked, and the window has come forward.
     fn note_clicked(&mut self, note: &Note) {
