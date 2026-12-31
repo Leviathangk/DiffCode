@@ -56,8 +56,18 @@ enum ScriptCommand {
     /// nothing meanwhile, as the shell that would bring a stopped job back isn't there yet; the terminal is then put as it
     /// was, whatever the job left it as, and told that the job is over.
     static func line(_ job: String, then: String) -> String {
+        line(job, ending: "printf '\\033]2;\(overTitle)\\007'; exec " + then)
+    }
+
+    /// `job`, and nothing after it: the shell running it exits when it is over, so the tab closes (DC-TERM-CLOSE-1230).
+    /// Whatever the job's exit status, and whether it failed or was stopped with ⌃C, the shell ends the same way.
+    static func closingLine(_ job: String) -> String {
+        line(job, ending: "exit")
+    }
+
+    private static func line(_ job: String, ending: String) -> String {
         "t=$(stty -g 2>/dev/null); stty susp undef 2>/dev/null; set -m; trap : INT; " + job
-            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; printf '\\033]2;\(overTitle)\\007'; exec " + then
+            + "; trap - INT; set +m; stty \"$t\" 2>/dev/null; " + ending
     }
 
     // MARK: On this Mac
@@ -68,9 +78,10 @@ enum ScriptCommand {
 
     /// `/bin/sh`'s line for a command as typed in the script's editor: read by the shell terminals here use (#92), so that
     /// what works at its prompt works here.
-    static func localLine(command: String, shell: Shell.Launch) -> String {
+    static func localLine(command: String, shell: Shell.Launch, closeOnExit: Bool = false) -> String {
         let reader = takingCommands.contains(shell.name.lowercased()) ? shell.executable : "/bin/sh"
-        return line(quote(reader) + " -c " + quote(command), then: shell.execWords.map(quote).joined(separator: " "))
+        let job = quote(reader) + " -c " + quote(command)
+        return closeOnExit ? closingLine(job) : line(job, then: shell.execWords.map(quote).joined(separator: " "))
     }
 
     static func localLine(file: String, shell: Shell.Launch) -> String {

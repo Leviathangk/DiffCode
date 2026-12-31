@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pendingItems: [GivenItems] = []
     private var pendingFolders: [URL] = []
     private var pendingComparisons: [[URL]] = []
+    /// `diffcode terminal` requests that came before launch finished (DC-TABAPI-1230).
+    private var pendingTerminals: [TerminalRequest] = []
     private var pendingMain = false
     private var launched = false
     /// Set once quitting was agreed to (or, in an unattended test run, is not to be asked about).
@@ -95,8 +97,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // window stays out of sight until asked for. A launch AppKit calls no plain one (Finder's Services menu starting DiffCode)
         // gives what it was started for a moment to arrive.
         let plain = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool ?? true
-        let nothingAsked = pendingFolders.isEmpty && pendingComparisons.isEmpty && given.isEmpty
-        if pendingMain || (nothingAsked && plain) {
+        let nothingAsked = pendingFolders.isEmpty && pendingComparisons.isEmpty && pendingTerminals.isEmpty && given.isEmpty
+        // A background request (DC-TERM-BG-1231) leaves the window where it is: only a request that wants to be seen,
+        // or the old reasons, brings it forward. A request opens in the background when it asks to or when the setting
+        // keeps new terminal tabs from taking the keyboard.
+        let takesFocus = mainStore.settings.terminalTakesFocus
+        if pendingMain
+            || pendingTerminals.contains(where: { !TerminalRequest.opensInBackground(background: $0.background, settingTakesFocus: takesFocus) })
+            || (nothingAsked && plain) {
             showMainWindow()
         } else if nothingAsked {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -106,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         given.forEach { open($0) }
         pendingFolders.forEach { openFolderWindow($0) }
         pendingComparisons.forEach { compare($0) }
+        pendingTerminals.forEach { openTerminal($0) }
         #if DEBUG || DIF_HOOKS
         DebugHooks.run(store: mainStore, window: window)
         #endif
@@ -123,6 +132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if launched { openFolderWindow(folder) } else { pendingFolders.append(folder) }
             case .compare(let pair)?:
                 if launched { compare(pair) } else { pendingComparisons.append(pair) }
+            case .terminal(let request)?:
+                if launched { openTerminal(request) } else { pendingTerminals.append(request) }
             case nil:
                 if url.isFileURL { files.append(url) }
             }
@@ -159,6 +170,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// `diffcode terminal` (DC-TABAPI-1230): a new terminal tab in the main window, in the request's folder, with the
+    /// command typed at its shell's prompt as if the user had typed it. The window comes forward with the tab selected
+    /// (DC-TERM-TABFIX-1230): the deepest project or group folder holding the request's folder gets it, else the tab
+    /// belongs to the project on screen. With `background` (DC-TERM-BG-1231) none of that comes forward: the window,
+    /// the project and tab on screen, the panel and the keyboard all stay as they were, and the command still runs.
+    func openTerminal(_ request: TerminalRequest) {
+        guard AppEnvironment.hasTerminal, TerminalRequest.isDirectory(request.directory.path) else { return }
+        if !launched {
+            pendingTerminals.append(request)
+            return
+        }
+        let store = mainStore
+        // An explicit `--background` always opens in the background; without it, only when the setting is off.
+        let background = TerminalRequest.opensInBackground(background: request.background,
+                                                           settingTakesFocus: store.settings.terminalTakesFocus)
+        if !background { showMainWindow() }
+        let projects = store.projects.filter { !$0.needsAccess && !$0.isRemote }
+        let groups = store.projectGroups.compactMap { folder -> (folder: URL, members: [UUID])? in
+            let members = store.groupProjects(folder).filter { !$0.needsAccess && !$0.isRemote }.map(\.id)
+            return members.isEmpty ? nil : (URL(fileURLWithPath: folder), members)
+        }
+        let owner = TerminalRequest.resolvedOwner(of: request.directory, among: projects.map { (id: $0.id, folder: $0.url) },
+                                                  groups: groups, current: store.currentProject?.id)
+        let start = TerminalStart(line: ScriptCommand.localLine(command: request.command, shell: Shell.launch(store.settings.terminalShell),
+                                                                closeOnExit: request.closeOnExit),
+                                  banner: "$ " + request.command, name: request.title, script: nil,
+                                  closeOnExit: request.closeOnExit)
+        if background {
+            if let project = owner.flatMap({ store.project($0) }) {
+                store.terminals.open(in: project, directory: request.directory, start: start, takeFocus: false, background: true)
+            } else {
+                store.terminals.openInFolder(request.directory, start: start, takeFocus: false, background: true)
+            }
+            return
+        }
+        let opened: TerminalSession?
+        if let project = owner.flatMap({ store.project($0) }) {
+            if project.id != store.selectedProjectID { store.select(project) }
+            opened = store.terminals.open(in: project, directory: request.directory, start: start)
+        } else {
+            opened = store.terminals.openInFolder(request.directory, start: start)
+        }
+        // The new tab is the one picked and holding the keyboard, with the window in front.
+        store.terminals.isVisible = true
+        showMainWindow()
+        if let session = opened ?? store.terminals.shown(in: store.currentProject) {
+            store.terminals.focus(session)
+        }
     }
 
     /// The notification of a finished command was clicked (#134): its window comes forward, with its terminal.

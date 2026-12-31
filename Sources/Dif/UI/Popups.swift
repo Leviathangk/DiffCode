@@ -1511,6 +1511,26 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("Terminal tabs take focus", "终端新标签抢光标")) {
+                        Picker("", selection: Binding(get: { settings.terminalTakesFocus }, set: { on in
+                            settings.terminalTakesFocus = on
+                            settings.save()
+                        })) {
+                            Text(L("Off", "关")).tag(false)
+                            Text(L("On", "开")).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: UI.s(240), alignment: .trailing)
+                    }
+                    Text(L("When on, CLI-opened terminal tabs bring DiffCode forward and focus the new tab; when off, they open in the background",
+                           "开启后命令行新开的终端标签会把 DiffCode 置前并聚焦；关闭时在后台打开、不抢光标"))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {

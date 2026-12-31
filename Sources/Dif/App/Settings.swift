@@ -248,6 +248,9 @@ final class Settings {
     var branchDoubleClick: BranchDoubleClick
     /// A system notification when a command that ran for a while in a terminal finishes in the background (#134).
     var notifyCommandEnd: Bool
+    /// Whether a terminal tab opened from the command line brings DiffCode forward and takes the keyboard
+    /// (DC-TERM-BG-1231); off by default, so such tabs open in the background.
+    var terminalTakesFocus: Bool
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
     /// The Git graph shows its branch list, on its left (#165).
@@ -422,6 +425,7 @@ final class Settings {
         authorAvatars = AuthorAvatars(rawValue: defaults.string(forKey: "authorAvatars") ?? "") ?? .github
         branchDoubleClick = BranchDoubleClick(rawValue: defaults.string(forKey: "branchDoubleClick") ?? "") ?? .checkout
         notifyCommandEnd = defaults.bool(forKey: "notifyCommandEnd")
+        terminalTakesFocus = defaults.object(forKey: "terminalTakesFocus") as? Bool ?? false
         logDetailsHeight = (defaults.object(forKey: "logDetailsHeight") as? Double).map { max(0, $0) }
         logMessageHeight = (defaults.object(forKey: "logMessageHeight") as? Double).map { max(0, $0) }
         logDetails = LogDetails(rawValue: defaults.string(forKey: "logDetails") ?? "") ?? .all
@@ -531,6 +535,7 @@ final class Settings {
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(branchDoubleClick.rawValue, forKey: "branchDoubleClick")
         defaults.set(notifyCommandEnd, forKey: "notifyCommandEnd")
+        defaults.set(terminalTakesFocus, forKey: "terminalTakesFocus")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
         defaults.set(logDetails.rawValue, forKey: "logDetails")
