@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.80.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.80.0</h2>
+
+<h3>新增</h3>
+<ul>
+  <li><b>可以从命令行新开终端标签。</b><code>diffcode terminal -- npm run dev</code> 在 DiffCode 主窗口里新开一个标签运行这条命令：你自己可以用，脚本和 coding agent 也可以把长时间运行的命令放到你看得见的地方。加 <code>--background</code> 时屏幕上的东西都不变，加 <code>--close</code> 时命令结束就关掉标签。默认关闭，要先在「设置 → 工具」里允许；Mac 上没装过 <code>diffcode</code> 命令的话，也在那一页安装。感谢 ChenErgo。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Open a terminal tab from the command line.</b> <code>diffcode terminal -- npm run dev</code> runs the command in a new tab of DiffCode's main window: for you, or for a script or a coding agent that wants its long-running work where you can see it. <code>--background</code> leaves what is on screen as it is, <code>--close</code> closes the tab with the command. It is off until you allow it under Settings ▸ Tools, where the Mac's <code>diffcode</code> command is installed too. Thanks to ChenErgo.</li>
+</ul>
+</body>
+</html>
