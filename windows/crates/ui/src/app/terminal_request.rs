@@ -48,14 +48,12 @@ fn title_of(text: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-/// Reads the arguments after the program's name; `None` when they are none of this. With nothing after it but names,
-/// `terminal` is one too: a folder, or a side of a comparison.
+/// Reads the arguments after the program's name; `None` when they are none of this. Where something has that name,
+/// `terminal` before anything but an option is it: a folder, or a side of a comparison.
 pub fn asked(args: &[String], cwd: Option<&Path>) -> Option<Asked> {
     let after = args.strip_prefix(&["terminal".to_string()])?;
-    match after.first() {
-        Some(next) if !next.starts_with('-') => return None,
-        None if cwd.is_some_and(|cwd| cwd.join("terminal").exists()) => return None,
-        _ => {}
+    if !after.first().is_some_and(|next| next.starts_with('-')) && cwd.is_some_and(|cwd| cwd.join("terminal").exists()) {
+        return None;
     }
     let wrong = |text: String| Some(Asked::Wrong(text, true));
     let (mut directory, mut title, mut closes, mut background) = (cwd.map(Path::to_path_buf).unwrap_or_default(), None, false, false);
@@ -398,10 +396,10 @@ mod tests {
     fn a_folder_called_terminal_still_opens() {
         let dir = tempfile::tempdir().unwrap();
         let read = |args: &[&str]| asked(&words(args), Some(dir.path()));
-        assert_eq!((read(&[]), read(&["app"]), read(&["terminal", "other"]), read(&["--in-main", "terminal"])), (None, None, None, None));
-        assert!(read(&["terminal"]).is_some());
+        assert_eq!((read(&[]), read(&["app"]), read(&["other", "terminal"]), read(&["--in-main", "terminal"])), (None, None, None, None));
+        assert!(read(&["terminal"]).is_some() && read(&["terminal", "other"]).is_some());
         std::fs::create_dir(dir.path().join("terminal")).unwrap();
-        assert_eq!(read(&["terminal"]), None);
+        assert_eq!((read(&["terminal"]), read(&["terminal", "other"])), (None, None));
         assert!(read(&["terminal", "--", "ls"]).is_some());
     }
 
@@ -441,8 +439,10 @@ mod tests {
         assert_eq!(run(&ls, true, Err("no".into())), (Some(1), vec![("DiffCode terminal: no".into(), true)], words(&["ls"])));
         let (code, said, handed) = run(&ls, false, Ok(()));
         assert!(code == Some(1) && handed.is_empty() && said[0].1 && said[0].0.contains("Allow DiffCode terminal"), "{said:?}");
-        let (code, said, handed) = run(&["terminal", "ls", "--"], true, Ok(()));
-        assert_eq!((code, said.len(), handed.len()), (None, 0, 0), "names: nothing of this");
+        for args in [&["terminal", "ls"][..], &["terminal", "npm", "run", "dev"]] {
+            let (code, said, handed) = run(args, true, Ok(()));
+            assert!(code == Some(2) && said[0].0.contains("write -- before the command") && handed.is_empty(), "{said:?}");
+        }
         let (code, said, _) = run(&["terminal", "--x"], true, Ok(()));
         assert!(code == Some(2) && said[0].0.contains("--x") && said[0].1);
         let (code, said, _) = run(&["terminal", "-h"], false, Ok(()));

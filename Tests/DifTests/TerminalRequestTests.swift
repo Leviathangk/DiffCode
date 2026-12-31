@@ -190,7 +190,8 @@ final class TerminalRequestTests: XCTestCase {
     func testTheCommandSaysWhatIsWrong() throws {
         for (arguments, words) in [(["terminal"], "no command"), (["terminal", "--"], "no command"), (["terminal", "--close"], "no command"), (["terminal", "--", " "], "no command"),
                                    (["terminal", "--cwd"], "needs a value"), (["terminal", "--fast", "--", "ls"], "unknown option: --fast"),
-                                   (["terminal", "--close", "ls"], "write -- before the command")] {
+                                   (["terminal", "--close", "ls"], "write -- before the command"), (["terminal", "ls"], "write -- before the command"),
+                                   (["terminal", "npm", "run", "dev"], "write -- before the command")] {
             let said = try command(arguments)
             XCTAssertEqual([said.status, Int32(said.open.count)], [2, 0], "\(arguments)")
             XCTAssertTrue(said.error.hasPrefix("diffcode terminal: ") && said.error.contains(words), "\(arguments): \(said.error)")

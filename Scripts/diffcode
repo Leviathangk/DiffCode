@@ -36,11 +36,11 @@ case "${1:-}" in
         exit 0
         ;;
 esac
-# With nothing after it but names, `terminal` is one too: a folder, or a side of a comparison.
+# Where something has that name, `terminal` before anything but an option is it: a folder, or a side of a comparison.
 is_terminal=
 case "${1:-} ${2:-}" in
     "terminal -"*) is_terminal=1 ;;
-    "terminal ") [ -e terminal ] || is_terminal=1 ;;
+    "terminal "*) [ -e terminal ] || is_terminal=1 ;;
 esac
 if [ $# -gt 2 ] && [ -z "$is_terminal" ]; then
     echo "$usage" >&2

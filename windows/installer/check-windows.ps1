@@ -294,7 +294,8 @@ if ($code -ne 1 -or $said -notmatch 'Allow DiffCode terminal') { Fail "not allow
 Terminal '--no-such -- x'
 if ($code -ne 2 -or $said -notmatch '--no-such') { Fail "written wrong, and it said $code`: $said" }
 Set-Content $settings (@(Get-Content $settings -Encoding utf8 | Where-Object { $_ -notmatch '^terminalFromCommandLine=' }) + 'terminalFromCommandLine=true') -Encoding utf8NoBOM
-[Desktop]::Click($page, 300, 400) | Out-Null; InFront $page
+# Where the window that stays in front of all does not cover it.
+[Desktop]::Click($page, 800, 400) | Out-Null; InFront $page
 Terminal "--background --title Task -- $(Asking 'one' $task)"
 if ($code -ne 0) { Fail "it said $code`: $said" }
 Got 'one' $task; InFront $page; Picture '8-background'
@@ -305,7 +306,7 @@ if (-not [Desktop]::IsMinimized($main)) { Fail 'the window came back for a termi
 Terminal "--title Task -- $(Asking 'three' $task)"
 Got 'three' $task
 $main = 'plan.md — shop — DiffCode'
-Start-Sleep 1; Windows (@($notes, $plan, $page, $main, $pair, $codex, $about) + $three); Picture '8-terminal'
+InFront $main; Start-Sleep 1; Windows (@($notes, $plan, $page, $main, $pair, $codex, $about) + $three); Picture '8-terminal'
 # One word: a line as typed at the prompt.
 Terminal "`"git config --file ../four test.value typed`""
 if ($code -ne 2) { Fail "without -- it said $code" }
@@ -322,11 +323,12 @@ if (Get-Process DiffCode -ErrorAction SilentlyContinue) { Fail 'DiffCode is stil
 Write-Host 'A terminal in the background, with DiffCode not running'
 Open "$work\notes\design.md" | Out-Null
 Windows $notes; InFront $notes
+$main = 'shop — DiffCode'
 Terminal "--background -- $(Asking 'five' $task)"
 Got 'five' $task; InFront $notes
 if (-not [Desktop]::IsMinimized($main)) { Fail "the main window is not on the taskbar alone: $([Desktop]::Titles() -join ', ')" }
 Terminal "-- $(Asking 'six' $task)"
-Got 'six' $task; Start-Sleep 1; Windows $notes, $main; Picture '9-not-running'
+Got 'six' $task; InFront $main; Start-Sleep 1; Windows $notes, $main; Picture '9-not-running'
 [Desktop]::Close($notes); [Desktop]::Close($main)
 Windows @()
 for ($i = 0; $i -lt 100 -and (Get-Process DiffCode -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
