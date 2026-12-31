@@ -678,7 +678,7 @@ final class Project: Identifiable {
     /// What the Log lists: a comparison's one side (#37), every branch, the branches picked (#73), or HEAD.
     var logScope: [String] {
         if let range = logRange { return range.revisions }
-        if logAllBranches { return ["--all"] }
+        if logAllBranches { return Git.allBranchesScope }
         return logRefs
     }
 

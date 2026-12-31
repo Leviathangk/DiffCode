@@ -1025,12 +1025,15 @@ extension Git {
     static let logFields = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s"
     static let logFormat = logFields + "%x1e"
 
+    /// Match the branch list without walking private refs such as tool checkpoints. Keep a detached HEAD, if present.
+    static let allBranchesScope = ["--branches", "--remotes", "--tags", "--ignore-missing", "HEAD"]
+
     /// - Parameter ref: a full ref name (`refs/heads/x`) whose history to list instead of HEAD's. Ignored with `allBranches`.
     static func log(in dir: URL, skip: Int, limit: Int, query: String, allBranches: Bool, ref: String? = nil) async throws -> [Commit] {
-        try await log(in: dir, skip: skip, limit: limit, query: query, scope: allBranches ? ["--all"] : (ref.map { [$0] } ?? []))
+        try await log(in: dir, skip: skip, limit: limit, query: query, scope: allBranches ? allBranchesScope : (ref.map { [$0] } ?? []))
     }
 
-    /// - Parameter scope: what to list: nothing for HEAD, `--all`, a full ref name, or a range such as
+    /// - Parameter scope: what to list: nothing for HEAD, `allBranchesScope`, a full ref name, or a range such as
     ///   `["HEAD", "^refs/heads/main"]`. None of these can be read as another option.
     /// - Parameter author: lists only their commits (#58).
     static func log(in dir: URL, skip: Int, limit: Int, query: String, scope: [String] = [], author: LogAuthor? = nil) async throws -> [Commit] {

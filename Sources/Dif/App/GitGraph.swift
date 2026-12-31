@@ -565,7 +565,7 @@ final class GitGraphModel {
     /// What `git log` lists for `scope`.
     nonisolated static func arguments(_ scope: Scope) -> [String] {
         switch scope {
-        case .all: ["--all"]
+        case .all: Git.allBranchesScope
         case .head: []
         case .refs(let names): names
         }
