@@ -31,6 +31,7 @@ use crate::widgets::Scroll;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickOpenMode {
     All,
+    Projects,
     Files,
     Actions,
     Recent,
@@ -45,6 +46,8 @@ pub enum QuickOpenMode {
 }
 
 impl QuickOpenMode {
+    pub const TABS: [Self; 4] = [Self::All, Self::Projects, Self::Files, Self::Actions];
+
     /// A picker of branches, rather than of files or actions.
     fn lists_branches(self) -> bool {
         matches!(self, QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches)
@@ -53,6 +56,7 @@ impl QuickOpenMode {
 
 #[derive(Clone, Debug)]
 pub enum QuickItem {
+    Project { project: ProjectId, title: String, positions: Vec<usize> },
     File { project: ProjectId, path: String, positions: Vec<usize>, kind: Option<ChangeKind> },
     /// A folder, or a file git ignores.
     Place { project: ProjectId, place: Place },
@@ -239,7 +243,7 @@ impl App {
         q.compared = compared;
         q.scope = scope;
         // Like the IDE, reopening keeps the previous query selected so typing replaces it.
-        if !matches!(scope, QuickOpenMode::All | QuickOpenMode::Files) {
+        if !matches!(scope, QuickOpenMode::All | QuickOpenMode::Projects | QuickOpenMode::Files) {
             q.field.set_text("");
         }
         q.field.select_all();
@@ -265,20 +269,44 @@ impl App {
         }
     }
 
-    /// Tab and Shift+Tab walk All → Files → Actions.
+    /// Tab and Shift+Tab follow the tabs in the header.
     pub fn cycle_quick_open_scope(&mut self, delta: isize) {
-        let scope = self.quick_open.scope;
-        if scope.lists_branches() || scope == QuickOpenMode::Stashes {
-            return;
+        let tabs = QuickOpenMode::TABS;
+        let Some(index) = tabs.iter().position(|s| *s == self.quick_open.scope) else { return };
+        self.set_quick_open_scope(tabs[(index as isize + delta).rem_euclid(tabs.len() as isize) as usize]);
+    }
+
+    /// Match the same names as the sidebar. Rank each repository once, even when several share a name.
+    fn quick_projects(&self, text: &str) -> Vec<QuickItem> {
+        let found = (!text.is_empty()).then(|| self.project_matches(text));
+        let by_id: HashMap<_, _> = self.projects.iter().enumerate()
+            .filter(|(i, _)| found.as_ref().is_none_or(|set| set.contains(i)))
+            .map(|(_, p)| (p.id, p))
+            .collect();
+        let listed = self.projects_as_listed();
+        let projects = listed.iter().filter_map(|id| by_id.get(id));
+        if text.is_empty() {
+            return projects.map(|p| QuickItem::Project { project: p.id, title: p.name.clone(), positions: Vec::new() }).collect();
         }
-        let order = [QuickOpenMode::All, QuickOpenMode::Files, QuickOpenMode::Actions];
-        let index = order.iter().position(|s| *s == scope).unwrap_or(0) as isize;
-        let next = order[((index + delta).rem_euclid(order.len() as isize)) as usize];
-        self.set_quick_open_scope(next);
+        let query: Vec<_> = text.to_lowercase().bytes().filter(|&b| b != b' ').collect();
+        let mut ranked = Vec::new();
+        for p in projects {
+            let names = std::iter::once(&p.folder_name).chain(&p.display_name);
+            let best = names.filter_map(|name| fuzzy::match_path(&query, name, true).map(|m| (name, m))).max_by_key(|(_, m)| m.score);
+            // The words can also be in a group's name or in the path under a parent repository.
+            let (title, score, positions) = match best {
+                Some((name, m)) => (name, Some(m.score), m.positions),
+                None => (&p.name, None, super::project_tree::match_positions(&p.name, text)),
+            };
+            ranked.push((score, QuickItem::Project { project: p.id, title: title.clone(), positions }));
+        }
+        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        ranked.into_iter().map(|(_, item)| item).collect()
     }
 
     pub fn update_quick_open(&mut self) {
         self.quick_open.generation += 1;
+        self.quick_open.is_indexing = false;
         self.quick_open.is_outside = false;
         self.quick_open.waiting = None;
         let generation = self.quick_open.generation;
@@ -294,6 +322,11 @@ impl App {
             self.update_stashes(&typed);
             return;
         }
+        if scope == QuickOpenMode::Projects {
+            self.set_quick_items(self.quick_projects(&text), 0);
+            return;
+        }
+        let mut projects = if scope == QuickOpenMode::All && !text.is_empty() { self.quick_projects(&text) } else { Vec::new() };
         let actions = match scope {
             QuickOpenMode::Actions => self.actions(&text.to_lowercase()),
             QuickOpenMode::All if !text.is_empty() => self.actions(&text.to_lowercase()),
@@ -304,7 +337,8 @@ impl App {
             return;
         }
         let Some(id) = current else {
-            self.set_quick_items(actions, 0);
+            projects.extend(actions);
+            self.set_quick_items(projects, 0);
             return;
         };
         let project = self.project(id).expect("project");
@@ -340,6 +374,8 @@ impl App {
         let (id, path) = held.unwrap_or_else(|| (id, typed.text.clone()));
         typed.text = path;
         let actions = if typed.is_whole && is_held { Vec::new() } else { actions };
+        // Projects can be opened without waiting for the file list, even over SSH.
+        self.set_quick_items(projects, 0);
         let ignored = self.quick_open.ignored.get(&id).cloned().flatten();
         let project = self.project_mut(id).expect("project");
         let is_indexing = project.cached_files().is_none();
@@ -427,23 +463,24 @@ impl App {
         let path = search.typed.text.clone();
         let is_listed = places.iter().any(|place| place.path == path);
         let project = search.project;
-        let mut items: Vec<QuickItem> = places
-            .into_iter()
-            .map(|place| match place.is_folder || place.is_ignored {
-                true => QuickItem::Place { project, place },
-                false => QuickItem::File { project, kind: search.kinds.get(&place.path).copied(), path: place.path, positions: place.positions },
-            })
-            .collect();
-        items.extend(search.actions.iter().cloned());
         let q = &mut self.quick_open;
+        // The project rows stay in place for this query. Only replace the files and the actions below them.
+        let projects = q.items.partition_point(|item| matches!(item, QuickItem::Project { .. }));
+        let picked = q.items.get(q.selected).filter(|_| q.selected > 0).and_then(QuickItem::key);
+        q.items.truncate(projects);
+        q.items.extend(places.into_iter().map(|place| match place.is_folder || place.is_ignored {
+            true => QuickItem::Place { project, place },
+            false => QuickItem::File { project, kind: search.kinds.get(&place.path).copied(), path: place.path, positions: place.positions },
+        }));
+        q.items.extend(search.actions.iter().cloned());
         q.folders = Some((search.files.clone(), folders));
         q.is_indexing = false;
-        q.is_outside = !search.is_held && search.typed.is_whole && items.is_empty();
-        let picked = q.items.get(q.selected).filter(|_| search.is_again && q.selected > 0).and_then(QuickItem::key);
-        let selected = picked.and_then(|key| items.iter().position(|item| item.key().as_ref() == Some(&key))).unwrap_or(0);
-        let reveal = !search.is_again || selected != q.selected;
-        self.set_quick_items(items, selected);
-        self.quick_open.reveal = reveal;
+        q.is_outside = !search.is_held && search.typed.is_whole && q.items.is_empty();
+        if q.selected >= projects {
+            let selected = picked.and_then(|key| q.items.iter().position(|item| item.key().as_ref() == Some(&key))).unwrap_or(0);
+            q.reveal |= !search.is_again || selected != q.selected;
+            q.selected = selected;
+        }
         search.is_again = true;
         if path.is_empty() {
             return;
@@ -690,6 +727,13 @@ impl App {
         let Some(item) = self.quick_open.items.get(target).cloned() else { return };
         let line = TypedPath::new(&self.quick_open.field.text).line;
         match item {
+            QuickItem::Project { project, .. } => {
+                if self.project(project).is_none() {
+                    return;
+                }
+                self.dismiss_popup(false);
+                self.select(project);
+            }
             QuickItem::Place { project, place } if place.is_folder => {
                 if self.project(project).is_none() {
                     return;
@@ -1437,6 +1481,53 @@ mod tests {
 
     fn real(dir: &tempfile::TempDir) -> std::path::PathBuf {
         std::path::PathBuf::from(local_text(&std::fs::canonicalize(dir.path()).unwrap()))
+    }
+
+    #[test]
+    fn projects_keep_their_identity_when_files_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        repository(&base, "one/shop", &["shop.kt"], "*.tmp\n");
+        std::fs::write(base.join("one/shop/shop.tmp"), "1").unwrap();
+        repository(&base, "two/shop", &["other.kt"], "");
+        let mut app = listing(&base, &[base.join("one/shop"), base.join("two/shop")]);
+        find(&mut app, QuickOpenMode::All, "SHOP");
+        assert!(matches!(app.quick_open.items.as_slice(), [QuickItem::Project { project: 0, .. }, QuickItem::Project { project: 1, .. }]));
+        app.move_quick_selection(1);
+        settle(&mut app, |a| rows(a).iter().any(|r| r == "0:[shop.tmp]"));
+        assert_eq!(rows(&app)[2], "0:shop.kt");
+        assert_eq!(app.quick_open.selected, 1);
+        app.activate_quick_item(None);
+        assert_eq!(app.selected, Some(1));
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn the_projects_tab_finds_aliases_folders_groups_and_nested_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        shop_and_other(&base);
+        let mut app = listing(&base, &[base.join("shop"), base.join("shop/vendor/kit"), base.join("other")]);
+        app.projects[0].set_display_name(Some("我的商店".into()));
+        app.settings.groups.push(base.clone());
+        find(&mut app, QuickOpenMode::Projects, "");
+        let ids = |app: &App| app.quick_open.items.iter().map(|item| match item {
+            QuickItem::Project { project, .. } => *project,
+            _ => panic!("only projects"),
+        }).collect::<Vec<_>>();
+        assert_eq!(ids(&app), app.projects_as_listed());
+        for (query, expected) in [("商店", 0), ("shop", 0), ("vendor/kit", 1)] {
+            app.quick_open.field.set_text(query);
+            app.update_quick_open();
+            assert_eq!(ids(&app), [expected], "{query}");
+        }
+        app.quick_open.field.set_text(&format!("{} other", app.group_name(&base)));
+        app.update_quick_open();
+        assert_eq!(ids(&app), [2]);
+        assert!(!app.quick_open.is_indexing);
+        app.projects.pop();
+        app.activate_quick_item(None);
+        assert_eq!(app.selected, Some(0), "a project removed since the search cannot be selected");
     }
 
     #[test]
