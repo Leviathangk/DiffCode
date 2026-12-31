@@ -119,8 +119,10 @@ codex="Codex Edit History · plan.md — DiffCode"
 opened --codex-turns "$work/shop" docs/plan.md
 windows "$notes" "$plan" "$page" "$main" "n1.conf — many — DiffCode" "n2.conf — many — DiffCode" "n3.conf — many — DiffCode" \
     "n1.conf ↔ n2.conf — DiffCode" "$codex"
+timeout 20 "$program" "$work/notes/design.md" 2>> "$work/said" || fail "it did not go to the window there is"
+in_front "$notes"
 timeout 20 "$program" --codex-turns "$work/shop" docs/plan.md 2>> "$work/said" || fail "it did not go to the window there is"
-sleep 1; picture 6-codex
+in_front "$codex"; sleep 1; picture 6-codex
 
 echo "A terminal another program asks for"
 # What a program got: git writes it down.

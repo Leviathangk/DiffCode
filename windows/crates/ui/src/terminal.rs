@@ -1171,6 +1171,18 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_that_fails_at_once_stays_to_say_so_but_not_a_command_with_close() {
+        let ends = |closes, success| {
+            let mut session = Session::new(1, None, std::env::temp_dir(), mpsc::channel().0, None);
+            session.closes_at_end = closes;
+            session.exited(success)
+        };
+        assert!(!ends(false, false) && ends(false, true));
+        // `--close` (#226): on Windows the shell ends with what the command ended with.
+        assert!(ends(true, false) && ends(true, true));
+    }
+
+    #[test]
     fn foreground_is_the_deepest_child() {
         let foreground_among = |list: &[(u32, u32, String)], shell| super::foreground_among(list, shell, &|_| None);
         let p = |pid: u32, parent: u32, name: &str| (pid, parent, name.to_string());

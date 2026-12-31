@@ -625,8 +625,18 @@ fn decode_icon(png: &[u8]) -> Option<gtk::gdk_pixbuf::Pixbuf> {
 
 /// Brings the window to the front. `token`: the desktop's leave to do so, had by the program the user comes from.
 fn bring_forward(window: &gtk::Window, token: Option<&str>) {
+    let display = window.display();
+    if token.is_none() && display.type_().name() == "GdkX11Display" {
+        // Asked for from a terminal, which has no such leave to pass on: as of now, or the desktop goes by when this
+        // window was last used and leaves it behind the others. Looked up, as GTK need not have been built for X11.
+        type ServerTime = unsafe extern "C" fn(*mut gdk::ffi::GdkWindow) -> u32;
+        let server_time = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_get_server_time".as_ptr()) };
+        if let (Some(of), false) = (window.window(), server_time.is_null()) {
+            let now = unsafe { std::mem::transmute::<*mut libc::c_void, ServerTime>(server_time)(of.to_glib_none().0) };
+            return window.present_with_time(now);
+        }
+    }
     if let Some(token) = token {
-        let display = window.display();
         // On Wayland `set_startup_id` does nothing in older versions of GTK (Ubuntu 22.04's). The call for it there is
         // looked up, as GTK need not have been built for Wayland.
         type SetToken = unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay, *const std::ffi::c_char);
