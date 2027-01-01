@@ -225,6 +225,22 @@ final class HistoryRepositoryTests: XCTestCase {
         try await Git.runString(["rev-parse", rev], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    func testAllBranchesSkipsPrivateRefsAndKeepsDetachedHead() async throws {
+        try git("checkout", "-q", "--detach")
+        let visible = ["refs/heads/local", "refs/remotes/origin/topic", "refs/tags/release"]
+        for ref in visible + ["refs/orca/checkpoints/session/turn-1"] {
+            try git("commit", "-q", "--allow-empty", "-m", ref)
+            try git("update-ref", ref, "HEAD")
+            try git("checkout", "-q", "--detach", "main")
+        }
+        try git("commit", "-q", "--allow-empty", "-m", "detached")
+        let log = try await Git.log(in: root, skip: 0, limit: 50, query: "", allBranches: true)
+        let graph = try await Git.graphHistory(in: root, scope: GitGraphModel.arguments(.all), limit: 50)
+        let expected = Set(visible + ["first", "second", "rename", "four", "detached"])
+        XCTAssertEqual(Set(log.map(\.subject)), expected)
+        XCTAssertEqual(Set(graph.map(\.subject)), expected)
+    }
+
     func testBlameNamesTheCommitOfEachLineAndLeavesNewLinesOut() async throws {
         try write("g.txt", "zero\none\nTWO\nthree\nFOUR\nfive\nsix\n")
         let blame = try await Git.blame("g.txt", rev: nil, in: root)
