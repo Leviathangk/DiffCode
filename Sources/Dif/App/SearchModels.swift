@@ -10,10 +10,11 @@ final class QuickOpenModel {
     /// `stashes`: the stash list.
     /// `merge`: the branches to merge into the current one (Git ▸ Merge…, #133).
     /// `remoteBranches`: where to push to or pull from (#143).
-    enum Scope: Equatable { case all, files, actions, recent, branches, stashes, merge, remoteBranches }
+    enum Scope: Equatable { case all, projects, files, actions, recent, branches, stashes, merge, remoteBranches }
 
     enum Item: Identifiable {
         case file(projectID: UUID, path: String, positions: [Int], kind: FileChange.Kind?)
+        case project(projectID: UUID, title: String, subtitle: String, positions: [Int])
         /// A folder, or a file git ignores.
         case place(projectID: UUID, TypedPath.Place)
         /// `english`: the name it was found by, where that is not the one on screen.
@@ -32,6 +33,7 @@ final class QuickOpenModel {
         var id: String {
             switch self {
             case .file(let project, let path, _, _): return "f:\(project.uuidString):\(path)"
+            case .project(let project, _, _, _): return "project:\(project.uuidString)"
             case .place(let project, let place): return "p:\(project.uuidString):\(place.path)"
             case .action(let command, _): return "a:" + command.id
             case .ref(let ref, _): return "r:" + ref.name
@@ -114,7 +116,7 @@ final class QuickOpenModel {
 
     func cycleScope(_ delta: Int) {
         guard scope != .branches, scope != .stashes, scope != .merge, scope != .remoteBranches, store?.hasNoProjects != true else { return }
-        let order: [Scope] = [.all, .files, .actions]
+        let order: [Scope] = [.all, .projects, .files, .actions]
         let index = order.firstIndex(of: scope) ?? 0
         setScope(order[(index + delta + order.count) % order.count])
     }
@@ -154,6 +156,36 @@ final class QuickOpenModel {
         return list
     }
 
+    private func projectItems(matching text: String, in store: AppStore) -> [Item] {
+        let listed = store.projectsAsListed
+        if text.isEmpty {
+            return Array(listed.prefix(80)).map { project in
+                .project(projectID: project.id, title: project.name, subtitle: project.key, positions: [])
+            }
+        }
+
+        let matched = Set(store.projectMatches(text).map { store.projects[$0].id })
+        let candidates = listed.filter { matched.contains($0.id) }.flatMap { project -> [(project: Project, label: String)] in
+            var labels: [(project: Project, label: String)] = [(project, project.name)]
+            if project.folderName != project.name { labels.append((project, project.folderName)) }
+            return labels
+        }
+        var used = Set<UUID>()
+        var result: [Item] = []
+        for ranked in Fuzzy.rank(query: text, in: candidates.map(\.label), limit: 80) {
+            guard let candidate = candidates.first(where: { $0.label == ranked.path && !used.contains($0.project.id) }) else { continue }
+            used.insert(candidate.project.id)
+            result.append(.project(projectID: candidate.project.id, title: candidate.label,
+                                   subtitle: candidate.project.key, positions: ranked.positions))
+        }
+        // A group or parent path may match even when the project's own name does not.
+        for project in listed where matched.contains(project.id) && !used.contains(project.id) {
+            used.insert(project.id)
+            result.append(.project(projectID: project.id, title: project.name, subtitle: project.key, positions: []))
+        }
+        return result
+    }
+
     func update() {
         searchTask?.cancel()
         isOutside = false
@@ -168,6 +200,8 @@ final class QuickOpenModel {
             updateStashes(query.trimmingCharacters(in: .whitespaces), in: project)
             return
         }
+        let projects = (scope == .projects || (scope == .all && !text.isEmpty))
+            ? projectItems(matching: text, in: store) : []
         var actions: [Item] = []
         if scope == .actions || scope == .all {
             if !text.isEmpty {
@@ -176,13 +210,13 @@ final class QuickOpenModel {
                 actions = store.offeredCommands.map { .action($0, english: nil) }
             }
         }
-        if scope == .actions {
-            items = actions
+        if scope == .projects || scope == .actions {
+            items = scope == .projects ? projects : actions
             selected = 0
             return
         }
         guard let project else {
-            items = actions
+            items = projects + actions
             selected = 0
             return
         }
@@ -214,6 +248,8 @@ final class QuickOpenModel {
         let kinds = Dictionary(owner.changedFiles.map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
         if typed.isWhole, held != nil { actions = [] }
         isIndexing = owner.cachedFiles == nil
+        items = projects + actions
+        selected = 0
         searchTask = Task { @MainActor [weak self] in
             let files = await owner.files()
             guard let folders = await self?.folders(of: files) else { return }
@@ -226,7 +262,7 @@ final class QuickOpenModel {
                 guard let self, !Task.isCancelled else { return places }
                 let picked = again && self.selected > 0 && self.selected < self.items.count ? self.items[self.selected].id : nil
                 self.isIndexing = false
-                self.items = places.map { place in
+                self.items = projects + places.map { place in
                     place.isFolder || place.isIgnored ? .place(projectID: owner.id, place)
                         : .file(projectID: owner.id, path: place.path, positions: place.positions, kind: kinds[place.path])
                 } + actions
@@ -375,6 +411,10 @@ final class QuickOpenModel {
             store.dismissPopup(restoreFocus: false)
             store.openFile(in: project, path: path, line: line)
             store.viewer.focusCanvas()
+        case .project(let projectID, _, _, _):
+            guard let project = store.project(projectID) else { return }
+            store.dismissPopup(restoreFocus: false)
+            store.select(project)
         case .place(let projectID, let place):
             guard let project = store.project(projectID) else { return }
             store.dismissPopup(restoreFocus: false)

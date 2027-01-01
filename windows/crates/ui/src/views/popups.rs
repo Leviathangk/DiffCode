@@ -96,7 +96,7 @@ fn hint(ui: &mut Ui, x: f32, cy: f32, keys: &str, text: &str) -> f32 {
     caps.right() + t.s(4.0) + w + t.s(14.0)
 }
 
-/// A small tab in a popup's header (All / Files / Actions). Returns (clicked, width).
+/// A small tab in a popup's header. Returns (clicked, width).
 fn scope_tab(ui: &mut Ui, id: Id, x: f32, cy: f32, title: &str, selected: bool) -> (bool, f32) {
     let t = ui.theme;
     let font = t.font_w(11.5, if selected { Weight::Semibold } else { Weight::Regular });
@@ -136,20 +136,35 @@ fn header_field(ui: &mut Ui, platform: &mut dyn Platform, field: &mut TextField,
 
 // MARK: - Search Everywhere / Go to File
 
+fn quick_title(scope: QuickOpenMode) -> String {
+    match scope {
+        QuickOpenMode::All => l("All", "全部"),
+        QuickOpenMode::Projects => l("Projects", "项目"),
+        QuickOpenMode::Files => l("Files", "文件"),
+        QuickOpenMode::Actions => l("Actions", "操作"),
+        _ => unreachable!("only the search tabs have headings"),
+    }
+}
+
+/// Headings take space only in All. The ranges always index selectable items.
+fn quick_groups(scope: QuickOpenMode, items: &[QuickItem]) -> impl Iterator<Item = (QuickOpenMode, std::ops::Range<usize>)> + Clone {
+    let n = items.len();
+    let groups = if scope == QuickOpenMode::All {
+        let files = items.partition_point(|i| matches!(i, QuickItem::Project { .. }));
+        let actions = items.partition_point(|i| !matches!(i, QuickItem::Action { .. } | QuickItem::Script { .. }));
+        [(QuickOpenMode::Projects, 0..files), (QuickOpenMode::Files, files..actions), (QuickOpenMode::Actions, actions..n)]
+    } else {
+        [(scope, 0..n), (scope, n..n), (scope, n..n)]
+    };
+    groups.into_iter().filter(|(_, rows)| !rows.is_empty())
+}
+
 fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
     let t = ui.theme;
     let header_h = t.s(52.0);
     let footer_h = t.s(30.0);
     let row_h = t.s(30.0);
     let pad = t.s(6.0);
-    let n = app.quick_open.items.len();
-    let list_h = if n == 0 { t.s(76.0) } else { (n as f32 * row_h + pad * 2.0).min(t.s(440.0)) };
-    // Git ▸ Merge…'s boxes (#133), over the footer.
-    let options_h = if app.quick_open.scope == QuickOpenMode::Merge { t.s(34.0) + 1.0 } else { 0.0 };
-    let h = (header_h + 1.0 + list_h + 1.0 + footer_h + options_h).min(room.h);
-    let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
-    panel(ui, rect);
-    let scope = app.quick_open.scope;
 
     // Keys the field leaves to the list: moving, opening, switching tabs.
     if ui.has_focus(ids::popup_field()) {
@@ -183,15 +198,31 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         }
     }
 
+    let scope = app.quick_open.scope;
+    let layout = |app: &App| {
+        let q = &app.quick_open;
+        let groups = quick_groups(q.scope, &q.items);
+        let heading_h = if q.scope == QuickOpenMode::All { t.s(24.0) } else { 0.0 };
+        let height = q.items.len() as f32 * row_h + groups.clone().count() as f32 * heading_h + pad * 2.0;
+        (groups, heading_h, height)
+    };
+    let (mut groups, mut heading_h, mut content) = layout(app);
+    let list_h = if app.quick_open.items.is_empty() { t.s(76.0) } else { content.min(t.s(440.0)) };
+    // Git ▸ Merge…'s boxes (#133), over the footer.
+    let options_h = if scope == QuickOpenMode::Merge { t.s(34.0) + 1.0 } else { 0.0 };
+    let h = (header_h + 1.0 + list_h + 1.0 + footer_h + options_h).min(room.h);
+    let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
+    panel(ui, rect);
+
     // The header: magnifier, field, spinner, scope tabs.
     let header = Rect::new(rect.x, rect.y, rect.w, header_h);
     let cy = header.center().y;
     let icon = t.s(16.0);
     ui.icon(Icon::Search, Rect::new(header.x + t.s(16.0), cy - icon / 2.0, icon, icon), t.text2);
     let mut right = header.right() - t.s(16.0);
-    if matches!(scope, QuickOpenMode::All | QuickOpenMode::Files | QuickOpenMode::Actions) && !app.has_no_projects() {
-        let tabs = [(QuickOpenMode::All, l("All", "全部")), (QuickOpenMode::Files, l("Files", "文件")), (QuickOpenMode::Actions, l("Actions", "操作"))];
-        let total: f32 = tabs.iter().map(|(s, title)| scope_tab_width(ui, title, *s == scope)).sum::<f32>() + t.s(2.0) * 2.0;
+    if QuickOpenMode::TABS.contains(&scope) && !app.has_no_projects() {
+        let tabs = QuickOpenMode::TABS.map(|s| (s, quick_title(s)));
+        let total = tabs.iter().map(|(s, title)| scope_tab_width(ui, title, *s == scope)).sum::<f32>() + t.s(2.0) * (tabs.len() - 1) as f32;
         let mut x = right - total;
         right = x - t.s(10.0);
         for (s, title) in tabs {
@@ -223,7 +254,8 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         right -= t.s(24.0);
     }
     let placeholder = match scope {
-        QuickOpenMode::All => l("Search files and actions", "搜索文件和操作"),
+        QuickOpenMode::All => l("Search projects, files and actions", "搜索项目、文件和操作"),
+        QuickOpenMode::Projects => l("Search projects", "搜索项目"),
         QuickOpenMode::Files => l("Go to a file or folder — an abbreviation like \"mavm\", or a path", "查找文件或文件夹 — 支持缩写（例如 mavm），也可以粘贴路径"),
         QuickOpenMode::Actions => l("Find an action", "查找操作"),
         QuickOpenMode::Recent => l("Recent files", "最近的文件"),
@@ -253,10 +285,17 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     }
     ui.hline(rect.x, header.bottom(), rect.w, t.hairline);
 
-    // The list.
+    // A click or an edit can replace the whole list during this frame.
+    if scope != app.quick_open.scope || matches!(outcome, FieldOutcome::Changed) {
+        (groups, heading_h, content) = layout(app);
+        ui.request_repaint();
+    }
+    let scope = app.quick_open.scope;
     let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - options_h - 2.0);
-    if n == 0 {
+    if app.quick_open.items.is_empty() {
         let text = match scope {
+            QuickOpenMode::Projects if app.quick_open.field.text.trim().is_empty() => l("No projects", "没有项目"),
+            QuickOpenMode::Projects => l("No projects match", "没有匹配的项目"),
             QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
             QuickOpenMode::Branches | QuickOpenMode::Merge => l("No branches · type a commit hash", "没有分支 · 可输入提交哈希"),
             QuickOpenMode::RemoteBranches if app.quick_open.remote_use == RemoteBranchUse::Pull => {
@@ -272,32 +311,48 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         };
         ui.label_with(list, &text, t.font(12.5), t.text3, Align::Center, Overflow::Ellipsis);
     } else {
-        let content = n as f32 * row_h + pad * 2.0;
         let q = &mut app.quick_open;
+        let selected = q.selected;
         if std::mem::take(&mut q.reveal) {
-            q.scroll.reveal(pad + q.selected as f32 * row_h - pad, row_h + pad * 2.0, list.h);
+            for (i, (_, rows)) in groups.clone().enumerate() {
+                if rows.contains(&selected) {
+                    let top = selected as f32 * row_h + (i + 1) as f32 * heading_h;
+                    let above = if rows.start == selected { heading_h } else { 0.0 };
+                    q.scroll.reveal(top - above, above + row_h + pad * 2.0, list.h);
+                }
+            }
         }
         scroll_area(ui, Id::new("quick-scroll"), list, content, &mut q.scroll);
         let offset = q.scroll.offset;
-        let selected = q.selected;
-        let items = q.items.clone();
-        let current = app.selected;
         let mut activate = None;
         ui.clipped(list, |ui| {
-            let first = ((offset - pad) / row_h).floor().max(0.0) as usize;
-            let last = (((offset + list.h - pad) / row_h).ceil().max(0.0) as usize).min(n);
-            for (i, item) in items.iter().enumerate().take(last).skip(first) {
-                let row = Rect::new(list.x, list.y + pad + i as f32 * row_h - offset, list.w, row_h);
-                let r = ui.interact(Id::new("quick-row").with(i), row);
-                if i == selected {
-                    ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.selection);
-                } else if r.hovered {
-                    ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.hover.alpha(0.6));
+            let mut y = list.y + pad - offset;
+            for (group, rows) in groups {
+                if heading_h > 0.0 {
+                    let heading = Rect::new(list.x, y, list.w, heading_h).inset_xy(t.s(12.0), 0.0);
+                    let title = quick_title(group).to_uppercase();
+                    let width = ui.text_width(&title, t.font_w(10.5, Weight::Semibold)).ceil() + t.s(8.0);
+                    components::section_label(ui, heading.x, heading.center().y, width, &title);
+                    ui.hline(heading.x + width, heading.center().y, (heading.w - width).max(0.0), t.hairline);
+                    y += heading_h;
                 }
-                quick_row(app, ui, item, row.inset_xy(t.s(12.0), 0.0), current);
-                if r.clicked {
-                    activate = Some(i);
+                let first = ((list.y - y) / row_h).floor().max(0.0) as usize;
+                let last = ((list.bottom() - y) / row_h).ceil().max(0.0) as usize;
+                for j in first..last.min(rows.len()) {
+                    let i = rows.start + j;
+                    let row = Rect::new(list.x, y + j as f32 * row_h, list.w, row_h);
+                    let r = ui.interact(Id::new("quick-row").with(i), row);
+                    if i == selected {
+                        ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.selection);
+                    } else if r.hovered {
+                        ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.hover.alpha(0.6));
+                    }
+                    quick_row(app, ui, &app.quick_open.items[i], row.inset_xy(t.s(12.0), 0.0), app.selected);
+                    if r.clicked {
+                        activate = Some(i);
+                    }
                 }
+                y += rows.len() as f32 * row_h;
             }
         });
         if let Some(i) = activate {
@@ -349,7 +404,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
                 String::new()
             } else {
                 x = hint(ui, x, fcy, "Tab", &l("Switch tab", "切换标签"));
-                l("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行")
+                if scope == QuickOpenMode::Projects { String::new() } else { l("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行") }
             }
         }
     };
@@ -416,6 +471,23 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
     };
     let mut right = rect.right();
     match item {
+        QuickItem::Project { project, title, positions } => {
+            small_icon(ui, Icon::Folder, t.accent);
+            let label = l("project", "项目");
+            let small = t.font_w(10.5, Weight::Semibold);
+            let width = ui.text_width(&label, small).ceil() + 1.0;
+            ui.label(Rect::new(right - width, rect.y, width, rect.h), &label, small, t.accent);
+            right -= width + gap;
+            let x = rect.x + slot + gap;
+            let font = t.font(13.0);
+            let nw = components::fuzzy_width(ui, title, positions, 0, font).min((right - x).max(0.0));
+            components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), title, positions, 0, t.text, font, Overflow::EllipsisMiddle);
+            let dx = x + nw + gap;
+            if let Some(p) = app.project(*project).filter(|_| right - dx > t.s(20.0)) {
+                let path = crate::core::ssh::display(&p.url);
+                ui.label_with(Rect::new(dx, rect.y, right - dx, rect.h), &path, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
+            }
+        }
         QuickItem::File { project, path, positions, kind } => {
             components::file_icon(ui, Rect::new(rect.x, rect.y, slot, rect.h), path, 13.0);
             if let Some(k) = kind {
@@ -2314,6 +2386,63 @@ mod tests {
             popups(&mut self.app, &mut self.vs, &mut ui, &mut crate::platform::desk::Desk::default());
             ui.finish();
         }
+    }
+
+    #[test]
+    fn the_project_tab_keeps_the_query_and_skips_file_indexing() {
+        let mut shown = Shown::new(Popup::QuickOpen);
+        shown.app.projects.push(crate::app::project::Project::new(1, shown._dir.path().join("shop")));
+        shown.frame(None);
+        shown.frame(Some(Event::Text("sho".into())));
+        shown.app.quick_open.is_indexing = true;
+        let tab = |mods| Some(Event::Key { key: Key::Tab, mods, repeat: false });
+        shown.frame(tab(Modifiers::NONE));
+        let q = &shown.app.quick_open;
+        assert_eq!(q.scope, QuickOpenMode::Projects);
+        assert_eq!(q.field.text, "sho");
+        assert!(matches!(q.items.as_slice(), [QuickItem::Project { project: 1, .. }]));
+        assert!(!q.is_indexing);
+        shown.frame(tab(Modifiers::NONE));
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::Files);
+        assert!(shown.app.quick_open.items.is_empty());
+        shown.frame(tab(Modifiers::SHIFT));
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::Projects);
+        shown.frame(tab(Modifiers::SHIFT));
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::All);
+        shown.frame(tab(Modifiers::SHIFT));
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::Actions);
+    }
+
+    #[test]
+    fn headings_are_skipped_by_the_keyboard_and_take_no_clicks() {
+        use crate::input::MouseButton;
+        let mut shown = Shown::new(Popup::QuickOpen);
+        let items = &mut shown.app.quick_open.items;
+        items.push(QuickItem::Project { project: 1, title: "shop".into(), positions: vec![] });
+        items.push(QuickItem::File { project: 1, path: "shop.rs".into(), positions: vec![], kind: None });
+        items.extend((0..25).map(|_| QuickItem::Action {
+            id: "nav.action", title: "Find Action".into(), english: None, shortcut: String::new(), icon: Icon::Keyboard,
+        }));
+        shown.frame(None);
+        let row = |i: usize| Id::new("quick-row").with(i);
+        let hit = |s: &Shown, i| (90..610).find(|&y| s.state.hit_at(Point::new(500.0, y as f32)) == Some(row(i))).unwrap();
+        let first = hit(&shown, 0);
+        let file = hit(&shown, 1);
+        let action = hit(&shown, 2);
+        assert!(file - first > hit(&shown, 3) - action);
+        let click = |s: &mut Shown, y| {
+            let pos = Point::new(500.0, y);
+            s.frame(Some(Event::MouseMove(pos)));
+            s.frame(Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+            s.frame(Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+        };
+        click(&mut shown, action as f32 - 5.0);
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::All);
+        shown.frame(Some(Event::Key { key: Key::Up, mods: Modifiers::NONE, repeat: false }));
+        assert_eq!(shown.app.quick_open.selected, 26);
+        let last = hit(&shown, 26);
+        click(&mut shown, last as f32 + 8.0);
+        assert_eq!(shown.app.quick_open.scope, QuickOpenMode::Actions);
     }
 
     /// Typing leaves fewer headings than the list was laid out for in the same frame.
