@@ -1358,9 +1358,46 @@ refs/tags/v1\x1fv1\x1ftagobj\x1fpeeled\x1f\x1f\x1f \x1f50\x1f\x1e";
         // Searched, paged, and over every branch, as a file's history is.
         assert_eq!(subjects(history(0, 50, "SPEED", &[])), ["Speed up the orbit"]);
         assert_eq!(subjects(history(1, 1, "", &[])), ["Speed up the orbit"]);
-        let mut all = subjects(history(0, 50, "", &["--all".to_string()]));
+        let mut all = subjects(history(0, 50, "", &crate::git::all_branches_scope()));
         all.sort();
         assert_eq!(all, ["Add the moon", "Move the orbit into Tools", "Speed up the orbit", "Start the orbit"]);
+    }
+
+    /// What tools, stashes and notes keep under refs of their own is on no branch (#230); what was committed on no branch
+    /// in this work tree or another is listed all the same.
+    #[test]
+    fn all_branches_are_branches_tags_and_every_head() {
+        let (dir, other, empty) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        folder_repository(dir.path());
+        let git = |at: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(at).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let here = dir.path();
+        for name in ["refs/remotes/origin/topic", "refs/tags/v1", "refs/orca/checkpoints/demo/turn-1"] {
+            git(here, &["checkout", "-q", "--detach", "main"]);
+            git(here, &["commit", "-q", "--allow-empty", "-m", name]);
+            git(here, &["update-ref", name, "HEAD"]);
+        }
+        git(here, &["checkout", "-q", "--detach", "main"]);
+        git(here, &["commit", "-q", "--allow-empty", "-m", "on no branch"]);
+        std::fs::write(here.join("Docs/Guide.md"), "# Stashed\n").unwrap();
+        git(here, &["stash", "-q"]);
+        git(here, &["notes", "add", "-m", "note", "main"]);
+        let tree = other.path().join("tree");
+        git(here, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), "main"]);
+        git(&tree, &["commit", "-q", "--allow-empty", "-m", "in another work tree"]);
+
+        let subjects = |at: &Path| {
+            let commits = crate::git::log_scope(at, 0, 50, "", &crate::git::all_branches_scope(), None).unwrap();
+            commits.into_iter().map(|c| c.subject).collect::<std::collections::BTreeSet<_>>()
+        };
+        let mut expected: std::collections::BTreeSet<String> = ["Start the orbit", "Write the guide", "Speed up the orbit", "Move the orbit into Tools", "Add a note", "Add the moon"].map(String::from).into();
+        expected.extend(["refs/remotes/origin/topic", "refs/tags/v1", "on no branch", "in another work tree"].map(String::from));
+        assert_eq!(subjects(here), expected);
+        assert_eq!(subjects(&tree), expected);
+        git(empty.path(), &["init", "-q"]);
+        assert!(subjects(empty.path()).is_empty());
     }
 
     /// A path with brackets is that path, not a pattern: `app/[id]` is neither `app/i` nor `app/d` (#152).

@@ -1710,14 +1710,21 @@ pub fn log(
     reference: Option<&str>,
 ) -> Result<Vec<Commit>> {
     let scope: Vec<String> = if all_branches {
-        vec!["--all".into()]
+        all_branches_scope()
     } else {
         reference.map(|r| vec![r.to_string()]).unwrap_or_default()
     };
     log_scope(dir, skip, limit, query, &scope, None)
 }
 
-/// The Log of `scope`: nothing for HEAD, `--all`, a full ref name, or a range such as `["HEAD", "^refs/heads/main"]`
+/// What the Log and the graph list for all branches: what is on a branch, here or on a remote, or under a tag. Other refs
+/// are left out (#230): checkpoints that tools keep, stashes, git's notes. `--all` then stands for the HEADs alone, this
+/// work tree's and the others': agents commit on a detached one.
+pub fn all_branches_scope() -> Vec<String> {
+    ["--branches", "--remotes", "--tags", "--exclude=refs/*", "--all"].map(String::from).to_vec()
+}
+
+/// The Log of `scope`: nothing for HEAD, `all_branches_scope`, a full ref name, or a range such as `["HEAD", "^refs/heads/main"]`
 /// (#37). None of these can be read as another option. `author` lists only their commits (#58).
 pub fn log_scope(dir: &Path, skip: usize, limit: usize, query: &str, scope: &[String], author: Option<&LogAuthor>) -> Result<Vec<Commit>> {
     let by_whom = author.map(LogAuthor::log_arguments).unwrap_or_default();

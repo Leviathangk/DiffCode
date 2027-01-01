@@ -1025,8 +1025,10 @@ extension Git {
     static let logFields = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s"
     static let logFormat = logFields + "%x1e"
 
-    /// Match the branch list without walking private refs such as tool checkpoints. Keep a detached HEAD, if present.
-    static let allBranchesScope = ["--branches", "--remotes", "--tags", "--ignore-missing", "HEAD"]
+    /// What the Log and the graph list for all branches: what is on a branch, here or on a remote, or under a tag. Other
+    /// refs are left out (#230): checkpoints that tools keep, stashes, git's notes. `--all` then stands for the HEADs alone,
+    /// this work tree's and the others': agents commit on a detached one.
+    static let allBranchesScope = ["--branches", "--remotes", "--tags", "--exclude=refs/*", "--all"]
 
     /// - Parameter ref: a full ref name (`refs/heads/x`) whose history to list instead of HEAD's. Ignored with `allBranches`.
     static func log(in dir: URL, skip: Int, limit: Int, query: String, allBranches: Bool, ref: String? = nil) async throws -> [Commit] {

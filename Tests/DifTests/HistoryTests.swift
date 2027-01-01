@@ -225,7 +225,7 @@ final class HistoryRepositoryTests: XCTestCase {
         try await Git.runString(["rev-parse", rev], in: root).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func testAllBranchesSkipsPrivateRefsAndKeepsDetachedHead() async throws {
+    func testAllBranchesSkipsPrivateRefsAndKeepsDetachedHeads() async throws {
         try git("checkout", "-q", "--detach")
         let visible = ["refs/heads/local", "refs/remotes/origin/topic", "refs/tags/release"]
         for ref in visible + ["refs/orca/checkpoints/session/turn-1"] {
@@ -234,11 +234,24 @@ final class HistoryRepositoryTests: XCTestCase {
             try git("checkout", "-q", "--detach", "main")
         }
         try git("commit", "-q", "--allow-empty", "-m", "detached")
+        // Git's own: a stash and a note. And another work tree on no branch, as agents make them.
+        try write("g.txt", "stashed\n")
+        try git("stash", "-q")
+        try git("notes", "add", "-m", "note", "main")
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: other) }
+        try git("worktree", "add", "-q", "--detach", other.path, "main")
+        try git("-C", other.path, "commit", "-q", "--allow-empty", "-m", "in another work tree")
         let log = try await Git.log(in: root, skip: 0, limit: 50, query: "", allBranches: true)
         let graph = try await Git.graphHistory(in: root, scope: GitGraphModel.arguments(.all), limit: 50)
-        let expected = Set(visible + ["first", "second", "rename", "four", "detached"])
+        let expected = Set(visible + ["first", "second", "rename", "four", "detached", "in another work tree"])
         XCTAssertEqual(Set(log.map(\.subject)), expected)
         XCTAssertEqual(Set(graph.map(\.subject)), expected)
+
+        let empty = root.appendingPathComponent("empty")
+        try git("init", "-q", empty.path)
+        let none = try await Git.log(in: empty, skip: 0, limit: 50, query: "", allBranches: true)
+        XCTAssertTrue(none.isEmpty)
     }
 
     func testBlameNamesTheCommitOfEachLineAndLeavesNewLinesOut() async throws {

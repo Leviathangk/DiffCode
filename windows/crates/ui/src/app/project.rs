@@ -797,7 +797,7 @@ impl Project {
             return range.revisions();
         }
         if self.log_all_branches {
-            return vec!["--all".to_string()];
+            return git::all_branches_scope();
         }
         self.log_refs.clone()
     }
