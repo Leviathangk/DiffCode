@@ -53,6 +53,7 @@ pub mod git_flow;
 pub mod commit_places;
 pub mod annotations;
 pub mod compared_files;
+pub mod path_list;
 pub mod folder_comparison;
 pub mod overwriting;
 pub mod fuzzy;

@@ -4,6 +4,7 @@
 //! background (the viewer, each project) own their jobs and report back through events, which the app drains every
 //! frame; views are functions that draw the state and change it directly.
 
+pub mod add_paths;
 pub mod ai_actions;
 pub mod annotation_menu;
 pub mod auto_fetch;
@@ -1175,28 +1176,33 @@ impl App {
 
     /// The same, and the project on screen stays there when not `selecting` (#196).
     pub fn add_and_select(&mut self, paths: Vec<PathBuf>, selecting: bool) {
+        self.add_folders(paths, selecting, None);
+    }
+
+    /// The same for a list of folders, when `report` is given: it hears what became of each, in place of the toasts, and
+    /// files among them are not opened (#227).
+    fn add_folders(&mut self, paths: Vec<PathBuf>, selecting: bool, report: Option<add_paths::Report>) {
         let depth = self.settings.scan_depth as usize;
-        let (folders, file) = dropped_paths(paths);
         let removed = self.settings.removed.clone();
+        let listed = report.is_some();
         self.jobs.spawn(
             move || {
                 let mut added = AddedProjects::default();
-                for directory in folders {
-                    let chosen = git::chosen_repository(&directory, depth);
-                    let place = chosen.as_ref().and_then(|_| git::folder_in_repository(&directory));
-                    // The repository chosen, or those in a plain folder, and the repositories inside them. A folder inside
-                    // a repository is all that its project then shows, so none elsewhere in it are looked for.
-                    let (found, more) = match &place {
-                        Some((root, folder)) if !folder.is_empty() => (vec![root.clone()], false),
-                        _ => git::discover(&directory, depth),
-                    };
-                    added.cut |= more;
+                // A folder on a server that is gone answers late: not asked while the window waits.
+                let (folders, file) = if listed {
+                    let (folders, missing) = paths.into_iter().partition(|p| p.is_dir());
+                    added.outcome.missing = missing;
+                    (folders, None)
+                } else {
+                    dropped_paths(paths)
+                };
+                for (directory, add_paths::Looked { chosen, place, found, cut, refusal }) in add_paths::look_at(folders, depth) {
+                    added.cut |= cut;
                     if found.is_empty() {
                         added.rejected += 1;
-                        if added.refusal.is_none() {
-                            added.refusal = git::refusal(&directory, &[]);
-                        }
-                    } else if chosen.is_none() {
+                        if refusal.is_some() { &mut added.outcome.refused } else { &mut added.outcome.empty }.push(directory);
+                        added.refusal = added.refusal.take().or(refusal);
+                    } else if !chosen {
                         // A plain folder stays in the list as the group of its repositories (#32), as does one inside
                         // a repository that holds repositories of its own (#111).
                         added.groups.push(directory.clone());
@@ -1221,7 +1227,7 @@ impl App {
                 }
                 added
             },
-            move |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut }: AddedProjects| {
+            move |app: &mut App, AddedProjects { roots, chosen, rejected, refusal, groups, file, cut, mut outcome }: AddedProjects| {
                 // In the main window: a window of one folder is that group already.
                 if app.single.is_none() {
                     for folder in groups {
@@ -1239,6 +1245,7 @@ impl App {
                         continue;
                     }
                     let id = app.install(root);
+                    outcome.added += 1;
                     if let Some(p) = app.project_mut(id) {
                         p.refresh();
                     }
@@ -1269,12 +1276,18 @@ impl App {
                             if selecting {
                                 app.select(id);
                             }
-                        } else if let Some(refusal) = refusal {
-                            app.show_refusal(refusal);
+                        } else if listed {
+                            // `report` says so.
+                        } else if let Some(refusal) = &refusal {
+                            app.show_refusal(refusal.clone());
                         } else if rejected > 0 {
                             app.show_toast(l("No Git repository found there", "这里没有找到 Git 仓库"));
                         }
                     }
+                }
+                if let Some(report) = report {
+                    outcome.refusal = refusal;
+                    report(app, outcome);
                 }
                 if cut {
                     let most = git::DISCOVERY_LIMIT;
@@ -3457,6 +3470,8 @@ struct AddedProjects {
     file: Option<(PathBuf, String)>,
     /// A folder held more repositories than one adds.
     cut: bool,
+    /// What became of each, for a list of folders (#227).
+    outcome: add_paths::Outcome,
 }
 
 /// What is to be added, split: the folders, and the first file, opened. The other files are left, and what is gone is

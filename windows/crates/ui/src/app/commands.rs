@@ -242,6 +242,8 @@ pub fn default_commands(app: &App) -> Vec<Command> {
     let mut list = vec![
         // File
         Command::new("project.add", l("Add Project…", "添加项目…"), Icon::FolderOpen, File, |a| a.present_add_project()).key(Char('n'), CTRL),
+        // Many at once, from a list (#227).
+        Command::new("project.addPaths", l("Add by Path…", "按路径添加…"), Icon::TextBulletListSquare, File, |a| a.present_add_paths()),
         Command::new("project.clone", l("Clone Repository…", "克隆仓库…"), Icon::ArrowDownload, File, |a| a.present_clone("", None)),
         Command::new("project.addSSH", l("Add Repository over SSH…", "通过 SSH 添加仓库…"), Icon::Globe, File, |a| a.present_add_ssh_project()),
         Command::new("project.openWindow", l("Open Folder in New Window…", "在新窗口中打开文件夹…"), Icon::FolderOpen, File, |a| {

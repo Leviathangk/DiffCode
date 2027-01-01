@@ -607,7 +607,9 @@ final class AppStore {
     }
 
     /// - Parameter selecting: off, the project on screen stays there (#196).
-    func addProjects(_ urls: [URL], selecting: Bool = true) {
+    /// - Parameter report: for a list of folders, hears what became of each, in place of the toasts; files among them
+    ///   are not opened (#227).
+    func addProjects(_ urls: [URL], selecting: Bool = true, report: ((AddedPaths) -> Void)? = nil) {
         // In the sandbox the folders just chosen are open only now: keep them open for the next launches too.
         let access = FolderAccess.shared
         urls.forEach { access.remember($0) }
@@ -621,9 +623,14 @@ final class AppStore {
             var cut = false
             // The folders that stand for the repository they are in, with that and their path there.
             var chosen: [(root: URL, path: String)] = []
+            var outcome = AddedPaths()
             for url in urls {
                 var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+                guard exists, report == nil || isDirectory.boolValue else {
+                    outcome.missing.append(url)
+                    continue
+                }
                 let directory = isDirectory.boolValue ? url : url.deletingLastPathComponent()
                 let roots: [URL]
                 // Neither a repository nor in one, or one of a repository's folders that holds others.
@@ -663,7 +670,9 @@ final class AppStore {
                 }
                 if roots.isEmpty {
                     rejected += 1
-                    if refusal == nil { refusal = await Git.refusal(at: directory) }
+                    let reason = refusal == nil || report != nil ? await Git.refusal(at: directory) : nil
+                    if reason == nil { outcome.empty.append(url) } else { outcome.refused.append(url) }
+                    refusal = refusal ?? reason
                     // A folder with no repository in it needs no access kept. (A file keeps its own: ~/.gitconfig.)
                     if isDirectory.boolValue { access.release(url.path, keepingFor: self.projects.map(\.url.path)) }
                 }
@@ -682,6 +691,7 @@ final class AppStore {
                     }
                     let project = Project(url: root)
                     self.install(project)
+                    outcome.added += 1
                     project.refresh()
                     landed = landed ?? project
                 }
@@ -694,7 +704,7 @@ final class AppStore {
                 // The file is on screen, in its repository.
             } else if let landed {
                 if selecting { self.select(landed) }
-            } else if rejected > 0 {
+            } else if rejected > 0, report == nil {
                 if let refusal {
                     self.showRefusal(refusal)
                 } else if access.isNeeded {
@@ -704,6 +714,10 @@ final class AppStore {
                 } else {
                     self.showToast(L("No Git repository found there", "这里没有找到 Git 仓库"))
                 }
+            }
+            if let report {
+                outcome.refusal = refusal
+                report(outcome)
             }
             if cut {
                 let most = Git.discoveryLimit

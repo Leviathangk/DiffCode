@@ -1259,12 +1259,13 @@ struct AddProjectMenu: View {
     @Environment(AppStore.self) private var store
     static var help: String {
         AppEnvironment.isAppStore ? L("Add Project (⌘N)", "添加项目 (⌘N)")
-            : L("Add Project (⌘N) · right-click to clone, or for SSH", "添加项目 (⌘N) · 右键可克隆仓库、通过 SSH 添加")
+            : L("Add Project (⌘N) · right-click to add by path, clone, or use SSH", "添加项目 (⌘N) · 右键可按路径添加、克隆仓库、通过 SSH 添加")
     }
 
     var body: some View {
         Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
         if !AppEnvironment.isAppStore {
+            Button(L("Add by Path…", "按路径添加…")) { store.presentAddPaths() }
             Button(L("Clone Repository…", "克隆仓库…")) { store.presentClone() }
             Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
         }

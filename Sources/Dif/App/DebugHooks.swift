@@ -998,6 +998,8 @@ enum DebugHooks {
             // The sidebar menu's Refresh on the current project.
             if let project = store.currentProject { store.refreshAndDiscover(project) }
         case "addproject": store.addProjects([URL(fileURLWithPath: argument)])
+        // Add by Path (#227), the lines parted by |.
+        case "addpaths": store.addListed(argument.replacingOccurrences(of: "|", with: "\n"))
         case "onlyfolder":
             // "onlyfolder:src/pay" narrows the current project to that folder, "onlyfolder:-" shows it whole again;
             // "onlyfolder:commit" is the row under a commit's files, "onlyfolder:menu" lists the chip's menu; "onlystate"

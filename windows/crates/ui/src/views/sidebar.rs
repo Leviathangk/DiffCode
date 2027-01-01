@@ -148,13 +148,14 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
 pub(super) fn add_items() -> Vec<MenuItem> {
     vec![
         MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
+        MenuItem::new(l("Add by Path…", "按路径添加…"), |app| app.present_add_paths()),
         MenuItem::new(l("Clone Repository…", "克隆仓库…"), |app| app.present_clone("", None)),
         MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
     ]
 }
 
 pub(super) fn add_tip(app: &App) -> String {
-    app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click to clone, or for SSH", " · 右键可克隆仓库、通过 SSH 添加")
+    app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click to add by path, clone, or use SSH", " · 右键可按路径添加、克隆仓库、通过 SSH 添加")
 }
 
 /// The button that adds a project; right-click for the other ways.
