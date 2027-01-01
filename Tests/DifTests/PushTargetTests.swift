@@ -196,6 +196,138 @@ final class PushTargetTests: XCTestCase {
         XCTAssertEqual(try git(project.url, "rev-parse", "--abbrev-ref", "@{upstream}"), "mirror/topic/x")
     }
 
+    /// A branch moved back (reset) has nothing to push, but the remote can be made to follow it, or the commits brought back
+    /// (#228). One that is only behind says so, as ever.
+    func testABranchMovedBackIsForcePushedOrPulled() async throws {
+        let shop = project.url
+        try git(shop, "switch", "-q", "-c", "feature")
+        try commit("b.txt", "One", in: shop)
+        try commit("c.txt", "Two", in: shop)
+        try git(shop, "push", "-q", "-u", "origin", "feature")
+        try git(shop, "reset", "-q", "--hard", "HEAD~1")
+        try await read()
+        let target = "origin/feature"
+        store.push(in: project)
+        try await wait("asked") { store.dialog != nil }
+        XCTAssertEqual(store.dialog?.title, L("feature was moved back behind \(target)", "feature 已回退，落后于 \(target)"))
+        XCTAssertEqual(store.dialog?.items.map(\.title), ["Two"])
+        XCTAssertEqual(store.dialog?.confirmTitle, L("Pull", "拉取"))
+        XCTAssertEqual(store.dialog?.alternateTitle, L("Force Push…", "强制推送…"))
+        let two = try git(origin, "rev-parse", "feature")
+        store.answerDialogAlternate()
+        try await wait("asked again") { store.dialog?.confirmTitle == L("Force Push", "强制推送") }
+        XCTAssertEqual(store.dialog?.items.map(\.title), ["Two"])
+        XCTAssertEqual(try git(origin, "rev-parse", "feature"), two, "nothing before that is answered")
+        store.answerDialog(confirmed: true)
+        try await wait("pushed") { store.toast?.contains(target) == true && project.activity == nil }
+        XCTAssertEqual(try git(origin, "rev-parse", "feature"), try git(shop, "rev-parse", "HEAD"))
+
+        // Moved back by mistake: a pull brings them here again.
+        try commit("d.txt", "Three", in: shop)
+        try git(shop, "push", "-q")
+        try git(shop, "reset", "-q", "--hard", "HEAD~1")
+        try await read()
+        (store.toast, store.dialog) = (nil, nil)
+        store.push(in: project)
+        try await wait("asked") { store.dialog?.alternateTitle != nil }
+        store.answerDialog(confirmed: true)
+        try await wait("pulled") { (try? git(shop, "log", "-1", "--format=%s")) == "Three" && project.activity == nil }
+
+        // Someone else's commit, which was never here.
+        try commitElsewhere("e.txt", "Theirs", on: "feature")
+        try git(shop, "fetch", "-q")
+        try await read()
+        (store.toast, store.dialog) = (nil, nil)
+        store.push(in: project)
+        try await wait("told") { store.toast?.contains(target) == true }
+        XCTAssertNil(store.dialog)
+    }
+
+    /// main is force-pushed only once Settings allows it; where it was rewritten, the dialog says where that is (#228).
+    func testSettingsSaysWhetherMainCanBeForcePushed() async throws {
+        let settings = store.settings, before = (settings.forcePushProtected, SettingsView.lastSection)
+        defer { (settings.forcePushProtected, SettingsView.lastSection) = before; settings.save() }
+        (settings.forcePushProtected, SettingsView.lastSection) = (false, .general)
+        let shop = project.url
+        func askedToPush(_ what: String) async throws -> DialogRequest {
+            try await read()
+            (store.toast, store.dialog) = (nil, nil)
+            store.push(in: project)
+            try await wait(what) { store.dialog != nil }
+            return try XCTUnwrap(store.dialog)
+        }
+        // Both moved on, and nothing was rewritten: no word of it.
+        try commitElsewhere("theirs.txt", "Theirs", on: "main")
+        try git(shop, "fetch", "-q")
+        try commit("mine.txt", "Mine", in: shop)
+        var asked = try await askedToPush("both moved on")
+        XCTAssertNil(asked.alternateTitle)
+        XCTAssertFalse(asked.message.contains("Git"))
+
+        try git(shop, "pull", "-q", "--rebase")
+        try git(shop, "push", "-q")
+        try git(shop, "commit", "-q", "--amend", "-m", "Mine, reworded")
+        asked = try await askedToPush("amended")
+        XCTAssertEqual(asked.alternateTitle, L("Git Settings…", "Git 设置…"))
+        XCTAssertEqual(asked.choices.count, 2)
+        try git(shop, "reset", "-q", "--hard", "HEAD~1")
+        asked = try await askedToPush("moved back")
+        XCTAssertEqual(asked.items.map(\.title), ["Mine"])
+        XCTAssertTrue(asked.message.contains(L("unless Settings › Git allows it", "除非在 设置 → Git 里允许")))
+        store.answerDialogAlternate()
+        XCTAssertEqual(store.popup, .settings)
+        XCTAssertEqual(SettingsView.lastSection, .git)
+        store.dismissPopup()
+
+        settings.forcePushProtected = true
+        asked = try await askedToPush("allowed")
+        XCTAssertEqual(asked.alternateTitle, L("Force Push…", "强制推送…"))
+        store.answerDialogAlternate()
+        store.answerDialog(confirmed: true)
+        try await wait("pushed") { store.toast != nil && project.activity == nil }
+        XCTAssertEqual(try git(origin, "rev-parse", "main"), try git(shop, "rev-parse", "HEAD"))
+    }
+
+    /// The tags on a commit are in its menu, each with a menu of its own (#228).
+    func testACommitsMenuHasItsTags() async throws {
+        let shop = project.url
+        try git(shop, "tag", "v1")
+        try git(shop, "tag", "-a", "-m", "Second", "v2")
+        try git(shop, "remote", "add", "mirror", folder.appendingPathComponent("mirror.git").path)
+        project.loadLog(reset: true)
+        try await wait("the log") { project.commits.count == 1 && project.remoteNames.count == 2 }
+        let commit = try XCTUnwrap(project.commits.first)
+        func tags(_ menu: NSMenu) -> [NSMenuItem] {
+            menu.items.filter { $0.submenu != nil && $0.title.contains("v") }.sorted { $0.title < $1.title }
+        }
+        let menu = store.logCommitMenu(commit, in: project)
+        XCTAssertEqual(tags(menu).map(\.title), [L("Tag v1", "标签 v1"), L("Tag v2", "标签 v2")])
+        let items = try XCTUnwrap(tags(menu).last?.submenu?.items.filter { !$0.isSeparatorItem })
+        XCTAssertEqual(items.map(\.title), [L("Push to mirror", "推送到 mirror"), L("Push to origin", "推送到 origin"), L("Delete", "删除"),
+                                            L("Delete from mirror…", "从 mirror 删除…"), L("Delete from origin…", "从 origin 删除…")])
+        func choose(_ index: Int) { _ = items[index].target?.perform(items[index].action, with: items[index]) }
+        choose(1)
+        try await wait("pushed") { store.toast?.contains("v2") == true && project.activity == nil }
+        XCTAssertEqual(try git(origin, "tag"), "v2")
+        choose(4)
+        try await wait("asked") { store.dialog != nil }
+        store.answerDialog(confirmed: true)
+        try await wait("deleted there") { (try? git(origin, "tag")) == "" && project.activity == nil }
+        XCTAssertEqual(try git(shop, "tag"), "v1\nv2", "the one here stays")
+        choose(2)
+        try await wait("deleted here") { (try? git(shop, "tag")) == "v1" && project.activity == nil }
+
+        // The graph's too; and a commit with very many says how many are not in the menu.
+        var many = commit
+        many.refs = (1...12).map { "tag: refs/tags/r\($0)" }
+        let long = NSMenu()
+        store.addTagItems(to: long, commit: many, in: project, remotes: [])
+        XCTAssertEqual(long.items.count, 11)
+        XCTAssertNil(long.items.last?.submenu)
+        XCTAssertTrue(long.items.last?.title.contains("2") == true)
+        XCTAssertEqual(long.items.first?.submenu?.items.count, 1, "with no remote there is only Delete")
+    }
+
     func testSeveralRemotesAndNoUpstreamAsksWhichRatherThanGivingUp() async throws {
         try git(project.url, "remote", "rename", "origin", "home")
         try git(project.url, "remote", "add", "mirror", folder.appendingPathComponent("mirror.git").path)

@@ -276,6 +276,8 @@ final class Settings {
     var useStagingArea: Bool
     /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
     var confirmCommitPush: Bool
+    /// main and master can be force-pushed like other branches (#228).
+    var forcePushProtected: Bool
     /// The commit button pushes after the commit, and says so (#121): the way last picked in its menu.
     var commitThenPush: Bool
     /// What git's settings said about pulls ("none", "merge", "rebase") when the other way was picked last (`pullWay`).
@@ -411,6 +413,7 @@ final class Settings {
         treeFileDetails = defaults.bool(forKey: "treeFileDetails")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
         confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
+        forcePushProtected = defaults.bool(forKey: "forcePushProtected")
         commitThenPush = defaults.bool(forKey: "commitThenPush")
         pullsOtherwise = defaults.stringArray(forKey: "pullsOtherwise") ?? []
         prominentScrollbars = defaults.bool(forKey: "prominentScrollbars")
@@ -521,6 +524,7 @@ final class Settings {
         defaults.set(treeFileDetails, forKey: "treeFileDetails")
         defaults.set(useStagingArea, forKey: "useStagingArea")
         defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
+        defaults.set(forcePushProtected, forKey: "forcePushProtected")
         defaults.set(commitThenPush, forKey: "commitThenPush")
         defaults.set(pullsOtherwise, forKey: "pullsOtherwise")
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")

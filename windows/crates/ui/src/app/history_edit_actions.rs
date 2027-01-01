@@ -9,7 +9,7 @@ use super::dialog::{DialogChoice, DialogItem, DialogRequest, DialogStyle};
 use super::project::ProjectId;
 use super::{App, AppCallback, MenuItem, PlatformRequest};
 use crate::core::git::{self, Commit};
-use crate::core::history::{self, GitRef, RefKind};
+use crate::core::history::{self, GitRef, RefKind, RefLabel, RefLabelKind};
 use crate::core::history_edits::{self, Deletion, HeadMove, MergeOptions, MergeOutcome, ResetMode, StagedMerge, PROTECTED_BRANCHES};
 use crate::core::ref_edits;
 use crate::core::lang::l;
@@ -55,6 +55,28 @@ fn commit_items(commits: &[Commit], limit: usize, icon: Icon) -> (Vec<DialogItem
 
 fn short(hash: &str) -> String {
     hash.chars().take(7).collect()
+}
+
+/// The most tags a commit's menu has items for.
+const TAGS_IN_MENU: usize = 10;
+
+/// Push, Delete and Delete from a remote for a tag.
+fn tag_edit_items(r: &GitRef, remotes: &[String], id: ProjectId) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    for remote_name in remotes {
+        let (a, rm) = (r.clone(), remote_name.clone());
+        items.push(MenuItem::new(lf!("Push to {remote_name}", "推送到 {remote_name}"), move |app| app.push_tag(a, rm, id)));
+    }
+    if !remotes.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    let a = r.clone();
+    items.push(MenuItem::new(l("Delete", "删除"), move |app| app.delete_tag(a, id)));
+    for remote_name in remotes {
+        let (a, rm) = (r.clone(), remote_name.clone());
+        items.push(MenuItem::new(lf!("Delete from {remote_name}…", "从 {remote_name} 删除…"), move |app| app.delete_remote_tag(a, rm, id)));
+    }
+    items
 }
 
 impl App {
@@ -1066,21 +1088,39 @@ impl App {
                 items.push(MenuItem::separator());
             }
             RefKind::Tag => {
-                for remote_name in &remotes {
-                    let (a, rm) = (r.clone(), remote_name.clone());
-                    items.push(MenuItem::new(lf!("Push to {remote_name}", "推送到 {remote_name}"), move |app| app.push_tag(a, rm, id)));
-                }
-                if !remotes.is_empty() {
-                    items.push(MenuItem::separator());
-                }
-                let a = r.clone();
-                items.push(MenuItem::new(l("Delete", "删除"), move |app| app.delete_tag(a, id)));
-                for remote_name in &remotes {
-                    let (a, rm) = (r.clone(), remote_name.clone());
-                    items.push(MenuItem::new(lf!("Delete from {remote_name}…", "从 {remote_name} 删除…"), move |app| app.delete_remote_tag(a, rm, id)));
-                }
+                items.extend(tag_edit_items(r, &remotes, id));
                 items.push(MenuItem::separator());
             }
         }
+    }
+
+    /// For a commit's right-click menu (#228): each tag on it, with what can be done to the tag in a menu beside it.
+    /// `remotes`: the names of the repository's remotes.
+    pub(super) fn tag_items(commit: &Commit, mut remotes: Vec<String>, id: ProjectId) -> Vec<MenuItem> {
+        remotes.sort();
+        let tags: Vec<RefLabel> = RefLabel::labels(&commit.refs).into_iter().filter(|label| label.kind == RefLabelKind::Tag).collect();
+        let mut items = Vec::new();
+        for tag in tags.iter().take(TAGS_IN_MENU) {
+            let r = GitRef {
+                name: tag.r#ref.clone(),
+                short_name: tag.name.clone(),
+                kind: RefKind::Tag,
+                target: commit.hash.clone(),
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                upstream_gone: false,
+                is_head: false,
+                date: commit.date,
+            };
+            let remotes = remotes.clone();
+            let name = &tag.name;
+            items.push(MenuItem::with_menu(lf!("Tag {name}", "标签 {name}"), move |_| tag_edit_items(&r, &remotes, id)));
+        }
+        if tags.len() > TAGS_IN_MENU {
+            let n = tags.len() - TAGS_IN_MENU;
+            items.push(MenuItem::new(lf!("{n} more tags in the Git graph", "另有 {n} 个标签，见 Git 树"), |_| {}).disabled(true));
+        }
+        items
     }
 }

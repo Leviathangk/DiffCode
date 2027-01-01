@@ -577,6 +577,8 @@ pub struct Settings {
     pub use_staging_area: bool,
     /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
     pub confirm_commit_push: bool,
+    /// main and master can be force-pushed like other branches (#228).
+    pub force_push_protected: bool,
     /// The commit button pushes after the commit, and says so (#121): the way last picked in its menu.
     pub commit_then_push: bool,
     /// What git's settings said about pulls ("none", "merge", "rebase") when the other way was picked last (`pull_way`).
@@ -830,6 +832,7 @@ impl Default for Settings {
             tree_file_details: false,
             use_staging_area: false,
             confirm_commit_push: true,
+            force_push_protected: false,
             commit_then_push: false,
             pulls_otherwise: Vec::new(),
             network_proxy: None,
@@ -1114,6 +1117,7 @@ impl Settings {
         s.tree_file_details = b("treeFileDetails").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
+        s.force_push_protected = b("forcePushProtected").unwrap_or(false);
         s.commit_then_push = b("commitThenPush").unwrap_or(false);
         s.network_proxy = name("networkProxy");
         s.terminal_shell = name("terminalShell");
@@ -1322,6 +1326,7 @@ impl Settings {
         put("treeFileDetails", self.tree_file_details.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
         put("confirmCommitPush", self.confirm_commit_push.to_string());
+        put("forcePushProtected", self.force_push_protected.to_string());
         put("commitThenPush", self.commit_then_push.to_string());
         if let Some(p) = &self.network_proxy {
             put("networkProxy", p.clone());

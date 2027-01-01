@@ -1853,6 +1853,14 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
 
+                let r = row(ui, &mut y, &l("Force push main, master", "强制推送 main、master"));
+                let titles = vec![l("Not allowed", "不允许"), l("Allowed", "允许")];
+                let current = usize::from(app.settings.force_push_protected);
+                if let Some(i) = segmented(ui, Id::new("set-force-push"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.settings.force_push_protected = i == 1;
+                    app.settings.save();
+                }
+
                 let r = row(ui, &mut y, &l("Fetch automatically", "自动获取"));
                 let title = auto_fetch_title(app.settings.auto_fetch_minutes);
                 if let Some(at) = dropdown_button(ui, Id::new("set-auto-fetch"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
@@ -2084,8 +2092,9 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The web pictures' line.
         SettingsSection::Viewer => (6, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // branch double-click's (#131) and the proxy's (#66); the row of the untracked files (#222) has none.
-        SettingsSection::Git => (7, 6, 0.0),
+        // branch double-click's (#131) and the proxy's (#66); the rows of the untracked files (#222) and of the force push
+        // (#228), whose dialog says what it does, have none.
+        SettingsSection::Git => (8, 6, 0.0),
         // The AI's (#35), the message format's (#123) and, with a terminal, its shell's (#92), the notifications' (#134) and
         // the one of `DiffCode terminal` (#226); the rows of the editors and of the file tree's double-click (#104) have none.
         SettingsSection::Tools => (4 + if app.has_terminal() { 3 } else { 0 }, 2 + if app.has_terminal() { 3 } else { 0 }, 0.0),
@@ -2483,7 +2492,7 @@ mod tests {
         let ui = Ui::begin(&mut shown.state, &mut painter, &crate::markdown::layout::tests::FakeBackend, &theme, None, Size::new(1000.0, 700.0));
         let heights = SettingsSection::ALL.map(|s| settings_height(&shown.app, &ui, s, false, true));
         let tallest = heights.iter().copied().fold(0.0, f32::max);
-        assert!(tallest <= theme.s(520.0), "{heights:?}");
-        assert!(heights.iter().all(|h| *h > tallest * 0.6), "{heights:?}");
+        assert!(tallest <= theme.s(545.0), "{heights:?}");
+        assert!(heights.iter().all(|h| *h > tallest * 0.58), "{heights:?}");
     }
 }

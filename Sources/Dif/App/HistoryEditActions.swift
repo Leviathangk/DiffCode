@@ -741,17 +741,44 @@ extension AppStore {
             menu.addItem(delete)
             menu.addItem(.separator())
         case .tag:
-            for remote in remotes {
-                menu.addItem(ClosureMenuItem(L("Push to \(remote)", "推送到 \(remote)")) { [weak self] in self?.pushTag(ref, to: remote, in: project) })
-            }
-            if !remotes.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(ClosureMenuItem(L("Delete", "删除")) { [weak self] in self?.deleteTag(ref, in: project) })
-            for remote in remotes {
-                menu.addItem(ClosureMenuItem(L("Delete from \(remote)…", "从 \(remote) 删除…")) { [weak self] in
-                    self?.deleteRemoteTag(ref, from: remote, in: project)
-                })
-            }
+            addTagEditItems(to: menu, ref: ref, project: project, remotes: remotes)
             menu.addItem(.separator())
+        }
+    }
+
+    /// Push, Delete and Delete from a remote for a tag.
+    private func addTagEditItems(to menu: NSMenu, ref: GitRef, project: Project, remotes: [String]) {
+        for remote in remotes {
+            menu.addItem(ClosureMenuItem(L("Push to \(remote)", "推送到 \(remote)")) { [weak self] in self?.pushTag(ref, to: remote, in: project) })
+        }
+        if !remotes.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(ClosureMenuItem(L("Delete", "删除")) { [weak self] in self?.deleteTag(ref, in: project) })
+        for remote in remotes {
+            menu.addItem(ClosureMenuItem(L("Delete from \(remote)…", "从 \(remote) 删除…")) { [weak self] in
+                self?.deleteRemoteTag(ref, from: remote, in: project)
+            })
+        }
+    }
+
+    /// The most tags a commit's menu has items for.
+    static let tagsInMenu = 10
+
+    /// For a commit's right-click menu (#228): each tag on it, with what can be done to the tag in a menu beside it.
+    /// - Parameter remotes: the names of the repository's remotes.
+    func addTagItems(to menu: NSMenu, commit: Commit, in project: Project, remotes: [String]) {
+        let tags = RefLabel.labels(commit.refs).filter { $0.kind == .tag }
+        for tag in tags.prefix(Self.tagsInMenu) {
+            let ref = GitRef(name: tag.ref, shortName: tag.name, kind: .tag, target: commit.hash, date: commit.date)
+            let item = NSMenuItem(title: L("Tag \(tag.name)", "标签 \(tag.name)"), action: nil, keyEquivalent: "")
+            let beside = NSMenu()
+            addTagEditItems(to: beside, ref: ref, project: project, remotes: remotes.sorted())
+            item.submenu = beside
+            menu.addItem(item)
+        }
+        if tags.count > Self.tagsInMenu {
+            let more = ClosureMenuItem(L("\(tags.count - Self.tagsInMenu) more tags in the Git graph", "另有 \(tags.count - Self.tagsInMenu) 个标签，见 Git 树")) {}
+            more.isAvailable = false
+            menu.addItem(more)
         }
     }
 }

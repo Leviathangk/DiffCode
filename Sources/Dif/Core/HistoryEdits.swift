@@ -454,12 +454,20 @@ extension Git {
 
     // MARK: Force push
 
-    /// Branches DiffCode never force-pushes, as the IDE protects them by default.
+    /// Branches DiffCode force-pushes only once Settings allows it (#228), as the IDE protects them by default.
     static let protectedBranches: Set<String> = ["main", "master"]
 
     /// The commits the upstream has and the branch does not: what a force push would take off the remote.
     static func incomingCommits(in dir: URL, limit: Int = 50) async -> [Commit] {
         await commits("HEAD..@{upstream}", in: dir, limit: limit)
+    }
+
+    /// Whether `branch` was once at one of `commits`, by git's record of where it has been: a reset, an amend or a rebase
+    /// took them off it, rather than that they were never on it.
+    static func wasAt(_ commits: [Commit], branch: String, in dir: URL) async -> Bool {
+        let places = (try? await runString(["reflog", "show", "--format=%H", "refs/heads/" + branch, "--"], in: dir)) ?? ""
+        let known = Set(places.split(separator: "\n"))
+        return commits.contains { known.contains(Substring($0.hash)) }
     }
 
     /// The remote and the branch on it that `branch` follows.
@@ -475,12 +483,14 @@ extension Git {
 
     /// Pushes `branch` over its upstream, only if the remote branch is still at `expected`, the commit the user was
     /// shown (`--force-with-lease`): commits someone pushed meanwhile are never lost.
-    static func forcePush(branch: String, expected: String, in dir: URL) async throws {
+    /// - Parameter allowProtected: main and master too, as Settings says.
+    static func forcePush(branch: String, expected: String, allowProtected: Bool = false, in dir: URL) async throws {
         guard let target = await upstreamTarget(of: branch, in: dir) else {
             throw WorkingTree.Failure(message: L("\(branch) follows no remote branch.", "\(branch) 没有跟踪的远程分支。"))
         }
-        guard !protectedBranches.contains(target.branch), !protectedBranches.contains(branch) else {
-            throw WorkingTree.Failure(message: L("DiffCode never force-pushes \(target.branch).", "DiffCode 不会强制推送 \(target.branch)。"))
+        guard allowProtected || (!protectedBranches.contains(target.branch) && !protectedBranches.contains(branch)) else {
+            throw WorkingTree.Failure(message: L("DiffCode doesn't force-push \(target.branch) unless Settings › Git allows it.",
+                                                 "DiffCode 不会强制推送 \(target.branch)，除非在 设置 → Git 里允许。"))
         }
         _ = try await run(["push", "--quiet", "--force-with-lease=refs/heads/\(target.branch):\(expected)",
                            target.remote, "refs/heads/\(branch):refs/heads/\(target.branch)"], in: dir)

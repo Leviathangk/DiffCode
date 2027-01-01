@@ -404,6 +404,8 @@ final class Project: Identifiable {
     var unpushed: Set<String> = []
     /// A remote is on github.com, which has its authors' pictures (#82).
     var onGitHub = false
+    /// The remotes' names, read with them, for the menus of the Log.
+    @ObservationIgnored var remoteNames: [String] = []
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between. nil while
     /// one commit is picked.
     var combined: [String: (after: String, before: String?)]?
@@ -991,6 +993,7 @@ final class Project: Identifiable {
             let remotes = await Git.remoteURLs(in: url)
             let unpushed = await Git.unpushedCommits(in: url, remotes: remotes)
             guard let self, !Task.isCancelled else { return }
+            self.remoteNames = Array(remotes.keys)
             if self.unpushed != unpushed { self.unpushed = unpushed }
             let github = Git.isOnGitHub(remotes)
             if self.onGitHub != github { self.onGitHub = github }

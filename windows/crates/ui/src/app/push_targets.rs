@@ -301,7 +301,7 @@ mod tests {
     use crate::app::project::Project;
     use crate::app::search::QuickItem;
     use crate::app::settings::Settings;
-    use crate::app::Popup;
+    use crate::app::{MenuItem, Popup};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::time::Duration;
@@ -475,6 +475,147 @@ mod tests {
         fn ticked(&self) -> Option<bool> {
             self.app.dialog.as_ref().unwrap().option.as_ref().map(|o| o.is_on)
         }
+    }
+
+    /// A branch moved back (reset) has nothing to push, but the remote can be made to follow it, or the commits brought back
+    /// (#228). One that is only behind says so, as ever.
+    #[test]
+    fn a_branch_moved_back_is_force_pushed_or_pulled() {
+        let mut s = shop();
+        git(&s.shop, &["switch", "-q", "-c", "feature"]);
+        commit(&s.shop, "b.txt", "One");
+        commit(&s.shop, "c.txt", "Two");
+        git(&s.shop, &["push", "-q", "-u", "origin", "feature"]);
+        git(&s.shop, &["reset", "-q", "--hard", "HEAD~1"]);
+        let ask = |s: &mut Shop| {
+            s.read();
+            (s.app.toast, s.app.dialog) = (None, None);
+            s.app.push_project_asking(1, true);
+        };
+        ask(&mut s);
+        s.wait("asked", |a| a.dialog.is_some());
+        assert_eq!(s.app.dialog.as_ref().unwrap().confirm_title, l("Pull", "拉取"));
+        assert_eq!(s.app.dialog.as_ref().unwrap().alternate_title, Some(l("Force Push…", "强制推送…")));
+        assert_eq!(s.items(), ["Two"]);
+        let two = s.there("feature");
+        s.app.answer_dialog_alternate();
+        s.wait("asked again", |a| a.dialog.as_ref().is_some_and(|d| d.confirm_title == l("Force Push", "强制推送")));
+        assert_eq!(s.items(), ["Two"]);
+        assert_eq!(s.there("feature"), two, "nothing before that is answered");
+        s.app.answer_dialog(true);
+        s.told("origin/feature");
+        assert_eq!(s.there("feature"), git(&s.shop, &["rev-parse", "HEAD"]));
+
+        // Moved back by mistake: a pull brings them here again.
+        commit(&s.shop, "d.txt", "Three");
+        git(&s.shop, &["push", "-q"]);
+        git(&s.shop, &["reset", "-q", "--hard", "HEAD~1"]);
+        ask(&mut s);
+        s.wait("asked", |a| a.dialog.as_ref().is_some_and(|d| d.alternate_title.is_some()));
+        s.app.answer_dialog(true);
+        let here = s.shop.clone();
+        s.wait("pulled", |a| git(&here, &["log", "-1", "--format=%s"]) == "Three" && a.projects[0].activity.is_none());
+
+        // Someone else's commit, which was never here.
+        s.commit_elsewhere("e.txt", "Theirs", "feature");
+        git(&s.shop, &["fetch", "-q"]);
+        ask(&mut s);
+        s.told("origin/feature");
+        assert!(s.app.dialog.is_none());
+    }
+
+    /// main is force-pushed only once Settings allows it; where it was rewritten, the dialog says where that is (#228).
+    #[test]
+    fn settings_say_whether_main_can_be_force_pushed() {
+        let mut s = shop();
+        let ask = |s: &mut Shop| {
+            s.read();
+            (s.app.toast, s.app.dialog) = (None, None);
+            s.app.push_project_asking(1, true);
+            s.wait("asked", |a| a.dialog.is_some());
+        };
+        // Both moved on, and nothing was rewritten: no word of it.
+        s.part("Theirs", "Mine", "mine.txt", true);
+        ask(&mut s);
+        let asked = s.app.dialog.as_ref().unwrap();
+        assert!(asked.alternate_title.is_none() && !asked.message.contains("Git"), "{}", asked.message);
+
+        git(&s.shop, &["pull", "-q", "--rebase"]);
+        git(&s.shop, &["push", "-q"]);
+        git(&s.shop, &["commit", "-q", "--amend", "-m", "Mine, reworded"]);
+        ask(&mut s);
+        let asked = s.app.dialog.as_ref().unwrap();
+        assert_eq!((asked.alternate_title.clone(), asked.choices.len()), (Some(l("Git Settings…", "Git 设置…")), 2));
+        git(&s.shop, &["reset", "-q", "--hard", "HEAD~1"]);
+        ask(&mut s);
+        assert_eq!(s.items(), ["Mine"]);
+        assert!(s.app.dialog.as_ref().unwrap().message.contains(&l("unless Settings › Git allows it", "除非在 设置 → Git 里允许")));
+        s.app.answer_dialog_alternate();
+        assert_eq!((s.app.popup, s.app.settings_section), (Some(Popup::Settings), crate::app::settings::SettingsSection::Git));
+        s.app.dismiss_popup(true);
+
+        s.app.settings.force_push_protected = true;
+        ask(&mut s);
+        assert_eq!(s.app.dialog.as_ref().unwrap().alternate_title, Some(l("Force Push…", "强制推送…")));
+        s.app.answer_dialog_alternate();
+        s.app.answer_dialog(true);
+        s.told("origin/main");
+        assert_eq!(s.there("main"), git(&s.shop, &["rev-parse", "HEAD"]));
+        // Kept for the next start.
+        s.app.settings.save();
+        assert!(Settings::load(&s.root.join("settings.ini")).force_push_protected);
+    }
+
+    /// The tags on a commit are in its menu, each with a menu of its own (#228).
+    #[test]
+    fn a_commits_menu_has_its_tags() {
+        let mut s = shop();
+        git(&s.shop, &["tag", "v1"]);
+        git(&s.shop, &["tag", "-a", "-m", "Second", "v2"]);
+        s.add_mirror();
+        s.app.projects[0].load_log(true, 0, None);
+        s.wait("the log", |a| a.projects[0].commits.len() == 1 && a.projects[0].remote_names.len() == 2);
+        let commit = s.app.projects[0].commits[0].clone();
+        fn tags(items: Vec<MenuItem>) -> Vec<MenuItem> {
+            items.into_iter().filter(|i| i.submenu.is_some() && i.title.contains('v')).collect()
+        }
+        let titles = |items: &[MenuItem]| items.iter().filter(|i| !i.separator).map(|i| i.title.clone()).collect::<Vec<_>>();
+        let mut found = tags(s.app.log_commit_menu(&commit, 1));
+        found.sort_by(|a, b| a.title.cmp(&b.title));
+        assert_eq!(titles(&found), [l("Tag v1", "标签 v1"), l("Tag v2", "标签 v2")]);
+        let beside = found[1].submenu.clone().unwrap();
+        let expected = [
+            l("Push to mirror", "推送到 mirror"),
+            l("Push to origin", "推送到 origin"),
+            l("Delete", "删除"),
+            l("Delete from mirror…", "从 mirror 删除…"),
+            l("Delete from origin…", "从 origin 删除…"),
+        ];
+        assert_eq!(titles(&beside(&mut s.app)), expected);
+        let choose = |s: &mut Shop, title: &str| {
+            let item = beside(&mut s.app).into_iter().find(|i| i.title == title).unwrap();
+            (item.action.unwrap())(&mut s.app);
+        };
+        let origin = s.root.join("origin.git");
+        choose(&mut s, &expected[1]);
+        s.told("v2");
+        assert_eq!(git(&origin, &["tag"]), "v2");
+        choose(&mut s, &expected[4]);
+        s.app.answer_dialog(true);
+        s.wait("deleted there", |a| git(&origin, &["tag"]).is_empty() && a.projects[0].activity.is_none());
+        assert_eq!(git(&s.shop, &["tag"]), "v1\nv2", "the one here stays");
+        choose(&mut s, &expected[2]);
+        let here = s.shop.clone();
+        s.wait("deleted here", |a| git(&here, &["tag"]) == "v1" && a.projects[0].activity.is_none());
+
+        // A commit with very many says how many are not in the menu.
+        let mut many = commit;
+        many.refs = (1..=12).map(|n| format!("tag: refs/tags/r{n}")).collect();
+        let long = App::tag_items(&many, Vec::new(), 1);
+        assert_eq!(long.len(), 11);
+        assert!(long[10].submenu.is_none() && long[10].title.contains('2') && !long[10].enabled);
+        let first = long[0].submenu.clone().unwrap();
+        assert_eq!(titles(&first(&mut s.app)), [l("Delete", "删除")], "with no remote there is only Delete");
     }
 
     /// The commit button does what was last picked in its menu (#121), also after a restart.

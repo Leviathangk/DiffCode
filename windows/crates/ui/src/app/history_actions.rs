@@ -591,6 +591,7 @@ impl App {
             let c = commit.clone();
             items.push(MenuItem::new(l("New Tag Here…", "在此新建标签…"), move |app| app.new_tag(c, id)));
         }
+        items.extend(App::tag_items(commit, p.remote_names.clone(), id));
         {
             let (hash, short) = (hash.clone(), short.clone());
             items.push(MenuItem::new(l("Checkout Revision…", "检出此版本…"), move |app| app.checkout_revision(hash, short, id)));

@@ -396,6 +396,8 @@ pub struct Project {
     pub unpushed: HashSet<String>,
     /// A remote is on github.com, which has its authors' pictures (#82).
     pub on_github: bool,
+    /// The remotes' names, read with them, for the menus of the Log.
+    pub remote_names: Vec<String>,
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between (after,
     /// before). None while one commit is picked.
     pub combined: Option<HashMap<String, (String, Option<String>)>>,
@@ -585,6 +587,7 @@ impl Project {
             branches_generation: 0,
             unpushed: HashSet::new(),
             on_github: false,
+            remote_names: Vec::new(),
             combined: None,
             commit_message_view: Default::default(),
             selected_commit_file_id: None,
@@ -1242,9 +1245,11 @@ impl Project {
         self.jobs.spawn(
             move || {
                 let remotes = crate::core::ref_edits::remote_urls(&url);
-                (commit_places::unpushed_commits(&url, &remotes), commit_places::is_on_github(&remotes))
+                let (unpushed, github) = (commit_places::unpushed_commits(&url, &remotes), commit_places::is_on_github(&remotes));
+                (unpushed, github, remotes.into_keys().collect())
             },
-            move |p: &mut Project, (unpushed, github): (HashSet<String>, bool)| {
+            move |p: &mut Project, (unpushed, github, names): (HashSet<String>, bool, Vec<String>)| {
+                p.remote_names = names;
                 p.unpushed = unpushed;
                 p.on_github = github;
             },

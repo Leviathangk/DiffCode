@@ -657,6 +657,9 @@ final class GitGraphModel {
             guard let self, let store = self.store, let project = self.projectID.flatMap({ store.project($0) }) else { return }
             store.newTag(at: row.commit, in: project)
         })
+        if let store, let project = projectID.flatMap({ store.project($0) }) {
+            store.addTagItems(to: menu, commit: row.commit, in: project, remotes: Array(remoteURLs.keys))
+        }
         menu.addItem(ClosureMenuItem(L("Checkout Revision…", "检出此版本…")) { [weak self] in
             self?.store?.checkoutRevision(row.commit.hash, title: row.commit.shortHash)
         })

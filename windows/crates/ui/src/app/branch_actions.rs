@@ -56,6 +56,33 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
     local && matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
+/// Whether a push may replace the upstream's commits.
+#[derive(Clone, Debug, PartialEq)]
+enum ForcePush {
+    /// Only while the remote branch is still at this commit.
+    Offered { expected: String },
+    /// A rewritten main or master, which Settings keeps from it: worth saying where that is changed (#228).
+    Kept,
+    No,
+}
+
+impl ForcePush {
+    /// What a force push of `branch` may do. `was_reset`: the branch had some of its upstream's commits before.
+    fn of(branch: &str, was_reset: bool, allow_protected: bool, dir: &std::path::Path) -> ForcePush {
+        let Some((_, target)) = history_edits::upstream_target(branch, dir) else { return ForcePush::No };
+        let is_protected = PROTECTED_BRANCHES.contains(&target.as_str()) || PROTECTED_BRANCHES.contains(&branch);
+        if is_protected && !allow_protected {
+            return if was_reset { ForcePush::Kept } else { ForcePush::No };
+        }
+        history::resolve_commit("@{upstream}", dir).map_or(ForcePush::No, |expected| ForcePush::Offered { expected })
+    }
+}
+
+/// Why a rewritten main or master is not force-pushed.
+fn kept_note(branch: &str) -> String {
+    lf!("DiffCode doesn't force-push {branch} unless Settings › Git allows it.", "DiffCode 不会强制推送 {branch}，除非在 设置 → Git 里允许。")
+}
+
 impl App {
     // MARK: Running
 
@@ -648,13 +675,14 @@ impl App {
             remote: Option<String>,
             commits: Vec<Commit>,
             incoming: Vec<Commit>,
-            protected: bool,
-            expected: Option<String>,
+            force: ForcePush,
+            was_reset: bool,
             /// What the commits change (#96), for the dialog.
             files: Vec<crate::core::git::FileChange>,
         }
         let b = branch.clone();
         let up = upstream.clone();
+        let allow_protected = self.settings.force_push_protected;
         self.jobs.spawn(
             move || {
                 let remotes = remote::remotes(&url);
@@ -668,7 +696,7 @@ impl App {
                 } else {
                     None
                 };
-                let mut plan = Plan { remotes, remote, commits: Vec::new(), incoming: Vec::new(), protected: true, expected: None, files: Vec::new() };
+                let mut plan = Plan { remotes, remote, commits: Vec::new(), incoming: Vec::new(), force: ForcePush::No, was_reset: false, files: Vec::new() };
                 if up.is_none() && plan.remote.is_none() {
                     return plan;
                 }
@@ -676,9 +704,9 @@ impl App {
                 if up.is_some() {
                     // The upstream has commits the branch does not: pull them, or, when the branch was rewritten, force.
                     plan.incoming = history_edits::incoming_commits(&url, 50);
-                    if !plan.incoming.is_empty() && !plan.commits.is_empty() {
-                        plan.protected = history_edits::upstream_target(&b, &url).is_none_or(|(_, t)| PROTECTED_BRANCHES.contains(&t.as_str()));
-                        plan.expected = history::resolve_commit("@{upstream}", &url);
+                    if !plan.incoming.is_empty() {
+                        plan.was_reset = history_edits::was_at(&plan.incoming, &b, &url);
+                        plan.force = ForcePush::of(&b, plan.was_reset, allow_protected, &url);
                     }
                 }
                 if ask || up.is_none() {
@@ -704,12 +732,13 @@ impl App {
                 let target = upstream.clone().unwrap_or_else(|| format!("{}/{branch}", remote.as_deref().unwrap_or("origin")));
                 if let Some(upstream) = &upstream {
                     if !plan.incoming.is_empty() {
-                        if plan.commits.is_empty() {
+                        if plan.commits.is_empty() && plan.was_reset && plan.force != ForcePush::No {
+                            app.offer_after_reset(branch, upstream.clone(), plan.incoming, plan.force, id);
+                        } else if plan.commits.is_empty() {
                             let text = lf!("Nothing to push · {upstream} has commits to pull", "没有要推送的提交 · {upstream} 有可拉取的提交");
                             app.show_nothing_to_push(text, branch, id);
                         } else {
-                            let force_to = if plan.protected || PROTECTED_BRANCHES.contains(&branch.as_str()) { None } else { plan.expected };
-                            app.offer_reconcile(branch, upstream.clone(), plan.incoming, force_to, id);
+                            app.offer_reconcile(branch, upstream.clone(), plan.incoming, plan.force, id);
                         }
                         return;
                     }
@@ -754,21 +783,68 @@ impl App {
         );
     }
 
-    /// The branch and its upstream have both moved on. Pulling is the way, and the push follows by itself (#223), unless
-    /// the branch was rewritten on purpose (amend, rebase, reset): then Force Push replaces the upstream's commits.
-    /// `force_to`: the upstream's commit a force push may replace; None where force is not offered (main, master).
-    fn offer_reconcile(&mut self, branch: String, upstream: String, incoming: Vec<Commit>, force_to: Option<String>, id: ProjectId) {
-        let message = if force_to.is_none() {
-            lf!(
-                "{upstream} has the commits below, which {branch} does not. They are pulled first, then yours are pushed.",
-                "{upstream} 有下面这些 {branch} 没有的提交。先把它们拉取进来，再推送你的提交。"
-            )
+    /// The branch has nothing its upstream does not, as it was moved back (#228): a pull brings the commits back, a force push
+    /// takes them off the remote as well.
+    fn offer_after_reset(&mut self, branch: String, upstream: String, incoming: Vec<Commit>, force: ForcePush, id: ProjectId) {
+        let message = if force == ForcePush::Kept {
+            lf!("{upstream} still has the commits below. Pull brings them back here.", "{upstream} 上还有下面这些提交。“拉取”会把它们拿回本地。")
+                + &l(" ", "")
+                + &kept_note(&branch)
         } else {
             lf!(
-                "{upstream} has the commits below, which {branch} does not. They are pulled first, then yours are pushed. If {branch} was rewritten on purpose (amend, rebase, reset), Force Push replaces them on the remote instead.",
-                "{upstream} 有下面这些 {branch} 没有的提交。先把它们拉取进来，再推送你的提交。如果 {branch} 是有意改写的（修改提交、变基、重置），可以用“强制推送”在远程替换掉它们。"
+                "{upstream} still has the commits below. Force Push takes them off the remote too; Pull brings them back here.",
+                "{upstream} 上还有下面这些提交。“强制推送”会在远程也去掉它们，“拉取”会把它们拿回本地。"
             )
         };
+        let title = lf!("{branch} was moved back behind {upstream}", "{branch} 已回退，落后于 {upstream}");
+        let mut request = DialogRequest::new(DialogStyle::Caution, Icon::ArrowUndo, title, l("Pull", "拉取")).message(message);
+        (request.items, request.hidden_count) = commit_items(&incoming, 5, Icon::Circle);
+        request.target = Some(App::push_target(&upstream, &branch, id));
+        App::offer_force(force, &mut request, &branch, &upstream, incoming, id);
+        request.on_confirm = Some(Box::new(move |app: &mut App| {
+            if app.project(id).and_then(|p| p.status.branch.as_ref()) != Some(&branch) {
+                app.show_toast(lf!("{branch} is no longer checked out · nothing was pulled", "已经不在 {branch} 分支上 · 没有拉取"));
+                return;
+            }
+            app.pull_project(id, PullMode::Configured, false);
+        }));
+        self.ask(request);
+    }
+
+    /// The dialog's second button: Force Push…, or the page of Settings that allows it.
+    fn offer_force(force: ForcePush, request: &mut DialogRequest, branch: &str, upstream: &str, incoming: Vec<Commit>, id: ProjectId) {
+        match force {
+            ForcePush::Offered { expected } => {
+                let (branch, upstream) = (branch.to_string(), upstream.to_string());
+                request.alternate_title = Some(l("Force Push…", "强制推送…"));
+                request.on_alternate = Some(Box::new(move |app: &mut App| app.confirm_force_push(branch, upstream, incoming, expected, id)));
+            }
+            ForcePush::Kept => {
+                request.alternate_title = Some(l("Git Settings…", "Git 设置…"));
+                request.on_alternate = Some(Box::new(|app: &mut App| {
+                    app.settings_section = super::settings::SettingsSection::Git;
+                    app.present(Popup::Settings);
+                }));
+            }
+            ForcePush::No => {}
+        }
+    }
+
+    /// The branch and its upstream have both moved on. Pulling is the way, and the push follows by itself (#223), unless
+    /// the branch was rewritten on purpose (amend, rebase, reset): then Force Push replaces the upstream's commits.
+    fn offer_reconcile(&mut self, branch: String, upstream: String, incoming: Vec<Commit>, force: ForcePush, id: ProjectId) {
+        let mut message = lf!(
+            "{upstream} has the commits below, which {branch} does not. They are pulled first, then yours are pushed.",
+            "{upstream} 有下面这些 {branch} 没有的提交。先把它们拉取进来，再推送你的提交。"
+        );
+        match &force {
+            ForcePush::Offered { .. } => message += &lf!(
+                " If {branch} was rewritten on purpose (amend, rebase, reset), Force Push replaces them on the remote instead.",
+                "如果 {branch} 是有意改写的（修改提交、变基、重置），可以用“强制推送”在远程替换掉它们。"
+            ),
+            ForcePush::Kept => message += &(l(" ", "") + &kept_note(&branch)),
+            ForcePush::No => {}
+        }
         let mut request = DialogRequest::new(
             DialogStyle::Caution,
             Icon::Branch,
@@ -778,11 +854,7 @@ impl App {
         .message(message);
         (request.items, request.hidden_count) = commit_items(&incoming, 5, Icon::Circle);
         request.target = Some(App::push_target(&upstream, &branch, id));
-        if let Some(expected) = force_to {
-            let (branch, upstream) = (branch.clone(), upstream.clone());
-            request.alternate_title = Some(l("Force Push…", "强制推送…"));
-            request.on_alternate = Some(Box::new(move |app: &mut App| app.confirm_force_push(branch, upstream, incoming, expected, id)));
-        }
+        App::offer_force(force, &mut request, &branch, &upstream, incoming, id);
         self.ask_how_to_pull(request, branch, None, upstream, false, AfterPull::Push, id);
     }
 
@@ -798,13 +870,14 @@ impl App {
             "{upstream} 会变成本地 {branch} 的样子，下面这些提交会从远程去掉，影响所有使用它的人。如果上次获取后有人推送过 {upstream}，则不会覆盖任何内容。"
         ));
         (request.items, request.hidden_count) = commit_items(&incoming, 5, Icon::Subtract);
+        let allow_protected = self.settings.force_push_protected;
         request.on_confirm = Some(Box::new(move |app: &mut App| {
             let b = branch.clone();
             app.run_activity(
                 l("Force pushing…", "正在强制推送…"),
                 true,
                 id,
-                move |dir, _| history_edits::force_push(&b, &expected, dir),
+                move |dir, _| history_edits::force_push(&b, &expected, allow_protected, dir),
                 move |app, result| {
                     app.after_branches_changed(id);
                     match result {

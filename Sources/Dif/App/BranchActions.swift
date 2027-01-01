@@ -455,14 +455,14 @@ extension AppStore {
                 // The upstream has commits the branch does not: pull them, or, when the branch was rewritten, force.
                 let incoming = await Git.incomingCommits(in: project.url)
                 if !incoming.isEmpty {
-                    if commits.isEmpty {
+                    let (force, wasReset) = await self.forcePush(of: branch, over: incoming, in: project)
+                    if commits.isEmpty, wasReset, force != .no {
+                        self.offerAfterReset(branch: branch, upstream: upstream, incoming: incoming, force: force, in: project)
+                    } else if commits.isEmpty {
                         self.showToast(L("Nothing to push · \(upstream) has commits to pull", "没有要推送的提交 · \(upstream) 有可拉取的提交"),
                                        action: self.pushElsewhere(branch, in: project))
                     } else {
-                        let protected = await Git.upstreamTarget(of: branch, in: project.url).map { Git.protectedBranches.contains($0.branch) } ?? true
-                        let expected = await Git.resolveCommit("@{upstream}", in: project.url)
-                        await self.offerReconcile(branch: branch, upstream: upstream, incoming: incoming,
-                                                  forceTo: protected || Git.protectedBranches.contains(branch) ? nil : expected, in: project)
+                        await self.offerReconcile(branch: branch, upstream: upstream, incoming: incoming, force: force, in: project)
                     }
                     return
                 }
@@ -512,27 +512,95 @@ extension AppStore {
         }
     }
 
-    /// The branch and its upstream have both moved on. Pulling is the way, and the push follows by itself (#223), unless
-    /// the branch was rewritten on purpose (amend, rebase, reset): then Force Push replaces the upstream's commits.
-    /// - Parameter forceTo: the upstream's commit a force push may replace; nil where force is not offered (main, master).
-    private func offerReconcile(branch: String, upstream: String, incoming: [Commit], forceTo: String?, in project: Project) async {
-        var request = DialogRequest(style: .caution, symbol: "arrow.triangle.branch",
-                                    title: L("\(branch) and \(upstream) have both moved on", "\(branch) 与 \(upstream) 各自有了新提交"),
-                                    message: forceTo == nil
-                                        ? L("\(upstream) has the commits below, which \(branch) does not. They are pulled first, then yours are pushed.",
-                                            "\(upstream) 有下面这些 \(branch) 没有的提交。先把它们拉取进来，再推送你的提交。")
-                                        : L("\(upstream) has the commits below, which \(branch) does not. They are pulled first, then yours are pushed. If \(branch) was rewritten on purpose (amend, rebase, reset), Force Push replaces them on the remote instead.",
-                                            "\(upstream) 有下面这些 \(branch) 没有的提交。先把它们拉取进来，再推送你的提交。如果 \(branch) 是有意改写的（修改提交、变基、重置），可以用“强制推送”在远程替换掉它们。"),
-                                    confirmTitle: "")
+    /// Whether a push may replace the upstream's commits.
+    private enum ForcePush: Equatable {
+        /// Only while the remote branch is still at this commit.
+        case offered(expected: String)
+        /// A rewritten main or master, which Settings keeps from it: worth saying where that is changed (#228).
+        case kept
+        case no
+    }
+
+    /// What a force push of `branch` may do about `incoming`, the commits only its upstream has, and whether the branch had
+    /// some of them before.
+    private func forcePush(of branch: String, over incoming: [Commit], in project: Project) async -> (ForcePush, wasReset: Bool) {
+        async let target = Git.upstreamTarget(of: branch, in: project.url)
+        async let expected = Git.resolveCommit("@{upstream}", in: project.url)
+        let wasReset = await Git.wasAt(incoming, branch: branch, in: project.url)
+        guard let target = await target, let expected = await expected else { return (.no, wasReset) }
+        let isProtected = Git.protectedBranches.contains(target.branch) || Git.protectedBranches.contains(branch)
+        guard isProtected, !settings.forcePushProtected else { return (.offered(expected: expected), wasReset) }
+        return (wasReset ? .kept : .no, wasReset)
+    }
+
+    /// The branch has nothing its upstream does not, as it was moved back (#228): a pull brings the commits back, a force
+    /// push takes them off the remote as well.
+    private func offerAfterReset(branch: String, upstream: String, incoming: [Commit], force: ForcePush, in project: Project) {
+        var request = DialogRequest(style: .caution, symbol: "arrow.uturn.backward",
+                                    title: L("\(branch) was moved back behind \(upstream)", "\(branch) 已回退，落后于 \(upstream)"),
+                                    message: force == .kept
+                                        ? L("\(upstream) still has the commits below. Pull brings them back here.",
+                                            "\(upstream) 上还有下面这些提交。“拉取”会把它们拿回本地。") + L(" ", "") + Self.keptNote(branch)
+                                        : L("\(upstream) still has the commits below. Force Push takes them off the remote too; Pull brings them back here.",
+                                            "\(upstream) 上还有下面这些提交。“强制推送”会在远程也去掉它们，“拉取”会把它们拿回本地。"),
+                                    confirmTitle: L("Pull", "拉取"))
         request.items = incoming.prefix(5).map { DialogRequest.Item(title: $0.subject, detail: $0.shortHash, symbol: "smallcircle.filled.circle") }
         request.hiddenCount = max(0, incoming.count - 5)
         request.target = pushTarget(upstream, from: branch, in: project)
-        if let forceTo {
+        offer(force, in: &request, branch: branch, upstream: upstream, incoming: incoming, project: project)
+        request.onConfirm = { [weak self] in
+            guard let self else { return }
+            guard project.status.branch == branch else {
+                return self.showToast(L("\(branch) is no longer checked out · nothing was pulled", "已经不在 \(branch) 分支上 · 没有拉取"))
+            }
+            self.pull(in: project)
+        }
+        ask(request)
+    }
+
+    /// Why a rewritten main or master is not force-pushed.
+    private static func keptNote(_ branch: String) -> String {
+        L("DiffCode doesn't force-push \(branch) unless Settings › Git allows it.", "DiffCode 不会强制推送 \(branch)，除非在 设置 → Git 里允许。")
+    }
+
+    /// The dialog's second button: Force Push…, or the page of Settings that allows it.
+    private func offer(_ force: ForcePush, in request: inout DialogRequest, branch: String, upstream: String, incoming: [Commit], project: Project) {
+        switch force {
+        case .offered(let expected):
             request.alternateTitle = L("Force Push…", "强制推送…")
             request.onAlternate = { [weak self] in
-                self?.confirmForcePush(branch: branch, upstream: upstream, incoming: incoming, expected: forceTo, in: project)
+                self?.confirmForcePush(branch: branch, upstream: upstream, incoming: incoming, expected: expected, in: project)
             }
+        case .kept:
+            request.alternateTitle = L("Git Settings…", "Git 设置…")
+            request.onAlternate = { [weak self] in
+                SettingsView.lastSection = .git
+                self?.present(.settings)
+            }
+        case .no:
+            break
         }
+    }
+
+    /// The branch and its upstream have both moved on. Pulling is the way, and the push follows by itself (#223), unless
+    /// the branch was rewritten on purpose (amend, rebase, reset): then Force Push replaces the upstream's commits.
+    private func offerReconcile(branch: String, upstream: String, incoming: [Commit], force: ForcePush, in project: Project) async {
+        var message = L("\(upstream) has the commits below, which \(branch) does not. They are pulled first, then yours are pushed.",
+                        "\(upstream) 有下面这些 \(branch) 没有的提交。先把它们拉取进来，再推送你的提交。")
+        switch force {
+        case .offered:
+            message += L(" If \(branch) was rewritten on purpose (amend, rebase, reset), Force Push replaces them on the remote instead.",
+                         "如果 \(branch) 是有意改写的（修改提交、变基、重置），可以用“强制推送”在远程替换掉它们。")
+        case .kept: message += L(" ", "") + Self.keptNote(branch)
+        case .no: break
+        }
+        var request = DialogRequest(style: .caution, symbol: "arrow.triangle.branch",
+                                    title: L("\(branch) and \(upstream) have both moved on", "\(branch) 与 \(upstream) 各自有了新提交"),
+                                    message: message, confirmTitle: "")
+        request.items = incoming.prefix(5).map { DialogRequest.Item(title: $0.subject, detail: $0.shortHash, symbol: "smallcircle.filled.circle") }
+        request.hiddenCount = max(0, incoming.count - 5)
+        request.target = pushTarget(upstream, from: branch, in: project)
+        offer(force, in: &request, branch: branch, upstream: upstream, incoming: incoming, project: project)
         await askHowToPull(request, into: branch, named: upstream, then: .push, in: project)
     }
 
@@ -544,10 +612,11 @@ extension AppStore {
                                     confirmTitle: L("Force Push", "强制推送"))
         request.items = incoming.prefix(5).map { DialogRequest.Item(title: $0.subject, detail: $0.shortHash, symbol: "minus.circle") }
         request.hiddenCount = max(0, incoming.count - 5)
+        let allowProtected = settings.forcePushProtected
         request.onConfirm = { [weak self] in
             self?.runActivity(L("Force pushing…", "正在强制推送…"), cancellable: true, in: project) { [weak self] in
                 do {
-                    try await Git.forcePush(branch: branch, expected: expected, in: project.url)
+                    try await Git.forcePush(branch: branch, expected: expected, allowProtected: allowProtected, in: project.url)
                     guard let self else { return }
                     self.afterBranchesChanged(project)
                     self.showToast(L("Force-pushed \(branch) to \(upstream)", "已强制推送 \(branch) 到 \(upstream)"))

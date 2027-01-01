@@ -588,12 +588,20 @@ pub fn restore_remote_branch(branch: &str, remote: &str, hash: &str, dir: &Path)
 
 // MARK: Force push
 
-/// Branches DiffCode never force-pushes.
+/// Branches DiffCode force-pushes only once Settings allows it (#228).
 pub const PROTECTED_BRANCHES: [&str; 2] = ["main", "master"];
 
 /// The commits the upstream has and the branch does not: what a force push would take off the remote.
 pub fn incoming_commits(dir: &Path, limit: usize) -> Vec<Commit> {
     commits(&["HEAD..@{upstream}"], dir, limit)
+}
+
+/// Whether `branch` was once at one of `commits`, by git's record of where it has been: a reset, an amend or a rebase took
+/// them off it, rather than that they were never on it.
+pub fn was_at(commits: &[Commit], branch: &str, dir: &Path) -> bool {
+    let places = git::run_string(dir, ["reflog", "show", "--format=%H", &format!("refs/heads/{branch}"), "--"]).unwrap_or_default();
+    let known: std::collections::HashSet<&str> = places.lines().collect();
+    commits.iter().any(|c| known.contains(c.hash.as_str()))
 }
 
 /// The remote and the branch on it that `branch` follows.
@@ -609,13 +617,14 @@ pub fn upstream_target(branch: &str, dir: &Path) -> Option<(String, String)> {
 }
 
 /// Pushes `branch` over its upstream, only if the remote branch is still at `expected`, the commit the user was
-/// shown (`--force-with-lease`): commits someone pushed meanwhile are never lost.
-pub fn force_push(branch: &str, expected: &str, dir: &Path) -> Result<()> {
+/// shown (`--force-with-lease`): commits someone pushed meanwhile are never lost. `allow_protected`: main and master too, as
+/// Settings says.
+pub fn force_push(branch: &str, expected: &str, allow_protected: bool, dir: &Path) -> Result<()> {
     let Some((remote, target)) = upstream_target(branch, dir) else {
         return Err(Failure::new(lf!("{branch} follows no remote branch.", "{branch} 没有跟踪的远程分支。")));
     };
-    if PROTECTED_BRANCHES.contains(&target.as_str()) || PROTECTED_BRANCHES.contains(&branch) {
-        return Err(Failure::new(lf!("DiffCode never force-pushes {target}.", "DiffCode 不会强制推送 {target}。")));
+    if !allow_protected && (PROTECTED_BRANCHES.contains(&target.as_str()) || PROTECTED_BRANCHES.contains(&branch)) {
+        return Err(Failure::new(lf!("DiffCode doesn't force-push {target} unless Settings › Git allows it.", "DiffCode 不会强制推送 {target}，除非在 设置 → Git 里允许。")));
     }
     git::run(
         dir,

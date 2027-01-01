@@ -173,9 +173,11 @@ struct QuickOpenView: View {
                     } else {
                         Hint(keys: "⇥", text: L("Switch tab", "切换标签"))
                         Spacer()
-                        Text(L("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行"))
-                            .font(.ui(size: 11))
-                            .foregroundStyle(Color.difText3)
+                        if model.scope != .projects {
+                            Text(L("Tip: add :42 to jump to a line", "提示：末尾加 :42 可直接跳到该行"))
+                                .font(.ui(size: 11))
+                                .foregroundStyle(Color.difText3)
+                        }
                     }
                 }
             }
@@ -1449,6 +1451,15 @@ struct SettingsView: View {
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            row(L("Force push main, master", "强制推送 main、master")) {
+                Picker("", selection: Binding(get: { settings.forcePushProtected }, set: { settings.forcePushProtected = $0; settings.save() })) {
+                    Text(L("Not allowed", "不允许")).tag(false)
+                    Text(L("Allowed", "允许")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240), alignment: .trailing)
             }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Fetch automatically", "自动获取")) {

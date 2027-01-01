@@ -891,14 +891,47 @@ final class HistoryEditTests: GitFixture {
         XCTAssertEqual(replaced, local)
     }
 
-    func testMainIsNeverForcePushed() async throws {
-        try addRemote()
+    func testMainIsForcePushedOnlyWhereAllowed() async throws {
+        let remote = try addRemote()
         let pushed = try await output("rev-parse", "HEAD")
         try git("commit", "-q", "--amend", "-m", "Rewritten")
         do {
             try await Git.forcePush(branch: "main", expected: pushed, in: root)
             XCTFail("main is protected")
         } catch {}
+        let kept = try await output("rev-parse", "main", in: remote)
+        XCTAssertEqual(kept, pushed)
+        try await Git.forcePush(branch: "main", expected: pushed, allowProtected: true, in: root)
+        let (here, there) = (try await output("rev-parse", "main"), try await output("rev-parse", "main", in: remote))
+        XCTAssertEqual(here, there)
+    }
+
+    /// Commits a branch was moved back from are told from those it never had (#228).
+    func testABranchKnowsTheCommitsItWasMovedBackFrom() async throws {
+        let remote = try addRemote()
+        try git("switch", "-q", "-c", "feature")
+        _ = try await commit("b.txt", "bee\nfeature\n", "Feature")
+        try git("push", "-q", "-u", "origin", "feature")
+        try git("reset", "-q", "--hard", "HEAD~1")
+        var incoming = await Git.incomingCommits(in: root)
+        XCTAssertEqual(incoming.map(\.subject), ["Feature"])
+        var wasThere = await Git.wasAt(incoming, branch: "feature", in: root)
+        XCTAssertTrue(wasThere)
+        let elsewhere = await Git.wasAt(incoming, branch: "main", in: root)
+        XCTAssertFalse(elsewhere)
+
+        try git("merge", "-q", "--ff-only", "origin/feature")
+        let other = try colleague(remote)
+        try git("switch", "-q", "feature", in: other)
+        try write("c.txt", "theirs\n", in: other)
+        try git("add", "c.txt", in: other)
+        try git("commit", "-q", "-m", "Colleague", in: other)
+        try git("push", "-q", "origin", "feature", in: other)
+        try git("fetch", "-q", "origin")
+        incoming = await Git.incomingCommits(in: root)
+        XCTAssertEqual(incoming.map(\.subject), ["Colleague"])
+        wasThere = await Git.wasAt(incoming, branch: "feature", in: root)
+        XCTAssertFalse(wasThere, "new, and only to be pulled")
     }
 
     func testCountsAndListsOfCommits() async throws {

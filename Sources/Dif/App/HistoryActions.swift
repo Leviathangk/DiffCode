@@ -443,6 +443,7 @@ extension AppStore {
         menu.addItem(ClosureMenuItem(L("New Tag Here…", "在此新建标签…")) { [weak self] in
             self?.newTag(at: commit, in: project)
         })
+        addTagItems(to: menu, commit: commit, in: project, remotes: project.remoteNames)
         menu.addItem(ClosureMenuItem(L("Checkout Revision…", "检出此版本…")) { [weak self] in
             self?.checkoutRevision(commit.hash, title: commit.shortHash, in: project)
         })
