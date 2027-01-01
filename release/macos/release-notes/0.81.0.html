@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>DiffCode 0.81.0</title>
+<style>
+  body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; margin: 12px 16px; }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 12px 0 4px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 2px 0; }
+  kbd, code { font: 12px ui-monospace, Menlo, monospace; }
+  hr { border: none; border-top: 1px solid rgba(128, 128, 128, 0.35); margin: 14px 0; }
+</style>
+</head>
+<body>
+<h2>DiffCode 0.81.0</h2>
+
+<h3>新增</h3>
+<ul>
+  <li><b>提交的右键菜单里可以管理标签。</b>在「历史」和 Git 树里，这个提交上的每个标签都可以直接推送、删除，或从远程删除。</li>
+  <li><b>回退过的分支可以强制推送。</b>本地分支重置后落后于远程分支时，点推送可以选强制推送，或者把提交拉取回来。main、master 能不能强制推送，在「设置 → Git」里选，默认不允许。</li>
+  <li><b>「随处搜索」里可以找项目。</b>多了「项目」一页；在「全部」里输入项目名，也能直接切过去。感谢 shihaoH。</li>
+</ul>
+
+<h3>修复</h3>
+<ul>
+  <li><b>「全部分支」只列出分支和标签上的提交。</b>Stash，以及一些工具自己留下的引用（比如某些 coding agent 的检查点），不再混进历史里。感谢 shihaoH。</li>
+</ul>
+
+<hr>
+
+<h3>New</h3>
+<ul>
+  <li><b>Tags in the right-click menu of a commit.</b> In the Log and in the Git graph, each tag on the commit can be pushed, deleted, or deleted from a remote right there.</li>
+  <li><b>Force push a branch you moved back.</b> When a branch was reset and is now behind its remote branch, Push offers to force-push it, or to pull the commits back. Whether main and master may be force-pushed is a choice under Settings ▸ Git, off by default.</li>
+  <li><b>Find projects in Search Everywhere.</b> There is a Projects tab, and All finds projects by their name, beside files and actions. Thanks to shihaoH.</li>
+</ul>
+
+<h3>Fixed</h3>
+<ul>
+  <li><b>All Branches lists the commits of branches and tags only.</b> Stashes, and refs that tools keep for themselves, such as the checkpoints of some coding agents, no longer fill the history. Thanks to shihaoH.</li>
+</ul>
+</body>
+</html>
