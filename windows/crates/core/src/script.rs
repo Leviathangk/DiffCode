@@ -3,6 +3,8 @@
 
 use crate::ai::sh_quote;
 use crate::ssh;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// Where a script runs, which decides what counts as one and how it is run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,32 +241,38 @@ pub fn cmd_quote(text: &str) -> String {
     format!("\"{}\"", text.replace('"', ""))
 }
 
-/// A program and its arguments on the command prompt's line, each reaching the program as it is (#226). Quotes are doubled,
-/// so that nothing in a word is ever outside of them, also not to a batch file that hands its arguments on; `%` is kept from
-/// naming a variable by one that is empty. The line ends at a line end, so a space stands for that.
-pub fn cmd_words(words: &[String]) -> String {
+/// A program and its arguments on the command prompt's line, each reaching the program as it is (#226). A quote inside is
+/// written `\"`, which every program reads the same way, and the command prompt is kept from seeing any quote or sign (`^`).
+/// Unless it `is_exe`, it may be a batch file, which has its arguments read a second time as it hands them on: there quotes
+/// are doubled, so that nothing in a word is ever outside of them. (Git and programs made with Go end the argument at such a
+/// quote.) `%` is kept from naming a variable by one that is empty. The line ends at a line end, so a space stands for that.
+pub fn cmd_words(words: &[String], is_exe: bool) -> String {
     let safe = |c: char| c.is_ascii_alphanumeric() || "_-./\\:@+".contains(c);
-    let word = |text: &String| {
+    let word = |(at, text): (usize, &String)| {
         if !text.is_empty() && text.chars().all(safe) {
             return text.clone();
         }
-        let (mut out, mut backslashes) = (String::from("\""), 0);
+        // The program's own name has no quotes in it, and with a space in it has to be seen in quotes.
+        let is_escaped = is_exe && at > 0;
+        let edge = if is_escaped { "^\"" } else { "\"" };
+        let (mut out, mut backslashes) = (String::from(edge), 0);
         for c in text.chars() {
             match c {
                 // A backslash counts for itself but before a quote.
                 '"' => out.push_str(&"\\".repeat(backslashes)),
+                '&' | '|' | '<' | '>' | '(' | ')' | '^' if is_escaped => out.push('^'),
                 '%' => out.push_str("%%cd:~,"),
                 _ => {}
             }
             backslashes = if c == '\\' { backslashes + 1 } else { 0 };
             match c {
-                '"' => out.push_str("\"\""),
+                '"' => out.push_str(if is_escaped { "\\^\"" } else { "\"\"" }),
                 '\r' | '\n' => out.push(' '),
                 c => out.push(c),
             }
         }
         out.push_str(&"\\".repeat(backslashes));
-        out.push('"');
+        out.push_str(edge);
         out
     };
     let mut words = words.to_vec();
@@ -272,7 +280,20 @@ pub fn cmd_words(words: &[String]) -> String {
         // To the command prompt, what follows a slash in a program's name is an option.
         *program = program.replace('/', "\\");
     }
-    words.iter().map(word).collect::<Vec<_>>().join(" ")
+    words.iter().enumerate().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the command prompt in `dir` finds a program of its own by this name, not a batch file: first there, then in the
+/// folders of `path`, in each by the endings `exts` (PATHEXT) in their order.
+pub fn is_exe(program: &str, dir: &Path, path: &OsStr, exts: &str) -> bool {
+    let is_place = program.contains(['/', '\\']);
+    let dirs = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(path).filter(|_| !is_place));
+    let as_it_is = Path::new(program).extension().map(|_| program.to_string());
+    let names: Vec<String> = as_it_is.into_iter().chain(exts.split(';').filter(|e| !e.is_empty()).map(|e| format!("{program}{e}"))).collect();
+    // Asked about the file itself: one of the Microsoft Store is a link no one can follow.
+    let is_there = |file: &PathBuf| std::fs::symlink_metadata(file).is_ok_and(|m| !m.is_dir());
+    let found = dirs.flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>()).find(is_there);
+    found.and_then(|f| f.extension().map(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("com"))).unwrap_or(false)
 }
 
 /// What PowerShell runs after `-NoExit -Command`: `banner` dimmed, then the command as typed, and on a line of its own, in
@@ -306,10 +327,102 @@ mod tests {
 
     #[test]
     fn words_for_the_command_prompt() {
-        let line = |words: &[&str]| cmd_words(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let line = |words: &[&str]| cmd_words(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), false);
         assert_eq!(line(&["npm", "run", "dev", "--port=1"]), "npm run dev \"--port=1\"");
         assert_eq!(line(&["./tools/my build.cmd", "a/b"]), "\".\\tools\\my build.cmd\" a/b", "a slash begins an option in a program's name");
         assert_eq!(line(&["x", "", "a & b", "say \"hi\"", "c:\\d e\\", "1\\\"2", "100%", "a\r\nb"]), "x \"\" \"a & b\" \"say \"\"hi\"\"\" \"c:\\d e\\\\\" \"1\\\\\"\"2\" \"100%%cd:~,%\" \"a  b\"");
+    }
+
+    /// What a program makes of its command line. Of two quotes in a row inside of quotes both rules there are make one; by
+    /// the `old` one, which Git and programs made with Go follow, the quotes end there too.
+    fn arguments(line: &str, old: bool) -> Vec<String> {
+        let (mut all, mut word, mut is_quoted, mut backslashes) = (Vec::new(), None::<String>, false, 0);
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                backslashes += 1;
+                word.get_or_insert_with(String::new);
+                continue;
+            }
+            let before = std::mem::take(&mut backslashes);
+            let add = |word: &mut Option<String>, text: &str| word.get_or_insert_with(String::new).push_str(text);
+            match c {
+                '"' => {
+                    add(&mut word, &"\\".repeat(before / 2));
+                    if before % 2 == 1 {
+                        add(&mut word, "\"");
+                    } else if is_quoted && chars.peek() == Some(&'"') {
+                        chars.next();
+                        add(&mut word, "\"");
+                        is_quoted = !old;
+                    } else {
+                        is_quoted = !is_quoted;
+                    }
+                }
+                ' ' if !is_quoted => all.extend(word.take().map(|w| w + &"\\".repeat(before))),
+                c => add(&mut word, &format!("{}{c}", "\\".repeat(before))),
+            }
+        }
+        if let Some(word) = word {
+            all.push(word + &"\\".repeat(backslashes));
+        }
+        all
+    }
+
+    /// What is left of a line once the command prompt has read it, which must not have met a sign of its own.
+    fn read_by_cmd(line: &str) -> String {
+        let (mut out, mut is_quoted) = (String::new(), false);
+        let line = line.replace("%%cd:~,%", "%");
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '^' if !is_quoted => out.extend(chars.next()),
+                '"' => {
+                    is_quoted = !is_quoted;
+                    out.push(c);
+                }
+                '&' | '|' | '<' | '>' if !is_quoted => panic!("{c} counts in {line}"),
+                c => out.push(c),
+            }
+        }
+        assert!(!is_quoted, "the quotes do not end in {line}");
+        out
+    }
+
+    #[test]
+    fn a_quote_inside_an_argument_ends_it_for_no_program() {
+        let given = ["git", "", "say \"hi\" now", "5\" & 6", "\"", "\\\"", "a ^ b|c>d (e) <f", "c:\\d e\\", "100% %PATH%", "x\"y", "--n=\"1 2\"", "last"];
+        let words: Vec<String> = given.iter().map(|w| w.to_string()).collect();
+        let line = cmd_words(&words, true);
+        for old in [true, false] {
+            assert_eq!(arguments(&read_by_cmd(&line), old), given, "old: {old}, {line}");
+        }
+        let doubled = cmd_words(&words, false);
+        assert_eq!(arguments(&read_by_cmd(&doubled), false), given, "{doubled}");
+        assert_ne!(arguments(&read_by_cmd(&doubled), true), given, "why there are two ways");
+        let spaced = cmd_words(&["C:/My Tools/x.exe".to_string(), "a b".into()], true);
+        assert_eq!(spaced, "\"C:\\My Tools\\x.exe\" ^\"a b^\"");
+    }
+
+    #[test]
+    fn whether_a_name_is_a_program_or_a_batch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, one, two) = (dir.path().join("here"), dir.path().join("one"), dir.path().join("two"));
+        for (folder, files) in [(&here, ["run.cmd", "here.exe"]), (&one, ["npm.cmd", "both.exe"]), (&two, ["git.exe", "both.cmd"])] {
+            std::fs::create_dir_all(folder.join("tools.exe")).unwrap();
+            for file in files {
+                std::fs::write(folder.join(file), "").unwrap();
+            }
+        }
+        std::fs::write(two.join("x.com"), "").unwrap();
+        let path = std::env::join_paths([&one, &two]).unwrap();
+        let is = |name: &str| is_exe(name, &here, &path, ".com;.exe;.bat;.cmd");
+        for name in ["here", "here.exe", "git", "git.exe", "both", "x", "./here", "../two/git"] {
+            assert!(is(name), "{name}");
+        }
+        for name in ["run", "run.cmd", "npm", "npm.cmd", "both.cmd", "tools", "tools.exe", "echo", "./git", "../one/npm", ""] {
+            assert!(!is(name), "{name}");
+        }
     }
 
     /// The same for real: by the command prompt, and by a batch file that hands its arguments on, as those of npm do.
@@ -324,14 +437,15 @@ mod tests {
         assert!(std::process::Command::new(rustc).arg(dir.path().join("say.rs")).arg("-o").arg(&program).status().unwrap().success());
         std::fs::write(dir.path().join("hand on.cmd"), "@\"%~dp0say words.exe\" %*\r\n").unwrap();
         let given = ["Fix it & echo made > made", "\"quoted\" & x", "", "%PATH% 100%", "a^b|c>d", "c:\\d e\\", "\\\"", "!x!", "中文 (1)", "-n"];
-        for program in ["./say words.exe", ".\\hand on.cmd"] {
-            let words: Vec<String> = std::iter::once(program).chain(given).map(str::to_string).collect();
+        let given = given.into_iter().chain(["5\" & 6", "say \"q\" now"]).collect::<Vec<_>>();
+        for (program, is_exe) in [("./say words.exe", true), ("./say words.exe", false), (".\\hand on.cmd", false)] {
+            let words: Vec<String> = std::iter::once(program).chain(given.iter().copied()).map(str::to_string).collect();
             for closes in [true, false] {
-                let line = cmd_line(&cmd_words(&words), closes.then_some(()).map_or(Some("exit 0"), |_| None), "$ 100% & x", closes);
+                let line = cmd_line(&cmd_words(&words, is_exe), closes.then_some(()).map_or(Some("exit 0"), |_| None), "$ 100% \"a & b\" & \" x", closes);
                 let said = std::process::Command::new("cmd.exe").args(["/d", "/s", "/c"]).raw_arg(&line).current_dir(dir.path()).output().unwrap();
                 let said = String::from_utf8_lossy(&said.stdout).into_owned();
                 assert!(said.contains(&format!("{given:?}")), "{program}: {said}\n{line}");
-                assert!(said.contains("$ 100% & x"), "{said}");
+                assert!(said.contains("$ 100% \"a & b\" & \" x"), "{said}");
             }
         }
         assert!(!dir.path().join("made").exists());

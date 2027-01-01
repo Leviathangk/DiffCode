@@ -138,7 +138,7 @@ pub(super) fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str, closes:
     let job = match run {
         Run::Command(command) => Job::Command(command.clone()),
         Run::Words(words) if Place::of(dir) == Place::Unix => Job::File(script::sh_words(words)),
-        Run::Words(words) => return Ok(windows_words(words, usual, &WindowsPrograms::command_prompt(), banner, closes)),
+        Run::Words(words) => return Ok(windows_words(words, dir, usual, &WindowsPrograms::command_prompt(), banner, closes)),
         Run::File { path, first_line } if Place::of(dir) == Place::Unix => match script::file_line(path, first_line) {
             Some(line) => Job::File(line),
             None => return Err(l("This file is no script", "这个文件不是脚本")),
@@ -208,13 +208,16 @@ fn is_free_bash(shell: &Shell) -> bool {
 
 /// A program and its arguments, on Windows (#226): a bash hands them over as they are, and so does the command prompt for
 /// every other shell. PowerShell does not: what it makes of a quote inside an argument depends on its version.
-fn windows_words(words: &[String], usual: &Shell, cmd: &str, banner: &str, closes: bool) -> Launch {
+fn windows_words(words: &[String], dir: &Path, usual: &Shell, cmd: &str, banner: &str, closes: bool) -> Launch {
     if is_free_bash(usual) {
         return windows_command(&script::sh_words(words), usual, cmd, banner, closes);
     }
     let program = words[0].rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
     let alike = program.strip_suffix(".exe").unwrap_or(&program) == usual.name().to_ascii_lowercase();
-    through_cmd(&script::cmd_words(words), usual, alike, cmd, banner, closes)
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    let line = script::cmd_words(words, script::is_exe(&words[0], dir, &path, &exts));
+    through_cmd(&line, usual, alike, cmd, banner, closes)
 }
 
 /// A command typed for a script, on Windows: read by the shell terminals here use, which stays after it.

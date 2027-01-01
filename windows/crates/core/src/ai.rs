@@ -497,11 +497,11 @@ pub fn review_line_cmd(command: &str, file: &str, then: Option<&str>, banner: &s
 
 /// Prints `banner` dimmed, for `cmd.exe`, before the command that follows.
 pub fn banner_cmd(banner: &str) -> String {
-    // cmd's own characters escaped, so the banner is only ever echoed; a quote would end the escaping, so none. The line
-    // ends at a line end.
+    // cmd's own characters escaped, so the banner is only ever echoed; quotes too, as in quotes nothing is. The line ends
+    // at a line end.
     let mut echoed = String::new();
-    for c in banner.chars().filter(|&c| c != '"') {
-        if "^&|<>()%".contains(c) {
+    for c in banner.chars() {
+        if "^&|<>()%\"".contains(c) {
             echoed.push('^');
         }
         echoed.push(if c.is_control() { ' ' } else { c });
@@ -696,7 +696,7 @@ mod tests {
             review_line_cmd("claude -p ", r"C:\r\.git\DIFFCODE_REVIEW.md", Some(r#""C:\pwsh.exe" -NoLogo"#), "Reviewing 1a2b3c4 with claude…"),
             "\"echo \x1b[2mReviewing 1a2b3c4 with claude…\x1b[0m& echo.& claude -p < \"C:\\r\\.git\\DIFFCODE_REVIEW.md\" & \"C:\\pwsh.exe\" -NoLogo\""
         );
-        assert!(review_line_cmd("x", "f", None, "a & \"b\" (c)").starts_with("\"echo \x1b[2ma ^& b ^(c^)\x1b[0m&"));
+        assert!(review_line_cmd("x", "f", None, "a & \"b\" (c)").starts_with("\"echo \x1b[2ma ^& ^\"b^\" ^(c^)\x1b[0m&"));
     }
 
     #[test]

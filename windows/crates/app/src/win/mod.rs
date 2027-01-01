@@ -45,6 +45,7 @@ use windows::Win32::Networking::WinInet::{
     INTERNET_FLAG_NO_UI, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_PRECONFIG, INTERNET_OPTION_CONNECT_TIMEOUT,
     INTERNET_OPTION_RECEIVE_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT,
 };
+use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::DataExchange::*;
@@ -243,7 +244,9 @@ pub fn hand_terminal(request: &TerminalRequest) -> Option<bool> {
 pub fn say(text: &str, is_error: bool) {
     unsafe {
         let id = if is_error { STD_ERROR_HANDLE } else { STD_OUTPUT_HANDLE };
-        if GetStdHandle(id).map_or(true, |handle| handle.is_invalid() || handle.0.is_null()) {
+        // In a terminal Git Bash gives a handle, but one of nothing.
+        let is_none = |handle: HANDLE| handle.is_invalid() || handle.0.is_null() || GetFileType(handle) == FILE_TYPE_UNKNOWN;
+        if GetStdHandle(id).map_or(true, is_none) {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
             let Ok(console) = std::fs::OpenOptions::new().read(true).write(true).open("CONOUT$") else { return };
             // Kept open: it is what the lines below write to, up to the end of the process.
