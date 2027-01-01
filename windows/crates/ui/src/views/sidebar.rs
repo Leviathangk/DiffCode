@@ -684,6 +684,31 @@ pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at
     app.open_menu(at, items);
 }
 
+/// Has a project's own icon looked for the first time the project is shown, and ready to be drawn once it is found.
+pub(super) fn ready_icon(app: &mut App, ui: &mut Ui, id: ProjectId) {
+    let thumbnailer = app.icon_thumbnailer.clone().flatten();
+    if let Some(p) = app.project_mut(id) {
+        p.look_for_icon(thumbnailer, false);
+        if !p.icon_pictures.is_empty() {
+            p.take_icon(ui.backend);
+        }
+    }
+}
+
+/// What stands for a project in a list: its icon or a monogram, or for a work tree of a repository in the list, which is no
+/// repository of its own, a quiet mark.
+pub(super) fn project_mark(ui: &mut Ui, rect: Rect, project: &crate::app::project::Project) {
+    let t = ui.theme;
+    if let Some((image, size)) = project.shown_icon() {
+        components::project_icon(ui, rect, image, *size);
+    } else if project.worktree_of.is_some() {
+        ui.round(rect, rect.w * 0.28, t.chip);
+        ui.icon(Icon::Copy, rect.inset(rect.w * 0.25), t.text2);
+    } else {
+        components::avatar(ui, rect, &project.name);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn project_row(
     app: &mut App,
@@ -705,16 +730,8 @@ fn project_row(
     // Under its parent a repository goes by its path from there, and so it does in a group.
     let parent_key = parent.and_then(|p| app.project(p)).map(|p| project_tree::key(&p.url)).or(group.map(|g| project_tree::key(&g)));
     // Its own icon, looked for once the row first shows.
-    let thumbnailer = app.icon_thumbnailer.clone().flatten();
-    if let Some(p) = app.project_mut(id) {
-        p.look_for_icon(thumbnailer, false);
-        if !p.icon_pictures.is_empty() {
-            p.take_icon(ui.backend);
-        }
-    }
+    ready_icon(app, ui, id);
     let Some(p) = app.project(id) else { return ui.interact(Id::new("project-row").with(id), Rect::default()) };
-    let avatar_name = p.name.clone();
-    let icon = p.shown_icon().cloned();
     let url = p.url.clone();
     let (worktree, derived) = (p.worktree_of.is_some(), p.is_derived);
     // Under its parent a repository goes by its path from there ("services/core"); a work tree by its folder's
@@ -774,14 +791,8 @@ fn project_row(
     }
     let avatar = t.s(24.0);
     let mark = Rect::new(left, row.center().y - avatar / 2.0, avatar, avatar);
-    if let Some((image, size)) = &icon {
-        components::project_icon(ui, mark, image, *size);
-    } else if worktree {
-        // A work tree of the repository above, not a repository of its own: a quiet mark, no monogram.
-        ui.round(mark, avatar * 0.28, t.chip);
-        ui.icon(Icon::Copy, mark.inset(t.s(6.0)), t.text2);
-    } else {
-        components::avatar(ui, mark, &avatar_name);
+    if let Some(p) = app.project(id) {
+        project_mark(ui, mark, p);
     }
     let text_x = left + avatar + t.s(9.0);
     let mut right = row.right() - t.s(8.0);

@@ -979,17 +979,7 @@ private struct ProjectRow: View {
                 .padding(.leading, CGFloat(depth) * UI.s(14) - 3)
                 .padding(.trailing, -5)
             }
-            if project.showsWorktreeMark {
-                // A work tree of the repository above, not a repository of its own: a quiet mark, no monogram.
-                RoundedRectangle(cornerRadius: UI.s(24) * 0.28, style: .continuous)
-                    .fill(Color.difChip)
-                    .frame(width: UI.s(24), height: UI.s(24))
-                    .overlay(Image(systemName: "square.on.square").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
-                    .onAppear { project.lookForIcon() }
-            } else {
-                ProjectAvatar(name: project.name, icon: project.icon)
-                    .onAppear { project.lookForIcon() }
-            }
+            ProjectMark(project: project)
             VStack(alignment: .leading, spacing: 1) {
                 if let folder = project.onlyFolder {
                     // The folder that is all it shows, where there is room for some of it.
@@ -1132,6 +1122,27 @@ private struct ProjectRow: View {
 @MainActor private func setAsideButton(store: AppStore, key: String) -> some View {
     let aside = store.isSetAside(key)
     return Button(aside ? L("Move Out of Less Used", "移出不常用") : L("Move to Less Used", "移到不常用")) { store.setAside(key, !aside) }
+}
+
+/// What stands for a project in a list: its icon or monogram, or for a work tree of a repository in the list, which is no
+/// repository of its own, a quiet mark.
+struct ProjectMark: View {
+    var project: Project
+    var size: CGFloat = 24
+
+    var body: some View {
+        Group {
+            if project.showsWorktreeMark {
+                RoundedRectangle(cornerRadius: UI.s(size) * 0.28, style: .continuous)
+                    .fill(Color.difChip)
+                    .frame(width: UI.s(size), height: UI.s(size))
+                    .overlay(Image(systemName: "square.on.square").font(.ui(size: size * 0.46, weight: .medium)).foregroundStyle(Color.difText2))
+            } else {
+                ProjectAvatar(name: project.name, icon: project.icon, size: size)
+            }
+        }
+        .onAppear { project.lookForIcon() }
+    }
 }
 
 /// The project's own icon, or a coloured monogram, so projects are recognisable at a glance.

@@ -55,13 +55,7 @@ pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
             Look { name: app.group_name(folder), icon: None, group: true, changes, extras: String::new(), error: None, waiting, tip }
         }
         TabKind::Project(id) => {
-            let thumbnailer = app.icon_thumbnailer.clone().flatten();
-            if let Some(p) = app.project_mut(*id) {
-                p.look_for_icon(thumbnailer, false);
-                if !p.icon_pictures.is_empty() {
-                    p.take_icon(ui.backend);
-                }
-            }
+            super::sidebar::ready_icon(app, ui, *id);
             let Some(p) = app.project(*id) else {
                 return Look { name: String::new(), icon: None, group: false, changes, extras: String::new(), error: None, waiting, tip };
             };

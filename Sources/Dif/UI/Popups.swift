@@ -368,24 +368,20 @@ private struct QuickOpenRow: View {
                 if let kind {
                     Text(kind.letter).font(.ui(size: 10.5, weight: .bold, design: .rounded)).foregroundStyle(Color.status(kind))
                 }
-            case .project(_, let title, let subtitle, let positions):
-                Image(systemName: "folder.fill")
-                    .font(.ui(size: 12))
-                    .foregroundStyle(Color.difAccent)
-                    .frame(width: UI.s(18))
-                Text(FuzzyHighlight.text(title, positions: positions, offset: 0, base: Color.difText))
-                    .font(.ui(size: 13))
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Text(subtitle)
-                    .font(.ui(size: 11.5))
-                    .foregroundStyle(Color.difText3)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+            case .project(let projectID, let positions):
+                if let project = store.project(projectID) {
+                    ProjectMark(project: project, size: 18)
+                    Text(FuzzyHighlight.text(project.name, positions: positions, offset: 0, base: Color.difText))
+                        .font(.ui(size: 13))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Text(project.url.displayPath)
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
                 Spacer(minLength: 6)
-                Text(L("project", "项目"))
-                    .font(.ui(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.difAccent)
             case .place(let projectID, let place):
                 let owner = store.project(projectID)
                 let name = place.path.isEmpty ? owner?.name ?? "" : (place.path as NSString).lastPathComponent

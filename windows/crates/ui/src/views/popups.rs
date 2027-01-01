@@ -146,17 +146,23 @@ fn quick_title(scope: QuickOpenMode) -> String {
     }
 }
 
-/// Headings take space only in All. The ranges always index selectable items.
-fn quick_groups(scope: QuickOpenMode, items: &[QuickItem]) -> impl Iterator<Item = (QuickOpenMode, std::ops::Range<usize>)> + Clone {
-    let n = items.len();
-    let groups = if scope == QuickOpenMode::All {
-        let files = items.partition_point(|i| matches!(i, QuickItem::Project { .. }));
-        let actions = items.partition_point(|i| !matches!(i, QuickItem::Action { .. } | QuickItem::Script { .. }));
-        [(QuickOpenMode::Projects, 0..files), (QuickOpenMode::Files, files..actions), (QuickOpenMode::Actions, actions..n)]
-    } else {
-        [(scope, 0..n), (scope, n..n), (scope, n..n)]
+/// The rows that go together, in the order they are listed in. Headings take space only in All. The ranges always index
+/// selectable items.
+fn quick_groups(scope: QuickOpenMode, items: &[QuickItem]) -> Vec<(QuickOpenMode, std::ops::Range<usize>)> {
+    let group = |item: &QuickItem| match item {
+        _ if scope != QuickOpenMode::All => scope,
+        QuickItem::Project { .. } => QuickOpenMode::Projects,
+        QuickItem::Action { .. } | QuickItem::Script { .. } => QuickOpenMode::Actions,
+        _ => QuickOpenMode::Files,
     };
-    groups.into_iter().filter(|(_, rows)| !rows.is_empty())
+    let mut groups: Vec<(QuickOpenMode, std::ops::Range<usize>)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match groups.last_mut() {
+            Some((last, rows)) if *last == group(item) => rows.end = i + 1,
+            _ => groups.push((group(item), i..i + 1)),
+        }
+    }
+    groups
 }
 
 fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rect) {
@@ -203,7 +209,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         let q = &app.quick_open;
         let groups = quick_groups(q.scope, &q.items);
         let heading_h = if q.scope == QuickOpenMode::All { t.s(24.0) } else { 0.0 };
-        let height = q.items.len() as f32 * row_h + groups.clone().count() as f32 * heading_h + pad * 2.0;
+        let height = q.items.len() as f32 * row_h + groups.len() as f32 * heading_h + pad * 2.0;
         (groups, heading_h, height)
     };
     let (mut groups, mut heading_h, mut content) = layout(app);
@@ -314,7 +320,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         let q = &mut app.quick_open;
         let selected = q.selected;
         if std::mem::take(&mut q.reveal) {
-            for (i, (_, rows)) in groups.clone().enumerate() {
+            for (i, (_, rows)) in groups.iter().enumerate() {
                 if rows.contains(&selected) {
                     let top = selected as f32 * row_h + (i + 1) as f32 * heading_h;
                     let above = if rows.start == selected { heading_h } else { 0.0 };
@@ -346,6 +352,9 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
                         ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.selection);
                     } else if r.hovered {
                         ui.round(row.inset_xy(t.s(6.0), 0.0), t.s(7.0), t.hover.alpha(0.6));
+                    }
+                    if let QuickItem::Project { project, .. } = app.quick_open.items[i] {
+                        super::sidebar::ready_icon(app, ui, project);
                     }
                     quick_row(app, ui, &app.quick_open.items[i], row.inset_xy(t.s(12.0), 0.0), app.selected);
                     if r.clicked {
@@ -471,19 +480,15 @@ fn quick_row(app: &App, ui: &mut Ui, item: &QuickItem, rect: Rect, current: Opti
     };
     let mut right = rect.right();
     match item {
-        QuickItem::Project { project, title, positions } => {
-            small_icon(ui, Icon::Folder, t.accent);
-            let label = l("project", "项目");
-            let small = t.font_w(10.5, Weight::Semibold);
-            let width = ui.text_width(&label, small).ceil() + 1.0;
-            ui.label(Rect::new(right - width, rect.y, width, rect.h), &label, small, t.accent);
-            right -= width + gap;
+        QuickItem::Project { project, positions } => {
+            let Some(p) = app.project(*project) else { return };
+            super::sidebar::project_mark(ui, Rect::new(rect.x, cy - slot / 2.0, slot, slot), p);
             let x = rect.x + slot + gap;
             let font = t.font(13.0);
-            let nw = components::fuzzy_width(ui, title, positions, 0, font).min((right - x).max(0.0));
-            components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), title, positions, 0, t.text, font, Overflow::EllipsisMiddle);
+            let nw = components::fuzzy_width(ui, &p.name, positions, 0, font).min((right - x).max(0.0));
+            components::fuzzy_label(ui, Rect::new(x, rect.y, nw + 1.0, rect.h), &p.name, positions, 0, t.text, font, Overflow::EllipsisMiddle);
             let dx = x + nw + gap;
-            if let Some(p) = app.project(*project).filter(|_| right - dx > t.s(20.0)) {
+            if right - dx > t.s(20.0) {
                 let path = crate::core::ssh::display(&p.url);
                 ui.label_with(Rect::new(dx, rect.y, right - dx, rect.h), &path, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
             }
@@ -2418,7 +2423,7 @@ mod tests {
         use crate::input::MouseButton;
         let mut shown = Shown::new(Popup::QuickOpen);
         let items = &mut shown.app.quick_open.items;
-        items.push(QuickItem::Project { project: 1, title: "shop".into(), positions: vec![] });
+        items.push(QuickItem::Project { project: 1, positions: vec![] });
         items.push(QuickItem::File { project: 1, path: "shop.rs".into(), positions: vec![], kind: None });
         items.extend((0..25).map(|_| QuickItem::Action {
             id: "nav.action", title: "Find Action".into(), english: None, shortcut: String::new(), icon: Icon::Keyboard,

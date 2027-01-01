@@ -510,14 +510,7 @@ struct AllProjectsList: View {
             } count: { changes }
         case .project(let project, let depth, let title):
             line(entry, selected: store.selectedProjectID == project.id && store.groupInView == nil, depth: depth) {
-                if project.showsWorktreeMark {
-                    RoundedRectangle(cornerRadius: UI.s(20) * 0.28, style: .continuous)
-                        .fill(Color.difChip)
-                        .frame(width: UI.s(20), height: UI.s(20))
-                        .overlay(Image(systemName: "square.on.square").font(.ui(size: 9.5, weight: .medium)).foregroundStyle(Color.difText2))
-                } else {
-                    ProjectAvatar(name: project.name, icon: project.icon, size: 20)
-                }
+                ProjectMark(project: project, size: 20)
             } text: {
                 Text(title).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1)
                 HStack(spacing: 3) {

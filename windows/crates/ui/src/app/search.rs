@@ -56,7 +56,8 @@ impl QuickOpenMode {
 
 #[derive(Clone, Debug)]
 pub enum QuickItem {
-    Project { project: ProjectId, title: String, positions: Vec<usize> },
+    /// `positions` are the matched bytes of its name.
+    Project { project: ProjectId, positions: Vec<usize> },
     File { project: ProjectId, path: String, positions: Vec<usize>, kind: Option<ChangeKind> },
     /// A folder, or a file git ignores.
     Place { project: ProjectId, place: Place },
@@ -77,10 +78,12 @@ pub enum QuickItem {
 }
 
 impl QuickItem {
-    /// What tells a file or a folder from the others in a list made again.
+    /// What tells a row from the others in a list made again.
     fn key(&self) -> Option<(ProjectId, String)> {
         match self {
             QuickItem::File { project, path, .. } | QuickItem::Place { project, place: Place { path, .. } } => Some((*project, path.clone())),
+            // No path holds a null character.
+            QuickItem::Project { project, .. } => Some((*project, "\0".into())),
             QuickItem::Action { id, .. } => Some((ProjectId::MAX, id.to_string())),
             _ => None,
         }
@@ -191,6 +194,9 @@ fn parse_query(raw: &str) -> (String, Option<usize>) {
     (text.to_string(), line)
 }
 
+/// The most projects listed among files and actions.
+const PROJECTS_IN_ALL: usize = 3;
+
 /// A search for files and folders in one project.
 #[derive(Clone)]
 struct FileSearch {
@@ -202,10 +208,12 @@ struct FileSearch {
     is_held: bool,
     files: Arc<Vec<String>>,
     kinds: Arc<HashMap<String, ChangeKind>>,
+    /// The projects found, and whether they come before the files.
+    projects: (Vec<QuickItem>, bool),
     actions: Vec<QuickItem>,
     ignored: Option<Arc<Vec<String>>>,
     on_disk: Option<Place>,
-    /// The list is up already, and is made again with what took longer to find.
+    /// Rows of this search are up already, and are made again with what took longer to find.
     is_again: bool,
 }
 
@@ -276,32 +284,40 @@ impl App {
         self.set_quick_open_scope(tabs[(index as isize + delta).rem_euclid(tabs.len() as isize) as usize]);
     }
 
-    /// Match the same names as the sidebar. Rank each repository once, even when several share a name.
-    fn quick_projects(&self, text: &str) -> Vec<QuickItem> {
-        let found = (!text.is_empty()).then(|| self.project_matches(text));
-        let by_id: HashMap<_, _> = self.projects.iter().enumerate()
-            .filter(|(i, _)| found.as_ref().is_none_or(|set| set.contains(i)))
-            .map(|(_, p)| (p.id, p))
-            .collect();
+    /// The projects that `text` finds, best first. On their own tab they are found as in the sidebar: by their group and by
+    /// the folders they are in, too. Among files and actions, where it is mostly a file one is after, only by their name or
+    /// their folder's, a few at the most, and without the one on screen, which has nowhere to go. They come first there
+    /// (the bool) only when a name begins with what was typed.
+    fn quick_projects(&self, text: &str) -> (Vec<QuickItem>, bool) {
+        let places: HashMap<_, _> = self.projects.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         let listed = self.projects_as_listed();
-        let projects = listed.iter().filter_map(|id| by_id.get(id));
+        let listed = listed.iter().filter_map(|id| places.get(id).map(|&i| (i, &self.projects[i])));
         if text.is_empty() {
-            return projects.map(|p| QuickItem::Project { project: p.id, title: p.name.clone(), positions: Vec::new() }).collect();
+            return (listed.map(|(_, p)| QuickItem::Project { project: p.id, positions: Vec::new() }).collect(), true);
         }
-        let query: Vec<_> = text.to_lowercase().bytes().filter(|&b| b != b' ').collect();
+        let is_all = self.quick_open.scope == QuickOpenMode::All;
+        let found = if is_all { HashSet::new() } else { self.project_matches(text) };
+        let shown = self.selected.filter(|_| self.group_in_view().is_none());
+        let lower = text.to_lowercase();
+        let query: Vec<_> = lower.bytes().filter(|&b| b != b' ').collect();
         let mut ranked = Vec::new();
-        for p in projects {
-            let names = std::iter::once(&p.folder_name).chain(&p.display_name);
-            let best = names.filter_map(|name| fuzzy::match_path(&query, name, true).map(|m| (name, m))).max_by_key(|(_, m)| m.score);
-            // The words can also be in a group's name or in the path under a parent repository.
-            let (title, score, positions) = match best {
-                Some((name, m)) => (name, Some(m.score), m.positions),
-                None => (&p.name, None, super::project_tree::match_positions(&p.name, text)),
-            };
-            ranked.push((score, QuickItem::Project { project: p.id, title: title.clone(), positions }));
+        for (i, p) in listed {
+            // Named in DiffCode (#127): found by its folder's name too.
+            let names = [p.name.as_str(), p.folder_name.as_str()];
+            if !(if is_all { Some(p.id) != shown && super::project_tree::matches(&names, text) } else { found.contains(&i) }) {
+                continue;
+            }
+            let leads = names.iter().any(|name| name.to_lowercase().starts_with(&lower));
+            let score = names.iter().filter_map(|name| fuzzy::match_path(&query, name, false)).map(|m| m.score).max();
+            let positions = fuzzy::match_path(&query, &p.name, true).map_or_else(|| super::project_tree::match_positions(&p.name, text), |m| m.positions);
+            ranked.push(((leads, score), QuickItem::Project { project: p.id, positions }));
         }
-        ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        ranked.into_iter().map(|(_, item)| item).collect()
+        ranked.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+        if is_all {
+            ranked.truncate(PROJECTS_IN_ALL);
+        }
+        let leads = ranked.first().is_some_and(|((leads, _), _)| *leads);
+        (ranked.into_iter().map(|(_, item)| item).collect(), leads)
     }
 
     pub fn update_quick_open(&mut self) {
@@ -323,10 +339,10 @@ impl App {
             return;
         }
         if scope == QuickOpenMode::Projects {
-            self.set_quick_items(self.quick_projects(&text), 0);
+            self.set_quick_items(self.quick_projects(&text).0, 0);
             return;
         }
-        let mut projects = if scope == QuickOpenMode::All && !text.is_empty() { self.quick_projects(&text) } else { Vec::new() };
+        let projects = if scope == QuickOpenMode::All && !text.is_empty() { self.quick_projects(&text) } else { Default::default() };
         let actions = match scope {
             QuickOpenMode::Actions => self.actions(&text.to_lowercase()),
             QuickOpenMode::All if !text.is_empty() => self.actions(&text.to_lowercase()),
@@ -337,8 +353,7 @@ impl App {
             return;
         }
         let Some(id) = current else {
-            projects.extend(actions);
-            self.set_quick_items(projects, 0);
+            self.set_quick_items([projects.0, actions].concat(), 0);
             return;
         };
         let project = self.project(id).expect("project");
@@ -374,14 +389,17 @@ impl App {
         let (id, path) = held.unwrap_or_else(|| (id, typed.text.clone()));
         typed.text = path;
         let actions = if typed.is_whole && is_held { Vec::new() } else { actions };
-        // Projects can be opened without waiting for the file list, even over SSH.
-        self.set_quick_items(projects, 0);
         let ignored = self.quick_open.ignored.get(&id).cloned().flatten();
+        let is_indexing = self.project(id).expect("project").cached_files().is_none();
+        // What was listed stays until the files are found, a moment later: a list that empties at every letter flickers, and
+        // Enter would meet nothing. Where they are still to be read, over SSH say, the projects need not wait for them.
+        if is_indexing {
+            self.set_quick_items(projects.0.clone(), 0);
+        }
         let project = self.project_mut(id).expect("project");
-        let is_indexing = project.cached_files().is_none();
         let kinds = Arc::new(project.changed_files().iter().map(|c| (c.path.clone(), c.kind)).collect());
         project.with_files(move |p, files| {
-            let search = FileSearch { generation, project: id, typed, is_held, files, kinds, actions, ignored, on_disk: None, is_again: false };
+            let search = FileSearch { generation, project: id, typed, is_held, files, kinds, projects, actions, ignored, on_disk: None, is_again: is_indexing };
             p.events.push(super::project::ProjectEvent::Callback(Box::new(move |app: &mut App| app.find_files(search))));
         });
         self.quick_open.is_indexing = is_indexing;
@@ -463,24 +481,26 @@ impl App {
         let path = search.typed.text.clone();
         let is_listed = places.iter().any(|place| place.path == path);
         let project = search.project;
+        let mut items: Vec<QuickItem> = places
+            .into_iter()
+            .map(|place| match place.is_folder || place.is_ignored {
+                true => QuickItem::Place { project, place },
+                false => QuickItem::File { project, kind: search.kinds.get(&place.path).copied(), path: place.path, positions: place.positions },
+            })
+            .collect();
+        let (projects, leads) = &search.projects;
+        let at = if *leads { 0 } else { items.len() };
+        items.splice(at..at, projects.iter().cloned());
+        items.extend(search.actions.iter().cloned());
         let q = &mut self.quick_open;
-        // The project rows stay in place for this query. Only replace the files and the actions below them.
-        let projects = q.items.partition_point(|item| matches!(item, QuickItem::Project { .. }));
-        let picked = q.items.get(q.selected).filter(|_| q.selected > 0).and_then(QuickItem::key);
-        q.items.truncate(projects);
-        q.items.extend(places.into_iter().map(|place| match place.is_folder || place.is_ignored {
-            true => QuickItem::Place { project, place },
-            false => QuickItem::File { project, kind: search.kinds.get(&place.path).copied(), path: place.path, positions: place.positions },
-        }));
-        q.items.extend(search.actions.iter().cloned());
         q.folders = Some((search.files.clone(), folders));
         q.is_indexing = false;
-        q.is_outside = !search.is_held && search.typed.is_whole && q.items.is_empty();
-        if q.selected >= projects {
-            let selected = picked.and_then(|key| q.items.iter().position(|item| item.key().as_ref() == Some(&key))).unwrap_or(0);
-            q.reveal |= !search.is_again || selected != q.selected;
-            q.selected = selected;
-        }
+        q.is_outside = !search.is_held && search.typed.is_whole && items.is_empty();
+        let picked = q.items.get(q.selected).filter(|_| search.is_again && q.selected > 0).and_then(QuickItem::key);
+        let selected = picked.and_then(|key| items.iter().position(|item| item.key().as_ref() == Some(&key))).unwrap_or(0);
+        let reveal = !search.is_again || selected != q.selected;
+        self.set_quick_items(items, selected);
+        self.quick_open.reveal = reveal;
         search.is_again = true;
         if path.is_empty() {
             return;
@@ -1483,23 +1503,87 @@ mod tests {
         std::path::PathBuf::from(local_text(&std::fs::canonicalize(dir.path()).unwrap()))
     }
 
+    /// As `rows`, and the projects: `2:` is the third one; `>` an action.
+    fn all_rows(app: &App) -> Vec<String> {
+        let names = app.quick_open.items.iter().zip(rows(app));
+        names.map(|(item, row)| match item {
+            QuickItem::Project { project, .. } => format!("{project}:"),
+            QuickItem::Action { .. } => ">".into(),
+            _ => row,
+        }).collect()
+    }
+
     #[test]
     fn projects_keep_their_identity_when_files_arrive() {
         let dir = tempfile::tempdir().unwrap();
         let base = real(&dir);
-        repository(&base, "one/shop", &["shop.kt"], "*.tmp\n");
-        std::fs::write(base.join("one/shop/shop.tmp"), "1").unwrap();
+        repository(&base, "blog", &["shop.kt"], "*.tmp\n");
+        std::fs::write(base.join("blog/shop.tmp"), "1").unwrap();
+        repository(&base, "one/shop", &["one.kt"], "");
         repository(&base, "two/shop", &["other.kt"], "");
-        let mut app = listing(&base, &[base.join("one/shop"), base.join("two/shop")]);
+        let mut app = listing(&base, &[base.join("blog"), base.join("one/shop"), base.join("two/shop")]);
         find(&mut app, QuickOpenMode::All, "SHOP");
-        assert!(matches!(app.quick_open.items.as_slice(), [QuickItem::Project { project: 0, .. }, QuickItem::Project { project: 1, .. }]));
+        assert_eq!(all_rows(&app), ["1:", "2:"], "the files are still to be read: the projects do not wait");
         app.move_quick_selection(1);
         settle(&mut app, |a| rows(a).iter().any(|r| r == "0:[shop.tmp]"));
-        assert_eq!(rows(&app)[2], "0:shop.kt");
+        assert_eq!(all_rows(&app)[..3], ["1:", "2:", "0:shop.kt"]);
         assert_eq!(app.quick_open.selected, 1);
         app.activate_quick_item(None);
-        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.selected, Some(2));
         assert!(app.popup.is_none());
+    }
+
+    /// Among files and actions projects come first only where a name begins with what was typed, three at the most, and
+    /// without the one on screen; and the rows stay until the next ones are found.
+    #[test]
+    fn projects_give_way_to_files_in_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = real(&dir);
+        repository(&base, "shop", &["shop.kt", "blog.md", "market.md"], "");
+        let others = ["shop-admin", "my-shop", "shop-web", "shop-tools", "blog", "supermarket"];
+        for name in others {
+            repository(&base, name, &["a.kt"], "");
+        }
+        let urls: Vec<_> = std::iter::once("shop").chain(others).map(|name| base.join(name)).collect();
+        let mut app = listing(&base, &urls);
+        // What is listed for `text`, but for the actions.
+        let look = |app: &mut App, text: &str, expected: &[&str]| {
+            app.quick_open.field.set_text(text);
+            app.update_quick_open();
+            let listed = |app: &App| all_rows(app).into_iter().filter(|r| r != ">").collect::<Vec<_>>();
+            for _ in crate::patience() {
+                app.tick();
+                app.drain_events();
+                if listed(app) == expected {
+                    return;
+                }
+            }
+            assert_eq!(listed(app), expected, "{text}");
+        };
+        app.show_quick_open(QuickOpenMode::All);
+        look(&mut app, "blog.md", &["0:blog.md"]);
+        // Those that begin with it, the shortest first, the one on screen left out.
+        look(&mut app, "shop", &["3:", "1:", "4:", "0:shop.kt"]);
+
+        // Typed on: what was found stays meanwhile.
+        let before = all_rows(&app);
+        app.quick_open.field.set_text("market");
+        app.update_quick_open();
+        assert_eq!(all_rows(&app), before);
+        // A name that only holds it comes after the files.
+        look(&mut app, "market", &["0:market.md", "6:"]);
+        let rows = all_rows(&app);
+        assert!(rows.iter().position(|r| r == ">").is_none_or(|at| at > 1), "{rows:?}");
+
+        // By its folder's name, and by the one given in DiffCode; what else it is found by is for the tab of projects.
+        app.projects[5].set_display_name(Some("Journal".into()));
+        look(&mut app, "blog", &["5:", "0:blog.md"]);
+        look(&mut app, "journ", &["5:"]);
+        app.settings.groups.push(base.clone());
+        let group = app.group_name(&base);
+        look(&mut app, &group, &[]);
+        app.set_quick_open_scope(QuickOpenMode::Projects);
+        assert_eq!(app.quick_open.items.len(), 7, "all of the group's");
     }
 
     #[test]
